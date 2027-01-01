@@ -1720,20 +1720,11 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
                 readContext: async () => ({}), readViewerValues: async () => ({ values: {} }), validateValue: async () => ({ status: 'valid' }),
                 resolveOptions: async () => [{ value: { serverId: scope.serverId, sessionId: 'readable-session' } }] }),
         }));
-        const destination = normalizePluginUiDestinationBindingV1({ pluginId: FACTS.pluginId, destinationId: FACTS.contributionId,
-            container: 'appPage', target: { kind: 'app' }, rendererId: 'native', instancePolicy: 'singleton' });
-        if (!destination) throw new Error('Destination admission failed');
         const settings = normalizeActionsSettingsV1(ask ? { v: 1, actions: {
             'widgets.item.add': { approvalRequiredSurfaces: ['ui'] }, 'widgets.item.remove': { approvalRequiredSurfaces: ['ui'] },
         } } : { v: 1 });
         const controller = createBoundPluginSurfaceController({ facts: { ...FACTS,
-            pluginUiProjection: { ...EMPTY_PLUGIN_UI_PROJECTION, surfacePlacementsById: {
-                [FACTS.surfaceId]: { id: FACTS.surfaceId, pluginId: FACTS.pluginId, occurrenceId: FACTS.occurrenceId,
-                    contributionKind: 'surfacePlacement', descriptorId: FACTS.contributionId, binding: destination,
-                    target: {}, renderer: {}, display: {}, headerActions: [], availability: { state: 'available', reason: 'available', diagnostics: [] },
-                    widgetAreas: [{ name: 'pinned', contextSchema: { type: 'object', additionalProperties: false } }],
-                },
-            } },
+            widgetAreas: [{ name: 'pinned', contextSchema: { type: 'object', additionalProperties: false } }],
         }, binding: { executeHostAction: (id, input, context) => executor.execute(id, input, { ...context, actionsSettings: settings }) } });
         const instance = { v: 1, id: 'copy', definition: { kind: 'builtin', id: 'session_summary' }, bindings: {
             session: { kind: 'value', value: { serverId: scope.serverId, sessionId: 'readable-session' } },
@@ -1788,19 +1779,11 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             widgetInputs: createWidgetActionInputResolverV1({ readDescriptor: async request => readBuiltinWidgetDescriptorV1(request.instance.definition),
                 readContext: async () => ({}), readViewerValues: async () => ({ values: {} }), validateValue: async () => ({ status: 'valid' }),
                 resolveOptions: async () => [{ value: { serverId: scope.serverId, sessionId: 'readable-session' } }] }) }));
-        const destination = normalizePluginUiDestinationBindingV1({ pluginId: FACTS.pluginId, destinationId: FACTS.contributionId,
-            container: 'appPage', target: { kind: 'app' }, rendererId: 'native', instancePolicy: 'singleton' });
-        if (!destination) throw new Error('Destination admission failed');
         const facts = { ...FACTS,
             ...(targetState !== 'available' ? { occurrenceId: null, executionOrigin: null, daemonInteractionEnabled: false } : {}),
             isDaemonConnectionPending: () => targetState === 'pending',
-            pluginUiProjection: { ...EMPTY_PLUGIN_UI_PROJECTION, surfacePlacementsById: {
-            [FACTS.surfaceId]: { id: FACTS.surfaceId, pluginId: FACTS.pluginId, occurrenceId: FACTS.occurrenceId,
-                contributionKind: 'surfacePlacement' as const, descriptorId: FACTS.contributionId, binding: destination,
-                target: {}, renderer: {}, display: {}, headerActions: [], availability: { state: 'available' as const, reason: 'available', diagnostics: [] },
-                widgetAreas: [{ name: 'pinned', contextSchema: { type: 'object' as const, additionalProperties: false as const } }],
-            },
-        } } };
+            widgetAreas: [{ name: 'pinned', contextSchema: { type: 'object' as const, additionalProperties: false as const } }],
+        };
         const controller = createBoundPluginSurfaceController({ facts, binding: { executeHostAction: (id, input, context) =>
             executor.execute(id, input, { ...context, bypassApprovals: true }) } });
         expect(controller.admissionMethods).toContain('widgetArea');

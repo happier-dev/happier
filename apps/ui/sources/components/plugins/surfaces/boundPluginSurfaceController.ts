@@ -309,6 +309,8 @@ export type BoundPluginSurfaceFacts = Readonly<{
      * It carries no target selection, execution, or mount currentness authority.
      */
     pluginUiProjection?: PluginUiProjectionModel | null;
+    /** Areas declared by the admitted app page descriptor. */
+    widgetAreas?: readonly import('@happier-dev/protocol/plugins/contributions/ui/widgetAreas').PluginUiWidgetAreaDeclarationV1[];
     /**
      * Exact current raw V2 Action lookup from the mounted UI projection. It is
      * deliberately opaque here: this controller owns no Action catalog or
@@ -2478,6 +2480,7 @@ export function useBoundPluginSurfaceController(input: Readonly<{
             facts.isHostCurrent,
             facts.mountInstanceKey,
             actionInputSelectionFactsKey,
+            facts.widgetAreas ? stableJsonStringify(facts.widgetAreas) : null,
             readActionInputFacts,
             hasContributedActionResolver,
             resolveContributedAction,

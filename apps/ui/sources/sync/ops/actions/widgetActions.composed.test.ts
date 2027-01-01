@@ -18,8 +18,6 @@ import {
     WidgetLayoutFragmentActionOutputSchemasV1, captureWidgetLayoutFragmentGroupV1,
     buildWidgetSurfaceArtifactIdV1, USAGE_WIDGET_PRESET_IDS, flattenWidgetLayoutWidgetsV1, type WidgetSurfaceRefV1,
 } from '@happier-dev/protocol/widgets';
-import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/contributions/ui';
-import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { ArtifactCreateHttpResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { decodeBase64 } from 'privacy-kit';
 import { projectArtifactHttpRead } from '../../../../../server/sources/app/artifacts/artifactHttpRead';
@@ -212,21 +210,12 @@ describe('widget semantic Actions through production UI composition', () => {
         const pageId = 'overview';
         const surfaceId = 'surfacePlacement:examples.widget-areas:overview';
         const surface = scope({ kind: 'pluginArea', pluginId, pageId, area: 'pinned' });
-        const binding = normalizePluginUiDestinationBindingV1({ pluginId, destinationId: pageId,
-            container: 'appPage', target: { kind: 'app' }, rendererId: 'native', instancePolicy: 'singleton' });
-        if (!binding) throw new Error('Destination admission failed');
         const decision = createDeferred<boolean>();
         const confirm = vi.fn(() => decision.promise);
         const controller = createBoundPluginSurfaceController({ facts: {
             pluginId, contributionId: pageId, surfaceId, placement: 'appPage', platform: 'web', serverId,
             accountLifetime: captureActiveServerAccountScopeLifetime(), interactionEnabled: true, daemonInteractionEnabled: false,
-            pluginUiProjection: { ...EMPTY_PLUGIN_UI_PROJECTION, surfacePlacementsById: {
-                [surfaceId]: { id: surfaceId, pluginId, occurrenceId: 'widget-areas-current', contributionKind: 'surfacePlacement',
-                    descriptorId: pageId, binding, target: {}, renderer: {}, display: {}, headerActions: [],
-                    availability: { state: 'available', reason: 'available', diagnostics: [] },
-                    widgetAreas: [{ name: 'pinned', contextSchema: { type: 'object', additionalProperties: false } }],
-                },
-            } },
+            widgetAreas: [{ name: 'pinned', contextSchema: { type: 'object', additionalProperties: false } }],
         }, binding: { executeHostAction: scopedHomeActionExecutor({ serverId, accountId }, {
             presentUserActionConfirmation: confirm,
         }) } });

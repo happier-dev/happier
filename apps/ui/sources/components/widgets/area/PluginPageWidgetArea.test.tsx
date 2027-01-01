@@ -56,7 +56,7 @@ vi.mock('expo-router', async () => {
 });
 // The signed-in viewer is the area's Account: a widget never reads for another viewer.
 const viewer = vi.hoisted(() => ({ serverId: 'home', accountId: 'viewer' }));
-const widgetDemand = vi.hoisted(() => ({ active: new Set<string>(), reads: [] as string[], opens: 0, releases: 0 }));
+const widgetDemand = vi.hoisted(() => ({ active: new Set<string>(), offline: new Set<string>(), reads: [] as string[], opens: 0, releases: 0 }));
 vi.mock('expo-router/build/react-navigation/native/index', async () => ({
     ...(await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock(),
     useIsFocused: () => true,
@@ -71,10 +71,12 @@ vi.mock('@/components/plugins/surfaces', () => ({
             // lifecycle; only the external read/watch transport is controlled by this fixture.
             const store = createPluginUiResourceStore({ pluginId: 'acme.ci', client: {
                 readResource: async () => {
+                    if (widgetDemand.offline.has(identity)) throw new Error('test widget host is offline');
                     widgetDemand.reads.push(identity);
                     return { contentType: 'application/json', digest: `sha256:${'a'.repeat(64)}`, bytes: new TextEncoder().encode('{}') };
                 },
                 watchResource: async () => {
+                    if (widgetDemand.offline.has(identity)) throw new Error('test widget host is offline');
                     widgetDemand.active.add(identity); widgetDemand.opens++;
                     return { dispose: () => { widgetDemand.active.delete(identity); widgetDemand.releases++; } };
                 },
@@ -112,6 +114,7 @@ const { SessionVisualNetworkPanel } = await import('@/components/sessions/board/
 const { ItemList } = await import('@/components/ui/lists/ItemList');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { WidgetSetupStep } = await import('@/components/widgets/add/WidgetSetupStep');
+const { createBoundPluginSurfaceController } = await import('@/components/plugins/surfaces/boundPluginSurfaceController');
 const { DeclarativePluginSurface } = await import('@/components/plugins/surfaces/DeclarativePluginSurface');
 const { createDeclarativeWidgetAreaRender, DeclarativeWidgetArea } = await import('@/components/plugins/surfaces/declarativeWidgetArea');
 const { PluginPageWidgetArea, pluginPageWidgetContext } = await import('./PluginPageWidgetArea');
@@ -294,6 +297,41 @@ it('keeps a named plugin page layout after a reload and uses the default on a di
     } finally {
         await screen.unmount();
         routeBoundary.resetParams();
+    }
+});
+
+it('opens both saved cards from Home even when the followed computer has no projection or Resource connection', async () => {
+    const fixture = createArea();
+    await fixture.store.apply({ kind: 'add', instance: pin, size: 'small' });
+    await fixture.store.apply({ kind: 'add', instance: follow, size: 'small' });
+    const mountedPage = {
+        pluginId: 'acme.prs', contributionId: 'overview', surfaceId: 'prs.overview',
+        platform: 'web' as const, channel: 'internal' as const, placement: 'appPage' as const,
+        accountLifetime: captureActiveServerAccountScopeLifetime(), serverId: scope.serverId,
+        machineId: 'computer-a', occurrenceId: null, resourceScope: [], interactionEnabled: true,
+        widgetAreas: declarations,
+        pluginUiProjection: null,
+    };
+    const controller = createBoundPluginSurfaceController({
+        facts: mountedPage,
+        binding: { executeHostAction: (id, input, context) =>
+            fixture.executor.execute(id, input, { ...context, bypassApprovals: true }) },
+    });
+    const followedRepository = 'repo-offline';
+    widgetDemand.offline.add(followedRepository);
+    try {
+        const screen = await renderScreen(page(fixture.hostApi, followedRepository,
+            <DeclarativeWidgetArea area="pinned" context={{ repository: followedRepository }} testID="prs.pinned"
+                binding={{ dispatch: controller.widgetArea!, surfaceName: 'PRs & Issues' }} />));
+        await flushHookEffects({ cycles: 8 });
+        expect(Boolean(screen.findByTestId('prs.pinned.unavailable'))).toBe(false);
+        expect(screen.findByTestId('prs.pinned.widget.pin')).not.toBeNull();
+        expect(screen.findByTestId('prs.pinned.widget.follow')).not.toBeNull();
+        expect(widgetDemand.active.has('website')).toBe(true);
+        expect(widgetDemand.active.has(followedRepository)).toBe(false);
+    } finally {
+        widgetDemand.offline.delete(followedRepository);
+        controller.dispose();
     }
 });
 

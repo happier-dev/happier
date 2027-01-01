@@ -1,5 +1,4 @@
 import { createPluginWidgetAreaHostPortV1, PluginUiWidgetAreaResultV1Schema } from '@happier-dev/protocol/plugins/ui';
-import { PluginUiWidgetAreaDeclarationsV1Schema } from '@happier-dev/protocol/plugins/contributions/ui';
 import type { BoundPluginSurfaceFacts } from './boundPluginSurfaceController';
 import { dispatchPluginSurfaceAction, type PluginSurfaceHostActionBinding, type PluginSurfaceActionMountedBinding } from './pluginSurfaceActionDispatch';
 import type { PluginSurfacePageOrigin } from '@/sync/domains/plugins/availability/pluginCodeOrigin';
@@ -22,18 +21,9 @@ export function createPluginWidgetAreaHostHandler(input: Readonly<{
     const { facts } = input;
     const scope = facts.accountLifetime?.scope;
     if (!scope || facts.serverId && scope.serverId !== facts.serverId) return null;
-    // The admitted page declaration owns its areas. Its supplying occurrence
-    // need not be the selected execution Machine's occurrence (or have one).
-    // Plugin-code operations retain the mounted-caller gate below. Host controls
-    // use this same declared-area admission with their private mount lifetime.
-    const matches = Object.values(facts.pluginUiProjection?.surfacePlacementsById ?? {}).filter(row => row.pluginId === facts.pluginId
-        && row.descriptorId === facts.contributionId
-        && row.binding.kind === 'destination' && row.binding.container === 'appPage');
-    if (matches.length !== 1) return null;
-    const declarations = PluginUiWidgetAreaDeclarationsV1Schema.safeParse(matches[0]!.widgetAreas);
-    if (!declarations.success || !declarations.data.length) return null;
+    if (!facts.widgetAreas?.length) return null;
     const port = createPluginWidgetAreaHostPortV1({ scope, pluginId: facts.pluginId, pageId: facts.contributionId,
-            declarations: declarations.data, isCurrent: input.isCurrent,
+            declarations: facts.widgetAreas, isCurrent: input.isCurrent,
             execute: async (actionId, actionInput, context) => {
                 const outcome = input.hostControl
                     ? await input.hostAction.execute(actionId, actionInput, { ...input.hostAction.context, ...context,
