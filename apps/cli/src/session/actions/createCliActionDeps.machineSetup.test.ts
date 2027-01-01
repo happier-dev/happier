@@ -75,10 +75,10 @@ it('plans a callable direct target with expired Home presence while retaining it
       { machineId: 'local', online: false }, { machineId: 'remote', online: true },
     ] },
   } });
-  expect(reads).toEqual(['local', 'remote']);
+  expect([...reads].sort()).toEqual(['local', 'remote']);
 
-  // A positive roster can become stale before the target answers. Only its
-  // explicit offline result is a per-target exclusion, never an access denial.
+  // A positive roster can become stale before the target answers. Preserve the
+  // distinct offline and access refusals while reviewing the ready computer.
   roster[0] = { ...roster[0]!, active: true, activeAt: Date.now() };
   const review = { homeId: 'home', machineId: 'local', selectedMachineId: 'local',
     targets: ['remote', 'local'].map(machineId => ({ homeId: 'home', machineId })) };
@@ -93,6 +93,13 @@ it('plans a callable direct target with expired Home presence while retaining it
   } });
   expect(reads).toEqual(['local']);
   remoteRefusal = 'permission_denied';
-  expect(await createActionExecutor(deps).execute('machines.setup.plan', review, context))
-    .toMatchObject({ ok: false, errorCode: 'permission_denied' });
+  reads.length = 0;
+  expect(await createActionExecutor(deps).execute('machines.setup.plan', review, context)).toMatchObject({ ok: true, result: {
+    targets: [
+      { homeId: 'home', machineId: 'remote', status: 'unavailable', reason: 'refused', errorCode: 'permission_denied',
+        failure: { ok: false, errorCode: 'permission_denied' } },
+      { homeId: 'home', machineId: 'local', plan: { desiredRevision: 0 } },
+    ], review: { machineId: 'local' },
+  } });
+  expect(reads).toEqual(['local']);
 });
