@@ -10,6 +10,7 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { TranscriptNavigationActionButton } from './TranscriptNavigationActionButton';
 import { TranscriptNavigationEntryList } from './TranscriptNavigationEntryList';
+import { useTranscriptNavigationPinPreviews, type ReadTranscriptNavigationPinMessages } from './useTranscriptNavigationPinPreviews';
 import type {
     TranscriptNavigationDerivationMode,
     TranscriptNavigationEntry,
@@ -21,6 +22,8 @@ export type TranscriptNavigationPanelProps = Readonly<{
     entries: readonly TranscriptNavigationEntry[];
     activeEntryId: string | null;
     onEntryPress: TranscriptNavigationEntryPressHandler;
+    readPinnedMessages?: ReadTranscriptNavigationPinMessages;
+    presented?: boolean;
     onRequestClose?: () => void;
     onLoadEarlier?: () => void;
     loadingEarlier?: boolean;
@@ -118,7 +121,10 @@ export const TranscriptNavigationPanel = React.memo((props: TranscriptNavigation
     const { theme } = useUnistyles();
     const [mode, setMode] = React.useState<TranscriptNavigationDerivationMode>('all');
     const testIDPrefix = defaultTestIDPrefix(props.testIDPrefix);
-    const entries = React.useMemo(() => filterEntries(props.entries, mode), [mode, props.entries]);
+    const filteredEntries = React.useMemo(() => filterEntries(props.entries, mode), [mode, props.entries]);
+    const { entries, retry } = useTranscriptNavigationPinPreviews(
+        filteredEntries, mode === 'pinned' && props.presented !== false, props.readPinnedMessages,
+    );
     const pinnedCount = React.useMemo(() => props.entries.filter((entry) => entry.pinned).length, [props.entries]);
     const countLabel = mode === 'pinned'
         ? t('session.transcriptNavigation.pinnedCount', { count: pinnedCount })
@@ -189,6 +195,7 @@ export const TranscriptNavigationPanel = React.memo((props: TranscriptNavigation
                         entries={entries}
                         activeEntryId={props.activeEntryId}
                         onEntryPress={props.onEntryPress}
+                        onRetryPinPreview={retry}
                         onRequestClose={props.onRequestClose}
                         testIDPrefix={testIDPrefix}
                         footer={footer}

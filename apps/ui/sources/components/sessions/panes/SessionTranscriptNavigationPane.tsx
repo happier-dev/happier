@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { buildLoadedMessageRow } from '@/components/sessions/transcript/navigation/buildTranscriptNavigationLoadedMessages';
 import { TranscriptNavigationPanel } from '@/components/sessions/transcript/navigation/TranscriptNavigationPanel';
 import {
     awaitTranscriptNavigationJumpHandler,
@@ -14,7 +15,9 @@ import type {
 import { useSessionTranscriptNavigationEntries } from '@/components/sessions/transcript/navigation/useSessionTranscriptNavigationEntries';
 import { useTranscriptNavigationCurrentAnchorId } from '@/components/sessions/transcript/viewport/visibility/transcriptNavigationVisibilityStore';
 import { readDirectSessionLink } from '@/sync/domains/session/directSessions/readDirectSessionLink';
+import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind';
 import { useSession } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { sync } from '@/sync/sync';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -27,6 +30,7 @@ export type SessionTranscriptNavigationPaneProps = Readonly<{
      */
     onRevealTranscript?: () => void;
     onRequestClose?: () => void;
+    presented?: boolean;
     testIDPrefix?: string;
 }>;
 
@@ -60,6 +64,15 @@ export const SessionTranscriptNavigationPane = React.memo((props: SessionTranscr
     const { forkedTranscriptEnabled, isLoaded, remoteHistory, transcriptNavigationEntries } = useSessionTranscriptNavigationEntries(sessionId);
     const activeEntryId = useTranscriptNavigationCurrentAnchorId(sessionId);
     const session = useSession(sessionId);
+    const scope = useActiveServerAccountScope();
+    const storageKind = getSessionStorageKind(session);
+    const readPinnedMessages = React.useMemo(() => {
+        if (!scope || storageKind !== 'persisted') return undefined;
+        return async (seqs: readonly number[], signal: AbortSignal) => {
+            const messages = await sync.readSessionTranscriptSelection(sessionId, seqs, signal);
+            return messages.map(message => buildLoadedMessageRow(sessionId, message));
+        };
+    }, [scope, sessionId, storageKind]);
     const useProjectedHistory = remoteHistory.available && !forkedTranscriptEnabled && !readDirectSessionLink(session?.metadata);
     const requestEarlierProjectedHistory = remoteHistory.requestNextPage;
     const canLoadEarlier = isLoaded && sync.getSessionTranscriptHasOlder(sessionId)
@@ -106,6 +119,8 @@ export const SessionTranscriptNavigationPane = React.memo((props: SessionTranscr
                 entries={transcriptNavigationEntries}
                 activeEntryId={activeEntryId}
                 onEntryPress={handleEntryPress}
+                readPinnedMessages={readPinnedMessages}
+                presented={props.presented}
                 onRequestClose={props.onRequestClose}
                 isLoading={!isLoaded}
                 onLoadEarlier={canLoadEarlier ? loadEarlier : undefined}

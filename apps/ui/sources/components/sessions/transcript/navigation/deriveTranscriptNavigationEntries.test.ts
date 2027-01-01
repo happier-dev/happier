@@ -36,7 +36,7 @@ function remoteMessage(
         messageId: overrides.messageId ?? `remote-${seq}`,
         routeMessageId: overrides.routeMessageId ?? `server:remote-${seq}`,
         seq,
-        transcriptBlockIndex: null,
+        transcriptBlockIndex: overrides.transcriptBlockIndex ?? null,
         role: overrides.role ?? 'user',
         text: overrides.text,
         createdAtMs: overrides.createdAtMs ?? seq * 100,
@@ -75,6 +75,27 @@ function derive(params: Readonly<{
 }
 
 describe('deriveTranscriptNavigationEntries', () => {
+    it('lists every saved user pin and reuses the exact pinned reply from outline history', () => {
+        const entries = derive({
+            loadedMessages: [loadedMessage({ messageId: 'recent', role: 'user', seq: 42, text: 'Recent prompt' })],
+            remoteMessages: [
+                remoteMessage({ seq: 7, text: 'Earlier prompt' }),
+                remoteMessage({ seq: 8, role: 'assistant', routeMessageId: 'server:answer', transcriptBlockIndex: 0, text: 'Pinned answer' }),
+            ],
+            pins: [
+                pin({ seq: 3, role: 'user', routeMessageId: 'server:missing' }),
+                pin({ seq: 7, role: 'user', routeMessageId: 'server:remote-7' }),
+                pin({ seq: 8, role: 'assistant', routeMessageId: 'server:answer' }),
+            ],
+        });
+
+        expect(entries.filter(entry => entry.pinned)).toMatchObject([
+            { seq: 3, role: 'user', label: '', loaded: false },
+            { seq: 7, role: 'user', label: 'Earlier prompt', loaded: false },
+            { seq: 8, role: 'assistant', label: 'Pinned answer', responsePreview: 'Pinned answer', loaded: false },
+        ]);
+    });
+
     it('derives loaded user turns with prompt primary text and final loaded assistant response preview', () => {
         const entries = derive({
             loadedMessages: [

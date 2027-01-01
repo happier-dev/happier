@@ -32,6 +32,8 @@ export type TranscriptNavigationEntry = Readonly<{
     pinned: boolean;
     pinnedAtMs: number | null;
     loaded: boolean;
+    /** Preview loading belongs to the Pinned panel. `loaded` still describes the jump target. */
+    pinPreviewStatus?: 'loading' | 'unavailable';
 }>;
 
 /**

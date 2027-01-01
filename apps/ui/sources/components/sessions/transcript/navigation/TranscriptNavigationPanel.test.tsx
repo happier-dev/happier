@@ -186,6 +186,46 @@ describe('TranscriptNavigationPanel', () => {
         expect(textContent).toContain('session.transcriptNavigation.emptyPinnedPrivacy');
     });
 
+    it('loads missing previews on opening Pinned and retries a failed read without moving the transcript', async () => {
+        standardCleanup();
+        const { TranscriptNavigationPanel } = await import('./TranscriptNavigationPanel');
+        const onEntryPress = vi.fn();
+        const read = vi.fn()
+            .mockResolvedValueOnce([{
+                sessionId: 's1', seq: 2, role: 'user', routeMessageId: 'server:old-user', messageId: 'old-user',
+                transcriptBlockIndex: 0, text: 'Recovered prompt', createdAtMs: 20, loaded: false,
+            }])
+            .mockResolvedValueOnce([{
+                sessionId: 's1', seq: 4, role: 'assistant', routeMessageId: 'server:older', messageId: 'older',
+                transcriptBlockIndex: 0, text: 'Recovered answer', createdAtMs: 40, loaded: false,
+            }]);
+        const screen = await renderScreen(
+            <TranscriptNavigationPanel
+                sessionId="s1"
+                entries={[entry({
+                    id: 'older', seq: 4, kind: 'pinned-assistant', pinned: true, loaded: false,
+                    routeMessageId: 'server:older', transcriptBlockIndex: 0, label: '', promptPreview: null, responsePreview: null,
+                }), entry({
+                    id: 'old-user', seq: 2, kind: 'pinned-user', role: 'user', pinned: true, loaded: false,
+                    routeMessageId: 'server:old-user', transcriptBlockIndex: 0, label: '', promptPreview: null, responsePreview: null,
+                })]}
+                activeEntryId={null}
+                onEntryPress={onEntryPress}
+                readPinnedMessages={read}
+                testIDPrefix="nav"
+            />,
+        );
+        expect(read).not.toHaveBeenCalled();
+
+        await screen.pressByTestIdAsync('nav-mode:pinned');
+        expect(screen.findByTestId('nav-entry:older')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('Recovered prompt');
+        await screen.pressByTestIdAsync('nav-pin-preview-retry:older');
+        expect(screen.getTextContent()).toContain('Recovered answer');
+        expect(read.mock.calls.map(([seqs]) => seqs)).toEqual([[2, 4], [4]]);
+        expect(onEntryPress).not.toHaveBeenCalled();
+    });
+
     it('calls the entry click callback with the selected entry', async () => {
         standardCleanup();
         const { TranscriptNavigationPanel } = await import('./TranscriptNavigationPanel');
