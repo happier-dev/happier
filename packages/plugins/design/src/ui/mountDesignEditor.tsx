@@ -125,7 +125,7 @@ import { assertCheckoutDraftRemovals, CopyToRepoForm, mergeCheckoutDraft, readRe
 import { importDesignFigmaFile } from './designFigmaImport.js';
 import { designFeedbackDraftKey, designMarkupDraftKey } from './editor/designMarkupDrafts.js';
 import { createDesignWaitingEdits, designWaitingText, type DesignWaitingEdit } from './editor/designWaitingEdits.js';
-import { designBuildRecord, designCheckoutOfflineMessage, errorMessage, failureText, isDesignCheckoutOffline, isDesignCommentOutcomeUnknown, isDesignNetworkFailure, refusalText, presentDesignActionFailure, presentDesignHandoff, readDesignHandoff, type DesignHandoff } from './designMessages.js';
+import { DESIGN_MARKUP_APPROVAL_INBOX, designBuildRecord, designCheckoutOfflineMessage, errorMessage, failureText, isDesignCheckoutOffline, isDesignCommentOutcomeUnknown, isDesignNetworkFailure, refusalText, presentDesignActionFailure, presentDesignHandoff, readDesignHandoff, readDesignHandoffApproval, type DesignHandoff } from './designMessages.js';
 import { DESIGN_REFINEMENT_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
 import { observeDesignMarkupApproval, sendDesignMarkup, type WaitForDesignMarkupApproval } from './editor/designMarkupHandoff.js';
 import { designCanvasNodeRef, postDesignComment, prepareDesignComment, tellDesignAgent } from './designFeedback.js';
@@ -212,6 +212,7 @@ export type DesignEditorMountInput = Readonly<{
   hostApi?: Pick<PluginUiHostApi, 'openSideChat' | 'publishCurrentUiContext' | 'watchCurrentUiAction' | 'readComposer' | 'applyComposer'>
     & Partial<Pick<PluginUiHostApi, 'readSession' | 'watchSession' | 'watchResource' | 'readResource' | 'openSurface' | 'openResource' | 'browseMedia' | 'version' | 'presentActionFailure' | 'selectActionInput' | 'executeAction' | 'watchContext' | 'deviceState' | 'openNewSession' | 'openPageMachinePicker' | 'pageBack'>>;
   waitForMarkupApproval?: WaitForDesignMarkupApproval;
+  waitForHandoffApproval?: WaitForDesignMarkupApproval;
   libraryPresentation?: Pick<RenderContext, 'hostApi' | 'surface'>;
   socialDraft?: DesignSocialDraft;
   signal: AbortSignal;
@@ -1909,9 +1910,24 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const prompt = `Change the design so that it matches Built ${number}: ${text}`;
     if (sessionId === undefined) await openRefinementDraft(prompt, target);
     else {
-      const handoff = await presentDesignHandoff(input.hostApi, await requestProposal(saved.artifact.ref.serverId, sessionId, prompt, target), observationSignal);
+      const serverId = saved.artifact.ref.serverId;
+      let handoff = await presentDesignHandoff(input.hostApi, await requestProposal(serverId, sessionId, prompt, target), observationSignal);
       if (!handoff.delivered && !handoff.approvalPending) throw new Error(handoff.outcome);
-      if (root && !input.signal.aborted) input.onStatus(handoff.outcome);
+      if (root && !observationSignal.aborted) input.onStatus(handoff.outcome);
+      while (handoff.approvalPending && input.waitForHandoffApproval && root && !observationSignal.aborted) {
+        const receipt = handoff.approvalPending;
+        const result = await input.waitForHandoffApproval(receipt, observationSignal).catch(() => undefined);
+        if (!root || observationSignal.aborted) return;
+        const observation = readDesignHandoffApproval(result,
+          receipt.actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 ? undefined : { serverId, sessionId });
+        if (!observation.settled) {
+          input.onStatus(DESIGN_MARKUP_APPROVAL_INBOX);
+          return;
+        }
+        handoff = await presentDesignHandoff(input.hostApi, observation.handoff, observationSignal);
+        if (!root || observationSignal.aborted) return;
+        input.onStatus(handoff.outcome);
+      }
       if (handoff.delivered && handoff.session && handoff.sendResult && 'localId' in handoff.sendResult) {
         await builtSource?.recordChange(number, observationId, handoff.session.sessionId, handoff.sendResult.localId);
       }

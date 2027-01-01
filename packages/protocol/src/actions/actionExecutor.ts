@@ -3144,6 +3144,17 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const originServerId = origin.data.serverId;
       const operands = readRecord(input);
       const replayAddress = <T extends Readonly<{ serverId: string }>>(address: T) => ({ ...address, serverId: replayServerId });
+      if (replayedActionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1) {
+        const sessionChoice = readRecord(operands.sessionChoice);
+        const session = readRecord(sessionChoice.session);
+        if (sessionChoice.kind !== 'existing' || session.selector !== 'sessions' || !Array.isArray(session.addresses)) return input;
+        return { ...input, sessionChoice: { ...sessionChoice, session: {
+          ...session, addresses: session.addresses.map((address: unknown) => {
+            const target = readRecord(address);
+            return target.serverId === originServerId ? { ...target, serverId: replayServerId } : address;
+          }),
+        } } };
+      }
       if (appOwnedSessionStart && replayedActionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
         const start = SessionSpawnNewMachineActionInputV2Schema.safeParse(input);
         const target = start.success ? start.data.executionTarget : undefined;
@@ -7395,6 +7406,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
 
       if (actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1) {
         return executeSessionInputHandoffV1({ input: admittedInput as SessionInputHandoffInputV1, context: ctx, deps,
+          sameHome: options?.sameHome ?? ((left, right) => isSameHome(left, right, ctx)),
           executeChild: (childId, childInput, childContext) => executeChild(childId, childInput, childContext, false),
         });
       }

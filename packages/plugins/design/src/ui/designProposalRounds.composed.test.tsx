@@ -17,6 +17,7 @@ import { createDesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
 import { designRepoMarkup } from '../artifacts/designMarkup.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 import { createDesignMixFixture, frameId, pinned, session, work } from '../../testkit/designMixFixture.js';
+import { DESIGN_MARKUP_APPROVAL_INBOX } from './designMessages.js';
 import { mountDesignEditor } from './mountDesignEditor.js';
 
 type Fixture = Awaited<ReturnType<typeof createDesignMixFixture>>;
@@ -220,6 +221,11 @@ it.each([
     { scenario: 'another proposal for the same frame and Session', matched: false },
     { scenario: 'a proposal with no source input', matched: false, noSource: true },
     { scenario: 'a send whose decision write failed', matched: false, failWrite: true },
+    { scenario: 'an approved send after reopening', matched: true, approve: true },
+    { scenario: 'a rejected send', matched: false, reject: true },
+    { scenario: 'an approval lookup that rejects', matched: false, lookup: 'reject' },
+    { scenario: 'an approval lookup that ends unsettled', matched: false, lookup: 'unsettled' },
+    { scenario: 'an approved send whose decision write failed', matched: false, approve: true, failWrite: true },
 ] as const)('answers only the originating Built observation — $scenario', async ({ matched, ...scenario }) => {
     type BuildStore = NonNullable<PluginAccountActionContext['services']['designBuilds']>;
     type StoredBuild = Awaited<ReturnType<BuildStore['read']>>;
@@ -255,8 +261,12 @@ it.each([
         },
         async delete() { throw new Error('Unexpected delete'); },
     };
+    const needsApproval = 'approve' in scenario || 'reject' in scenario || 'lookup' in scenario;
+    let approvalDecided!: () => void;
+    const approval = new Promise<void>(resolve => { approvalDecided = resolve; });
+    const onStatus = vi.fn();
     const home = await createDesignMixFixture({
-        designBuilds, proposalSessionId: session.sessionId,
+        designBuilds, proposalSessionId: session.sessionId, requireHandoffApproval: needsApproval,
         sessionSendReceipt(write) {
             if (write.actionCaller?.kind !== 'plugin' || !write.idempotencyKey) throw new Error('Expected the Design plugin caller');
             const localId = derivePluginSessionInputLocalIdV1({
@@ -283,14 +293,23 @@ it.each([
         views: [{ id: observation.viewId, frameId, viewportId: 'desktop', modeId: 'light', reference: image, built: image }],
     }, { surface: 'agent', sessionId: session.sessionId }) as { number: number };
 
-    const { number } = await save('3a2eb97c-be3e-4547-bf38-86f6f006cd3a', [observation]);
+    const sibling = { ...observation, id: 'sibling-gap', number: 2, text: 'The header has a second gap.' };
+    const { number } = await save('3a2eb97c-be3e-4547-bf38-86f6f006cd3a', 'approve' in scenario ? [observation, sibling] : [observation]);
     const executeAction = homeActions(home);
     async function open(device: Map<string, JsonValue>, canEdit = true) {
         const view = surface();
         const reopened = () => ({ artifactId: ref.artifactId, revision: home.revisions.get(ref.artifactId)!,
             title: 'Plans', work: home.rows.get(ref.artifactId)! });
         await act(async () => { view.detach = mountDesignEditor({
-            element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'studio', canEdit, onStatus: vi.fn(),
+            element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'studio', canEdit, onStatus,
+            waitForHandoffApproval: async receipt => {
+                await approval;
+                if ('lookup' in scenario) {
+                    if (scenario.lookup === 'reject') throw new Error('Approval lookup unavailable');
+                    return { settled: false, result: null };
+                }
+                return home.readHandoffApproval(receipt.artifactId);
+            },
             executeAction: (id, value, options) => {
                 if (id === DESIGN_ACTION_IDS.builtRead) {
                     const { number, sourceInput } = value as { number: number; sourceInput?: unknown };
@@ -314,8 +333,37 @@ it.each([
     const first = await open(sendingDevice);
     await first.press(`Built ${number}`);
     await first.press('Change the design');
+    if (needsApproval) {
+        expect(onStatus).toHaveBeenLastCalledWith('Waiting for approval before it is sent.');
+        expect(home.sends).toHaveLength(0);
+        if ('lookup' in scenario) {
+            await act(async () => { approvalDecided(); });
+            expect(onStatus).toHaveBeenLastCalledWith(DESIGN_MARKUP_APPROVAL_INBOX);
+            expect(home.sends).toHaveLength(0);
+            expect(builds.get(number)?.decisionSnapshot?.decisions?.repairs).toBeUndefined();
+            const read = await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
+            expect(read).not.toHaveProperty(['decisions', observation.id]);
+            return;
+        }
+        await act(async () => {
+            const decision = await home.decideHandoff('approve' in scenario ? 'approve' : 'reject');
+            expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: {
+                status: 'approve' in scenario ? 'executed' : 'rejected',
+                ...('approve' in scenario ? { execution: { ok: true } } : {}),
+            } });
+            approvalDecided();
+        });
+        if ('reject' in scenario) {
+            expect(home.sends).toHaveLength(0);
+            expect(builds.get(number)?.decisionSnapshot?.decisions?.repairs).toBeUndefined();
+            return;
+        }
+    }
     const records = builds.get(number)?.decisionSnapshot?.decisions?.repairs;
-    if ('failWrite' in scenario) expect(records).toBeUndefined();
+    if ('failWrite' in scenario) {
+        expect(records).toBeUndefined();
+        expect(onStatus).toHaveBeenLastCalledWith('Sent to your Session.');
+    }
     else expect(records).toMatchObject([{ kind: 'change', observationId: observation.id,
         sessionId: source?.sourceSessionId, inputId: source?.sourceInputId }]);
     const sent = home.sends.at(-1)!;
@@ -349,7 +397,10 @@ it.each([
     await view.press('Accept');
     expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'With a gap' });
     const read = await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
-    if (matched) expect(read).toMatchObject({ decisions: { [observation.id]: { state: 'accepted' } } });
+    if (matched) {
+        expect(read).toMatchObject({ decisions: { [observation.id]: { state: 'accepted' } } });
+        expect(read).not.toHaveProperty(['decisions', sibling.id]);
+    }
     else expect(read).not.toHaveProperty(["decisions", observation.id]);
     if ('noSource' in scenario) expect(reads.filter(read => read.sourceInput)).toEqual([]);
     if (matched) expect(reads.filter(read => read.sourceInput)).toEqual([

@@ -250,7 +250,7 @@ export async function mountDesignPage(context: RenderContext) {
     };
     const baseEditor = {
         readSessionEngine,
-        executeAction, watchDiscussion, watchDiscussions, watchRevision, watchLibrary, watchBackgroundRemoval, waitForMarkupApproval, appearanceSource: appearance, signal, serverId, chrome: editorChrome, sessionId, hostApi,
+        executeAction, watchDiscussion, watchDiscussions, watchRevision, watchLibrary, watchBackgroundRemoval, waitForMarkupApproval, waitForHandoffApproval, appearanceSource: appearance, signal, serverId, chrome: editorChrome, sessionId, hostApi,
         libraryPresentation: { hostApi, surface: context.surface },
         accountEncryptionMode: context.surface.accountEncryptionMode,
         presentFailure: failureWords,

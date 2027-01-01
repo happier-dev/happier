@@ -73,6 +73,8 @@ import { createDaemonApprovalExecutionAuthorizationPreparer } from './approvalEx
 import { createDaemonApprovalExecutionOriginCurrentness } from './daemonExternalActionTargetResolver';
 import { ManagedAdmissionComputeInputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineEnrollmentIdentityV1Schema, ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { buildPluginSessionInputAttachmentDraftsV1 } from '@/session/composer/admitPluginSessionInputAttachmentsV1';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent } from '@happier-dev/protocol';
@@ -81,6 +83,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { prepareRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionProjection';
 import { createRequesterAccountContextRetiredError } from '../sessionEncryption/requesterAccountActionContext';
 import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { ProjectAccountRowV1Schema, ProjectAccountRowMutationRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { encodeRequesterCredentials } from '@/persistence';
@@ -1956,7 +1959,8 @@ describe('executeExternalAction', () => {
       }
     } finally { get.mockRestore(); post.mockRestore(); fetchBoundary.mockRestore(); resetServerFeaturesClientForTests(); }
   });
-  it('queues the real plugin handoff after crossing the original requester Action boundary', async () => {
+  it.each(['direct', 'ui', 'cli', 'text', 'reject', 'foreign-direct', 'foreign-approved', 'other-account', 'other-session', 'moved-selector', 'bare-id', 'profile-to-home', 'home-to-profile', 'different-home',
+    'cross-device-app-attachment', 'cross-device-app-text', 'cross-device-app-third-label'] as const)('delivers the %s plugin handoff through requester and receiving CLI admission', async decision => {
     const accountId = 'handoff-requester';
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
@@ -1966,14 +1970,46 @@ describe('executeExternalAction', () => {
     const home = 'https://handoff-home.test';
     const actionId = SESSION_MESSAGE_SEND_ACTION_ID_V1;
     serveHomeFeaturesWithoutWorkflows(session.serverId);
-    const settings = normalizeActionsSettingsV1({ v: 1, actions: {}, approvalWaivedSurfaces: {
-      [SESSION_INPUT_HANDOFF_ACTION_ID_V1]: ['plugin'], [actionId]: ['plugin'],
-    } });
-    const resolveSessionReference = async () => ({ kind: 'unique' as const, address: session });
-    const write = vi.fn(async () => ({ status: 'accepted' as const, localId: 'handoff-pending' }));
+    const direct = decision === 'direct' || decision === 'foreign-direct';
+    const foreign = decision === 'foreign-direct' || decision === 'foreign-approved';
+    const crossDeviceApp = decision === 'cross-device-app-attachment' || decision === 'cross-device-app-text'
+      || decision === 'cross-device-app-third-label';
+    const textOnly = decision === 'text' || decision === 'cross-device-app-text';
+    const settings = normalizeActionsSettingsV1({ v: 1,
+      actions: direct ? {} : { [SESSION_INPUT_HANDOFF_ACTION_ID_V1]: { approvalRequiredSurfaces: ['plugin'] } },
+      approvalWaivedSurfaces: { ...(direct ? { [SESSION_INPUT_HANDOFF_ACTION_ID_V1]: ['plugin'] } : {}), [actionId]: ['plugin'] },
+    });
+    let approval: ApprovalRequest | null = null;
+    const artifactId = 'plugin-handoff-approval';
+    const movedSession = { ...session, sessionId: 'c987654321098765432109876' };
+    let manager = session;
+    const readSessionManager = vi.fn(async () => ({ kind: 'manager' as const, address: manager }));
+    const resolveSessionReference: NonNullable<ActionExecutorDeps['resolveSessionReference']> = async ({ sessionId }) => ({
+      kind: 'unique', address: sessionId === movedSession.sessionId ? movedSession : session,
+    });
+    const write = vi.fn(async (_input: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0]) => ({ status: 'accepted' as const, localId: 'handoff-pending' }));
     const receivingExecutor = createActionExecutor({ ...createUnavailableHostActionDeps(),
       actionAutomations: createEmptyActionAutomationPort(accountId),
-      resolveSessionReference, readActionsSettings: () => settings, sessionSendMessage: write,
+      resolveSessionReference, readActionsSettings: () => settings,
+      async sessionSendMessage(input) {
+        if (input.attachments?.length && input.actionCaller?.kind === 'plugin') {
+          try {
+            buildPluginSessionInputAttachmentDraftsV1({
+              caller: input.actionCaller, messageLocalId: 'handoff-pending', authored: input.attachments,
+              attachments: { isDeclared: ({ pluginId, localId }) => pluginId === 'acme.design'
+                ? localId === 'selection' : pluginId === 'acme.foreign' && localId === 'foreign' },
+            });
+          } catch {
+            return { ok: false, errorCode: 'session_input_invalid', error: 'session_input_invalid' };
+          }
+        }
+        // A claim for another Session cannot make this Send eligible for person-class resume.
+        if (decision === 'other-session') {
+          expect(input.context.presentUserSessionSend).toBeUndefined();
+          return { status: 'held', localId: 'held', code: 'session_input_target_unavailable' };
+        }
+        return write(input);
+      },
     });
     const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
@@ -1982,8 +2018,9 @@ describe('executeExternalAction', () => {
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-      if (path === `/v2/sessions/${session.sessionId}`) return { status: 200, data: { session: createSessionRecordFixture({
-        id: session.sessionId, active: true, encryptionMode: 'plain', metadata: JSON.stringify({ machineId: target.machineId }),
+      const sessionId = [session.sessionId, movedSession.sessionId].find(id => path === `/v2/sessions/${id}`);
+      if (sessionId) return { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, active: true, encryptionMode: 'plain', metadata: JSON.stringify({ machineId: target.machineId }),
       }) } };
       throw new Error(`Unexpected handoff HTTP GET ${path}`);
     });
@@ -1997,22 +2034,19 @@ describe('executeExternalAction', () => {
     });
     let deliveryRefusal: string | undefined;
     let deliveryFailureCause: unknown;
+    const relayed = vi.fn();
     try {
-      const originExecutor = createActionExecutor({ ...createUnavailableHostActionDeps(), resolveSessionReference,
-        readActionsSettings: () => settings,
-        async sessionSendMessage({ authoredInput, context, callerSurface, actionCaller }) {
-          const invocation = projectExternalActionRequesterInvocationV1({ actionId, context: {
-            ...context, surface: callerSurface, actionCaller,
-          },
-            account: { accountId, serverId: session.serverId }, target });
-          if (!invocation) {
-            deliveryRefusal = 'missing_invocation';
-            return { ok: false, errorCode: 'test_no_invocation', error: 'test_no_invocation' };
+      const dispatchToComputer = async ({ invocation, requestId, payload }: Readonly<{
+        invocation: ExternalActionRequesterInvocationV1; requestId: string; payload: unknown;
+      }>) => {
+          relayed({ invocation, payload });
+          if (decision === 'other-session') {
+            expect(invocation.presentUserSessionSend).toBe(session.sessionId);
+            invocation = { ...invocation, presentUserSessionSend: 'c987654321098765432109876' };
           }
-          const requestId = 'handoff-send';
           const envelope = ExternalActionRequestEnvelopeV1Schema.parse({
             v: 1, requestId, target,
-            input: { ...authoredInput, sessionId: session.sessionId },
+            input: payload,
           });
           const authentication = { kind: 'account' as const, tokenEpoch: 7 };
           const authorization = sealExternalActionRequesterAccountContextV1({ authorization: { v: 1, token: 'home-proof', binding: {
@@ -2046,27 +2080,172 @@ describe('executeExternalAction', () => {
             deliveryFailureCause = parsed?.failureCause;
           }
           return parsed?.ok ? parsed.result : parsed ?? { ok: false, errorCode: 'test_no_execution', error: 'test_no_execution' };
+      };
+      const account = { accountId, serverId: session.serverId, assertCurrent() {}, assertResultCurrent() {} };
+      // Exercise the real App relay without adding the App source tree to the CLI type project.
+      const { createUiAccountActionTransport } = await vi.importActual<{
+        createUiAccountActionTransport(input: Readonly<{
+          account: typeof account;
+          resolveFallbackMachineId(): string;
+          transport: typeof dispatchToComputer;
+        }>): (input: Readonly<{ actionId: typeof actionId; input: unknown; context: ActionExecutorContext }>) => Promise<unknown>;
+      }>('../../../../ui/sources/sync/ops/actions/accountActionTransport');
+      const appRelay = createUiAccountActionTransport({
+        account,
+        resolveFallbackMachineId: () => target.machineId,
+        transport: dispatchToComputer,
+      });
+      const resolvesHome = decision === 'profile-to-home' || decision === 'home-to-profile' || decision === 'different-home';
+      const profile = resolvesHome || crossDeviceApp ? (await adoptServerProfileHomeConnectionDescriptor({
+        suggestedName: 'Handoff Home', observation: 'exact',
+        descriptor: { v: 1, homeServerIdentityId: session.serverId, canonicalServerUrl: home,
+          revision: 1, endpoints: [{ kind: 'https', url: home }] },
+      })).profile : undefined;
+      if (profile) expect(profile.id).not.toBe(session.serverId);
+      const localProfileId = profile?.id ?? session.serverId;
+      const cliDeps = profile ? createCliActionDeps({
+        credentials: { token, encryption: null }, token, sessionId: 'ambient-session', mode: 'plain', ctx: null,
+        serverHttpBaseUrl: home, serverId: profile.id,
+        ...(decision === 'home-to-profile' ? {} : { serverIdentityId: session.serverId }),
+      }) : undefined;
+      const cliResolver = cliDeps ? vi.fn(cliDeps.resolveSessionReference!) : undefined;
+      const creatorProfileId = crossDeviceApp ? 'creator-handoff-profile'
+        : decision === 'profile-to-home' || decision === 'home-to-profile' ? localProfileId : session.serverId;
+      if (crossDeviceApp) expect(creatorProfileId).not.toBe(localProfileId);
+      const reviewServerId = decision === 'profile-to-home' ? localProfileId
+        : decision === 'different-home' || decision === 'cross-device-app-third-label' ? 'srv_foreign_handoff'
+        : crossDeviceApp ? creatorProfileId : session.serverId;
+      const reviewedSession = { ...session, serverId: reviewServerId };
+      const unavailableHome = decision === 'different-home' || decision === 'cross-device-app-third-label';
+      const terminalDecision = decision === 'cli' || resolvesHome;
+      const originExecutor = createActionExecutor({ ...createUnavailableHostActionDeps(),
+        resolveSessionReference: cliResolver ?? resolveSessionReference, readSessionManager,
+        actionAutomations: createEmptyActionAutomationPort(accountId),
+        readActionsSettings: () => settings,
+        approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId }; },
+        approvalsGet: async request => request.artifactId === artifactId ? approval : null,
+        approvalsUpdate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+        isApprovalExecutionOriginCurrent: async () => true,
+        async sessionSendMessage({ authoredInput, context }) {
+          const relayContext = { ...context, externalActionTarget: target };
+          const result = !terminalDecision ? await appRelay({ actionId, input: authoredInput, context: relayContext })
+            : await (async () => {
+                const invocation = projectExternalActionRequesterInvocationV1({ actionId, context: relayContext, account, target });
+                if (!invocation) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+                return dispatchToComputer({
+                  payload: authoredInput, requestId: context.actionRequestId!, invocation,
+                });
+              })();
+          return result as Awaited<ReturnType<NonNullable<ActionExecutorDeps['sessionSendMessage']>>>;
         },
       });
-      const context: ActionExecutorContext = { serverId: session.serverId, defaultSessionId: 'ambient-session',
+      const context: ActionExecutorContext = {
+        serverId: creatorProfileId,
+        serverIdentityId: session.serverId, defaultSessionId: 'ambient-session',
         expectedAccountId: accountId, runtimeAccountId: accountId, surface: 'plugin', authority: 'account_automation', actionCaller: {
           kind: 'plugin', pluginId: 'acme.design', contributionLocalId: 'implement', occurrenceId: 'handoff-occurrence',
           sourceCustody: { kind: 'development', registeredRootId: 'fixture' },
         },
       };
+      const attachments = [{ attachmentLocalId: foreign ? 'foreign' : 'selection', value: {
+        key: 'selection', value: { node: 'header' }, presentation: { label: 'Selection' },
+      } }];
       const delivery = await originExecutor.execute(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
-        v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [session] } },
-        delivery: 'send', input: { text: 'Implement the reviewed selection' }, idempotencyKey: 'handoff-queue',
+        v: 1, sessionChoice: { kind: 'existing', session: decision === 'moved-selector'
+          ? { selector: 'manager', of: session.sessionId }
+          : decision === 'bare-id' ? session.sessionId : { selector: 'sessions', addresses: [reviewedSession] } },
+        delivery: 'send', input: { text: 'Implement the reviewed selection', ...(textOnly ? {} : { attachments }) },
+        idempotencyKey: 'handoff-queue',
       }, context);
-      expect(delivery, JSON.stringify({ delivery, deliveryRefusal, deliveryFailureCause })).toMatchObject({ ok: true, result: { kind: 'sendResult', session,
-        result: { status: 'accepted', localId: 'handoff-pending' } } });
+      if (decision === 'foreign-direct') {
+        expect(delivery).toMatchObject({ ok: true, result: { kind: 'sendResult', result: { status: 'rejected', code: 'session_input_invalid' } } });
+        expect(write).not.toHaveBeenCalled();
+        return;
+      }
+      if (direct) {
+        expect(delivery, JSON.stringify({ delivery, deliveryRefusal, deliveryFailureCause })).toMatchObject({
+          ok: true, result: { kind: 'sendResult', session, result: { status: 'accepted', localId: 'handoff-pending' } },
+        });
+      } else {
+        expect(delivery).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId } });
+        expect(write).not.toHaveBeenCalled();
+        expect(readSessionManager).not.toHaveBeenCalled();
+        if (decision === 'moved-selector') manager = movedSession;
+        const openedApproval = crossDeviceApp ? ApprovalRequestV2Schema.parse(approval) : undefined;
+        // The resolver spelling cases keep the same device so they exercise the comparison after lookup.
+        const decider = { serverId: crossDeviceApp ? localProfileId : context.serverId,
+          serverIdentityId: session.serverId, runtimeAccountId: accountId,
+          surface: terminalDecision ? 'cli' : 'ui', authority: 'present_user' } as const;
+        const decided = await originExecutor.execute('approval.request.decide', { artifactId,
+          decision: decision === 'reject' ? 'reject' : 'approve' }, decision === 'other-account'
+          ? { ...decider, runtimeAccountId: 'another-account' } : decider);
+        if (openedApproval) {
+          const reviewedChoice = { sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [reviewedSession] } } };
+          expect(openedApproval.actionArgs).toMatchObject(reviewedChoice);
+          expect(approval).toMatchObject({ actionArgs: reviewedChoice });
+          if (!unavailableHome) {
+            expect(decided).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+          }
+        }
+        if (cliResolver) {
+          const lookupHome = crossDeviceApp && !unavailableHome ? localProfileId : reviewedSession.serverId;
+          expect(cliResolver).toHaveBeenCalledWith(expect.objectContaining({
+            exact: true, sessionId: session.sessionId, context: expect.objectContaining({ serverId: lookupHome }),
+          }));
+          await expect(cliResolver.mock.results[0]?.value).resolves.toMatchObject(unavailableHome
+            ? { kind: 'incomplete' }
+            : { kind: 'unique', address: { ...session, serverId: decision === 'home-to-profile' ? localProfileId : session.serverId } });
+        }
+        if (unavailableHome) {
+          expect(decided).toMatchObject({ ok: true, result: { status: 'failed' } });
+          expect(relayed).not.toHaveBeenCalled();
+          expect(write).not.toHaveBeenCalled();
+          return;
+        }
+        if (decision === 'other-account') {
+          if (decided.ok) expect(decided.result).toMatchObject({ status: 'failed' });
+          expect(write).not.toHaveBeenCalled();
+          return;
+        }
+        if (decision === 'moved-selector' || decision === 'bare-id') {
+          if (decision === 'moved-selector') expect(readSessionManager).toHaveBeenCalledTimes(1);
+          expect(relayed).not.toHaveBeenCalled();
+          expect(write).not.toHaveBeenCalled();
+          expect(decided).toMatchObject({ ok: true, result: { status: 'failed', execution: { errorCode: 'invalid_parameters' } } });
+          return;
+        }
+        if (decision === 'foreign-approved') {
+          expect(decided).toMatchObject({ ok: true, result: { status: 'failed', execution: { errorCode: 'session_input_invalid' } } });
+          expect(write).not.toHaveBeenCalled();
+          return;
+        }
+        if (decision === 'other-session') {
+          expect(decided).toMatchObject({ ok: true, result: { status: 'executed', execution: {
+            ok: true, result: { kind: 'sendResult', session, result: { status: 'held', localId: 'held' } },
+          } } });
+          expect(write).not.toHaveBeenCalled();
+          return;
+        }
+        expect(decided, JSON.stringify({ decided, deliveryRefusal, deliveryFailureCause })).toMatchObject({ ok: true, result: decision === 'reject'
+          ? { status: 'rejected' } : { status: 'executed', execution: { ok: true } } });
+        if (decision === 'reject') {
+          expect(write).not.toHaveBeenCalled();
+          return;
+        }
+      }
       expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...session,
-        requestedAction: { v: 1, kind: 'enqueue' }, idempotencyKey: 'handoff-queue', context: expect.objectContaining({
+        requestedAction: { v: 1, kind: 'enqueue' },
+        ...(textOnly ? {} : { idempotencyKey: 'handoff-queue', attachments }),
+        ...(crossDeviceApp ? { message: 'Implement the reviewed selection' } : {}),
+        context: expect.objectContaining({
+          ...(decision === 'ui' || terminalDecision || decision === 'cross-device-app-attachment'
+            ? { presentUserSessionSend: session.sessionId } : {}),
           externalActionExecutionAuthorization: expect.objectContaining({ binding: expect.objectContaining({
             accountId, custodianAccountId: 'installation-owner',
           }) }),
         }),
       }));
+      if (decision === 'cross-device-app-text') expect(write.mock.calls[0]?.[0].attachments).toBeUndefined();
       await expect(receivingExecutor.execute(actionId, {
         sessionId: session.sessionId, message: 'A direct plugin Send', idempotencyKey: 'direct',
         requestedAction: { v: 1, kind: 'enqueue' },

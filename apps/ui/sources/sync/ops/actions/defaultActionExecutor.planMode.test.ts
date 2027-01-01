@@ -1134,7 +1134,7 @@ describe('default Action executor mode and catalog contracts', () => {
     const handoff = await executeSessionInputHandoffV1({
       input: { v: 1, sessionChoice: { kind: 'existing', session: sessionId }, delivery: 'send',
         input: { text: 'Repair this page' }, idempotencyKey },
-      context: designPluginCaller(), deps: {},
+      context: designPluginCaller(), deps: {}, sameHome: Object.is,
       executeChild: (id, input, caller) => scenario === 'unknown delivery'
         ? Promise.resolve({ ok: true, result: { status: 'outcomeUnknown', code: 'action_outcome_unknown', localId: caller.actionRequestId } })
         : executor.execute(id, input, caller),
