@@ -177,6 +177,22 @@ it('says which computer is off, keeps the unknown outcome and lets the person ch
   } finally { page.controller.retire(); }
 });
 
+it('keeps Check status on the unknown receipt when the Home refuses the read with a conflict', async () => {
+  const page = await openUnknownReceipt('platform', [{ refused: 'deployment_conflict' }]);
+  const { screen, settled } = page;
+  const refusal = 'project-deployments.outcome.refused.other';
+  try {
+    await screen.pressByTestIdAsync(CHECK);
+    await settled(() => expect(screen.findByTestId(refusal)).not.toBeNull());
+    expect(screen.findByTestId(`${refusal}.action`)).toBeNull();
+    expect(screen.findByTestId(CHECK)).not.toBeNull();
+    await screen.pressByTestIdAsync(`${refusal}.details`);
+    expect(screen.getTextContent()).toContain('deployment_conflict');
+    expect(page.checks()).toBe(1);
+    expect(page.deploys()).toBe(0);
+  } finally { page.controller.retire(); }
+});
+
 it('keeps Open Services for the person\'s own server', async () => {
   const page = await openUnknownReceipt('ownServer', []);
   try {

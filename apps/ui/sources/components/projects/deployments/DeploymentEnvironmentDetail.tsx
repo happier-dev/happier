@@ -2731,7 +2731,10 @@ export function DeployOutcomeBanner(
   // Only the controller reads a platform, so an unavailable computer is that one: it has to come back, nothing is set up wrong.
   const checkMachineAway = props.copy === 'check'
     ? resolveMachineTargetUnavailableReasonCopy(outcome.failure?.details, props.controllerMachine) : null;
-  const recovery = checkMachineAway || backupBusy || leadsNowhere || ownDeploy || unconfirmedSetting || unconfirmedDns ? null : typedRecovery;
+  // Checking a receipt reads an existing result. A fresh change review cannot settle that read.
+  const reviewForRead = props.copy === 'check' && typedRecovery?.nextAction.destination === 'review';
+  const recovery = checkMachineAway || reviewForRead || backupBusy || leadsNowhere || ownDeploy || unconfirmedSetting || unconfirmedDns
+    ? null : typedRecovery;
   const recoveryMachineId = recovery?.nextAction.machineId
     ?? (recovery?.nextAction.destination === 'machines' ? props.machineId : undefined);
   const storedRemedy = failure?.technicalDetails.find(line => line.key === 'failure-remedy')?.value;
@@ -2788,6 +2791,7 @@ export function DeployOutcomeBanner(
           : rebind ? rebind.remedy : rollbackResponseUnavailable ? t('projects.deployments.receipt.rollbackResponseUnavailableBody')
           : unconfirmedSetting ? t('projects.deployments.settingChangeUnconfirmed')
           : unconfirmedDns ? t('projects.deployments.editors.domainDnsUnconfirmed')
+          : reviewForRead ? t('projects.deployments.receipt.checkStillUnknown')
           : checkMachineAway ?? readDeploymentComputerNotShared(outcome.failure?.failureCause, props.controllerMachine ?? null) ?? canonicalReason ?? (ownDeploy ? typedRecovery?.remedy : recovery?.remedy) ?? (outcome.reason === 'permission'
           ? t('projects.deployments.managersOnly')
           : outcome.reason === 'machine' && props.machine !== null
@@ -2818,7 +2822,7 @@ export function DeployOutcomeBanner(
       // The typed code is for support; the sentence says what it left. When the typed remedy is the sentence, the
       // stored recovery line would only repeat or contradict it.
       details={failure ? failure.technicalDetails.filter(line => !(line.key === 'failure-remedy'
-        && (backupBusy || rebind || unconfirmedSetting || unconfirmedDns || leadsNowhere || ((recovery || ownDeploy) && !canonicalReason))))
+        && (backupBusy || rebind || unconfirmedSetting || unconfirmedDns || reviewForRead || leadsNowhere || ((recovery || ownDeploy) && !canonicalReason))))
         .map(line => `${line.label}: ${line.value}`) : unconfirmedSetting ? undefined : [outcome.code]}
     />
   );
