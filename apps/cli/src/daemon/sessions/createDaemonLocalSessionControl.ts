@@ -9,6 +9,7 @@ import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
 import { describeUnreachableHome, isLocalSessionControl } from '@/session/actions/localSessionControl';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
+import type { SessionHostStopOptions } from '@/session/transport/rpc/localSessionRpcChannel';
 import { LocalSessionRpcUnavailableError } from '@/session/transport/rpc/localSessionRpcChannel';
 
 import type { DaemonSessionMutationCustody } from '../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
@@ -59,6 +60,10 @@ export function createDaemonLocalSessionControl(params: Readonly<{
         && !isAnotherAccountsSession(tracked, accountId) && !keepsAccountContentClosed(tracked, accountId);
     });
   };
+  const exactRunner = (tracked: TrackedSession) => ({
+    tracked, sessionRunnerPid: tracked.sessionRunnerPid,
+    processStartTimeMs: tracked.processStartTimeMs, processCommandHash: tracked.processCommandHash,
+  });
   const stop = async (tracked: TrackedSession & { happySessionId: string }, accountId: string, requestId: string = randomUUID()) => {
     const sessionId = tracked.happySessionId;
     const stage = params.mutationCustody.stageStopHold;
@@ -68,8 +73,7 @@ export function createDaemonLocalSessionControl(params: Readonly<{
     let staged: Promise<void> | undefined;
     return await params.stop(sessionId, {
       transport: 'local_http', stoppedByPerson: true,
-      expectedTrackedRunner: { tracked, sessionRunnerPid: tracked.sessionRunnerPid,
-        processStartTimeMs: tracked.processStartTimeMs, processCommandHash: tracked.processCommandHash },
+      expectedTrackedRunner: exactRunner(tracked),
       beforeSignalExactTrackedRunner: async () => {
         staged ??= stage({ sessionId, accountId, machineId: params.machineId, hold: hold.stop });
         await staged;
@@ -79,6 +83,9 @@ export function createDaemonLocalSessionControl(params: Readonly<{
   };
   return {
     readSessions, stop, unavailable,
+    retireForDrain(tracked: TrackedSession & { happySessionId: string }, stop: Pick<SessionHostStopOptions, 'hostStopping'>) {
+      return params.stop(tracked.happySessionId, { ...stop, expectedTrackedRunner: exactRunner(tracked) });
+    },
     async attach({ sessionId, op, request }: SessionAgentTerminalRouteRequest, accountId: string, signal: AbortSignal) {
       if (!readSessions(accountId).some(tracked => tracked.happySessionId === sessionId)) return { kind: 'unavailable' } as const;
       try {

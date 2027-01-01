@@ -1141,7 +1141,10 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       expect(await handOverLocalSessionStopReason({ sessionId: SESSION, signal: stop.signal, expectedHostPid: process.pid })).toBe(false);
       expect(await handOverLocalSessionStopReason({ sessionId: SESSION, endOpenRuns: true, signal: stop.signal, expectedHostPid: process.pid + 1 })).toBe(false);
       expect(await handOverLocalSessionStopReason({ sessionId: SESSION, endOpenRuns: true, signal: stop.signal, expectedHostPid: process.pid })).toBe(true);
-      expect(stopReasons).toEqual([{ lifecycleStateReason: 'machine_access_withdrawn' }, { stoppedByPerson: true }, { endOpenRuns: true }]);
+      expect(await handOverLocalSessionStopReason({ sessionId: SESSION, hostStopping: true, signal: stop.signal, expectedHostPid: process.pid })).toBe(true);
+      expect(stopReasons).toEqual([
+        { lifecycleStateReason: 'machine_access_withdrawn' }, { stoppedByPerson: true }, { endOpenRuns: true }, { hostStopping: true },
+      ]);
       // Its ordinary Session RPC stays on the server admission.
       await call(SESSION_RPC_METHODS.EXECUTION_RUN_LIST);
       expect(relay.calls).toBe(1);

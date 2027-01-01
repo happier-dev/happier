@@ -3469,6 +3469,10 @@ export class ApiSessionClient extends EventEmitter {
         return this.localStop.stoppedByPerson === true;
     }
 
+    isHostStopping(): boolean {
+        return this.localStop.hostStopping === true;
+    }
+
     shouldEndOpenRunsOnStop(): boolean {
         return this.localStop.endOpenRuns === true;
     }

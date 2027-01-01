@@ -56,7 +56,7 @@ export type SessionTurnLifecycleParams = Readonly<{
         nativeSignInRefused?: true;
         accepted: (issue: SessionRuntimeIssueV1) => void | Promise<void>;
         rejected: () => void;
-    }>;
+    }> | undefined;
     onAcceptedTurnFailure?: (event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, issue: SessionRuntimeIssueV1) => Promise<void>;
     onTurnAdmissionRejected?: (input: Readonly<{ turnId: string; error: SessionTurnPublicationRejectedError }>) => void;
     onAcceptedTurnLifecycle?: (input: Readonly<{

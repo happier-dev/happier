@@ -59,6 +59,20 @@ import { deriveHeldWorkflowStepSessionId } from './heldWorkflowStepSession';
 import { classifyWorkflowSessionInputResult, enqueueWorkflowSessionInput, followWorkflowSessionInputContinuation, observeWorkflowSessionInputResult,
   type ReadWorkflowSessionInputContinuation } from './stepExecution';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
+import { createDaemonControlApp } from '../controlServer';
+import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
+import { createOnChildExited } from '../sessions/onChildExited';
+import { legacyPidSessionTrackingKey } from '../sessions/sessionTrackingKey';
+import { createStopSession } from '../sessions/stopSession';
+import { AgentSessionRuntimeEventV1Schema, type SessionTurnMutationV1 } from '@happier-dev/protocol';
+import { createLifecycleParams } from '@/agent/runtime/session/loop/lifecycle.testkit';
+import { runSessionLoopLifecycle } from '@/agent/runtime/session/loop/lifecycle';
+import { readHostedSessionScope, runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { registerRunnerTerminationHandlers, requestHostedSessionTermination } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
+import type { RuntimeTurnMessageHandler } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import type { HostedSessionEnd } from '@/daemon/sessionHost/daemonSessionHost';
+import { createDeferred } from '@/testkit/async/deferred';
+import { decideSessionTurnMutation, resolveSessionTurnTerminalStatus } from '../../../../server/sources/app/session/turns/decideSessionTurnMutation';
 
 import {
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
@@ -363,6 +377,26 @@ async function createWorkflow({
     v: 1, scope: 'primary_session', status: 'failed', source: 'stream_error',
     code: 'session_host_lost', occurredAt: 1234,
   });
+  const terminalAdmissions: string[] = [];
+  const publishTurnEnd = async (mutation: SessionTurnMutationV1) => {
+    const turnId = 'turnId' in mutation && mutation.turnId ? mutation.turnId : `turn-${inputs.get(sent[0].localId)!.seq}`;
+    const input = [...inputs.values()].find(({ seq }) => `turn-${seq}` === turnId);
+    if (!input || mutation.sessionId !== sessionId) throw new Error('Expected the accepted Session turn');
+    const status = resolveSessionTurnTerminalStatus(mutation);
+    if (status !== 'failed' && status !== 'cancelled' && status !== 'completed') throw new Error('Expected a terminal Session turn');
+    const decision = await decideSessionTurnMutation({
+      mutation, currentTurn: { status: input.status, startedAt: input.createdAt, updatedAt: input.createdAt },
+      targetTurnId: turnId, requestedTurnId: turnId, latestTurnId: turnId,
+      terminalStatus: status, readCurrentTurnIssue: () => input.issue ?? null,
+      loadLatestTurn: async () => ({ status: input.status }), readWaitingAncestors: async () => new Map(),
+    });
+    if (!decision.ok) return;
+    terminalAdmissions.push(status);
+    input.status = status;
+    if (status === 'completed') input.text = 'Answer saved during the drain';
+    if (mutation.action === 'fail') input.issue = mutation.issue;
+    for (const socket of sockets) socket.emit('connect');
+  };
   const disconnectPublisher = () => {
     for (const socket of sockets) socket.emit('disconnect', 'transport close');
   };
@@ -514,8 +548,10 @@ async function createWorkflow({
         reading.resolve(id);
         const outcome = input.status === 'completed'
           ? { kind: 'answer', result: { sessionId, messageId: `row-${input.seq + 2}` } }
-          : publisherLost && searchParams.get('observe') === 'publisher-loss'
-            ? { kind: 'failed', runtimeIssueV1: hostLost } : undefined;
+          : input.status === 'cancelled' ? { kind: 'cancelled' }
+            : input.status === 'failed' && input.issue ? { kind: 'failed', runtimeIssueV1: input.issue }
+              : publisherLost && searchParams.get('observe') === 'publisher-loss'
+                ? { kind: 'failed', runtimeIssueV1: hostLost } : undefined;
         return { status: 200, data: { v: 1, status: 'available', progress: {
           v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: `turn-${input.seq}`, outcome,
         } } };
@@ -652,7 +688,8 @@ async function createWorkflow({
       reconcileInvocation: createWorkflowInvocationRecoveryObserver(dependencies),
     });
   };
-  return { persisted, createRecovery, queuedStops, remoteWait: remoteWait.promise, disconnectMachine: () => { machineReachable = false; },
+  return { persisted, createRecovery, publishTurnEnd, terminalAdmissions,
+    activeTurnId: (localId: string) => `turn-${inputs.get(localId)!.seq}`, queuedStops, remoteWait: remoteWait.promise, disconnectMachine: () => { machineReachable = false; },
     setRecoveryActor: (id: string) => { recoveryActorAccountId = id; },
     omitRecoveryMethod: () => { recoveryMethodRegistered = false; }, finishInput, failAcceptedInput, addInput, admitContinuation, reserveContinuation, settleRecovery, restart,
     armSingleAccountWait: async (issue: typeof quota) => {
@@ -1093,7 +1130,150 @@ it.each(['live', 'reopened', 'reconnect'] as const)(
   },
 );
 
-it('settles an Agent waiting for its accepted child Session input when Home loses the publisher', async () => {
+async function drainSession(world: Awaited<ReturnType<typeof createWorkflow>>, localId: string, finished = false) {
+  const turnId = world.activeTurnId(localId);
+  const started = createDeferred<void>();
+  const prompt = createDeferred<void>();
+  const ended = createDeferred<HostedSessionEnd>();
+  const observed = createDeferred<void>();
+  const pid = process.pid;
+  const key = legacyPidSessionTrackingKey(pid);
+  const trackedSessionsByKey = new Map<typeof key, TrackedSession>();
+  const admissionDrain = createDaemonAdmissionDrain();
+  const onChildExited = createOnChildExited({
+    admissionDrain, trackedSessionsByKey,
+    spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+    // Home is the transport boundary. Both owners submit to the real Home decision.
+    getApiMachineForSessions: () => ({
+      enqueueDaemonTerminalExactTurnEnd: world.publishTurnEnd,
+      captureMachineSessionTerminal: async () => ({ v: 1, status: 'already_inactive', sessionId }),
+      finalizeMachineSessionTerminal: async () => { throw new Error('Unexpected terminal finalization'); },
+    }),
+    removeSessionMarkerFn: async () => {},
+  });
+  const base = createLifecycleParams({ sessionId, policyAgentId: 'codex' });
+  vi.mocked(base.session.enqueueSessionTurnMutation).mockImplementation(async mutation => {
+    if (mutation.action === 'fail' || mutation.action === 'cancel' || mutation.action === 'complete') {
+      await world.publishTurnEnd(mutation);
+    }
+  });
+  vi.mocked(base.session.endSessionAndClose).mockImplementation(async () => world.publishTurnEnd({
+    v: 1, action: 'end_session', sessionId, mutationId: 'publisher-close', source: 'session_end', observedAt: Date.now(),
+  }));
+  let emit: RuntimeTurnMessageHandler | undefined;
+  let sequence = 0;
+  const report = (event: Readonly<Record<string, unknown>>) => emit?.(AgentSessionRuntimeEventV1Schema.parse({
+    sessionId, turnId, emittedAtMs: Date.now(), sequence: ++sequence, ...event,
+  }));
+  vi.mocked(base.runtime.subscribeRuntimeEvents).mockImplementation(handler => {
+    emit = handler;
+    return () => { emit = undefined; };
+  });
+  vi.mocked(base.runtime.cancelTurn).mockImplementation(async () => {
+    report({ kind: 'turn-cancelled', cause: 'providerCancelled' });
+    return 'runtime_reports_outcome';
+  });
+
+  let commandEnded = false;
+  const running = runAddedHostedSession({
+    environment: process.env, workingDirectory: process.cwd(),
+    end: code => {
+      commandEnded = true;
+      ended.resolve({ exitCode: code, signal: null, hostLost: false });
+      void onChildExited(pid, { reason: 'process-exited', code, signal: null, trackingKey: key })
+        .then(observed.resolve, observed.reject);
+    },
+  }, () => {
+    const scope = readHostedSessionScope()!;
+    trackedSessionsByKey.set(key, {
+      trackingKey: key, pid, startedBy: 'daemon', happySessionId: sessionId, activeTurnId: turnId,
+      hostedSession: {
+        hostPid: pid,
+        end: async stop => {
+          if (finished) report({ kind: 'turn-complete' });
+          requestHostedSessionTermination(scope, { kind: 'signal', signal: 'SIGTERM', ...stop });
+          return { status: 'termination_requested' };
+        },
+        ended: ended.promise, observed: observed.promise,
+        readReportedExit: () => undefined,
+        hasReportedCommandEnd: () => commandEnded, reportHostMissing: () => {},
+        waitForCommandEnd: async () => { await ended.promise; return true; },
+      },
+    });
+    return runSessionLoopLifecycle({
+      ...base,
+      deps: {
+        ...base.deps,
+        registerRunnerTerminationHandlersFn: options => registerRunnerTerminationHandlers({
+          ...options, process: new EventEmitter(), exit: () => {}, sessionExitReport: null,
+        }),
+        runPermissionModePromptLoopFn: async () => {
+          report({ kind: 'turn-start', startedBy: 'host' });
+          started.resolve();
+          await prompt.promise;
+        },
+      },
+    });
+  });
+  onTestFinished(async () => { prompt.resolve(); await running; });
+  await started.promise;
+
+  const stopSession = createStopSession({
+    trackedSessionsByKey, readHostAttachmentState: async () => ({ status: 'absent' }),
+    waitForTrackedRunnersExit: async () => { throw new Error('Expected the hosted command to settle its own exit'); },
+  });
+  const app = createDaemonControlApp({
+    admissionDrain, getChildren: () => [...trackedSessionsByKey.values()], machineId: workspace.machineId,
+    stopSession: (id, intent, _signal, stop) => stopSession(id, { ...stop, stopIntent: intent }),
+    spawnSession: async () => { throw new Error('Unexpected Session spawn'); },
+    requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'test-token',
+  });
+  onTestFinished(() => app.close());
+  const response = await app.inject({
+    method: 'POST', url: '/stop', headers: { 'x-happier-daemon-token': 'test-token' },
+    payload: { stopSessions: true },
+  });
+  expect(response.json()).toEqual({ status: 'stopping', sessionResults: [{ sessionId, result: { status: 'stopped' } }] });
+  await observed.promise;
+}
+
+it('interrupts a Workflow when daemon Stop ends its active Session', async () => {
+  const world = await createWorkflow({ durable: true, observeRemotePublisher: true, failFirst: false });
+  const lifetime = new AbortController();
+  const running = world.run(undefined, lifetime.signal);
+  onTestFinished(async () => { lifetime.abort(); await running.catch(() => undefined); });
+  const localId = await world.reading;
+  const { home, reopen } = world.persisted!;
+  const recordId = home.rows().find(row => row.index.parentRecordId === rootRecordId)!.index.id;
+  await drainSession(world, localId);
+  await expect(running).resolves.toMatchObject({ state: 'interrupted', reason: 'session_host_lost' });
+  await expect((await reopen()).readByLogicalInvocation(recordId)).resolves.toMatchObject({
+    lifecycle: 'failed', reason: 'session_host_lost', execution: { kind: 'session', localInputId: localId },
+  });
+  expect(world.terminalAdmissions).toEqual(['failed']);
+  world.restart();
+  await world.createRecovery()('startup');
+  expect(world.sent.map(input => input.localId)).toEqual([localId]);
+});
+
+it('keeps the answer finished during the daemon drain and does not resend after restart', async () => {
+  const world = await createWorkflow({ durable: true, observeRemotePublisher: true, failFirst: false });
+  const lifetime = new AbortController();
+  const running = world.run(undefined, lifetime.signal);
+  onTestFinished(async () => { lifetime.abort(); await running.catch(() => undefined); });
+  const localId = await world.reading;
+  await drainSession(world, localId, true);
+  expect(world.terminalAdmissions).toEqual(['completed']);
+  await expect(running).resolves.toMatchObject({ state: 'succeeded' });
+  const sentBeforeRestart = [...world.sent];
+  world.restart();
+  await world.createRecovery()('startup');
+  expect(world.sent).toEqual(sentBeforeRestart);
+  expect(world.sent.filter(input => input.localId === localId)).toHaveLength(1);
+});
+
+it.each(['Home loses the publisher', 'daemon Stop ends the Session'] as const)(
+  'settles an Agent waiting for its accepted child Session input when %s', async exit => {
   const leadSessionId = 'c' + 'b'.repeat(24);
   const localId = 'agent-child-reply';
   const world = await createWorkflow({ local: false, hasPool: true, observeRemotePublisher: true, leadSessionId });
@@ -1125,7 +1305,8 @@ it('settles an Agent waiting for its accepted child Session input when Home lose
     });
   const observed = await Promise.race([world.reading, result]);
   expect(observed).toBe(localId);
-  world.expirePublisher();
+  if (exit === 'daemon Stop ends the Session') await drainSession(world, localId);
+  else world.expirePublisher();
   await expect(result).resolves.toMatchObject({ ok: true, result: {
     status: 'failed', localId, runtimeIssueV1: { code: 'session_host_lost' },
   } });

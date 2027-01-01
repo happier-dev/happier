@@ -583,8 +583,8 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
     return;
   }
   if (request.url === STOP_REASON_PATH) {
-    const { sessionId, reason, stoppedByPerson, endOpenRuns } = (body && typeof body === 'object' ? body : {}) as {
-      sessionId?: unknown; reason?: unknown; stoppedByPerson?: unknown; endOpenRuns?: unknown };
+    const { sessionId, reason, stoppedByPerson, endOpenRuns, hostStopping } = (body && typeof body === 'object' ? body : {}) as {
+      sessionId?: unknown; reason?: unknown; stoppedByPerson?: unknown; endOpenRuns?: unknown; hostStopping?: unknown };
     const registered = typeof sessionId === 'string' ? current.targets.get(sessionId) : undefined;
     if (!registered?.target.keepStopReason) {
       reply(response, 404, { error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' });
@@ -595,7 +595,7 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
       return;
     }
     const parsed = SessionLifecycleStateReasonSchema.safeParse(reason);
-    if (!parsed.success && stoppedByPerson !== true && endOpenRuns !== true) {
+    if (!parsed.success && stoppedByPerson !== true && endOpenRuns !== true && hostStopping !== true) {
       reply(response, 400, { error: 'Invalid stop reason', errorCode: 'RPC_FORBIDDEN' });
       return;
     }
@@ -603,6 +603,7 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
       ...(parsed.success ? { lifecycleStateReason: parsed.data } : {}),
       ...(stoppedByPerson === true ? { stoppedByPerson: true } : {}),
       ...(endOpenRuns === true ? { endOpenRuns: true } : {}),
+      ...(hostStopping === true ? { hostStopping: true } : {}),
     });
     reply(response, 200, { ok: true });
     return;
@@ -1109,7 +1110,8 @@ export async function handOverLocalSessionStopReason(input: Readonly<{
   const descriptor = readDescriptor(input.sessionId);
   if (!descriptor || descriptor.pid !== input.expectedHostPid) return false;
   const response = await postJson(descriptor, STOP_REASON_PATH,
-    { sessionId: input.sessionId, reason: input.reason, stoppedByPerson: input.stoppedByPerson, endOpenRuns: input.endOpenRuns },
+    { sessionId: input.sessionId, reason: input.reason, stoppedByPerson: input.stoppedByPerson,
+      endOpenRuns: input.endOpenRuns, hostStopping: input.hostStopping },
     input.signal).catch(() => null);
   return response?.status === 200;
 }
@@ -1337,6 +1339,8 @@ export type SessionHostStopOptions = Readonly<{
   stoppedByPerson?: true;
   /** Settle this Session's open Runs instead of releasing them for another host. */
   endOpenRuns?: true;
+  /** This Session is retiring as part of the daemon's own drain. */
+  hostStopping?: true;
 }>;
 
 export type LocalSessionHostEndResult = Readonly<{
@@ -1529,13 +1533,14 @@ async function handleSessionHostRequest(current: Ingress, request: IncomingMessa
   const trackingKey = (body as { trackingKey?: unknown } | null)?.trackingKey;
   if (request.url === HOST_END_PATH) {
     // Only this host's daemon reaches here; the reason it names rides on the Session's exit write.
-    const told = body as { lifecycleStateReason?: unknown; stoppedByPerson?: unknown; endOpenRuns?: unknown } | null;
+    const told = body as { lifecycleStateReason?: unknown; stoppedByPerson?: unknown; endOpenRuns?: unknown; hostStopping?: unknown } | null;
     const reason = SessionLifecycleStateReasonSchema.safeParse(told?.lifecycleStateReason);
     reply(response, 200, typeof trackingKey === 'string'
       ? host.endSession(trackingKey, {
         ...(reason.success ? { lifecycleStateReason: reason.data } : {}),
         ...(told?.stoppedByPerson === true ? { stoppedByPerson: true } : {}),
         ...(told?.endOpenRuns === true ? { endOpenRuns: true } : {}),
+        ...(told?.hostStopping === true ? { hostStopping: true } : {}),
       })
       : { status: 'not_hosted' });
     return;

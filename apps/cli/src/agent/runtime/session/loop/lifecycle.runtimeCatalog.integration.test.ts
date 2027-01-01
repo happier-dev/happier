@@ -14,7 +14,7 @@ import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
 import { captureSessionLaunchControlMetadata } from '@/agent/runtime/createSessionMetadata';
-import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { readHostedSessionScope, runAddedHostedSession, runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { readUsageLimitIssueFailureAtMs } from '@/session/usageLimitRecoveryControls/readUsageLimitIssueFailureAtMs';
 import { projectUsageLimitWait } from '@/session/usageLimitRecoveryControls/projectUsageLimitWait';
 import type { MaterializeNextPendingResult } from '@/api/session/sessionClientPort';
@@ -27,6 +27,11 @@ import { encryptSessionPayload, openSessionStoredContent, sealSessionStoredConte
 import { buildUsageLimitIssueFingerprint, isSessionUsageLimitRecoveryForIssue, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import { EventEmitter } from 'node:events';
 import { createDaemonControlApp } from '@/daemon/controlServer';
+import { createStopSession } from '@/daemon/sessions/stopSession';
+import { settleConnectedServiceCredentialDeletion } from '@/daemon/connectedServices/refresh/settleConnectedServiceCredentialDeletion';
+import { legacyPidSessionTrackingKey, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
+import type { TrackedSession } from '@/daemon/types';
+import type { HostedSessionEnd } from '@/daemon/sessionHost/daemonSessionHost';
 import { createRuntimeAuthRecoverySchedulerForDaemon } from '@/daemon/connectedServices/runtimeAuth/createRuntimeAuthRecoverySchedulerForDaemon';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -71,7 +76,7 @@ import {
   type RunnerTerminationEvent,
   type RunnerTerminationOutcome,
 } from '@/agent/runtime/lifecycle/runnerTerminationOutcome';
-import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
+import { registerRunnerTerminationHandlers, requestHostedSessionTermination } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
 import type { RuntimeTurnMessageHandler } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -970,6 +975,145 @@ describe('runSessionLoopLifecycle checkpoint controls', () => {
 });
 
 describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
+  it.each([
+    ['daemon drain', 'fail'],
+    ['cloud Agent during daemon drain', 'fail'],
+    ['idle daemon drain', null],
+    ['credential deletion', 'cancel'],
+    ['host handoff', 'cancel'],
+    ['turn Stop just before daemon drain', 'cancel'],
+    ['standalone terminal SIGTERM', 'cancel'],
+  ] as const)('settles the exact open turn on %s', async (scenario, action) => {
+    const base = createLifecycleParams({ policyAgentId: 'codex' });
+    const standalone = scenario === 'standalone terminal SIGTERM';
+    const terminal = standalone;
+    if (scenario === 'cloud Agent during daemon drain') {
+      Object.assign(base.runtime, { explicitTurnCancellationSupported: false });
+    }
+    const processBoundary = new EventEmitter();
+    const loop = createDeferred<void>();
+    const started = createDeferred<void>();
+    const ended = createDeferred<HostedSessionEnd>();
+    const stopStarted = createDeferred<void>();
+    const releaseAgent = createDeferred<void>();
+    let commandEnded = false;
+    let stopTurn: (() => void | Promise<void>) | undefined;
+    let endSession: NonNullable<TrackedSession['hostedSession']>['end'] | undefined;
+    let emit: RuntimeTurnMessageHandler | undefined;
+    const runtime = base.runtime as unknown as Record<'cancelTurn' | 'subscribeRuntimeEvents', Mock>;
+    runtime.subscribeRuntimeEvents.mockImplementation((handler: RuntimeTurnMessageHandler) => {
+      emit = handler;
+      return () => { emit = undefined; };
+    });
+    runtime.cancelTurn.mockImplementation(async (reason: string) => {
+      if (scenario === 'cloud Agent during daemon drain') return 'runtime_reports_outcome';
+      if (scenario === 'turn Stop just before daemon drain') {
+        if (reason === 'user') stopStarted.resolve();
+        await releaseAgent.promise;
+      }
+      emit?.(canonicalRuntimeEvent({
+        kind: 'turn-cancelled', sessionId: 'session-1', emittedAtMs: 2,
+        turnId: 'turn-1', agentTurnId: 'agent-turn-1', cause: 'providerCancelled',
+      }));
+      return 'runtime_reports_outcome';
+    });
+
+    const pid = process.pid;
+    const key = legacyPidSessionTrackingKey(pid);
+    const tracked: TrackedSessionMap = new Map();
+    const run = () => runSessionLoopLifecycle({
+      ...base, opts: { ...base.opts, startedBy: terminal ? 'terminal' : undefined },
+      setAbortRequestedCallback: callback => { stopTurn = callback; },
+      deps: {
+        ...base.deps,
+        registerRunnerTerminationHandlersFn: options => registerRunnerTerminationHandlers({
+          ...options, process: processBoundary, exit: () => { commandEnded = true; }, sessionExitReport: null,
+        }),
+        runPermissionModePromptLoopFn: async () => {
+          if (scenario !== 'idle daemon drain') emit?.(canonicalRuntimeEvent({
+            kind: 'turn-start', sessionId: 'session-1', emittedAtMs: 1, turnId: 'turn-1', startedBy: 'host',
+          }));
+          started.resolve();
+          await loop.promise;
+        },
+      },
+    });
+    const running = terminal ? run() : runAddedHostedSession({
+      environment: process.env, workingDirectory: process.cwd(),
+      end: exitCode => {
+        commandEnded = true;
+        tracked.delete(key);
+        ended.resolve({ exitCode, signal: null, hostLost: false });
+      },
+    }, () => {
+      const scope = readHostedSessionScope()!;
+      endSession = async stop => {
+        requestHostedSessionTermination(scope, { kind: 'signal', signal: 'SIGTERM', ...stop });
+        releaseAgent.resolve();
+        return { status: 'termination_requested' };
+      };
+      return run();
+    });
+    onTestFinished(async () => { releaseAgent.resolve(); loop.resolve(); await running; });
+    await started.promise;
+
+    if (terminal) {
+      processBoundary.emit('SIGTERM');
+      await vi.waitFor(() => expect(commandEnded).toBe(true));
+    } else {
+      tracked.set(key, {
+        trackingKey: key, pid, startedBy: 'daemon', happySessionId: 'session-1',
+        hostedSession: {
+          hostPid: pid, end: endSession!, ended: ended.promise,
+          observed: ended.promise.then(() => undefined),
+          readReportedExit: () => undefined,
+          hasReportedCommandEnd: () => commandEnded, reportHostMissing: () => {},
+          waitForCommandEnd: async () => { await ended.promise; return true; },
+        },
+      });
+      const stopSession = createStopSession({
+        trackedSessionsByKey: tracked, readHostAttachmentState: async () => ({ status: 'absent' }),
+        waitForTrackedRunnersExit: async () => { throw new Error('Expected the hosted command to settle its own exit'); },
+      });
+      const app = createDaemonControlApp({
+        getChildren: () => [...tracked.values()], machineId: 'machine-1',
+        stopSession: (id, intent, _signal, stop?: { hostStopping?: true }) => stopSession(id, { ...stop, stopIntent: intent }),
+        spawnSession: async () => { throw new Error('Unexpected spawn'); },
+        requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'test-token',
+      });
+      onTestFinished(() => app.close());
+      const stoppingTurn = scenario === 'turn Stop just before daemon drain' ? stopTurn?.() : undefined;
+      if (stoppingTurn) await stopStarted.promise;
+      if (scenario === 'credential deletion') {
+        await settleConnectedServiceCredentialDeletion({
+          binding: { serviceId: 'openai', profileId: 'default' },
+          affectedTargets: [{ pid, agentId: 'codex', sessionId: 'session-1' }],
+          stopSession,
+          isCredentialTargetPresent: () => tracked.has(key),
+        });
+      } else if (scenario === 'host handoff') {
+        // The direct source retirement on handoff passes only the Session id.
+        await expect(stopSession('session-1')).resolves.toMatchObject({ status: 'stopped' });
+      } else {
+        const response = await app.inject({
+          method: 'POST', url: '/stop', headers: { 'x-happier-daemon-token': 'test-token' },
+          payload: { stopSessions: true },
+        });
+        await stoppingTurn;
+        expect(response.json()).toMatchObject({
+          status: 'stopping', sessionResults: [{ sessionId: 'session-1', result: { status: 'stopped' } }],
+        });
+      }
+    }
+    const mutations = vi.mocked(base.session.enqueueSessionTurnMutation).mock.calls.map(([mutation]) => mutation);
+    expect(mutations.filter(mutation => mutation.action === 'fail' || mutation.action === 'cancel'
+      || mutation.action === 'complete')).toEqual(action ? [
+      expect.objectContaining(action === 'fail'
+        ? { action, turnId: 'turn-1', issue: expect.objectContaining({ code: 'session_host_lost' }) }
+        : { action, turnId: 'turn-1', reason: scenario === 'turn Stop just before daemon drain' ? 'user' : 'providerCancelled' }),
+    ] : []);
+  });
+
   it('preserves caller process-lifecycle ownership while exposing canonical explicit stop', async () => {
     const baseParams = createLifecycleParams({ policyAgentId: 'claude' });
     let registration: Parameters<typeof registerRunnerTerminationHandlers>[0] | null = null;

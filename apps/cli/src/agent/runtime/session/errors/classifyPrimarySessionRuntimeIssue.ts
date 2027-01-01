@@ -1,3 +1,4 @@
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { AGENT_TURN_OUTPUT_LIMIT, AGENT_TURN_OUTPUT_LIMIT_PREVIEW } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readDeclaredNativeRuntimeIssueOccurredAt, readDeclaredNativeRuntimeIssueSource } from '@happier-dev/agent-session-host/nativeRuntimeDiagnostic';
 import { memoizeActionSpecValue } from '@happier-dev/protocol/actions/lazyActionSpecValue';
@@ -598,6 +599,14 @@ export function classifyPrimarySessionRuntimeIssue(
     ? AgentRuntimeDiagnosticDataV1Schema.safeParse(input.error)
     : null;
   const typedDiagnostic = diagnostic?.success ? diagnostic.data : null;
+  if (typedDiagnostic?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE) {
+    return {
+      v: 1, scope: 'primary_session', status: 'failed',
+      code: SESSION_HOST_LOST_TURN_ISSUE_CODE, source: 'stream_error',
+      occurredAt: input.occurredAt ?? Date.now(),
+      sanitizedPreview: 'The Session host stopped during the turn.',
+    };
+  }
   const diagnosticDetails = readRecord(typedDiagnostic?.details);
   const structuredInputFailure = readStructuredInputPreparationFailure(input.error);
   const reportedCause = (typedDiagnostic

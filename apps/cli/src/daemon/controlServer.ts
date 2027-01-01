@@ -38,6 +38,7 @@ import { MachineCarrierError } from '@/daemon/peer/iroh/machineCarrier';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions';
 import { keepsOriginalWorkspaceSyncApprovalOnRequester, resolveOriginalAccountMachineActionProof } from '@/api/externalActionExecutionAuthorization';
 import { projectExternalActionRunNowIdempotencyKeyV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { SessionHostStopOptions } from '@/session/transport/rpc/localSessionRpcChannel';
 import type { SessionStopIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { projectActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1,
   type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -900,7 +901,9 @@ export function createDaemonControlApp({
   warmAfterLoan?: () => void;
   readPluginCatalogProjection?: () => import('@/plugins/daemon/catalogProjection').DaemonPluginCatalogProjection;
   prepareStopSession?: (trackedSession: TrackedSession) => Promise<void> | void;
-  stopSession: (sessionId: string, intent: SessionStopIntent, signal?: AbortSignal) => Promise<StopSessionResult>;
+  stopSession: (
+    sessionId: string, intent: SessionStopIntent, signal?: AbortSignal, stop?: Pick<SessionHostStopOptions, 'hostStopping'>,
+  ) => Promise<StopSessionResult>;
   spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
   requestShutdown: () => void;
   beforeShutdown?: () => Promise<void>;
@@ -5262,7 +5265,7 @@ export function createDaemonControlApp({
           }
           try {
             // eslint-disable-next-line no-await-in-loop
-            const result = await stopSession(id, 'lifecycle_control');
+            const result = await stopSession(id, 'lifecycle_control', undefined, { hostStopping: true });
             const previous = sessionResults.get(id);
             if (!previous || (previous.status !== 'incomplete' && result.status !== 'not_found')) {
               sessionResults.set(id, result);
@@ -5345,9 +5348,12 @@ export async function startDaemonStartupControl(params: StartupLocalControl & Re
     getChildren: () => owner.readSessions(custody.accountId),
     onHappySessionWebhook: () => {},
     spawnSession: async () => { throw new Error(owner.unavailable.error); },
-    stopSession: async sessionId => {
+    stopSession: async (sessionId, _intent, _signal, stop) => {
       const tracked = owner.readSessions(custody.accountId).find(session => session.happySessionId === sessionId);
-      return tracked ? await owner.stop(tracked, custody.accountId) : { status: 'not_found' };
+      if (!tracked) return { status: 'not_found' };
+      return stop?.hostStopping
+        ? await owner.retireForDrain(tracked, stop)
+        : await owner.stop(tracked, custody.accountId);
     },
     handleSessionAgentTerminal: async (request, signal) => {
       const result = await owner.attach(request, custody.accountId, signal);
@@ -5481,7 +5487,9 @@ export function startDaemonControlServer({
   warmAfterLoan?: () => void;
   readPluginCatalogProjection?: () => import('@/plugins/daemon/catalogProjection').DaemonPluginCatalogProjection;
   prepareStopSession?: (trackedSession: TrackedSession) => Promise<void> | void;
-  stopSession: (sessionId: string, intent: SessionStopIntent, signal?: AbortSignal) => Promise<StopSessionResult>;
+  stopSession: (
+    sessionId: string, intent: SessionStopIntent, signal?: AbortSignal, stop?: Pick<SessionHostStopOptions, 'hostStopping'>,
+  ) => Promise<StopSessionResult>;
   spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
   requestShutdown: () => void;
   beforeShutdown?: () => Promise<void>;

@@ -817,11 +817,12 @@ export function createStopSession(params: Readonly<{
       const isSignalAuthorityCurrent = (): boolean => isCapturedTrackedRunnerCurrent(pid);
       try {
         if (!await observeStopPhase('signal_authority', () => claimSignalAuthority(pid))) continue;
-        const { lifecycleStateReason, endOpenRuns } = options ?? {};
+        const { lifecycleStateReason, endOpenRuns, hostStopping } = options ?? {};
         const stop: SessionHostStopOptions = {
           ...(lifecycleStateReason ? { lifecycleStateReason } : {}),
           ...(stoppedByPerson ? { stoppedByPerson } : {}),
           ...(endOpenRuns ? { endOpenRuns } : {}),
+          ...(hostStopping ? { hostStopping } : {}),
         };
         const hosted = session.hostedSession;
         if (hosted) {
@@ -888,7 +889,7 @@ export function createStopSession(params: Readonly<{
             ? { ...capturedRemainder, processFailure: tree.processFailure } : tree;
           delete session.ownerRemainderResult;
         }
-        if (lifecycleStateReason || stoppedByPerson || endOpenRuns) {
+        if (lifecycleStateReason || stoppedByPerson || endOpenRuns || hostStopping) {
           // A signal carries no words, and a guest's own runner is the only process that can write them under the
           // Session key. A runner that never answers is stopped after the wait Stop already grants a runner.
           const { handOverLocalSessionStopReason } = await import('@/session/transport/rpc/localSessionRpcChannel');

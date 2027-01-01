@@ -16469,8 +16469,8 @@ export async function startDaemonSessionControlRuntime(
       lendIdleSessionHost: sessionHostPlacement.lendIdleHost,
       warmAfterLoan: sessionHostPlacement.warmAfterLoan,
       ...(params.readPluginCatalogProjection ? { readPluginCatalogProjection: params.readPluginCatalogProjection } : {}),
-      stopSession: (sessionId, intent, signal) => intent === 'explicit_stop'
-        ? stopSessionExplicit(sessionId, signal) : stopSession(sessionId),
+      stopSession: (sessionId, intent, signal, stop) => intent === 'explicit_stop'
+        ? stopSessionExplicit(sessionId, signal) : stopSession(sessionId, stop),
       spawnSession: spawnSessionFromLocalControl,
       requestShutdown: () => {
         logger.infoFile('[DAEMON RUN] CLI shutdown origin', {
