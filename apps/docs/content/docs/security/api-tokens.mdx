@@ -231,6 +231,10 @@ approvals work as before.
 
 - To read a Session or send to it, the token needs both the Send and the read
   permission for Sessions. A token that only starts Sessions doesn't need them.
+- To stop a Session, the token needs the Stop and the read permission for Sessions.
+  Without the read permission, the call returns `credential_scope_denied`.
+- The token can't list all its Sessions: **List Sessions** without a Session returns
+  `client_required`. Keep the IDs of the Sessions it starts.
 - A computer you add later is included the next time you open the Happier app.
 - If you change the token, the app signs it again. If you see "What this API token
   may do has changed", open the token in Happier and save it again. This also
