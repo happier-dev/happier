@@ -63,7 +63,7 @@ describe('counted Usage evidence delivery', () => {
                 expect(response.headers.get('x-request-id')).toBeTruthy();
                 expect(new Set(records.map(record => record.requestId))).toEqual(new Set([response.headers.get('x-request-id')]));
                 expect(records.every(record => Number.isFinite(record.elapsedMs) && record.elapsedMs >= 0)).toBe(true);
-                expect(records.find(record => record.phase === 'usage.query-batch.fold')?.elapsedMs).toBeGreaterThan(0);
+                expect(records.find(record => record.phase === 'usage.query-batch.project')?.elapsedMs).toBeGreaterThan(0);
                 expect(records.at(-1)?.elapsedMs).toBeGreaterThan(0);
             });
         } finally {
