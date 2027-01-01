@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { MarkdownEditor, MarkdownEditorModeToggle, useMarkdownEditorModeControl } from '@happier-dev/plugin-ui';
@@ -16,8 +16,33 @@ vi.mock(
   '@/components/ui/markdown/editor/core/eligibility/richEligibility',
   async () => import('@/components/ui/markdown/editor/core/eligibility/richEligibility.web'),
 );
+// The packaged native TipTap runtime asset is a Metro/Expo bundler boundary.
+vi.mock('@/components/ui/markdown/editor/bridge/tiptapWebViewBundle.generated', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/components/ui/markdown/editor/bridge/tiptapWebViewBundle.generated')>()),
+  requireTiptapWebViewBundleAsset: () => 'tiptap-native-test-asset',
+}));
+vi.mock('expo-asset', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('expo-asset')>();
+  return {
+    ...actual,
+    Asset: Object.assign(Object.create(actual.Asset), {
+      fromModule: (asset: unknown) => (
+        asset === 'tiptap-native-test-asset'
+          ? { localUri: 'file:///app/assets/tiptap-native-test-asset', downloadAsync: async () => {} }
+          : actual.Asset.fromModule(asset as Parameters<typeof actual.Asset.fromModule>[0])
+      ),
+    }),
+  };
+});
 
 describe('plugin-ui MarkdownEditor renders through the app Markdown editor', () => {
+  beforeEach(async () => {
+    const { File } = await import('expo-file-system');
+    const runtime = new File('file:///app/assets/tiptap-native-test-asset');
+    if (!runtime.exists) await runtime.write(new TextEncoder().encode('/* test tiptap runtime */'));
+    const { loadTiptapWebViewRuntime } = await import('@/components/ui/markdown/editor/bridge/tiptapWebViewRuntime');
+    await loadTiptapWebViewRuntime();
+  });
   afterEach(standardCleanup);
 
   it('mounts the host editor with the plugin value, returns edits, and reseeds on a value it did not emit', async () => {
