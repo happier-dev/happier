@@ -1939,14 +1939,16 @@ function LegendListTranscriptRendererInner<TItem>(
             : false
     ), [heldEndOwnership, heldScrollIntentRef]);
     const retainedAnchorOffsetPx = retainedEntry?.anchor?.itemOffsetPx;
+    const startedAtEnd = React.useRef(initialPlacementAtEnd).current;
     const legendInitialScrollIndex = React.useMemo(() => {
-        // Reveal only changes presentation. Clearing Legend's startup input mid-bootstrap
-        // enables its web contentOffset effect to replay the stale startup offset.
-        if (isWebFrame) return retainedWebMount?.seed;
+        // Clearing Legend's last startup input replays its saved web contentOffset.
+        // An end mount has precedence over the index. Keep a start seed when its
+        // live window switches to an older target so the old offset cannot replay.
+        if (isWebFrame) return retainedWebMount?.seed ?? (startedAtEnd ? 0 : undefined);
         return retainedEntryIndex >= 0 && retainedAnchorOffsetPx !== undefined
             ? { index: retainedEntryIndex, viewOffset: retainedAnchorOffsetPx }
             : undefined;
-    }, [isWebFrame, retainedWebMount?.seed, retainedEntryIndex, retainedAnchorOffsetPx]);
+    }, [isWebFrame, retainedWebMount?.seed, retainedEntryIndex, retainedAnchorOffsetPx, startedAtEnd]);
     const legendListHeaderSlot = toLegendSlot(projectChronologicalIndex ? props.footer : props.header);
     const isSidechain = props.frame.capability.kind === 'sidechain';
     const shortContentAt = props.frame.rendererOptions.shortContentAt;

@@ -560,10 +560,12 @@ describe('Legend installed web-package cleanup', () => {
         };
         const webDomObservation = createWebDomScrollObservation();
         const keyExtractor = (item: Row) => item.id;
-        const render = async (data: readonly Row[], hasMoreNewer: boolean) => {
+        const footer = <div data-height={36} style={{ height: 36 }} />;
+        const commit = async (data: readonly Row[], hasMoreNewer: boolean) => {
             await act(async () => root.render(<Renderer
                 data={data}
                 dataKey="discussion-linked-window"
+                footer={footer}
                 frame={frame}
                 getEstimatedItemSize={(item) => item.height}
                 keyExtractor={keyExtractor}
@@ -572,24 +574,32 @@ describe('Legend installed web-package cleanup', () => {
                 targetWindowHasMoreNewer={hasMoreNewer}
                 webDomObservation={webDomObservation}
             />));
-            await flushLegendWork();
         };
 
         // The warm tail is present before the linked comment's window arrives.
-        await render([{ id: 'warm-tail', height: viewportHeight }], false);
+        await commit(rows(18, 'warm-tail'), false);
+        await act(async () => {
+            flushResizeObservers();
+            await vi.advanceTimersByTimeAsync(80);
+        });
         const scroller = findInstalledScrollElement();
         expect(distanceFromLiveTail(scroller)).toBeLessThanOrEqual(1);
-        const linked = { id: 'linked-005', height: viewportHeight };
-        await render([linked], true);
+        expect(scroller.scrollTop).toBeGreaterThan(0);
+        const linked = { id: 'linked-005', height: viewportHeight - 36 };
+        await commit([linked], true);
+        // jsdom does not clamp the viewport as the scroll extent contracts.
+        scroller.scrollTop = scroller.scrollTop;
         expect(scroller.scrollHeight).toBe(scroller.clientHeight);
         expect(scroller.scrollTop).toBe(0);
         const firstPage = [linked, ...rows(12, 'first-newer-page')];
-        await render(firstPage, hasMoreAfterFirstPage);
+        await commit(firstPage, hasMoreAfterFirstPage);
+        await flushLegendWork();
         expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight);
         expect(scroller.scrollTop, 'the linked row stays at the same viewport offset').toBe(0);
 
         if (hasMoreAfterFirstPage) {
-            await render([...firstPage, ...rows(12, 'last-newer-page')], false);
+            await commit([...firstPage, ...rows(12, 'last-newer-page')], false);
+            await flushLegendWork();
             expect(scroller.scrollTop, 'the last page keeps the reader at the linked row').toBe(0);
         }
 
