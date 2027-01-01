@@ -512,7 +512,9 @@ it.each([
 );
 
 it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test', 'App repair off',
-  'unbound inline', 'App saved step changed'] as const)('uses the schema-checked repair transport when %s', async scenario => {
+  'unbound inline', 'App saved step changed', 'a suite continues after a failed nested suite',
+  'a Workflow continues after a failed suite', 'a Workflow stops after a failed suite'] as const)(
+  'uses the schema-checked repair transport when %s', async scenario => {
   const {
     WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
     WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
@@ -561,8 +563,19 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
   const isApp = scenario.startsWith('App') || scenario === 'unbound inline';
   const startedDefinitionId = scenario === 'App test' || scenario === 'App saved step changed' ? testId : rootId;
   // Only a suite looks by itself: the choice to turn that off belongs to suites.
-  const looksByItself = startedDefinitionId === rootId && scenario !== 'App repair off' && scenario !== 'unbound inline';
-  const definitions = new Map(([[rootId, suite], [testId, test]] as const).map(([id, definition]) => [id, {
+  const nestedSuiteRoot = scenario === 'a suite continues after a failed nested suite';
+  const workflowKeepsGoing = scenario === 'a Workflow continues after a failed suite';
+  const workflowStops = scenario === 'a Workflow stops after a failed suite';
+  const nested = nestedSuiteRoot || workflowKeepsGoing || workflowStops;
+  const looksByItself = startedDefinitionId === rootId && scenario !== 'App repair off' && scenario !== 'unbound inline'
+    && !workflowKeepsGoing && !workflowStops;
+  const nestedSuiteId = randomUUID();
+  const root: WorkflowDefinitionV1 = nested ? {
+    version: 1, ...(nestedSuiteRoot ? { purpose: 'suite' } : {}), inputs: [], defaults: { agentTarget },
+    blocks: [{ kind: 'workflow', id: 'nestedSuite', workflowRef: nestedSuiteId, input: {},
+      ...(workflowStops ? {} : { onFailure: { then: 'continue' } }) }],
+  } : suite;
+  const definitions = new Map(([[rootId, root], [testId, test], [nestedSuiteId, suite]] as const).map(([id, definition]) => [id, {
     definitionId: id, definition, revision: { headerVersion: 1, bodyVersion: 1 },
     metadata: { title: id }, access: 'owner' as const,
   } as const]));
@@ -662,10 +675,17 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
       definition: { ...saved.definition, defaults: { agentTarget }, automaticLocatorRepair: scenario !== 'App repair off' } }
     : { kind: 'saved', definitionId: startedDefinitionId, revision: saved.revision },
     executionTarget: { kind: 'session' } });
-  const automatic: { occurrences?: string[] } = {};
+  const automatic: { occurrences?: string[]; started?: Awaited<ReturnType<typeof executor.execute>> } = {};
   await expect(execute(runId, { onCommittedTransition: async transition => {
     automatic.occurrences = await transition.locatorRepair?.readOccurrences();
-  } })).resolves.toMatchObject({ state: 'failed', reason: 'workflow_tests_failed' });
+    if (nested && automatic.occurrences?.length) {
+      automatic.started = await executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, {
+        runId, occurrences: automatic.occurrences,
+      }, { ...context, actionRequestId: searchRunId, refuseOnApprovalRequired: true });
+    }
+  } })).resolves.toMatchObject(workflowKeepsGoing
+    ? { state: 'succeeded' }
+    : { state: 'failed', reason: WORKFLOW_TESTS_FAILED });
   const failure = stores.get(runId)?.rows().find(({ index, contentEnvelope }) => {
     if (index.lifecycle !== 'failed') return false;
     const progress = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: {
@@ -673,9 +693,21 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
       parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt,
     }, envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope) });
     if (progress.kind !== 'available') throw new Error('Workflow progress unavailable');
-    return progress.content.invocationPath.blockId === 'save';
+    if (progress.content.invocationPath.blockId !== 'save') return false;
+    expect(progress.content.reason?.code).toBe('selector_not_found');
+    if (nested) expect(progress.content.invocationPath.scope).toMatchObject([
+      { kind: 'workflow', blockId: 'nestedSuite' }, { kind: 'workflow', blockId: 'test' },
+    ]);
+    return true;
   });
-  expect(failure).toBeDefined();
+  if (!failure) throw new Error('test_missing_failed_browser_step');
+  if (nested) {
+    expect(stores.get(runId)?.run()).toMatchObject({
+      state: workflowKeepsGoing ? 'succeeded' : 'failed', workflowCustodyState: 'settled',
+    });
+    expect(automatic.occurrences).toEqual(nestedSuiteRoot ? [failure.index.id] : undefined);
+    expect(stores.has(searchRunId)).toBe(nestedSuiteRoot);
+  }
   if (scenario === 'App saved step changed') {
     const current = readDefinition(testId);
     const click = test.blocks[1]!;
@@ -684,8 +716,8 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
       ...click.input, payload: { kind: 'literal', value: { locator: { kind: 'css', selector: '#another-save' } } },
     } }] }, revision: { ...current.revision, bodyVersion: current.revision.bodyVersion + 1 } });
   }
-  const started = await executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, {
-    runId, occurrences: [failure!.index.id],
+  const started = nestedSuiteRoot ? automatic.started : await executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, {
+    runId, occurrences: [failure.index.id],
   }, { ...context, actionRequestId: searchRunId });
   if (scenario === 'unbound inline' || scenario === 'App saved step changed') {
     expect(started).toMatchObject({ ok: false,
@@ -702,7 +734,7 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
     return;
   }
   expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { run: { id: searchRunId } } });
-  expect(automatic.occurrences).toEqual(looksByItself ? [failure!.index.id] : undefined);
+  expect(automatic.occurrences).toEqual(looksByItself ? [failure.index.id] : undefined);
 
   await expect(executor.execute('workflow.run.list', { runId: searchRunId }, context))
     .resolves.toMatchObject({ ok: true, result: { runs: [{ id: searchRunId }] } });
@@ -714,6 +746,13 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
   if (opened.kind !== 'available') throw new Error('test_missing_search_snapshot');
   const search = readWorkflowLocatorRepairSearchStepV1(opened.content.authoredDefinition);
   if (!search) throw new Error('test_missing_search_step');
+  if (nested) {
+    expect(search.marker).toMatchObject({
+      runId, occurrences: [failure.index.id],
+      targets: [{ occurrence: failure.index.id, definitionRef: testId, leafId: 'save', oldLocator }],
+    });
+    return;
+  }
   let searchSessionId = 'copied-search-session';
   let spawningRunId: string = randomUUID();
   sessionReadiness.start = raw => {
