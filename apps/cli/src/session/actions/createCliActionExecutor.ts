@@ -71,6 +71,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isSameRetainedVerifiedExternalActionRequester, readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { createActionExecuteFailureError, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
+import { readAdmittedLimitedTokenReviewWorkflowV1 } from '@happier-dev/protocol/actions/executor/hostRootInputCredentialAction';
 import { prepareRunStartPresetV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { ExecutionRunStartInputSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
 import { publishesReviewDecisionV1 } from '@happier-dev/protocol/reviews/comments/v1';
@@ -1001,10 +1002,14 @@ export function createCliActionHost(params: CliActionExecutorParams):
       const reviewKey = await resolveReviewKey(authorization);
       const signedWorkflowReview = authorization?.requesterHttpProjection
         && readRestrictedWorkflowReviewStartBindingV1(authorization.binding);
-      if (!reviewKey && !signedWorkflowReview && !await canUseLocalRuntimeReviewAccount(context, runtimeAccountId ?? null, params.serverId)) return {};
+      // The Run a limited token started for its own Review may still close that Review when it fails, as its settle step does otherwise.
+      const ownTokenReview = context !== undefined && authorization?.binding.accountId === runtimeAccountId
+        && readAdmittedLimitedTokenReviewWorkflowV1(context) !== undefined;
+      if (!reviewKey && !signedWorkflowReview && !ownTokenReview
+        && !await canUseLocalRuntimeReviewAccount(context, runtimeAccountId ?? null, params.serverId)) return {};
       const resolvedContext = await resolveContext(context);
       if (!resolvedContext) return {};
-      const comments = reviewKey || signedWorkflowReview ? undefined : harness.deps.reviewCommentAction;
+      const comments = reviewKey || signedWorkflowReview || ownTokenReview ? undefined : harness.deps.reviewCommentAction;
       const invoke = <T>(operation: () => T): T => params.serverHttpBaseUrl
         ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, operation) : operation();
       const boundComments: ActionExecutorDeps['reviewCommentAction'] = comments ? Object.assign(

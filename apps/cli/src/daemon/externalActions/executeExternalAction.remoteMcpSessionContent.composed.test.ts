@@ -195,7 +195,7 @@ vi.mock('node:fs/promises', async importOriginal => {
 // Replace the external Agent program. The Run owner processes its normal structured reply.
 const FINDING_TITLE = 'Validate input before saving';
 const SECOND_FINDING_TITLE = 'Keep the earlier result';
-type ReviewWorkflowExpectation = { state: 'succeeded' } | { state: 'failed'; reason: string };
+type ReviewWorkflowExpectation = { state: 'succeeded' } | { state: 'failed'; reason?: string; settledTerminalCustody?: true };
 let completedReviewTurns = 0;
 let remainingReviewReplies: (string | null)[] | undefined;
 vi.mock('@/agent/runtime/bridges/executionRun/createExecutionRunBridgeRuntime', () => ({
@@ -308,7 +308,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   seedConfiguredAgent: (record: ReturnType<typeof AcpCatalogRecordV1Schema.parse>, person?: ReaderAccount) => Promise<void>;
   seedSavedSecret: (person?: ReaderAccount) => Promise<{ resourceId: string; revision: number }>;
   pluginRuns: () => number;
-  finishReviewWorkflow: (runId: string) => Promise<void>;
+  finishReviewWorkflow: (runId: string, outcome?: ReviewWorkflowExpectation) => Promise<void>;
   /** Opens the person's app, which answers Actions with its own keys. Returns the Actions that reach it. */
   openApp: (answers: Readonly<Record<string, object>>) => string[];
   executed: string[];
@@ -1365,8 +1365,8 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         return SharedSavedSecretMutationOutputV1Schema.parse(response.json());
       },
       pluginRuns: () => pluginRuns,
-      finishReviewWorkflow: runId => finishReviewWorkflow(runId, { ...primaryConnection, machineId, credentials: installed,
-        client: machineClient, record: installationRecord }),
+      finishReviewWorkflow: (runId, outcome) => finishReviewWorkflow(runId, { ...primaryConnection, machineId, credentials: installed,
+        client: machineClient, record: installationRecord }, outcome),
       readReview: reviewId => runWithServerHttpBaseUrl(address, async () => {
         const row = await createAccountArtifactStore({ credentials: installed, serverIdentityId,
           getAccountEncryptionMode: async () => 'e2ee' }).read(reviewId, { prepareRecipients: false });
@@ -3202,9 +3202,9 @@ it('reads findings from a detached Agent after reconnecting with a limited token
   }, true);
 }, 90_000);
 
-it.each(['completed', 'partial'] as const)('settles a two-Agent Review as %s for a limited token', async state => {
+it.each(['completed', 'partial', 'failed'] as const)('settles a two-Agent Review as %s for a limited token', async state => {
   const turnsBefore = completedReviewTurns;
-  remainingReviewReplies = [FINDING_TITLE, state === 'completed' ? SECOND_FINDING_TITLE : null];
+  remainingReviewReplies = [state === 'failed' ? null : FINDING_TITLE, state === 'completed' ? SECOND_FINDING_TITLE : null];
   try {
     await withPersonReview(async ({ accountId, machineId, start, permittedSdk, connectToken, finishReviewWorkflow }) => {
       const { sessionId: _attached, ...input } = start(accountId);
@@ -3217,15 +3217,15 @@ it.each(['completed', 'partial'] as const)('settles a two-Agent Review as %s for
         const { reviewRound: { reviewId }, run: { id: runId } } = await creator.actions.execute(REVIEW_START_ACTION_ID_V1, review,
           { target, requestId: randomUUID() }) as { reviewRound: { reviewId: string }; run: { id: string } };
         await creator.close();
-        await finishReviewWorkflow(runId);
+        await finishReviewWorkflow(runId, state === 'failed' ? { state, settledTerminalCustody: true } : undefined);
         const fresh = connectToken(token);
         try {
           const result = await fresh.actions.execute(REVIEW_GET_ACTION_ID_V1, { reviewId, includeContentArtifact: true }, { target });
-          const expectedTitles = state === 'completed' ? [FINDING_TITLE, SECOND_FINDING_TITLE] : [FINDING_TITLE];
+          const expectedTitles = state === 'completed' ? [FINDING_TITLE, SECOND_FINDING_TITLE] : state === 'partial' ? [FINDING_TITLE] : [];
           expect(result, JSON.stringify(result)).toMatchObject({
             review: { reviewId, state },
             reviewContent: { rounds: [{ ordinal: 1, reviewerOutcomes: expect.arrayContaining([
-              expect.objectContaining({ outcome: 'completed' }),
+              expect.objectContaining({ outcome: state === 'failed' ? 'failed' : 'completed' }),
               expect.objectContaining({ outcome: state === 'completed' ? 'completed' : 'failed' }),
             ]) }] },
             reviewFindings: expect.arrayContaining(expectedTitles.map(title => expect.objectContaining({ title }))),
