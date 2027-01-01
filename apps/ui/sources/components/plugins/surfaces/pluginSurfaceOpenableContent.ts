@@ -929,18 +929,22 @@ export function createArtifactOpenableContentSave(input: Readonly<ArtifactBodyEd
     };
 }
 
+export function createArtifactOpenableContentRef(): OpenableContentRefV1 {
+    return OpenableContentRefV1Schema.parse({ kind: 'artifact', handle: `artifact_${randomUUID()}` });
+}
+
+/** Exactly one version. */
 function createPinnedArtifactOpenableContentBinding(input: Readonly<{
+    ref: OpenableContentRefV1;
     artifactId: string;
     bodyVersion: number;
     name: string;
     reference: ArtifactBlobReferenceV1;
     initialBytes?: Uint8Array;
     readBytes: (artifactId: string, reference: ArtifactBlobReferenceV1, signal?: AbortSignal) => Promise<Uint8Array>;
-    save?: OpenableContentEditionBinding['save'];
     signal?: AbortSignal;
 }>): OpenableContentEditionBinding {
-    const { artifactId, bodyVersion, reference, signal } = input;
-    const ref = OpenableContentRefV1Schema.parse({ kind: 'artifact', handle: `artifact_${randomUUID()}` });
+    const { ref, artifactId, bodyVersion, reference, signal } = input;
     const metadata = deriveWorkspaceFileOpenableContentKind(input.name, undefined, true, reference.mime);
     type Snapshot = Readonly<{ status: 'opened'; bytes: Uint8Array; stat: Extract<OpenableContentStatResultV1, { status: 'ready' }> }>
         | Exclude<OpenableContentStatResultV1, { status: 'ready' }>;
@@ -976,7 +980,6 @@ function createPinnedArtifactOpenableContentBinding(input: Readonly<{
 
     return Object.freeze({
         ref,
-        ...(input.save ? { save: input.save } : {}),
         stat: async options => {
             const result = await snapshot(options);
             return result.status === 'opened' ? result.stat : result;
@@ -993,37 +996,81 @@ function createPinnedArtifactOpenableContentBinding(input: Readonly<{
     } satisfies OpenableContentEditionBinding);
 }
 
-export function createArtifactOpenableContentBinding(input: Omit<Parameters<typeof createPinnedArtifactOpenableContentBinding>[0], 'save'> & Readonly<ArtifactBodyEditionFactsV1 & {
+/** One version of a Document as the App read it. */
+export type ArtifactOpenableContentFollowedEdition = ArtifactOpenableContentEdition & Readonly<{ initialBytes?: Uint8Array; officeWordReview?: unknown }>;
+
+export type ArtifactOpenableContentBinding = PluginSurfaceOpenableContentBinding & Readonly<{
+    /**
+     * The App read a later version of this same Document: the page watching this ref is told and opens it in place.
+     * False when no page watches, so the later version needs a page of its own.
+     */
+    follow: (edition: ArtifactOpenableContentFollowedEdition) => boolean;
+    /** Answers which change the newest version carries, for a page that compares it with the one before. */
+    reviewRef?: OpenableContentRefV1;
+}>;
+
+/**
+ * One Document under one ref. It answers with the newest version this App knows: what the App follows, and what the
+ * page's own save stored or met. A page that is never told of a later version keeps the one it was mounted with.
+ */
+export function createArtifactOpenableContentBinding(input: Omit<Parameters<typeof createPinnedArtifactOpenableContentBinding>[0], 'save' | 'ref'> & Readonly<ArtifactBodyEditionFactsV1 & {
     save?: Pick<Parameters<typeof createArtifactOpenableContentSave>[0], 'revision' | 'account' | 'executor'>;
-}>): PluginSurfaceOpenableContentBinding {
+}>): ArtifactOpenableContentBinding {
     const { save, ...pinned } = input;
-    if (!save) return createPinnedArtifactOpenableContentBinding(pinned);
-
-    const editions: Array<{ revision: ArtifactRevisionV1; binding: OpenableContentEditionBinding }> = [];
-    const bindEdition = (edition: ArtifactOpenableContentEdition, initialBytes?: Uint8Array): OpenableContentEditionBinding => {
-        const { revision, reference, name } = edition;
-        const existing = editions.find(candidate => candidate.revision.headerVersion === revision.headerVersion
-            && candidate.revision.bodyVersion === revision.bodyVersion);
-        if (existing) return existing.binding;
-
-        const binding = createPinnedArtifactOpenableContentBinding({
-            ...pinned, bodyVersion: revision.bodyVersion, name: name ?? pinned.name, reference, initialBytes,
-            save: createArtifactOpenableContentSave({
-                ...save, artifactId: pinned.artifactId, revision, reference, name: name ?? pinned.name,
-                ...readArtifactBodyEditionFactsV1(edition),
-                exposeLatest: latest => bindEdition(latest).ref,
-            }),
-        });
-        editions.push({ revision, binding });
-        return binding;
+    const ref = createArtifactOpenableContentRef();
+    const listeners = new Set<() => void>();
+    const open = ({ revision, reference, name, initialBytes }: ArtifactOpenableContentFollowedEdition) => createPinnedArtifactOpenableContentBinding({
+        ...pinned, ref, bodyVersion: revision.bodyVersion, name: name ?? pinned.name, reference, initialBytes,
+    });
+    /** A save goes out from the version its words were typed on, so a later one is met and never written over. */
+    const saves: Array<Readonly<{ openedRevision: string; write: NonNullable<OpenableContentEditionBinding['save']> }>> = [];
+    const acceptSaves = (edition: ArtifactOpenableContentEdition) => {
+        if (!save) return;
+        const { revision, reference } = edition;
+        saves.unshift({ openedRevision: artifactOpenableContentRevision(revision.bodyVersion, reference.sha256), write: createArtifactOpenableContentSave({
+            ...save, artifactId: pinned.artifactId, revision, reference, name: edition.name ?? pinned.name,
+            ...readArtifactBodyEditionFactsV1(edition),
+            exposeLatest: latest => { follow(latest); return ref; },
+        }) });
     };
-    const first = bindEdition({
-        revision: save.revision, reference: pinned.reference, name: pinned.name, ...readArtifactBodyEditionFactsV1(pinned),
-    }, pinned.initialBytes);
+    const first: ArtifactOpenableContentFollowedEdition = {
+        revision: save?.revision ?? { headerVersion: 0, bodyVersion: pinned.bodyVersion }, reference: pinned.reference, name: pinned.name,
+        initialBytes: pinned.initialBytes, ...readArtifactBodyEditionFactsV1(pinned),
+    };
+    let newest = { revision: first.revision, content: open(first) };
+    acceptSaves(first);
+
+    function follow(edition: ArtifactOpenableContentFollowedEdition): boolean {
+        const { revision } = edition;
+        const sameBody = revision.bodyVersion === newest.revision.bodyVersion;
+        if (pinned.signal?.aborted || revision.bodyVersion < newest.revision.bodyVersion
+            || (sameBody && revision.headerVersion <= newest.revision.headerVersion)) return true;
+        newest = { revision, content: sameBody ? newest.content : open(edition) };
+        acceptSaves(edition);
+        if (sameBody) return true;
+        for (const listener of listeners) listener();
+        return listeners.size > 0;
+    }
+
     return Object.freeze({
-        ...first,
-        resolveEdition: ref => editions.find(({ binding }) => sameRef(binding.ref, ref))?.binding,
-    } satisfies PluginSurfaceOpenableContentBinding);
+        ref,
+        stat: async options => {
+            for (;;) {
+                const { content } = newest;
+                const result = await content.stat(options);
+                // An answer about a version that is no longer the newest is asked again.
+                if (content === newest.content) return result;
+            }
+        },
+        read: (request, options) => newest.content.read(request, options),
+        ...(save ? { save: (request, options) =>
+            (saves.find(({ openedRevision }) => openedRevision === request.expectedRevision) ?? saves[0]!).write(request, options) } : {}),
+        watch: listener => {
+            listeners.add(listener);
+            return () => { listeners.delete(listener); };
+        },
+        follow,
+    } satisfies ArtifactOpenableContentBinding);
 }
 
 /**

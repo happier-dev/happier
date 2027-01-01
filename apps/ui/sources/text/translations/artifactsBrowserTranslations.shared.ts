@@ -90,6 +90,8 @@ export type ArtifactsBrowserTranslations = Readonly<{
     emptyHint: string;
     loadFailedTitle: string;
     loadFailedBody: string;
+    /** Over an opened file that is the version before the newest one. */
+    newerNotShown: string;
     retainedBody: string;
     loadingBody: string;
     countSoFar: (params: Readonly<{ count: number }>) => string;
@@ -546,6 +548,7 @@ export const artifactsBrowserTranslationsEnglish = { en: {
         emptyHint: 'Or ask an agent to “save that as an artifact”.',
         loadFailedTitle: 'Couldn’t load your artifacts',
         loadFailedBody: 'Try again in a moment. Nothing was lost.',
+        newerNotShown: 'The newest version of this file can’t be shown. This is the one before it.',
         retainedBody: "Couldn’t refresh. Showing the last loaded artifacts.",
         loadingBody: 'Still loading the rest.',
         countSoFar: ({ count }) => `${count} ${count === 1 ? 'artifact' : 'artifacts'} loaded so far`,

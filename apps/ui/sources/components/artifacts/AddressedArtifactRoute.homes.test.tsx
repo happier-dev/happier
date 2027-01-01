@@ -52,7 +52,8 @@ const EMPTY_CONTEXT = Object.freeze({});
 const ACCOUNT: Readonly<Record<string, string>> = { 'other-home': 'alice-on-other', 'current-home': 'alice-on-current' };
 
 type Read = Readonly<{ path: string; accountId: string | null }>;
-type Home = Readonly<{ fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>; reads: Read[]; url: string;
+type Gate = { until?: Promise<void> };
+type Home = Readonly<{ fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>; reads: Read[]; url: string; gate: Gate;
   store: (content: Content, version: number) => DecryptedArtifact }>;
 type Content = Readonly<{ header: Record<string, unknown>; body: DecryptedArtifact['body']; bytes?: Uint8Array }>;
 type ContentOf = (home: string, serverId: string) => Content;
@@ -111,6 +112,11 @@ const archive: ContentOf = home => {
   return { header: { kind: 'artifact.legacy', title: 'bundle.zip' }, bytes, body: { blobId: 'e704b26f-9c31-4728-9590-858378e34ed9',
     mime: 'application/zip', sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) } };
 };
+/** A file whose name says its Home. */
+const namedFile: ContentOf = (home, serverId) => {
+  const { header, ...content } = archive(home, serverId);
+  return { ...content, header: { ...header, title: `Written on ${home}.zip` } };
+};
 function widget(body: (home: string) => unknown): ContentOf {
   return home => {
     const definition = WidgetDefinitionV1Schema.parse({ v: 1, id: ID, name: `Widget on ${home}`,
@@ -127,12 +133,14 @@ function accountOf(init: RequestInit | undefined): string | null {
 
 async function createHome(name: string, contentOf: ContentOf, owner = ACCOUNT[name]!): Promise<Home> {
   const reads: Read[] = [];
+  const gate: Gate = {};
   let content: Content | undefined;
   const url = `https://${name}.test`;
   const fixture = await createSessionFilesViewFixture({ serverUrl: url, accountId: ACCOUNT[name], request: async (requestUrl, init) => {
     const { pathname } = new URL(String(requestUrl));
     if (pathname.startsWith('/v1/artifacts') && `${pathname} ${typeof init?.body === 'string' ? init.body : ''}`.includes(ID)) {
       reads.push({ path: pathname, accountId: accountOf(init) });
+      if (!pathname.includes('/blobs/')) await gate.until;
     }
     if (content?.bytes && pathname.startsWith(`/v1/artifacts/${ID}/blobs/`)) {
       return Response.json({ blobId: pathname.split('/').at(-1), content: { t: 'plain', v: encodeBase64(content.bytes) } });
@@ -150,7 +158,7 @@ async function createHome(name: string, contentOf: ContentOf, owner = ACCOUNT[na
   content = contentOf(name, fixture.scope.serverId);
   const artifact = store(content, 1);
   fixture.storage.getState().addArtifact(artifact);
-  const home = { fixture, reads, url, store };
+  const home = { fixture, reads, url, store, gate };
   homes.push(home);
   return home;
 }
@@ -215,8 +223,9 @@ describe('A link naming a Home', () => {
     await second.unmount();
   });
 
-  it('never shows one Home’s document under another Home’s link while the same page stays open', async () => {
-    const { current, serverId } = await createHomes(document);
+  it.each([['document', document], ['file', namedFile]] as const)('never shows one Home’s %s under another Home’s link while the same page stays open', async (_name, contentOf) => {
+    const { current, serverId } = await createHomes(contentOf);
+    const stored = current.fixture.storage.getState().artifacts[ID]?.title;
     const { ArtifactDetailScreen } = await import('@/app/(app)/artifacts/[id]');
     const currentId = current.fixture.scope.serverId;
     const committed: { serverId: string; text: string }[] = [];
@@ -234,7 +243,7 @@ describe('A link naming a Home', () => {
     }
     expect(new Set(committed.map(frame => frame.serverId))).toEqual(new Set([serverId, currentId]));
     expect(committed.filter(frame => frame.text.includes(frame.serverId === serverId ? 'on current-home' : 'on other-home'))).toEqual([]);
-    expect(current.fixture.storage.getState().artifacts[ID]?.title).toBe('Notes on current-home');
+    expect(current.fixture.storage.getState().artifacts[ID]?.title).toBe(stored);
     await page.unmount();
   });
 
@@ -264,6 +273,28 @@ describe('A link naming a Home', () => {
 
     await act(async () => { await TokenStorage.setCredentialsForServerUrl(other.url, { serverId }, other.fixture.credentials); });
     await vi.waitFor(() => expect(page.getTextContent()).toContain('Written on other-home'), WAIT);
+    await page.unmount();
+  });
+
+  it('takes a file off the screen when the person signs out of its Home while its next version is being read', async () => {
+    const { other, current, serverId } = await createHomes(namedFile);
+    const page = await openLink(current, serverId);
+    await vi.waitFor(() => expect(page.findByTestId('artifact:download')).not.toBeNull(), WAIT);
+    const answer = Promise.withResolvers<void>();
+    other.gate.until = answer.promise;
+    const before = bodyReads(other).length;
+    other.store(namedFile('other-home', serverId), 2);
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    await act(async () => { publishHomeAccountChange(serverId, [ID], { changeKinds: ['artifact'] }); });
+    await vi.waitFor(() => expect(bodyReads(other).length).toBeGreaterThan(before), WAIT);
+    expect(page.findByTestId('artifact:download'), 'the page stands while the next version is read').not.toBeNull();
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    await act(async () => { await TokenStorage.removeCredentialsForServerUrl(other.url, { serverId }); });
+    const { t } = await import('@/text');
+    await vi.waitFor(() => expect(page.getTextContent()).toContain(t('homeGovernance.signedOutTitle')), WAIT);
+    expect(page.getTextContent()).not.toContain('Written on other-home');
+    await act(async () => { answer.resolve(); });
+    expect(page.getTextContent()).not.toContain('Written on other-home');
     await page.unmount();
   });
 

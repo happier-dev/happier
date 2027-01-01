@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 
 import { manifest } from '../../src/manifest.js';
-import { readOfficeFile } from '../../src/office/page/readOfficeFile.js';
+import { readKeptWordReview, readOfficeFile } from '../../src/office/page/readOfficeFile.js';
 
 const wordFile = {
     ref: { kind: 'workspaceFile', handle: 'opaque-word' } as const,
@@ -33,7 +33,14 @@ test('kept Word uses the hosted page and opens the two exact editions with the a
 
     const ref = { kind: 'artifact', handle: 'after-edition' } as const;
     const beforeRef = { kind: 'artifact', handle: 'before-edition' } as const;
+    const reviewRef = { kind: 'artifact', handle: 'review' } as const;
     const source = { kind: 'artifact', artifactId: 'letter', revision: '6' } as const;
+    const launchInput = { ref, source, reviewRef, authorName: 'Ada Lane' };
+    expect(readOfficeFile({ launchInput: { ...launchInput, writable: true } })).toEqual({
+        format: 'docx', ref, source, reviewRef, authorName: 'Ada Lane', inspectArtifactReview: true,
+    });
+    expect(readOfficeFile({ launchInput })).toEqual({ format: 'docx', ref, source, reviewRef, authorName: 'Ada Lane' });
+
     const change = {
         changeId: 'a1b2c3d4-1234-4321-8765-123456789abc',
         source: { ...source, revision: '5' },
@@ -41,14 +48,9 @@ test('kept Word uses the hosted page and opens the two exact editions with the a
         after: { sha256: 'b'.repeat(64) },
         changes: [], consequences: [], notices: [],
     };
-    expect(readOfficeFile({ launchInput: { ref, source, beforeRef, change, writable: true, authorName: 'Ada Lane' } })).toEqual({
-        format: 'docx', ref, source, beforeRef, authorName: 'Ada Lane', change: { ...change, source, after: { ...change.after, revision: '6' } },
-        inspectArtifactReview: true,
-    });
-    expect(readOfficeFile({ launchInput: { ref, source, change, beforeFailure: 'earlier_version_gone', writable: true } }))
-        .toMatchObject({ inspectArtifactReview: true, beforeFailure: 'earlier_version_gone' });
-    expect(readOfficeFile({ launchInput: { ref, source, change, beforeFailure: 'endpoint_offline', writable: true } }))
-        .toMatchObject({ inspectArtifactReview: true, beforeFailure: 'endpoint_offline' });
-    expect(readOfficeFile({ launchInput: { ref, source, beforeRef, change: { ...change, source: { ...source, artifactId: 'someone-else' } }, writable: true } }))
-        .toEqual({ format: 'docx', ref, source });
+    const named = { ...change, source, after: { ...change.after, revision: '6' } };
+    expect(readKeptWordReview({ change, beforeRef }, source, ref)).toEqual({ change: named, beforeRef });
+    expect(readKeptWordReview({ change, beforeFailure: 'earlier_version_gone' }, source, ref)).toEqual({ change: named, beforeFailure: 'earlier_version_gone' });
+    expect(readKeptWordReview({ change: { ...change, source: { ...source, artifactId: 'someone-else' } }, beforeRef }, source, ref)).toEqual({});
+    expect(readKeptWordReview({}, source, ref)).toEqual({});
 });

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { defineUiSurface, ErrorState, LoadingState, formatHappierDataBytes, useSurfaceContext, type HappierSelectionActionBarAction, type PassiveDocumentProps } from '@happier-dev/plugin-ui';
+import { defineUiSurface, ErrorState, LoadingState, formatHappierDataBytes, usePluginHostReadiness, useSurfaceContext, type HappierSelectionActionBarAction, type PassiveDocumentProps } from '@happier-dev/plugin-ui';
 import { buildArtifactHtmlDocumentV1, HARD_OPENABLE_CONTENT_MAX_BYTES_V1, type ComposerRefV1, type RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { OfficeSource } from '../../office/address.js';
@@ -98,6 +98,15 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const narrow = useNarrowOfficePage();
     const [container, setContainer] = useState<HTMLElement | null>(null);
     const office = useOfficeDocument({ host: context.hostApi, file, container, beforeLabel: copy('officePage.before'), remarksLabel: copy('word.comments'), loadAdapter, makeTrackedCopy, watchFile, locale });
+    // A kept file opens without a computer; which change waits in it is asked again once one can answer.
+    const { revision: computerReturns } = usePluginHostReadiness();
+    const keptFile = file.source?.kind === 'artifact';
+    const askedAt = useRef(computerReturns);
+    useEffect(() => {
+        if (askedAt.current === computerReturns) return;
+        askedAt.current = computerReturns;
+        if (keptFile) void office.checkReview();
+    }, [computerReturns]);
     const { content, viewer, selection, parts, missingFonts, fontSubstitutions, review } = office;
     const [message, setMessage] = useState<{ of: OfficeSelection; adding: boolean; status: string | null } | null>(null);
     // The viewer reports the same place anew whenever it moves on the screen: a place stays dismissed until somebody points again.
@@ -166,7 +175,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const deck = ready && file.format === 'pptx' ? parts : null;
     const slideBefore = deck && delta?.place.format === 'pptx' && delta.place.slide === deck.current && typeof delta.before === 'string' ? delta.before : null;
     const pictures = useDeckPictures({
-        host: context.hostApi, file, content, review, signal: context.signal, name: place => officePlaceWords(copy, place, 'picture'),
+        host: context.hostApi, file: { ...file, source: office.source }, content, review, signal: context.signal, name: place => officePlaceWords(copy, place, 'picture'),
     });
     const [choosing, setChoosing] = useState<OfficeSelection | null>(null);
     const closeChoice = useCallback(() => setChoosing(null), []);
@@ -234,7 +243,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     }, [pointed, typeable?.editing != null]);
 
     const add = async () => {
-        const fileSource = file.source;
+        const fileSource = office.source;
         if (computerAway || !fileSource || !pointed || content.status !== 'ready') return;
         const label = officePlaceWords(copy, pointed.place, pointed.kind, pointed.paragraph);
         setMessage({ of: pointed, adding: true, status: null });
@@ -350,6 +359,8 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
             description={String(pictureDelta.after ?? '')} edited={pictureDelta.after !== pictureDelta.before}
             readOnly={computerAway} onDescribe={text => pictures.describe(pictureDelta.place, text)} /> : <OfficeSlideTextBefore text={slideBefore} />}
         {deck ? <OfficeSlides parts={deck} version={content.status === 'ready' ? content.sha256 : ''} onShow={index => { void office.showPart(index); }} /> : null}
+        {office.unshown && !failure ? <div className="office-note"><ErrorState layout="line" kind="unavailable" accessibilitySemantics="status" testID="office-newer-not-shown"
+            title={copy('officePage.newerNotShown')} onRetry={() => { void office.checkReview(); }} /></div> : null}
         {viewer.status === 'failed' && !failure ? <div className="office-note"><ErrorState layout="line" kind="unavailable" accessibilitySemantics="status" testID="office-viewer-failed"
             title={copy(viewer.code === 'office_viewer_slow' ? 'officePage.viewerSlow' : 'officePage.quickView')} onRetry={office.startViewer} /></div>
             : fontSubstitutions.length > 0 ? <p className="office-note" data-testid="office-missing-fonts">{file.format === 'docx' ? <OfficeGlyph name="info" size={16} /> : null}<span>{fontSubstitutions.length === 1

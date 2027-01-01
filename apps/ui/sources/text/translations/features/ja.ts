@@ -4683,6 +4683,7 @@ const artifactsBrowserTranslations = { ja: {
         emptyHint: 'またはエージェントに「それをアーティファクトとして保存して」と頼んでください。',
         loadFailedTitle: 'アーティファクトを読み込めませんでした',
         loadFailedBody: '少し待ってからもう一度お試しください。何も失われていません。',
+        newerNotShown: 'このファイルの最新バージョンは表示できません。これは一つ前のバージョンです。',
         retainedBody: "更新できませんでした。最後に読み込んだアーティファクトを表示しています。",
         loadingBody: "残りを読み込み中です。",
         countSoFar: ({ count }) => `これまでに ${count} 件のアーティファクトを読み込み済み`,

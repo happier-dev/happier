@@ -108,8 +108,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             requiredHostMethods: officeHostMethods,
         })), {
             id: 'office-kept-word', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'office-docx' }, mountedRender: true,
-            requiredHostMethods: [...officeHostMethods.filter(method => method !== 'watchOpenableContent'),
-                'selectActionInput', 'attachOpenableContentToSession'],
+            requiredHostMethods: [...officeHostMethods, 'selectActionInput', 'attachOpenableContentToSession'],
         }, {
             id: 'office-pptx', kind: 'hostedWeb',
             source: { kind: 'artifact', artifact: 'office-pptx' }, mountedRender: true,
@@ -117,7 +116,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         }, ...(['pptx', 'xlsx'] as const).map(format => ({
             id: `office-${format}-kept`, kind: 'hostedWeb' as const,
             source: { kind: 'artifact' as const, artifact: `office-${format}` }, mountedRender: true,
-            requiredHostMethods: officeHostMethods.filter(method => method !== 'watchOpenableContent'),
+            requiredHostMethods: officeHostMethods,
         }))],
     },
 });

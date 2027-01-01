@@ -110,6 +110,7 @@
   "plugins.documentPreviews.officePage.fonts": "{fonts} non sono su questo computer, quindi al loro posto ci sono altri caratteri.",
   "plugins.documentPreviews.officePage.quickView": "Questa è una vista semplice. Qui non si può selezionare un punto.",
   "plugins.documentPreviews.officePage.viewerSlow": "Il visualizzatore ha impiegato troppo tempo a caricarsi. Questa è una vista semplice.",
+  "plugins.documentPreviews.officePage.newerNotShown": "La versione più recente di questo file non può essere mostrata. Questa è la precedente.",
   "plugins.documentPreviews.officePage.password": "Questo file ha una password",
   "plugins.documentPreviews.officePage.fontShown": "{font} non è disponibile qui, mostrato in {shown}.",
   "plugins.documentPreviews.officePage.moreRows": "e altre {count} righe",

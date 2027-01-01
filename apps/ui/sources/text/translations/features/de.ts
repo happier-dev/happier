@@ -4736,6 +4736,7 @@ const artifactsBrowserTranslations = { de: {
         emptyHint: 'Oder bitte einen Agenten: „Speichere das als Artefakt“.',
         loadFailedTitle: 'Deine Artefakte konnten nicht geladen werden',
         loadFailedBody: 'Versuche es gleich noch einmal. Nichts ist verloren.',
+        newerNotShown: 'Die neueste Version dieser Datei kann nicht angezeigt werden. Das ist die davor.',
         retainedBody: "Aktualisierung fehlgeschlagen. Die zuletzt geladenen Artefakte werden angezeigt.",
         loadingBody: "Der Rest wird noch geladen.",
         countSoFar: ({ count }) => `${count} ${count === 1 ? 'Artefakt' : 'Artefakte'} bisher geladen`,

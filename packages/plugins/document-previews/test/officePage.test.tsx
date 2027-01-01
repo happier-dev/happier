@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { initWasm, openPresentation } from '@betteroffice/pptx';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { pathToFileURL } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { createRoot } from 'react-dom/client';
 import { zipSync, strToU8, strFromU8, unzipSync } from 'fflate';
@@ -286,11 +285,13 @@ it('shows Before from the verified kept Word pair, then preserves Keep after His
             label: 'Paragraph 2', before: 'Earlier wording', after: 'Later wording' }],
         consequences: [], notices: [],
     };
-    const bound = readOfficeFile({ launchInput: { ref, source, beforeRef, change, writable: true } });
+    const reviewRef = { kind: 'artifact', handle: 'review' } as const;
+    const bound = readOfficeFile({ launchInput: { ref, source, reviewRef, writable: true } });
     if (!bound) throw new Error('Expected the mounted kept Word view');
     let trimmed = false;
     let kept = false;
     const edition = (handle: string) => handle === beforeRef.handle ? { bytes: before, revision: 'artifact:6:before' }
+        : handle === reviewRef.handle ? { bytes: strToU8(JSON.stringify({ change, beforeRef })), revision: 'review' }
         : { bytes: after, revision: 'artifact:7:after' };
     page.stat.mockImplementation(async ref => {
         if (trimmed && ref.handle === beforeRef.handle) return { status: 'unavailable', errorCode: 'artifact_revision_unavailable' };
@@ -753,8 +754,7 @@ it('puts a copy of a kept letter beside the message when only a colleague\'s com
     expect(later.textContent).toContain('Keep puts this into your letter, with the earlier changes in this copy.');
 });
 
-const docxodusAssets = process.env.HAPPIER_TEST_DOCXODUS_ASSET_DIRECTORY;
-it.skipIf(!docxodusAssets)('opens a kept Workspace Word change and reads its pair only to produce a separate tracked copy', async () => {
+it('opens a kept Workspace Word change and reads its pair only to produce a separate tracked copy', { timeout: 60_000 }, async () => {
     const page = await setup();
     const before = await readFile(new URL('./office/fixtures/word-section-marks.docx', import.meta.url));
     const parts = unzipSync(before);
@@ -766,7 +766,7 @@ it.skipIf(!docxodusAssets)('opens a kept Workspace Word change and reads its pai
     page.options.file = { ...file, source: { ...source, path: 'report.docx' }, format: 'docx', authorName: 'Change author' };
     // The page's requests for the runtime, answered from the installed package.
     vi.stubGlobal('fetch', async (url: URL) => new Response(await readFile(url)));
-    const runtime = pathToFileURL(`${docxodusAssets}/wasm/`);
+    const runtime = new URL('./wasm/', import.meta.resolve('docxodus/core'));
     const make = vi.fn(createTrackedCopy(runtime, () => import(/* @vite-ignore */ new URL('_framework/dotnet.js', runtime).href) as Promise<RuntimeLoader>));
     page.options.makeTrackedCopy = make;
     page.setBytes(saved);
@@ -823,10 +823,12 @@ it.each([false, true])('uses only mounted Artifact History refs for tracked copy
     const artifact = { kind: 'artifact', artifactId: 'letter', revision: 'edition-after' } as const;
     const afterRef = { kind: 'artifact', handle: 'opaque-after' } as const;
     const beforeRef = { kind: 'artifact', handle: 'opaque-before' } as const;
-    page.options.file = { source: artifact, ref: afterRef, beforeRef, authorName: 'Shown name', format: 'docx',
-        change: { changeId, source: artifact, before: { sha256: computeSha256HexDigest(before), revision: 'edition-before' },
-            after: { sha256: computeSha256HexDigest(after), revision: 'edition-after' },
-            changes: [], consequences: [], notices: ['tracked_marks_present'] } };
+    const reviewRef = { kind: 'artifact', handle: 'opaque-review' } as const;
+    page.options.file = { source: artifact, ref: afterRef, reviewRef, authorName: 'Shown name', format: 'docx' };
+    const review = strToU8(JSON.stringify({ beforeRef, change: { changeId, source: artifact,
+        before: { sha256: computeSha256HexDigest(before), revision: 'edition-before' },
+        after: { sha256: computeSha256HexDigest(after), revision: 'edition-after' },
+        changes: [], consequences: [], notices: ['tracked_marks_present'] } }));
     page.setBytes(after);
     page.action.mockRejectedValue(new Error('The computer is off'));
     page.options.watchFile = undefined;
@@ -836,24 +838,25 @@ it.each([false, true])('uses only mounted Artifact History refs for tracked copy
         .mockResolvedValue({ bytes: Uint8Array.of(0x50, 0x4b).buffer });
     page.options.makeTrackedCopy = make;
     const priorBytes = wrongBefore ? Buffer.from(after) : before;
+    const held = (handle: string) => handle === beforeRef.handle ? priorBytes : handle === reviewRef.handle ? review : after;
     page.stat.mockImplementation(async ref => ({
-        status: 'ready', sizeBytes: ref.handle === beforeRef.handle ? priorBytes.length : after.length,
+        status: 'ready', sizeBytes: held(ref.handle).length,
         contentClass: 'binary', mimeType: 'application/octet-stream',
-        revision: ref.handle === beforeRef.handle ? 'edition-before' : 'edition-after',
+        revision: ref.handle === beforeRef.handle ? 'edition-before' : ref.handle === reviewRef.handle ? 'review' : 'edition-after',
     }));
     page.read.mockImplementation(async ({ ref, expectedRevision }) => ({
         status: 'ready', revision: expectedRevision,
-        content: { kind: 'base64', base64: Buffer.from(ref.handle === beforeRef.handle ? priorBytes : after).toString('base64') },
+        content: { kind: 'base64', base64: Buffer.from(held(ref.handle)).toString('base64') },
     }));
     page.save.mockResolvedValue({ status: 'saved', revision: 'copy-edition', name: 'Letter, with changes.docx' });
 
     await page.mount();
-    expect(page.view().trackedCopy).toMatchObject({ hadPriorRevisions: true });
-    expect(page.read.mock.calls.map(([request]) => request.ref)).toEqual([afterRef]);
+    await settle(() => expect(page.view().trackedCopy).toMatchObject({ hadPriorRevisions: true }));
+    expect(page.read.mock.calls.map(([request]) => request.ref)).toEqual([afterRef, reviewRef]);
     expect(make).not.toHaveBeenCalled();
     const copied = await page.view().copyTrackedChanges();
     expect(page.action).not.toHaveBeenCalled();
-    expect(page.read.mock.calls.map(([request]) => request.ref)).toEqual([afterRef, beforeRef, afterRef]);
+    expect(page.read.mock.calls.map(([request]) => request.ref)).toEqual([afterRef, reviewRef, beforeRef, afterRef]);
     if (wrongBefore) {
         expect(copied).toEqual({ status: 'failed' });
         expect(make).not.toHaveBeenCalled();
@@ -873,6 +876,231 @@ it.each([false, true])('uses only mounted Artifact History refs for tracked copy
             ref: afterRef, expectedRevision: 'edition-after', as: 'copy', copyNameSuffix: ', with changes',
         }), expect.anything());
     }
+});
+
+/** A kept file as the App serves it: one ref for its newest version, one for what that version says about its change. */
+async function setupKept(format: 'xlsx' | 'docx' | 'pptx', options: { writable?: boolean } = {}) {
+    const page = await setup();
+    const ref = { kind: 'artifact', handle: 'kept' } as const;
+    const reviewRef = { kind: 'artifact', handle: 'kept-review' } as const;
+    const hash = (bytes: Uint8Array) => computeSha256HexDigest(bytes);
+    const versions = new Map<number, Uint8Array>();
+    let newest = 2;
+    let review: object = {};
+    let unreadable: Awaited<ReturnType<typeof page.stat>> | undefined;
+    const answer = (handle: string) => {
+        if (handle === reviewRef.handle) {
+            const bytes = strToU8(JSON.stringify(review));
+            return { bytes, revision: `review:${hash(bytes)}` };
+        }
+        const version = handle === ref.handle ? newest : Number(handle.replace('version-', ''));
+        const bytes = versions.get(version)!;
+        return { bytes, revision: `artifact:${version}:${hash(bytes)}` };
+    };
+    page.stat.mockImplementation(async asked => {
+        if (unreadable && asked.handle === ref.handle) return unreadable;
+        const { bytes, revision } = answer(asked.handle);
+        return { status: 'ready', sizeBytes: bytes.length, contentClass: 'binary', mimeType: 'application/octet-stream', revision };
+    });
+    page.read.mockImplementation(async request => {
+        const { bytes, revision } = answer(request.ref.handle);
+        return revision === request.expectedRevision
+            ? { status: 'ready', revision, content: { kind: 'base64', base64: Buffer.from(bytes).toString('base64') } } : { status: 'changed' };
+    });
+    const source = { kind: 'artifact', artifactId: 'kept-file', revision: '2' } as const;
+    page.options.file = { ref, source, format, ...(format === 'docx' ? { reviewRef } : {}), ...(options.writable === false ? {} : { inspectArtifactReview: true as const }) };
+    return { ...page, ref, source,
+        hold(version: number, bytes: Uint8Array) { versions.set(version, bytes); },
+        /** What the App tells the page; `version` is what it reads then. */
+        async arrives(version: number, named: object = {}) { newest = version; review = named; unreadable = undefined; await page.notifyFile(); },
+        async cannotRead(result: NonNullable<typeof unreadable>) { unreadable = result; await page.notifyFile(); },
+        readable() { unreadable = undefined; },
+        revision: (version: number) => `artifact:${version}:${hash(versions.get(version)!)}`,
+        changeTo: (version: number, change: object = {}) => ({
+            changeId, source: { ...source, revision: String(version - 1) }, before: { revision: String(version - 1), sha256: hash(versions.get(version - 1)!) },
+            after: { sha256: hash(versions.get(version)!) }, changes: [], consequences: [], notices: [], ...change,
+        }),
+    };
+}
+
+it('keeps Undo of a kept file at work until its restored version is drawn in the same viewer', async () => {
+    const page = await setupKept('xlsx');
+    page.hold(2, workbookWithValue('13'));
+    page.hold(3, workbook);
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change: { ...change, source: page.source } });
+    await page.mount();
+    await settle(() => expect(page.view().review?.state).toBe('prepared'));
+    page.action.mockResolvedValueOnce({ kind: 'undone', change: { ...change, source: page.source } });
+    await act(async () => { await page.view().undo(); });
+    // The computer has answered; the Home's new version reaches this App a moment later.
+    expect(page.view().review).toMatchObject({ state: 'prepared', busy: 'undo' });
+    expect(page.view().viewer).toEqual({ status: 'ready' });
+
+    await page.arrives(3);
+    await settle(() => expect(page.view().review).toBeNull());
+    expect(page.view().content).toMatchObject({ status: 'ready', revision: page.revision(3) });
+    expect(page.open).toHaveBeenLastCalledWith(workbook);
+    expect(page.loadAdapter).toHaveBeenCalledTimes(1);
+    expect(page.dispose).not.toHaveBeenCalled();
+    expect(page.view().source).toEqual({ ...page.source, revision: '3' });
+    expect(page.action.mock.lastCall?.[1]).toMatchObject({ source: { ...page.source, revision: '3' } });
+});
+
+it.each([
+    { status: 'unavailable', errorCode: 'endpoint_offline' }, { status: 'unavailable' },
+    // What a busy or failing Home answers, and a failure without a cause of its own.
+    { status: 'unavailable', errorCode: 'service_unavailable' }, { status: 'unavailable', errorCode: 'artifact_content_unavailable' },
+    { status: 'unavailable', errorCode: 'database_transaction_timeout' },
+    // The App decides who may still read: this is also the answer for a version that was replaced meanwhile.
+    { status: 'unavailable', errorCode: 'artifact_not_found' },
+    { status: 'unavailable', errorCode: 'action_failed' }, { status: 'tooLarge', sizeBytes: 900_000_000 }, { status: 'unsupported' },
+] as const)('keeps the drawn kept slide when its next version is $status ($errorCode), and opens that on Retry', async unreadable => {
+    const page = await setupKept('pptx', { writable: false });
+    page.hold(2, workbook);
+    page.hold(3, workbookWithValue('14'));
+    await page.mount();
+    await settle(() => expect(page.view().viewer).toEqual({ status: 'ready' }));
+    const shown = page.view().content;
+    await page.cannotRead(unreadable);
+    await settle(() => expect(page.view().unshown).not.toBeNull());
+    expect(page.view().content).toBe(shown);
+    expect(page.view().viewer).toEqual({ status: 'ready' });
+    expect(page.open).toHaveBeenCalledTimes(1);
+    page.readable();
+    await page.arrives(3);
+    await settle(() => expect(page.view().content).toMatchObject({ status: 'ready', revision: page.revision(3) }));
+    expect(page.view().unshown).toBeNull();
+    // A plain reader gets every version without a computer being asked.
+    expect(page.action).not.toHaveBeenCalled();
+});
+
+it('ends the page of a kept file whose ref the App has ended', async () => {
+    const page = await setupKept('pptx');
+    page.hold(2, workbook);
+    await page.mount();
+    await settle(() => expect(page.view().viewer).toEqual({ status: 'ready' }));
+    await page.cannotRead({ status: 'cancelled' });
+    await settle(() => expect(page.view().content).toEqual({ status: 'failed', code: 'cancelled' }));
+});
+
+it('says that a kept file’s newer version can’t be shown while words typed on the one before stay', async () => {
+    const page = await setupKept('xlsx');
+    page.hold(2, workbook);
+    page.hold(3, workbookWithValue('14'));
+    await page.mount();
+    await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+    const typing = page.view().typing!;
+    await act(async () => { await typing.begin(places[0]); typing.type('mine'); });
+    await page.cannotRead({ status: 'tooLarge', sizeBytes: 900_000_000 });
+    await settle(() => expect(page.view().unshown).toMatchObject({ code: 'tooLarge' }));
+    expect(typing.get()).toMatchObject({ drafts: [{ typed: 'mine' }] });
+    expect(page.view().content).toMatchObject({ status: 'ready', revision: page.revision(2) });
+    await page.arrives(3);
+    await settle(() => expect(page.view().unshown).toBeNull());
+    expect(typing.get()).toMatchObject({ drafts: [{ typed: 'mine' }] });
+});
+
+it('ends Undo when words typed meanwhile were the first to open the restored version', async () => {
+    const page = await setupKept('xlsx');
+    page.options.host.deviceState = async () => ({ status: 'unavailable', reason: 'storage_unavailable' });
+    page.hold(2, workbookWithValue('13'));
+    page.hold(3, workbook);
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change: { ...change, source: page.source } });
+    await page.mount();
+    await settle(() => expect(page.view().review?.state).toBe('prepared'));
+    await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+    const typing = page.view().typing!;
+    await act(async () => { await typing.begin(places[0]); typing.type('12'); });
+    // This device couldn't keep the words, so nothing may take them off the page.
+    await settle(() => expect(typing.get()).toMatchObject({ onlyHere: true }));
+    page.action.mockResolvedValueOnce({ kind: 'undone', change: { ...change, source: page.source } });
+    await act(async () => { await page.view().undo(); });
+    await page.arrives(3);
+    expect(page.view()).toMatchObject({ review: { busy: 'undo' }, content: { revision: page.revision(2) } });
+
+    // The restored file already says what was typed, so typing opens it itself.
+    page.save.mockResolvedValueOnce({ status: 'changed', latest: page.ref });
+    await act(async () => { await typing.save(); });
+    await settle(() => expect(page.view().content).toMatchObject({ revision: page.revision(3) }));
+    await settle(() => expect(page.view().review).toBeNull());
+    expect(typing.get().drafts).toEqual([]);
+});
+
+it('keeps the words typed in a kept file beside somebody else’s newer version, also while the page is hidden', async () => {
+    const page = await setupKept('xlsx');
+    page.hold(2, workbook);
+    page.hold(3, workbookWithValue('14'));
+    page.hold(4, workbookWithValue('15'));
+    await page.mount();
+    await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+    const typing = page.view().typing!;
+    await act(async () => { await typing.begin(places[0]); typing.type('mine'); });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    await page.arrives(3);
+    await page.arrives(4);
+    expect(typing.get()).toMatchObject({ drafts: [{ typed: 'mine' }] });
+    expect(page.view().content).toMatchObject({ revision: page.revision(2) });
+    page.save.mockImplementationOnce(async request => {
+        expect(request).toMatchObject({ ref: page.ref, expectedRevision: page.revision(2) });
+        return { status: 'changed', latest: page.ref, by: 'Sam' };
+    });
+    await act(async () => { await typing.save(); });
+    await settle(() => expect(typing.get()).toMatchObject({ phase: { kind: 'changed', reviewing: true, by: 'Sam', places: [{ draft: { typed: 'mine' }, now: '15' }] } }));
+});
+
+it('draws only the last of two versions that follow each other while the first is being read', async () => {
+    const page = await setupKept('pptx', { writable: false });
+    const last = workbookWithValue('14');
+    for (const [version, bytes] of [[2, workbook], [3, workbookWithValue('13')], [4, last]] as const) page.hold(version, bytes);
+    await page.mount();
+    await settle(() => expect(page.view().viewer).toEqual({ status: 'ready' }));
+    const late = Promise.withResolvers<void>();
+    const read = page.read.getMockImplementation()!;
+    page.read.mockImplementationOnce(async (request, options) => { await late.promise; return read(request, options); });
+    await page.arrives(3);
+    await page.arrives(4);
+    await act(async () => { late.resolve(); });
+    await settle(() => expect(page.view().content).toMatchObject({ status: 'ready', revision: page.revision(4) }));
+    expect(page.open.mock.calls.map(([bytes]) => bytes)).toEqual([workbook, last]);
+    expect(page.view().unshown).toBeNull();
+});
+
+it('takes the change of each kept letter with its version: after Keep its copy stays offered, a typed version has none', async () => {
+    const page = await setupKept('docx');
+    const letter = (words: string) => zipSync({ 'word/document.xml': strToU8(`<document>${words}</document>`) });
+    for (const [version, words] of [[2, 'First'], [3, 'Second'], [4, 'Typed'], [5, 'Fourth']] as const) page.hold(version, letter(words));
+    const copied = vi.fn<NonNullable<OfficeDocumentOptions['makeTrackedCopy']>>(async () => ({ bytes: strToU8('copy').buffer as ArrayBuffer }));
+    page.options.makeTrackedCopy = copied;
+    await page.mount();
+    await settle(() => expect(page.view().viewer).toEqual({ status: 'ready' }));
+    expect(page.action).not.toHaveBeenCalled();
+
+    const second = page.changeTo(3, { changes: [{ place: { format: 'docx', paragraph: 0, text: 'First' }, label: 'Paragraph 1', before: 'First', after: 'Second' }] });
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change: second });
+    await page.arrives(3, { change: second, beforeRef: { kind: 'artifact', handle: 'version-2' } });
+    await settle(() => expect(page.view().review).toMatchObject({ state: 'prepared', change: { changes: [{ before: 'First' }] } }));
+    expect(page.action.mock.lastCall?.[1]).toMatchObject({ source: { ...page.source, revision: '3' }, changeId });
+    page.action.mockResolvedValueOnce({ kind: 'kept' });
+    await act(async () => { await page.view().keep(); });
+    expect(page.view().review).toBeNull();
+    expect(page.view().trackedCopy).not.toBeNull();
+    page.save.mockResolvedValueOnce({ status: 'saved', revision: 'copy', name: 'Letter, with changes.docx' });
+    await act(async () => { await expect(page.view().copyTrackedChanges()).resolves.toMatchObject({ status: 'saved' }); });
+    expect(copied.mock.lastCall?.[0]).toMatchObject({ before: Uint8Array.from(letter('First')).buffer, after: Uint8Array.from(letter('Second')).buffer });
+
+    await page.arrives(4);
+    await settle(() => expect(page.view().content).toMatchObject({ revision: page.revision(4) }));
+    expect(page.view().review).toBeNull();
+    expect(page.view().trackedCopy).toBeNull();
+
+    // History no longer has the version before this change: that is said, and nothing offers to go back.
+    const fourth = page.changeTo(5);
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change: fourth });
+    await page.arrives(5, { change: fourth, beforeFailure: 'earlier_version_gone' });
+    await settle(() => expect(page.view().review?.change?.notices).toContain('earlier_version_gone'));
+    expect(page.view().earlierVersionGone).toBe(true);
+    expect(page.view().trackedCopy).toBeNull();
+    expect(page.loadAdapter).toHaveBeenCalledTimes(1);
 });
 
 it('opens the preview and viewer from one returned body and follows a new edition only while open', async () => {

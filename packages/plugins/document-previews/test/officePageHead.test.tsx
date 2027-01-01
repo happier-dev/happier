@@ -37,10 +37,11 @@ afterEach(async () => {
 });
 
 type Waiting = { change: object | null; opened: Promise<void> };
-type Letter = Readonly<{ bytes: Uint8Array; file: OfficeDocumentOptions['file']; makeTrackedCopy: OfficeDocumentOptions['makeTrackedCopy'] }>;
+/** `review` is what the App answers about the kept letter's change. */
+type Letter = Readonly<{ bytes: Uint8Array; review?: object; file: OfficeDocumentOptions['file']; makeTrackedCopy: OfficeDocumentOptions['makeTrackedCopy'] }>;
 
 function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiting, kept = false) {
-    const openedFile = kept ? { ...file, source: { kind: 'artifact', artifactId: 'kept-file', revision: 'rev1' } as const,
+    const openedFile = kept ? { ...file, source: { kind: 'artifact', artifactId: 'kept-file', revision: 'rev1' } as const, inspectArtifactReview: true as const,
         ref: { kind: 'artifact', handle: 'kept-file' } as const } : file;
     let revision = 'rev1';
     let bytes = letter?.bytes ?? workbook('12');
@@ -49,6 +50,8 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
     let comment: ((pressed: OfficeRemarks | null, allPlaceless: boolean) => void) | undefined;
     let lostAll = false;
     let changed: (() => void) | undefined;
+    let unreadable = false;
+    const review = letter?.review && Buffer.from(JSON.stringify(letter.review));
     let at: OfficeSelection | null = null;
     const saveOpenableContent = vi.fn<NonNullable<OfficeDocumentOptions['host']['saveOpenableContent']>>(async request => {
         expect(request.expectedRevision).toBe(revision);
@@ -57,8 +60,9 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
         return { status: 'saved', revision };
     });
     const host: OfficeDocumentOptions['host'] = {
-        statOpenableContent: async () => ({ status: 'ready', sizeBytes: bytes.length, contentClass: 'binary', mimeType: 'application/octet-stream', revision }),
-        readOpenableContent: async () => ({ status: 'ready', revision, content: { kind: 'base64', base64: Buffer.from(bytes).toString('base64') } }),
+        statOpenableContent: async ref => unreadable ? { status: 'unavailable', errorCode: 'endpoint_offline' }
+            : { status: 'ready', sizeBytes: (ref.handle === 'review' && review || bytes).length, contentClass: 'binary', mimeType: 'application/octet-stream', revision },
+        readOpenableContent: async ({ ref }) => ({ status: 'ready', revision, content: { kind: 'base64', base64: Buffer.from(ref.handle === 'review' && review || bytes).toString('base64') } }),
         executeAction: async (_action, input) => {
             if (!waiting?.change) return { kind: 'no_review' };
             if (!(input && typeof input === 'object' && 'operation' in input)) return { kind: 'review', state: 'prepared', change: waiting.change };
@@ -87,7 +91,9 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
     return {
         saveOpenableContent,
         /** Somebody else wrote the file. */
-        arrive: (text: string) => act(async () => { bytes = workbook(text); revision = 'changed'; changed?.(); }),
+        arrive: (text: string) => act(async () => { unreadable = false; bytes = workbook(text); revision = 'changed'; changed?.(); }),
+        /** Somebody else wrote it, and it can't be read from here. */
+        arriveUnreadable: () => act(async () => { unreadable = true; changed?.(); }),
         select: () => act(async () => { at = { kind: 'cells', place, rects: [{ x: 20, y: 40, width: 90, height: 20 }] }; select?.(at); }),
         /** Somebody presses words that others commented. */
         pressComment: (pressed: OfficeRemarks) => act(async () => { comment?.(pressed, false); }),
@@ -414,6 +420,24 @@ it('keeps Find and Edit in the file head while a change waits and while its Undo
     expect(page.element('office-kept')?.textContent).toBe('As it was before');
 });
 
+it('shows the change that waits in a kept sheet once a computer can answer again', async () => {
+    const source = { kind: 'artifact', artifactId: 'kept-file', revision: 'rev1' } as const;
+    const surface = createSurfaceContextFixture({ target: { kind: 'app' }, machineExecutionReady: false });
+    let publish: ((next: typeof surface) => void) | undefined;
+    const executeAction = vi.fn().mockRejectedValueOnce(Object.assign(new Error('The computer is away'), { code: 'machine_offline' }))
+        .mockResolvedValue({ kind: 'review', state: 'prepared', change: { changeId: '0b0f3a7e-6f0f-4c0a-9a53-0d1f7f1f2a11', source,
+            before: { sha256: 'a'.repeat(64) }, after: { sha256: 'b'.repeat(64) },
+            changes: [{ place, label: 'Prices', before: 11, after: 12 }], consequences: [], notices: [] } });
+    const page = await fileFixture(undefined, undefined, undefined, true).open({ executeAction,
+        context: async () => surface, async watchContext(listener: NonNullable<typeof publish>) { publish = listener; return { async dispose() {} }; },
+    } as Partial<RenderContext['hostApi']>);
+    await vi.waitFor(() => expect(executeAction).toHaveBeenCalledTimes(1));
+    expect(page.element('office-change-card')).toBeNull();
+    await act(async () => { publish!({ ...surface, machineExecutionReady: true }); });
+    await vi.waitFor(() => expect(page.element('office-change-card')?.textContent).toContain('12'));
+    expect(executeAction).toHaveBeenCalledTimes(2);
+});
+
 it("puts a letter's copy with tracked changes into the file's menu and says how each try went", async () => {
     const bytes = new Uint8Array(await readFile(join(import.meta.dirname, 'office/fixtures/word-section-marks.docx')));
     const sha256 = computeSha256HexDigest(bytes);
@@ -421,7 +445,8 @@ it("puts a letter's copy with tracked changes into the file's menu and says how 
     const make = vi.fn<NonNullable<OfficeDocumentOptions['makeTrackedCopy']>>()
         .mockResolvedValueOnce({ code: 'could_not_load' }).mockResolvedValue({ bytes: Uint8Array.of(0x50, 0x4b).buffer });
     const file = fileFixture(undefined, { bytes, makeTrackedCopy: make, file: {
-        source, ref: { kind: 'artifact', handle: 'now' }, beforeRef: { kind: 'artifact', handle: 'before' }, format: 'docx',
+        source, ref: { kind: 'artifact', handle: 'now' }, reviewRef: { kind: 'artifact', handle: 'review' }, format: 'docx',
+    }, review: { beforeRef: { kind: 'artifact', handle: 'before' },
         change: { changeId: '0b0f3a7e-6f0f-4c0a-9a53-0d1f7f1f2a11', source, before: { sha256, revision: 'rev0' },
             after: { sha256, revision: 'rev1' }, changes: [], consequences: [], notices: [] },
     } });
@@ -472,14 +497,17 @@ it("opens a letter's comments from the file's menu only while none of them has a
     await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ menu: [{ id: 'word-comments', label: 'Comments' }] })));
 });
 
+function commentedLetter(bytes: Uint8Array): Letter {
+    const source = { kind: 'artifact', artifactId: 'letter', revision: 'rev1' } as const;
+    return { bytes, makeTrackedCopy: vi.fn(), file: { format: 'docx', source, ref: { kind: 'artifact', handle: 'letter' }, reviewRef: { kind: 'artifact', handle: 'review' } },
+        review: { beforeRef: { kind: 'artifact', handle: 'before' }, change: { changeId: '0b0f3a7e-6f0f-4c0a-9a53-0d1f7f1f2a11', source,
+            before: { sha256: 'a'.repeat(64), revision: 'rev0' }, after: { sha256: computeSha256HexDigest(bytes), revision: 'rev1' }, changes: [], consequences: [], notices: [] } } };
+}
+
 it.each(['wide', 'narrow'] as const)('reads the comments at the pressed words above the Word menu\'s own rows, and closes back to the bar (%s)', async width => {
     pageIs(width);
     const bytes = workbook('Every piece travels in paper.');
-    const sha256 = computeSha256HexDigest(bytes);
-    const makeTrackedCopy = vi.fn();
-    const letter = fileFixture(undefined, { bytes, makeTrackedCopy, file: { ...file, format: 'docx', source: { kind: 'artifact', artifactId: 'letter', revision: 'rev1' },
-        ref: { kind: 'artifact', handle: 'letter' }, beforeRef: { kind: 'artifact', handle: 'before' },
-        change: { changeId: 'change', before: { sha256: 'a'.repeat(64) }, after: { sha256 }, changes: [], notices: [] } } as unknown as OfficeDocumentOptions['file'] });
+    const letter = fileFixture(undefined, commentedLetter(bytes));
     const page = await letter.open();
     await letter.selectParagraph();
     expect(page.element('office-remarks')).toBeNull();
@@ -504,4 +532,20 @@ it.each(['wide', 'narrow'] as const)('reads the comments at the pressed words ab
     await act(async () => { menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
     expect(page.element('office-remarks')).toBeNull();
     expect(page.element('office-selection-bar')!.closest('[hidden]')).toBeNull();
+});
+
+it('leaves the comments open while a newer version of the letter cannot be read, and closes them when it is drawn', async () => {
+    const letter = fileFixture(undefined, commentedLetter(workbook('Every piece travels in paper.')));
+    const page = await letter.open();
+    await letter.pressComment({ rects: [{ x: 20, y: 40, width: 90, height: 20 }], placeless: [],
+        remarks: [{ id: 0, author: 'Nora', date: null, text: 'Is paper enough?', reply: false, resolved: false }] });
+    await letter.arriveUnreadable();
+    await vi.waitFor(() => expect(page.element('office-newer-not-shown')).not.toBeNull());
+    expect(page.element('office-remarks')?.textContent).toContain('Is paper enough?');
+
+    // They belong to the version that is gone; its words may no longer carry them.
+    await letter.arrive('Every piece travels in straw.');
+    await vi.waitFor(() => expect(page.element('office-newer-not-shown')).toBeNull());
+    expect(page.element('office-remarks')).toBeNull();
+    await vi.waitFor(() => expect(page.element('office-page')?.dataset.viewer).toBe('ready'));
 });

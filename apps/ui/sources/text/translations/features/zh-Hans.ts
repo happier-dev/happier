@@ -4628,6 +4628,7 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
         emptyHint: '或者让智能体“把它保存为工件”。',
         loadFailedTitle: '无法加载你的工件',
         loadFailedBody: '请稍后重试。没有任何内容丢失。',
+        newerNotShown: '无法显示此文件的最新版本。这是上一个版本。',
         retainedBody: "无法刷新。正在显示上次加载的工件。",
         loadingBody: "仍在加载其余内容。",
         countSoFar: ({ count }) => `目前已加载 ${count} 个工件`,

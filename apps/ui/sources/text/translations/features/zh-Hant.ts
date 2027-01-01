@@ -4649,6 +4649,7 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
         emptyHint: '或請代理「把它儲存為成品」。',
         loadFailedTitle: '無法載入你的成品',
         loadFailedBody: '請稍後重試。沒有任何內容遺失。',
+        newerNotShown: '無法顯示此檔案的最新版本。這是上一個版本。',
         retainedBody: "無法重新整理。正在顯示上次載入的成品。",
         loadingBody: "仍在載入其餘內容。",
         countSoFar: ({ count }) => `目前已載入 ${count} 個成品`,

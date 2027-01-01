@@ -110,6 +110,7 @@
   "plugins.documentPreviews.officePage.fonts": "{fonts} no són en aquest ordinador, i es mostren altres tipus de lletra.",
   "plugins.documentPreviews.officePage.quickView": "Aquesta és una vista senzilla. Aquí no es pot seleccionar un lloc.",
   "plugins.documentPreviews.officePage.viewerSlow": "El visualitzador ha trigat massa a carregar-se. Aquesta és una vista senzilla.",
+  "plugins.documentPreviews.officePage.newerNotShown": "La darrera versió d’aquest fitxer no es pot mostrar. Aquesta és l’anterior.",
   "plugins.documentPreviews.officePage.password": "Aquest fitxer té contrasenya",
   "plugins.documentPreviews.officePage.fontShown": "{font} no és aquí, es mostra en {shown}.",
   "plugins.documentPreviews.officePage.moreRows": "i {count} files més",

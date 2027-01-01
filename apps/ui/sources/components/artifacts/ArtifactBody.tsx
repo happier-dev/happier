@@ -59,7 +59,7 @@ function ArtifactBodyFallback(props: ArtifactBodyProps) {
         preview={props.prepared?.htmlPreview} onRetry={props.onRetry} />;
     if ((artifact.rawHeader ?? artifact.header)?.kind === WIDGET_DEFINITION_ARTIFACT_KIND_V1) return <ArtifactWidgetBody
         artifact={artifact} lifetime={props.lifetime} />;
-    if (artifact.body !== null && typeof artifact.body === 'object') return <ArtifactBinaryBody
+    if (artifact.body !== null && typeof artifact.body === 'object') return <ArtifactBinaryBody followsNewest
         officeWordReview={artifact.rawHeader?.officeWordReview}
         previousPictureMayRemain={artifact.provenance?.previousPictureMayRemain}
         artifactId={artifact.id} reference={artifact.body} bodyVersion={artifact.bodyVersion} name={artifact.title || t('artifacts.untitled')} readBytes={readBytes}

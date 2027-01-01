@@ -4724,6 +4724,7 @@ const artifactsBrowserTranslations = { ca: {
         emptyHint: 'O demana a un agent “desa-ho com a artefacte”.',
         loadFailedTitle: 'No s’han pogut carregar els teus artefactes',
         loadFailedBody: 'Torna-ho a provar d’aquí a un moment. No s’ha perdut res.',
+        newerNotShown: 'La darrera versió d’aquest fitxer no es pot mostrar. Aquesta és l’anterior.',
         retainedBody: "No s’ha pogut actualitzar. Es mostren els darrers artefactes carregats.",
         loadingBody: "Encara es carrega la resta.",
         countSoFar: ({ count }) => `${count} ${count === 1 ? 'artefacte carregat' : 'artefactes carregats'} fins ara`,

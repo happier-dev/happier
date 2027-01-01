@@ -155,6 +155,7 @@
   "plugins.documentPreviews.officePage.notSentYet": "The change couldn’t be sent yet.",
   "plugins.documentPreviews.officePage.pictureWaits": "{reason} Your picture is still here.",
   "plugins.documentPreviews.officePage.pictureKind": "Choose a PNG, JPEG or GIF picture.",
+  "plugins.documentPreviews.officePage.newerNotShown": "The newest version of this file can’t be shown. This is the one before it.",
   "plugins.documentPreviews.officePage.password": "This file has a password",
   "plugins.documentPreviews.officePage.fontShown": "{font} isn’t here, shown in {shown}.",
   "plugins.documentPreviews.officePage.moreRows": "and {count} more rows",

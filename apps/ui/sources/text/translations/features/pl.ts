@@ -4737,6 +4737,7 @@ const artifactsBrowserTranslations = { pl: {
         emptyHint: 'Albo poproś agenta: „zapisz to jako artefakt”.',
         loadFailedTitle: 'Nie udało się wczytać artefaktów',
         loadFailedBody: 'Spróbuj ponownie za chwilę. Nic nie zostało utracone.',
+        newerNotShown: 'Nie można pokazać najnowszej wersji tego pliku. To jest poprzednia.',
         retainedBody: "Nie udało się odświeżyć. Wyświetlane są ostatnio wczytane artefakty.",
         loadingBody: "Reszta wciąż się wczytuje.",
         countSoFar: ({ count }) => `Wczytane dotąd artefakty: ${count}`,

@@ -188,6 +188,9 @@ it.each([
     const conflict = { status: 'changed', latest: { kind: 'artifact', handle: expect.any(String) } };
     const response = await api.saveOpenableContent!(save);
     expect(response).toEqual({ ...conflict, ...(by ? { by } : {}) });
+    // Words typed on the older version meet the newer one again, also now that the page's file has moved on to it.
+    expect(response).toMatchObject({ latest: binding.ref });
+    await expect(api.saveOpenableContent!(save)).resolves.toEqual({ ...conflict, ...(by ? { by } : {}) });
 });
 
 it.each([
@@ -195,6 +198,7 @@ it.each([
     { title: 'another person wins the guarded write with these bytes', moment: 'race', status: 'changed', finalVersion: 3 },
     { title: 'the Home drops the reply to a plain save', moment: 'lost', status: 'saved', finalVersion: 3 },
     { title: 'the Home drops the reply to an encrypted save', moment: 'lost', encrypted: true, status: 'saved', finalVersion: 3 },
+    { title: 'only its name was changed after opening', moment: 'renamed', status: 'saved', finalVersion: 3 },
     { title: 'a different edit follows the save with a lost reply', moment: 'later', status: 'changed', finalVersion: 4 },
     { title: 'the same bytes return two editions after opening', moment: 'laterEqual', status: 'changed', finalVersion: 4 },
     { title: 'another person wrote the equal successor when the reply was lost', moment: 'other', status: 'changed', finalVersion: 3 },
@@ -268,7 +272,7 @@ it.each([
         const response = await artifacts.handle(path, { ...init, method: 'POST', body: JSON.stringify({ ...upload, kind: upload.artifactKind }) });
         const reply: unknown = await response?.json();
         uploadReplies.push(reply);
-        if (moment === 'race') return { status: response?.status, body: reply };
+        if (moment === 'race' || moment === 'renamed') return { status: response?.status, body: reply };
         if (moment === 'later' || moment === 'laterEqual') saveFromElsewhere();
         return { dispatchThenFail: true };
     } });
@@ -283,6 +287,11 @@ it.each([
         readBytes: async () => bytes('opened bytes'),
     });
     if (moment === 'before') saveFromElsewhere();
+    if (moment === 'renamed') {
+        const renamed = { ...header, title: 'Letter.docx' };
+        artifacts.replaceStoredRow({ ...row, header: encodePlainArtifactStoredContent(renamed), headerVersion: 2, seq: 3, updatedAt: 3 });
+        expect(binding.follow({ revision: { headerVersion: 2, bodyVersion: 2 }, reference: opened, name: renamed.title })).toBe(true);
+    }
     const result = await binding.save!({ ref: binding.ref, expectedRevision: `artifact:2:${opened.sha256}`, base64: encodeBase64(prepared), as: 'replace' });
 
     expect(homes.requestsFor(ARTIFACT_UPLOAD_PATH_V1)).toHaveLength(moment === 'before' ? 0 : 1);
@@ -291,6 +300,7 @@ it.each([
             ? { success: false, error: 'version-mismatch' } : { success: true, bodyVersion: 3 },
     )]);
     const current = (await read())?.artifact;
+    if (moment === 'renamed') expect(current).toMatchObject({ title: 'Letter.docx' });
     expect(current).toMatchObject({ bodyVersion: finalVersion, body: { sha256: status === 'saved' ? hashArtifactBinaryContent(prepared) : external.sha256 } });
     if (encrypted && current) {
         expect(current.isDecrypted).toBe(true);
@@ -301,4 +311,49 @@ it.each([
     } else {
         expect(result).toMatchObject({ status, latest: { kind: 'artifact', handle: expect.any(String) } });
     }
+});
+
+it('opens later versions of one Document under the ref its page was given, and saves from the version the words were typed on', async () => {
+    const mime = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+    const edition = (bodyVersion: number, blobId: string) => {
+        const bytes = new TextEncoder().encode(`version ${bodyVersion}`);
+        return { bytes, revision: { headerVersion: bodyVersion, bodyVersion }, name: 'Slides.pptx',
+            reference: { blobId, mime, sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) } };
+    };
+    const first = edition(2, '4a294370-7575-4e56-9220-ea2c06025f32');
+    const second = edition(3, 'b6f2914d-6d3e-4128-aee1-4f842ed1efae');
+    const third = edition(4, 'c6f2914d-6d3e-4128-aee1-4f842ed1efae');
+    const slow = Promise.withResolvers<void>();
+    let thirdAnswers = false;
+    const { createArtifactOpenableContentBinding } = await import('./pluginSurfaceOpenableContent');
+    const binding = createArtifactOpenableContentBinding({ artifactId: 'slides', bodyVersion: 2, name: first.name, reference: first.reference,
+        readBytes: async (id, reference) => {
+            expect(id).toBe('slides');
+            if (reference.blobId === second.reference.blobId) await slow.promise;
+            if (reference.blobId === third.reference.blobId && !thirdAnswers) throw new Error('The Home is away');
+            return [first, second, third].find(candidate => candidate.reference.blobId === reference.blobId)!.bytes;
+        } });
+    const named = (shown: typeof first) => `artifact:${shown.revision.bodyVersion}:${shown.reference.sha256}`;
+    await expect(binding.stat()).resolves.toMatchObject({ status: 'ready', revision: named(first) });
+    // Nobody watches: whoever shows this version needs a page of its own for the next one. The same version is no news.
+    expect(binding.follow(first)).toBe(true);
+
+    let told = 0;
+    const stop = binding.watch!(() => { told += 1; });
+    expect(binding.follow(second)).toBe(true);
+    const late = binding.stat();
+    expect(binding.follow(third)).toBe(true);
+    expect(binding.follow(second)).toBe(true);
+    expect(told).toBe(2);
+    slow.resolve();
+    // The older version answered last and is not what the page hears.
+    await expect(late).resolves.toMatchObject({ status: 'unavailable' });
+    thirdAnswers = true;
+    await expect(binding.stat()).resolves.toMatchObject({ status: 'ready', revision: named(third) });
+    await expect(binding.read({ ref: binding.ref, expectedRevision: named(second), maxBytes: 1_000 })).resolves.toEqual({ status: 'changed' });
+    await expect(binding.read({ ref: binding.ref, expectedRevision: named(third), maxBytes: 1_000 })).resolves.toMatchObject({
+        status: 'ready', revision: named(third), content: { base64: encodeBase64(third.bytes) },
+    });
+    stop();
+    expect(binding.follow(edition(5, 'd6f2914d-6d3e-4128-aee1-4f842ed1efae'))).toBe(false);
 });

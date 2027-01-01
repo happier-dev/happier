@@ -10,7 +10,7 @@ import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projecti
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 import type { ArtifactFilePosition } from './artifactDetailsTab';
-import { readArtifactWordReviewMarker, resolveArtifactWordReviewBinding } from './artifactWordReviewBinding';
+import { createArtifactWordReviewBinding } from './artifactWordReviewBinding';
 
 /** App-targeted file viewers opt in to kept files; workspace targets keep their existing launch inputs. */
 export function resolveArtifactFileViewer(input: Parameters<typeof createArtifactOpenableContentBinding>[0] & Readonly<{
@@ -38,7 +38,6 @@ export function resolveArtifactFileViewer(input: Parameters<typeof createArtifac
     const keptWord = office && placement.descriptorId === 'docx-app-file';
     const keptFormat = !office ? undefined : placement.descriptorId === 'pptx-app-file' ? 'pptx'
         : placement.descriptorId === 'xlsx-app-file' ? 'xlsx' : undefined;
-    const marker = keptWord ? readArtifactWordReviewMarker(input.officeWordReview, input) : null;
 
     // A place is read only by the plugin that wrote it.
     const position = input.filePosition?.pluginId === placement.pluginId ? { fileViewerPosition: input.filePosition.position } : undefined;
@@ -49,12 +48,13 @@ export function resolveArtifactFileViewer(input: Parameters<typeof createArtifac
         launch: keptWord ? { name, ...(input.writableRevision ? { writable: true } : {}), ...position }
             : keptFormat ? { format: keptFormat, writable: input.writableRevision !== undefined,
             ...(input.previousPictureMayRemain ? { previousPictureMayRemain: input.previousPictureMayRemain } : {}), ...position } : position,
-        prepare: marker ? (current: ReturnType<typeof createArtifactOpenableContentBinding>, signal: AbortSignal) =>
-            resolveArtifactWordReviewBinding({ ...input, signal, marker, writable: input.writableRevision !== undefined }, current) : undefined,
         source: { kind: 'artifact' as const, artifactId: input.artifactId, revision: String(input.bodyVersion) },
-        bind: (signal: AbortSignal) => createArtifactOpenableContentBinding({
-            ...input, signal,
-            save: input.writableRevision ? { revision: input.writableRevision, account: input.scope } : undefined,
-        }),
+        bind: (signal: AbortSignal) => {
+            const content = createArtifactOpenableContentBinding({
+                ...input, signal,
+                save: input.writableRevision ? { revision: input.writableRevision, account: input.scope } : undefined,
+            });
+            return keptWord ? createArtifactWordReviewBinding({ ...input, signal }, content) : content;
+        },
     };
 }

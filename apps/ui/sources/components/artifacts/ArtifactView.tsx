@@ -64,7 +64,7 @@ import { isArtifactKindRefused, readArtifactKindRefusalHeader, useArtifactBody }
 import { ArtifactBodyActionsProvider, useArtifactBodyActionsHost, type ArtifactBodyActions } from './artifactBodyActions';
 import { ArtifactBody } from './ArtifactBody';
 import type { ArtifactFilePosition } from './artifactDetailsTab';
-import { useArtifactVersion, type ArtifactVersionRead } from './useArtifactVersion';
+import { endsOpenedArtifact, useArtifactVersion, type ArtifactVersionRead } from './useArtifactVersion';
 import { ArtifactVersionChoice } from './ArtifactVersionChoice';
 import { useAskForChange } from './useAskForChange';
 import { useArtifactDownload } from './useArtifactDownload';
@@ -166,6 +166,16 @@ function ArtifactKindView(props: React.ComponentProps<typeof ArtifactView>): Rea
         openedReviewRef.current = null;
     }
     const openedReview = openedReviewRef.current;
+    // A file's page stays too: it opens the next version in its own frame, and shows the one before while that one can't be read.
+    const openedFileRef = React.useRef<Readonly<{ key: string; listed: boolean; body: typeof body }> | null>(null);
+    const listed = props.artifact !== null;
+    if (body.state === 'ready' && artifact?.isDecrypted && artifact.body !== null && typeof artifact.body === 'object') {
+        openedFileRef.current = { key: reviewKey, listed, body: { ...body, result: body.result ?? { artifact } } };
+    } else if (openedFileRef.current?.key !== reviewKey || (openedFileRef.current.listed && !listed) || props.artifact?.isDecrypted === false
+        || !(body.state === 'loading' || (body.state === 'failed' && !endsOpenedArtifact(body.failure)))) {
+        openedFileRef.current = null;
+    }
+    const openedFile = body.state === 'ready' ? null : openedFileRef.current?.body ?? null;
     if (signInTeamId) {
         const card = <TeamSignInRequiredCard testID="artifact:teamSignInRequired" teamId={signInTeamId}
             serverId={props.lifetime?.scope.serverId ?? activeServerId} />;
@@ -195,7 +205,7 @@ function ArtifactKindView(props: React.ComponentProps<typeof ArtifactView>): Rea
                 title={t('reviewWalkthrough.detail.failedTitle')} replacesContent />}
         </>;
     }
-    return <ArtifactDocumentView {...props} body={body} />;
+    return <ArtifactDocumentView {...props} body={openedFile ?? body} readFailure={openedFile && body.state === 'failed' ? body : undefined} />;
 }
 
 /** Exactly the version a link names. While it is the newest it is the ordinary page; a later save leaves it open. */
@@ -253,6 +263,8 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     latestVersion?: number;
     /** The row the app holds for it, which names what was pressed while the read itself has nothing to show. */
     pressed?: DecryptedArtifact | null;
+    /** The next version couldn't be read: the one before stands, with this said above it. */
+    readFailure?: Readonly<{ failure?: unknown; retry: () => void }>;
 }>): React.ReactElement {
     const { body } = props;
     // A result opens at one version; an ordinary document reads as its newest.
@@ -439,6 +451,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     const unreachable = <>
         <DocHomeUnreachable serverId={addressedScope?.serverId} />
         {computerAway}
+        {props.readFailure ? <ArtifactBodyReadFailure title={t('artifacts.browser.newerNotShown')} failure={props.readFailure.failure} onRetry={props.readFailure.retry} /> : null}
     </>;
     // Whether exactly this version was accepted, as its read says; the answer to a press stands until that read comes back.
     const acceptance = openedVersion === undefined ? undefined : accepted?.read === body.result ? accepted.acceptance : body.result?.acceptance;

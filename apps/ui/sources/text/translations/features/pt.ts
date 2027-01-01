@@ -4718,6 +4718,7 @@ const artifactsBrowserTranslations = { pt: {
         emptyHint: 'Ou peça a um agente “salve isso como artefato”.',
         loadFailedTitle: 'Não foi possível carregar seus artefatos',
         loadFailedBody: 'Tente novamente em instantes. Nada foi perdido.',
+        newerNotShown: 'A versão mais recente deste arquivo não pode ser mostrada. Esta é a anterior.',
         retainedBody: "Não foi possível atualizar. Mostrando os últimos artefatos carregados.",
         loadingBody: "Ainda carregando o restante.",
         countSoFar: ({ count }) => `${count} ${count === 1 ? 'artefato carregado' : 'artefatos carregados'} até agora`,

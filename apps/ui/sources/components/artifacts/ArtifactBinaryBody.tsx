@@ -62,31 +62,30 @@ type ArtifactViewerMountProps = Pick<React.ComponentProps<typeof PluginSurfacePl
     source: NonNullable<ReturnType<typeof resolveArtifactFileViewer>>['source'];
     fallback: React.ReactElement;
     maxHeight: number;
-    prepare?: NonNullable<ReturnType<typeof resolveArtifactFileViewer>>['prepare'];
     authorName?: string;
     launch?: JsonObject;
+    /** The newest version the App read, for a page that opens it in place. */
+    edition?: Parameters<ReturnType<NonNullable<ReturnType<typeof resolveArtifactFileViewer>>['bind']>['follow']>[0];
+    /** This page doesn't follow its file: the newest version needs a page of its own. */
+    onOutdated?: () => void;
 }>;
 
-function ArtifactViewerMount({ bind, source, fallback, maxHeight, prepare, authorName, launch, ...host }: ArtifactViewerMountProps) {
-    const [mounted] = React.useState(() => ({ bind, source, prepare }));
+function ArtifactViewerMount({ bind, source, fallback, maxHeight, authorName, launch: currentLaunch, edition, onOutdated, ...host }: ArtifactViewerMountProps) {
+    const [mounted] = React.useState(() => ({ bind, source, launch: currentLaunch }));
     const [openableContent, setOpenableContent] = React.useState<ReturnType<typeof bind>>();
-    const [reviewLaunch, setReviewLaunch] = React.useState<JsonObject>();
     React.useEffect(() => {
         const controller = new AbortController();
-        if (mounted.prepare) {
-            void mounted.prepare(mounted.bind(controller.signal), controller.signal).then(prepared => {
-                if (controller.signal.aborted) return;
-                setReviewLaunch(prepared.launch);
-                setOpenableContent(prepared.binding);
-            });
-            return () => controller.abort();
-        }
         setOpenableContent(mounted.bind(controller.signal));
         return () => controller.abort();
     }, [mounted]);
+    React.useEffect(() => {
+        if (edition && openableContent && !openableContent.follow(edition)) onOutdated?.();
+    }, [openableContent, edition, onOutdated]);
+    // Later versions reach the page through its binding; its launch stays the one it was opened with.
+    const launch = edition ? mounted.launch : currentLaunch;
     const binding = React.useMemo(() => openableContent ? { openableContent } : undefined, [openableContent]);
     const launchInput = React.useMemo(() => openableContent ? { ref: openableContent.ref, source: mounted.source,
-        ...launch, ...reviewLaunch, ...(authorName ? { authorName } : {}) } : undefined, [openableContent, mounted, launch, reviewLaunch, authorName]);
+        ...launch, ...(openableContent.reviewRef ? { reviewRef: openableContent.reviewRef } : {}), ...(authorName ? { authorName } : {}) } : undefined, [openableContent, mounted, launch, authorName]);
     const frame = useArtifactFrame(maxHeight);
     if (!binding) return fallback;
     // A hosted page fills its frame and has no height of its own; a native viewer grows to its content.
@@ -100,6 +99,8 @@ type ArtifactBinaryBodyProps = Readonly<{ artifactId: string; name: string; refe
     /** The version these bytes belong to: Download saves the same one, also after a newer save. */
     bodyVersion?: number;
     writableRevision?: ArtifactRevisionV1;
+    /** The Document as it is now, in contrast to one version in History: a page that can follow it stays through later versions. */
+    followsNewest?: true;
     officeWordReview?: unknown;
     previousPictureMayRemain?: true;
     filePosition?: ArtifactFilePosition;
@@ -142,6 +143,14 @@ function ArtifactBinaryContent({ projection, ...props }: ArtifactBinaryBodyProps
             previousPictureMayRemain: props.previousPictureMayRemain, filePosition: props.filePosition });
     }, [projection, scope, props.artifactId, props.bodyVersion, props.name, props.writableRevision, props.readBytes,
         props.initialBytes, reference, platform, formFactor, props.officeWordReview, props.previousPictureMayRemain, props.filePosition]);
+    const [pages, setPages] = React.useState(0);
+    const openAnotherPage = React.useCallback(() => setPages(count => count + 1), []);
+    const edition = React.useMemo(() => props.followsNewest && props.bodyVersion !== undefined ? {
+        revision: props.writableRevision ?? { headerVersion: 0, bodyVersion: props.bodyVersion }, reference, name: props.name,
+        initialBytes: props.initialBytes, officeWordReview: props.officeWordReview,
+        ...(props.previousPictureMayRemain ? { previousPictureMayRemain: props.previousPictureMayRemain } : {}),
+    } : undefined, [props.followsNewest, props.writableRevision, props.bodyVersion, reference, props.name, props.initialBytes, props.officeWordReview,
+        props.previousPictureMayRemain]);
     const wordAuthor = useShareViewerProfile(pluginViewer?.keptWord ? scope : null);
     const wordAuthorName = wordAuthor ? resolveAccountDisplayLabelV1(wordAuthor) ?? undefined : undefined;
     const [preview, setPreview] = React.useState<Preview>({ key, phase: 'loading' });
@@ -233,10 +242,11 @@ function ArtifactBinaryContent({ projection, ...props }: ArtifactBinaryBodyProps
                 detail={filePreview.error ?? undefined}
                 action={readFailedForGood ? undefined : { label: t('common.retry'), onPress: props.onRetry ?? (() => setAttempt(value => value + 1)) }} />
             : binaryFallback ? pluginViewer ? <ArtifactViewerMount
-                key={JSON.stringify([scope?.serverId, scope?.accountId, key, props.bodyVersion, props.name,
-                    pluginViewer.placement.id, props.writableRevision?.headerVersion])}
+                key={JSON.stringify([scope?.serverId, scope?.accountId, pluginViewer.placement.id, ...(edition
+                    ? [props.artifactId, props.writableRevision !== undefined, props.filePosition, pages]
+                    : [key, props.bodyVersion, props.name, props.writableRevision?.headerVersion])])}
                 bind={pluginViewer.bind} source={pluginViewer.source} placement={pluginViewer.placement}
-                prepare={pluginViewer.prepare} authorName={wordAuthorName} launch={pluginViewer.launch} pluginUiProjection={projection}
+                edition={edition} onOutdated={openAnotherPage} authorName={wordAuthorName} launch={pluginViewer.launch} pluginUiProjection={projection}
                 serverId={scope?.serverId} platform={platform} formFactor={formFactor}
                 fallback={binaryFallback} maxHeight={scrollingWellHeight} /> : binaryFallback : card}
         {!hasBodyActions || hosted ? null : <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 }}>
