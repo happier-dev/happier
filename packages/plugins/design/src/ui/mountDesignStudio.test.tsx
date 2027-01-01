@@ -4934,6 +4934,49 @@ it('fills one repository design and undoes the saved frame edits', async () => {
   expect((await fixture.open()).work.parameters).toEqual(before.work.parameters);
 });
 
+it.each(['unchanged', 'earlier edit', 'new edit'] as const)(
+  'keeps the checkout peer’s unbound frame when Fill has %s',
+  async kind => {
+    const fixture = await mountCheckoutFill();
+    let fills = 0;
+    const studio = await fixture.mount(REPO.path, async (id, value) => {
+      const result = await fixture.invoke(id, value);
+      if (id === DESIGN_ACTION_IDS.templateApply) fills++;
+      return result;
+    });
+    const press = async (label: string) => { await act(async () => button(studio.root, label).click()); };
+    const fill = async (headline?: string) => {
+      await press('Fill');
+      await press('Single');
+      if (headline !== undefined) await setFillHeadline(studio.root, headline);
+      const next = fills + 1;
+      await press('Create design');
+      await act(async () => vi.waitFor(() => expect(fills).toBe(next)));
+      await press('Design');
+    };
+
+    if (kind === 'earlier edit') {
+      await fill('Earlier headline');
+      await vi.waitFor(() => expect(button(studio.root, 'Undo').disabled).toBe(false));
+    }
+    const file = join(dirname(join(fixture.directory, REPO.path)), fixture.manifest.frames.checkout!.file);
+    const original = await readFile(file, 'utf8');
+    expect(original).toContain('Team plan');
+    const peer = original.replace('Team plan', 'Peer plan');
+    await writeFile(file, peer);
+    await fill(kind === 'new edit' ? 'New headline' : undefined);
+    expect(await readFile(file, 'utf8')).toBe(peer);
+    if (kind === 'unchanged') {
+      expect(button(studio.root, 'Undo').disabled).toBe(true);
+    } else {
+      expect(button(studio.root, 'Undo').disabled).toBe(false);
+      await press('Undo');
+      await vi.waitFor(async () => expect(filledHeadline((await fixture.open()).work)).toBe('Original'));
+      expect(await readFile(file, 'utf8')).toBe(peer);
+    }
+  },
+);
+
 function filledHeadline(work: ReturnType<typeof repoWork>) {
   const tree = work.frames[FRAME]!.layerTree;
   const headline = tree.nodes.headline;

@@ -71,7 +71,6 @@ import {
   DesignLayerEditV1Schema,
   DesignWorkV1Schema,
   collectDesignSceneAssetIds,
-  deriveObservedDesignLayerUndo,
   designLayerInversePassesLock,
   sameDesignFrameContent,
   setDesignWorkViewports,
@@ -2885,7 +2884,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function createFromTemplate(request: DesignFillCreateRequest) {
     const checkout = repo;
     if (checkout && designParameterBatchUpdatesWork(request)) {
-      await enqueueReopeningMutation(async (refuse, snapshot) => {
+      await enqueueReopeningMutation(async refuse => {
         try {
           const result = await input.executeAction(DESIGN_ACTION_IDS.templateApply, {
             ...mutationBasis(),
@@ -2893,21 +2892,20 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             ...(request.frameIds ? { frameIds: [...request.frameIds] } : {}),
             ...(request.viewportId ? { viewportId: request.viewportId } : {}),
           }, options);
-          if (!awaitingApproval(result, 'design', refuse)) return { result, snapshot };
+          if (!awaitingApproval(result, 'design', refuse)) return { result };
         } catch (error) {
           if (!isPluginError(error) || error.code !== 'design_repo_markup_confirmation_required') throw error;
           refuse(error);
           if (!stopped()) input.onStatus(error.message);
         }
-      }, ({ result, snapshot }) => {
-        const saved = DesignRepoSaveBasisSchema.parse(isRecord(result) ? result.repoSaveBasis : undefined);
-        if (committed && matchesRepoSceneBasis(saved, checkout.basis)) {
-          const step = deriveObservedDesignLayerUndo({ ...snapshot, parameters: committed.parameters }, committed);
-          if (step) {
-            if (!pluginJsonValuesEqual(snapshot.parameters, committed.parameters)) {
-              step.inverse.push({ op: 'set_parameters', parameters: snapshot.parameters ?? [] });
-            }
-            recordSavedLayerHistory(step, result);
+      }, ({ result }) => {
+        if (isRecord(result)) {
+          const saved = DesignRepoSaveBasisSchema.parse(result.repoSaveBasis);
+          const step = result.history;
+          if (isRecord(step) && typeof step.frameId === 'string' && typeof step.allowLocked === 'boolean'
+            && committed && matchesRepoSceneBasis(saved, checkout.basis)) {
+            const inverse = DesignLayerEditV1Schema.array().parse(step.inverse);
+            recordSavedLayerHistory({ frameId: step.frameId, inverse, allowLocked: step.allowLocked }, result);
           }
         }
         input.onStatus(say('plugins.design.ui.updated', 'Updated {title}.', { title }));

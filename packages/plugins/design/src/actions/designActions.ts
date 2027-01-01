@@ -41,7 +41,7 @@ import { prepareDesignFrameCopy } from '../artifacts/designFrameCopy.js';
 import { decodeDesignSystemContent, openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 import { deepestIssue,
     DesignFrameV1Schema, DesignLayerEditBatchV1Schema, DesignViewportV1Schema,
-    DesignParametersV1Schema, DesignWorkV1Schema, advanceDesignFrameRevisions, assertDesignFrameWritePreservesLocks, designLayerEditRequiresWorkRevision, editDesignWorkLayers, readDesignFrame, restoreDesignWork,
+    DesignParametersV1Schema, DesignWorkV1Schema, advanceDesignFrameRevisions, assertDesignFrameWritePreservesLocks, deriveObservedDesignLayerUndo, designLayerEditRequiresWorkRevision, editDesignWorkLayers, readDesignFrame, restoreDesignWork,
     setDesignWorkModeTokens, setDesignWorkPages, setDesignWorkViewports, type DesignLayerEditV1, type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
 import {
@@ -1061,7 +1061,11 @@ export const designActions = {
         if ('expectedRepoSaveBasis' in basis) {
             const result = editDesignWithLinkedTokens(work, basis.repoTokenModes, effective => fill(effective)[0]!);
             const saved = await save(context, basis, result.work, title, result.media);
-            return { ...saved, works: [{ ref: basis.ref, title: title ?? basis.title, frames: result.frames.map(frame => ({ ...frame,
+            const history = deriveObservedDesignLayerUndo({ ...work, parameters: saved.work.parameters }, saved.work);
+            if (history && !pluginJsonValuesEqual(work.parameters, saved.work.parameters)) {
+                history.inverse.push({ op: 'set_parameters', parameters: work.parameters ?? [] });
+            }
+            return { ...saved, ...(history ? { history } : {}), works: [{ ref: basis.ref, title: title ?? basis.title, frames: result.frames.map(frame => ({ ...frame,
                 frameRevision: saved.frameRevisions[frame.frameId] ?? frame.frameRevision })) }] };
         }
         const results = fill(work);
