@@ -31,6 +31,17 @@ test.each([
   }).body, `${opening}. You wanted to know below 50.`);
 });
 
+test.each([
+  ["It's 41. You wanted to know below 50.", '41 on Tuesday. You wanted to know below 50.'],
+  ["It's 41. Call the warehouse.", "It's 41. Call the warehouse."],
+])('the saved message %s is sent as %s', (body, expected) => {
+  assert.equal(formatWorkflowMetricNotice({
+    kind: 'threshold', saved: { title: 'Orders are below 50', body },
+    latest: { value: '41', periodStart: Date.UTC(2026, 3, 21), periodEnd: Date.UTC(2026, 3, 22) },
+    threshold: { side: 'below', limit: '50' }, clock: 'utc',
+  }).body, expected);
+});
+
 test('a recovery and its earlier breach use the weekday of each period', () => {
   const tuesday = Date.UTC(2026, 3, 21);
   const wednesday = Date.UTC(2026, 3, 22);

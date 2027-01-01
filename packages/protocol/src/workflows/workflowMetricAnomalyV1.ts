@@ -861,7 +861,9 @@ export function formatWorkflowMetricNotice({
     : saved?.title ?? (hasThreshold
         ? formatWorkflowThresholdNoticeTitle({ name: noticeName, ...threshold })
         : name || 'Your alert was reached');
-  const savedBody = earlier.length === 0 && !recovered ? saved?.body : undefined;
+  // The App saves its usual words with a check. Words that only repeat the rule leave the period to the notice.
+  const usualWords = hasThreshold && saved?.body === formatWorkflowThresholdNoticeBody({ value: latest.value, ...threshold });
+  const savedBody = earlier.length === 0 && !recovered && !usualWords ? saved?.body : undefined;
   const when = savedBody === undefined ? formatWorkflowNoticePeriod(latest, now) : '';
   let body = savedBody ?? (hasThreshold
     ? formatWorkflowThresholdNoticeBody({ value: latest.value, ...threshold, when })

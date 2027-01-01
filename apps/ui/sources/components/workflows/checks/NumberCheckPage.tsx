@@ -451,13 +451,13 @@ const PageNotice = ({ action, control, ...props }: Omit<React.ComponentProps<typ
 </View></ItemGroup>;
 
 /**
- * "41 on Friday": a daily number has the day it was counted for, any other the day it was read. A whole week is
+ * "41 on Friday": a daily number has the day it was counted for, any other the day it was read, and an hourly one its hour too. A whole week is
  * "last week" until the next one is over, and an older one has the date it began.
  */
 function sayPast(value: string, { at, period }: MetricCheckReading, unit: CheckUnit, nowMs: number): string {
     if (unit === 'week' && period) return t('viewChecks.pastWeek', { value, week: nowMs - period.to < 7 * DAY_MS ? null : formatCheckPeriod(period.from, true, 'since') });
     return t('viewChecks.pastOn', { value, day: unit === 'day' && period
-        ? formatWithCachedDateTimeFormatter(period.from, undefined, { weekday: 'long', timeZone: 'UTC' }) : formatWithCachedDateTimeFormatter(at, undefined, { weekday: 'long' }) });
+        ? formatWithCachedDateTimeFormatter(period.from, undefined, { weekday: 'long', timeZone: 'UTC' }) : formatWithCachedDateTimeFormatter(at, undefined, { weekday: 'long', ...(unit === 'hour' ? { hour: 'numeric', minute: '2-digit' } : {}) }) });
 }
 
 const sayStartOnceOn = (name: string | null) => sayWithComputer(name ?? t('viewChecks.thisComputer'), computer => t('viewChecks.startOnceOn', { computer }));
