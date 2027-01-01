@@ -15,6 +15,7 @@ import type { PressedRestrictedWorkflowStart } from './runInstalledRestrictedWor
 
 type PressedWorkflowMaterial = Readonly<{
   birth?: RestrictedWorkflowBirthV1;
+  signIns?: WorkflowRunSignInsV1;
   sources?: readonly WorkflowRunSavedSourceV1[];
 }>;
 const admittedWorkflowMaterial = new WeakMap<ExternalActionExecutionAuthorizationV1, PressedWorkflowMaterial>();
@@ -74,7 +75,13 @@ export function bindPressedRestrictedStartToCredentials(credentials: StoredCrede
     ...(start.sources ? { savedSources: start.sources } : {}),
     ...(start.replaySourceKey ? { replaySourceKey: start.replaySourceKey } : {}),
   }) : scoped;
-  return bindScopedWorkflowRun(credentialsForRun, { runId, requesterAccountId, ...(!start && providerSignIns ? { providerSignIns } : {}), ...(signIns ? { signIns } : {}) });
+  const environments = signIns?.startEnvironments;
+  const launchProfiles = !start && Array.isArray(environments)
+    ? environments.flatMap(environment => environment.launchProfile ? [environment.launchProfile] : [])
+    : [];
+  return bindScopedWorkflowRun(credentialsForRun, { runId, requesterAccountId,
+    ...(!start && providerSignIns ? { providerSignIns } : {}), ...(signIns ? { signIns } : {}),
+    ...(launchProfiles.length ? { launchProfiles } : {}) });
 }
 
 export function bindKeptStartToCredentials(credentials: StoredCredentials, runId: string, requesterAccountId: string,

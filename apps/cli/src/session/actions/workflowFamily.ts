@@ -612,9 +612,10 @@ export function createCliWorkflowFamily(
       const root = args.context.externalActionExecutionAuthorization;
       const pressed = root && isRestrictedWorkflowStartBindingV1(root.binding) ? root : undefined;
       const definitions = pressed ? createDefinitions(pressed)! : workflowDefinitions;
+      const pressedMaterial = readPressedWorkflowMaterial(pressed);
       const pressedCredentials = pressed && bindPressedRestrictedStartToCredentials(params.credentials!,
-        pressed.binding.workflowRequesterConfirmation!.runId, pressed.binding.accountId, readPressedWorkflowMaterial(pressed)?.birth ?? null,
-        undefined, readScopedRunSignIns(pressed));
+        pressed.binding.workflowRequesterConfirmation!.runId, pressed.binding.accountId, pressedMaterial?.birth ?? null,
+        undefined, pressedMaterial?.signIns ?? readScopedRunSignIns(pressed));
 
       // Each invocation retains its original proof; concurrent Session calls
       // must never spend another caller's authority through a shared closure.

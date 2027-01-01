@@ -315,6 +315,65 @@ it.each(modes.flatMap(mode => (['full', 'restricted', 'own'] as const).map(acces
   }, 600_000,
 );
 
+it("starts a plain guest's saved Workflow with their Preset on a Restricted computer", async () => {
+  const { owner, guest } = people.plain;
+  const presetVariable = 'WORKFLOW_GUEST_PRESET';
+  const presetValue = randomUUID();
+  const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'pressed-plain-preset'),
+    captureEnvironmentKeys: [presetVariable], logFullStdin: true, scenario: 'echo-user-text', keepLaunchConfigDir: true });
+  const machine = await fixture.enrollDaemon(owner, { env: { ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
+  expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'restricted',
+    principal: { kind: 'account', accountId: accountIdOf(guest) } })).toMatchObject({ kind: 'saved' });
+  const account = await connectAccount(guest);
+  const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: randomUUID(), name: 'Guest Workflow Preset',
+    createdAt: Date.now(), updatedAt: Date.now(),
+    extraEnvironmentVariables: [{ name: presetVariable, value: presetValue, isSecret: false }] });
+  expect(await accept(guest, 'launch_profiles.create', { profile: preset, expectedRevision: 'absent' }))
+    .toMatchObject({ status: 'updated', id: preset.id });
+  const { machineId } = machine.target;
+  const onMachine = { executionRunTargetMachineId: machineId,
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } } } as const;
+
+  await guest.withPersonActionClient(async execute => {
+    const act = async (actionId: ActionId, input: unknown) => {
+      const result = await execute(actionId, input, onMachine);
+      if (!result.ok) throw new Error(`${actionId} refused: ${JSON.stringify(result)}`);
+      return result.result;
+    };
+    const startStep = async (profileId?: string) => {
+      const prompt = `pressed-plain-${randomUUID()}`;
+      const { definitionId, revision } = WorkflowDefinitionCreateResultV1Schema.parse(await act('workflow.definition.create', {
+        definitionId: randomUUID(), metadata: { title: prompt }, definition: {
+          version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only' }, blocks: [{
+            kind: 'step', id: 'answer', document: document(prompt), input: [],
+            execution: { conversation: { kind: 'fresh' }, connectedServices: account.choice, ...(profileId ? { profileId } : {}) },
+            result: { kind: 'text' },
+          }],
+        },
+      }));
+      const { run } = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', {
+        runId: randomUUID(), executionTarget: { kind: 'session' }, source: { kind: 'saved', definitionId, revision },
+      }));
+      const outcome = await act('workflow.run.wait', { runId: run.id, timeoutSeconds: 180, conditions: ['terminal', 'attention'] });
+      const { invocationDetails } = WorkflowInvocationListResultV1Schema.parse(await act(
+        'workflow.run.invocations.list', { runId: run.id, includeContent: true },
+      ));
+      const step = invocationDetails?.find(row => row.progress.invocationPath.blockId === 'answer');
+      expect(outcome, JSON.stringify(step?.progress.reason)).toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
+      if (step?.progress.execution?.kind !== 'session') throw new Error('Workflow did not start a Session');
+      expect(storedSession(step.progress.execution.sessionId)).toEqual({ accountId: accountIdOf(guest), keyCopy: null });
+      const events = await readFakeClaudeLogEvents(agent.logPath);
+      const message = events.find(event => event.type === 'sdk_stdin' && typeof event.userText === 'string' && event.userText.includes(prompt));
+      expect(message).toBeDefined();
+      const launch = events.find(event => event.type === 'invocation' && event.invocationId === message?.invocationId);
+      expect(launch).toBeDefined();
+      return launch?.environmentAttestation?.[presetVariable];
+    };
+    expect((await startStep())?.present).not.toBe(true);
+    expect(await startStep(preset.id)).toMatchObject({ sha256: createHash('sha256').update(presetValue).digest('hex') });
+  });
+});
+
 it.each(['restricted', 'full'] as const)('finishes a pressed encrypted guest Workflow with %s access', async accessClass => {
   const { owner, guest } = people.encrypted;
   const agentDir = join(testDir, `pressed-${accessClass}`);

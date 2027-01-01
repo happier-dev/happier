@@ -610,7 +610,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     }
     // The managed codec admits sign-ins only on the exact Run or Review start.
     if (opened?.backgroundStartMode === 'plain') {
-      if (!pressedWorkflowStart) plainStartSignIns = opened.runSignIns;
+      plainStartSignIns = opened.runSignIns;
       opened.material.machineKey.fill(0);
     } else if (opened?.runSignIns) {
       if (!input.receivingFullMachine && !scopedDetachedRun && !authorization.binding.restrictedReviewStartCodec) {
@@ -1733,7 +1733,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   if (admittedAuthorization && pressedWorkflowStart) {
     const sources = restrictedWorkflowBirth?.sources ?? plainPressedStart?.workflowRunSources;
     retainPressedWorkflowMaterial(admittedAuthorization, { ...(restrictedWorkflowBirth ? { birth: restrictedWorkflowBirth } : {}),
-      ...(sources ? { sources } : {}) });
+      ...(sources ? { sources } : {}), ...(plainStartSignIns ? { signIns: plainStartSignIns } : {}) });
   }
   const scopedStart = admittedAuthorization !== undefined && (pressedWorkflowStart || restrictedSessionStart !== undefined || restrictedReviewBirth !== undefined
     || matchesInstalledRestrictedSpawnScope(undefined, admittedAuthorization));
@@ -1751,7 +1751,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   });
   else if (admittedAuthorization) {
     const scopedRunStart = scopedDetachedRun && actionId.data === EXECUTION_RUN_START_ACTION_ID_V1;
-    if (plainStartSignIns) retainScopedRunSignIns(admittedAuthorization, plainStartSignIns);
+    if (!pressedWorkflowStart && plainStartSignIns) retainScopedRunSignIns(admittedAuthorization, plainStartSignIns);
     else if (scopedRunStart && reviewRunner?.runSignIns) retainScopedRunSignIns(admittedAuthorization, reviewRunner.runSignIns);
     else if (rootBinding?.accountEncryptionMode === 'plain' && envelope.data.v === 1) {
       const providerSignIns = scopedRunStart || isScopedReviewStartBindingV1(admittedAuthorization.binding)
