@@ -194,6 +194,8 @@ describe('workflow Add Action picker', () => {
     it.each([
         ['Notify', 'add-action:notifications.notify_me', { kind: 'action', actionId: 'notifications.notify_me' }],
         ['If', 'add-if', { kind: 'if' }],
+        ['Repeat', 'add-loop', { kind: 'loop' }],
+        ['Wait for you', 'add-wait', { kind: 'wait' }],
     ] as const)('ranks the %s title above description matches and inserts it on Enter', async (query, optionId, request) => {
         await serveActionCatalog();
         const onAdd = vi.fn();
@@ -249,6 +251,19 @@ describe('workflow Add Action picker', () => {
         for (const hint of [t('commandPalette.hints.move'), t('workflows.page.blocks.insertHint'), t('commandPalette.hints.close')]) {
             expect(footer).toContain(hint);
         }
+    });
+    it('lists the eight kinds of the design in its order, then every further kind', async () => {
+        await serveActionCatalog();
+        const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={vi.fn()} />);
+        await screen.pressByTestIdAsync('add');
+        const { Item } = await import('@/components/ui/lists/Item');
+        const rows = () => screen.findAllByType(Item).filter(node => String(node.props.testID).startsWith('selection-list:add-root:option:add-'))
+            .map(node => String(node.props.testID).slice('selection-list:add-root:option:add-'.length));
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(rows()).toEqual(['step', 'action', 'workflow', 'if', 'loop', 'parallel', 'group', 'wait',
+                'code', 'check-first', 'webhook', 'command', 'finish']);
+        });
     });
     it('keeps the Add viewport steady when opening a workflow submenu', async () => {
         const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={vi.fn()} />);
@@ -499,7 +514,7 @@ describe('workflow Add Action picker', () => {
             expect(screen.findByTestId(optionId)).toBeTruthy();
         });
         // The root's Action explanation may remain once; it is not every row's subtitle.
-        expect(screen.getTextContent().split(t('workflows.page.blocks.noAgentTurn')).length).toBeLessThanOrEqual(2);
+        expect(screen.getTextContent().split(t('workflows.page.blocks.menuActionSub')).length).toBeLessThanOrEqual(2);
         const inputs = screen.findAll((node) => (node.type as unknown) === 'TextInput' && typeof node.props.onChangeText === 'function');
         expect(inputs).toHaveLength(1);
         await act(async () => { inputs[0]!.props.onChangeText(query); });

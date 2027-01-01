@@ -460,8 +460,8 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             debounceMs: 0, loadingSkeletonRows: 0,
             resolve: async () => ({ options: allActionOptions.filter(option => !listed.some(id => option.id === optionId(`action:${id}`))) }),
         });
+        const kindIcon = (name: React.ComponentProps<typeof Icon>['name']) => () => <Icon name={name} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
         if (props.purpose === 'verb') {
-            const verbIcon = (name: React.ComponentProps<typeof Icon>['name']) => () => <Icon name={name} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
             // A verb is the Action's own preset. While the catalog doesn't list that Action here (still reading, or this
             // Machine's Actions unreadable) the verb stays in the menu, unavailable, saying why: verbs never vanish.
             const verbPreset = (actionId: string, verb: 'command' | 'message', icon: React.ComponentProps<typeof Icon>['name']): SelectionListOption => {
@@ -469,11 +469,11 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                 const spec = listed === undefined ? undefined : findWorkflowActionSpec(actionId, catalog.specs) ?? listed;
                 const label = t(`workflows.sentence.verbs.${verb}Menu`);
                 const projectionError = spec === undefined ? undefined : spec.projectionError ?? projectionErrorsById[spec.id];
-                if (spec === undefined || projectionError !== undefined) return { id: optionId(`verb-${verb}`), label, icon: verbIcon(icon),
+                if (spec === undefined || projectionError !== undefined) return { id: optionId(`verb-${verb}`), label, icon: kindIcon(icon),
                     disabled: true, subtitle: catalog.phase === 'loading' ? t('common.loading')
                         : t('workflows.page.blocks.actionUnavailable', { action: label }) };
                 const { rightAccessory: _source, ...option } = actionOption(spec);
-                return { ...option, id: optionId(`verb-${verb}`), label, subtitle: t(`workflows.sentence.verbs.${verb}Sub`), icon: verbIcon(icon) };
+                return { ...option, id: optionId(`verb-${verb}`), label, subtitle: t(`workflows.sentence.verbs.${verb}Sub`), icon: kindIcon(icon) };
             };
             return {
                 id: 'verb-root',
@@ -486,11 +486,11 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                         verbPreset('machines.command.run', 'command', 'terminal'),
                         verbPreset('session.message.send', 'message', 'chat-circle'),
                         { id: optionId('verb-session'), label: t('workflows.sentence.verbs.sessionMenu'), subtitle: t('workflows.sentence.verbs.sessionSub'),
-                            icon: verbIcon('sparkle'), onSelect: add({ kind: 'step' }) },
+                            icon: kindIcon('sparkle'), onSelect: add({ kind: 'step' }) },
                     ] },
                     { kind: 'static', id: 'another', options: [
                         { id: optionId('verb-another'), label: t('workflows.sentence.verbs.anotherMenu'), subtitle: t('workflows.sentence.verbs.anotherSub'),
-                            subtitleLines: 2, icon: verbIcon(WORKFLOW_BLOCK_KIND_GLYPH.action), openStep: actionsStep },
+                            subtitleLines: 2, icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.action), openStep: actionsStep },
                     ] },
                     actionSearch(['machines.command.run', 'session.message.send']),
                 ],
@@ -505,29 +505,34 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             footerHints: paletteKeyHints,
             sections: [
                 {
-                    // The palette opens straight on its steps (lab workflow-canvas-v2-1205 canvas-palette): no heading.
+                    // The eight kinds of the design, in its order and words, under no heading (lab workflow-canvas-v2-1205
+                    // canvas-palette). A kind is also found by the name its step carries ("If", "Repeat", "Wait for you").
                     kind: 'static',
                     id: 'kinds',
                     options: namedOptions([
-                        { id: optionId('step'), label: t('workflows.editor.addStep'), subtitle: t('workflows.page.blocks.agentSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.step} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'step' }) },
-                        { id: optionId('code'), label: t('workflows.page.blocks.codeTitle'), subtitle: t('workflows.page.blocks.codeSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.code} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'code' }) },
-                        { id: optionId('finish'), label: t('workflows.page.blocks.finishTitle'), subtitle: t('workflows.page.blocks.finishSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.finish} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'finish' }) },
-                        { id: optionId('check-first'), label: t('workflows.page.blocks.checkFirstTitle'), subtitle: t('workflows.page.blocks.checkFirstSub'), icon: () => <Icon name="shield-check" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'check_first' }) },
-                        { id: optionId('workflow'), label: t('workflows.page.blocks.menuRun'), subtitle: t('workflows.page.blocks.workflowSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.workflow} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, openStep: workflowsStep },
-                        { id: optionId('action'), label: t('workflows.page.blocks.menuAction'), subtitle: t('workflows.page.blocks.noAgentTurn'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.action} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, openStep: actionsStep },
-                        ...effectPresets,
-                        { id: optionId('wait'), label: t('workflows.page.blocks.menuWait'), subtitle: t('workflows.page.blocks.waitSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.wait} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'wait' }) },
+                        { id: optionId('step'), label: t('workflows.editor.addStep'), subtitle: t('workflows.page.blocks.agentSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.step), onSelect: add({ kind: 'step' }) },
+                        { id: optionId('action'), label: t('workflows.page.blocks.menuAction'), subtitle: t('workflows.page.blocks.menuActionSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.action), openStep: actionsStep },
+                        { id: optionId('workflow'), label: t('workflows.page.blocks.menuRun'), subtitle: t('workflows.page.blocks.menuRunSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.workflow), openStep: workflowsStep },
+                        { id: optionId('if'), label: t('workflows.editor.unnamedIf'), subtitle: t('workflows.page.blocks.ifSub'), exactSearchText: t('workflows.editor.addIf'),
+                            searchText: `${t('workflows.editor.addIf')} ${t('workflows.editor.otherwise')} ${t('workflows.editor.branch')}`, icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.if), onSelect: add({ kind: 'if' }) },
+                        { id: optionId('loop'), label: t('workflows.editor.unnamedLoop'), subtitle: t('workflows.page.blocks.loopSub'), exactSearchText: t('workflows.editor.addLoop'),
+                            searchText: t('workflows.editor.addLoop'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.loop), onSelect: add({ kind: 'loop' }) },
+                        { id: optionId('parallel'), label: t('workflows.editor.addParallel'), subtitle: t('workflows.page.blocks.parallelSub'),
+                            searchText: `${t('workflows.editor.unnamedParallel')} ${t('workflows.editor.branch')}`, icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.parallel), onSelect: add({ kind: 'parallel' }) },
+                        { id: optionId('group'), label: t('workflows.page.blocks.menuGroup'), subtitle: t('workflows.page.blocks.groupSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.group), onSelect: add({ kind: 'group' }) },
+                        { id: optionId('wait'), label: t('workflows.page.blocks.menuWait'), subtitle: t('workflows.page.blocks.menuWaitSub'), exactSearchText: t('workflows.page.blocks.waitTitle'),
+                            searchText: t('workflows.page.blocks.waitTitle'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.wait), onSelect: add({ kind: 'wait' }) },
                     ]),
                 },
                 {
                     kind: 'static',
-                    id: 'structure',
-                    title: t('workflows.actionTitles.structure'),
+                    id: 'more-kinds',
+                    title: t('common.more'),
                     options: namedOptions([
-                        { id: optionId('group'), label: t('workflows.editor.addGroup'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.group} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'group' }) },
-                        { id: optionId('parallel'), label: t('workflows.editor.addParallel'), subtitle: t('workflows.page.blocks.parallelSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.parallel} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'parallel' }) },
-                        { id: optionId('loop'), label: t('workflows.editor.addLoop'), subtitle: t('workflows.page.blocks.loopSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.loop} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'loop' }) },
-                        { id: optionId('if'), label: t('workflows.editor.addIf'), subtitle: t('workflows.page.blocks.ifSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.if} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'if' }) },
+                        { id: optionId('code'), label: t('workflows.page.blocks.codeTitle'), subtitle: t('workflows.page.blocks.codeSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.code), onSelect: add({ kind: 'code' }) },
+                        { id: optionId('check-first'), label: t('workflows.page.blocks.checkFirstTitle'), subtitle: t('workflows.page.blocks.checkFirstSub'), icon: kindIcon('shield-check'), onSelect: add({ kind: 'check_first' }) },
+                        ...effectPresets,
+                        { id: optionId('finish'), label: t('workflows.page.blocks.finishTitle'), subtitle: t('workflows.page.blocks.finishSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.finish), onSelect: add({ kind: 'finish' }) },
                     ]),
                 },
                 ...(searchingRoot ? [{
