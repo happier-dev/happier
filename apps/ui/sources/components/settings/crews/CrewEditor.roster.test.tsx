@@ -1,6 +1,6 @@
 import React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -8,6 +8,7 @@ import type { CrewArtifactV1 } from '@happier-dev/protocol/sessions';
 import { BUILT_IN_ROLE_IDS_V1, BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -39,6 +40,7 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
 }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 
+beforeEach(() => stubBrowserEventWindowForTests('https://app.happier.test'));
 afterEach(() => { device.type = 'tablet'; standardCleanup(); });
 
 /** Happier's own Roles, as `roles.list` returns them and the catalog owner reads them. */

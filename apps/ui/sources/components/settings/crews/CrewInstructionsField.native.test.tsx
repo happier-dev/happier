@@ -29,6 +29,8 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
     spies: { alert: (_title, _message, buttons) => { departureAlert.buttons = buttons ?? []; } },
 }).module);
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+// Vitest resolves the extensionless editor to web; select the real CodeMirror bridge as Metro does.
+vi.mock('@/components/ui/code/editor/CodeEditor', () => import('@/components/ui/code/editor/CodeEditor.native'));
 vi.mock('react-native-webview', () => ({
     WebView: React.forwardRef<{ postMessage: (raw: string) => void }, BridgeProps>(function WebView(props, ref) {
         React.useImperativeHandle(ref, () => ({

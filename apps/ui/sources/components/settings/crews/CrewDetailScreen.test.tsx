@@ -1,10 +1,11 @@
 import React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { resolveRoleDefinitionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ArtifactOwnerV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { buildCrewArtifactHeaderV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
@@ -29,6 +30,7 @@ const navigation = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: navigation }).module);
 
+beforeEach(() => stubBrowserEventWindowForTests('https://app.happier.test'));
 afterEach(async () => { navigation.push.mockReset(); await standardCleanup(); });
 
 it('shows inherited Automations on an expanded Session row and leaves one-job rows without them', async () => {
