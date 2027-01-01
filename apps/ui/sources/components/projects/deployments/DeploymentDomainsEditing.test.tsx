@@ -673,6 +673,10 @@ describe('Environment → Domains: add form (P6)', () => {
   });
 
   it('opens the exact saved Domain check setup before enrolling a cadence', async () => {
+    const { storage } = await import('@/sync/domains/state/storage');
+    storage.setState({ profileScope: { serverId: scope.serverId, accountId: scope.accountId } });
+    storage.getState().applyMachines([], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+    storage.getState().markMachineListSettled(scope.serverId);
     const detail = createDeploymentEnvironmentDetailV1();
     const actions = domainActions(detail);
     const item = domain('public-domain', 'shop.example.com');
