@@ -97,7 +97,7 @@ it.each([
       identity: { instanceId: 'task-base-notice', mountNonce: 'notice' },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },
       surface: defineUiSurface(() => <TaskBaseNotice predecessor={{ entryRef: entry.entryRef, ...(name === undefined ? {} : { name }) }}
-        missingOnComputer={missingOnComputer} onUseProject={onUseProject} onChoose={onChoose} />),
+        missingOnComputer={missingOnComputer} recovery={{ useProject: onUseProject, chooseBranch: onChoose }} />),
       surfaceContext: createSurfaceContextFixture(),
       adapter: bindings => createPluginUiRnwSemanticSurfaceAdapter({ hostWork: true, actionBindings: { commit: bindings.commit } }),
       handlers: { openSurface },
@@ -116,4 +116,22 @@ it.each([
   expect(onUseProject).toHaveBeenCalledOnce();
   await act(async () => { await ui.press(await ui.getByRole('button', { name: 'Choose a branch…' })); });
   expect(onChoose).toHaveBeenCalledOnce();
+});
+
+it('keeps the predecessor link but offers no new start when branch recovery is unavailable', async () => {
+  let ui!: PluginUiTestkit;
+  await act(async () => {
+    ui = await createTaskActionControlTestkit({
+      identity: { instanceId: 'task-base-notice', mountNonce: 'notice' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <TaskBaseNotice predecessor={{ entryRef: entry.entryRef, name: 'Prepare the kitchen' }}
+        missingOnComputer={false} />),
+      surfaceContext: createSurfaceContextFixture(),
+      adapter: bindings => createPluginUiRnwSemanticSurfaceAdapter({ hostWork: true, actionBindings: { commit: bindings.commit } }),
+    });
+  });
+  fixtures.push(ui);
+  expect(await ui.getByRole('link', { name: 'Prepare the kitchen' })).toBeDefined();
+  expect.soft(await ui.queryByRole('button', { name: 'Start from the project’s branch' })).toBeUndefined();
+  expect.soft(await ui.queryByRole('button', { name: 'Choose a branch…' })).toBeUndefined();
 });

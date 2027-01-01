@@ -361,6 +361,7 @@ const DETAIL_ABOVE_FOOT_STYLE_V1 = Object.freeze({ ...DETAIL_FILL_STYLE_V1, ...T
 const DETAIL_TITLE_STYLE_V1 = Object.freeze({ flex: 1, minWidth: 0 });
 
 const EMPTY_SESSIONS: readonly TriageLinkedSessionProjectionV1[] = Object.freeze([]);
+const NO_ENTRY_ACTIONS: readonly TriageActionV1[] = Object.freeze([]);
 
 export type TriageDetailHeaderViewProps = Readonly<{
   /** Where a Task came from, for its line. */
@@ -486,6 +487,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   takeCreatedTaskStart?: TriageEntryActionControlsPropsV1['takeCreatedTaskStart'];
   target: TriageActionTargetV1;
   actions: TriageMountedActionsV1;
+  canStartWork: boolean;
   workflowSubject: TriageSourceWorkflowSubjectV1 | null;
   snapshot?: TriageSourceEntrySnapshotV1;
   display: TriageEntrySessionStartRequestV1['display'];
@@ -1023,7 +1025,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     <Stack gap="small">
       {props.workflowSubject === null ? null : <TriageEntryActionControls
         target={props.target}
-        actions={props.actions.actions}
+        actions={props.canStartWork ? props.actions.actions : NO_ENTRY_ACTIONS}
         accountCatalogReadable={props.actions.read.kind !== 'unreadable'}
         retrySameStartNotice={notice?.retrySameStart === true || retainedNotice?.retrySameStart === true}
         workflowSubject={props.workflowSubject}
@@ -1085,7 +1087,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
             id: props.pauseTaskId ?? TASK_PAUSE_ACTION, icon: props.pauseTaskId === undefined ? 'pause' as const : 'run' as const,
             ...props.pauseTask,
           }]),
-          ...(props.workflowSubject === 'issue' && props.snapshot !== undefined ? [{
+          ...(props.canStartWork && props.workflowSubject === 'issue' && props.snapshot !== undefined ? [{
             id: 'orchestrate', icon: 'workflow' as const,
             label: text('plugins.triage.surface.orchestrate.title', 'Orchestrate this'),
             disabled: busy,
@@ -1160,7 +1162,10 @@ function TriageEntryScopedActionRegion(props: Readonly<{
           missingBase.predecessor.ownerAccountId === viewerScope?.accountId ? undefined : missingBase.predecessor.ownerAccountId) },
           ...(missingBase.title === undefined ? {} : { name: missingBase.title }) }}
         missingOnComputer={giveResult?.type === 'creationFailed'}
-        onUseProject={controller.retryWithProjectBase} onChoose={controller.chooseBaseBranch} />
+        {...(props.canStartWork ? { recovery: {
+          useProject: controller.retryWithProjectBase,
+          chooseBranch: controller.chooseBaseBranch,
+        } } : {})} />
         : given && props.target.kind === 'entry' ? <TaskGiveNotice key={JSON.stringify(giveClaim ?? [noticeSessionId, giveRefusal])}
         result={giveResult}
         handedOver={handedOver} existing={controller.phase.kind === 'handoffSettled'} sessionName={sessionName}
@@ -1930,6 +1935,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const ownsTask = taskReview !== null && (taskReview.access === 'owner'
     || isPersonalTaskReferenceV1(row.entryRef, context.accountScope?.accountId));
   const canWriteTask = ownsTask || taskReview?.access === 'edit' || taskReview?.access === 'admin';
+  const canStartEntryWork = !isInternalTaskReferenceV1(row.entryRef) || canWriteTask;
   const canAllowTask = canWriteTask && (pause?.taskId === row.entryRef.entryId || ownsTask
     || taskReview?.pauseAccess === 'edit' || taskReview?.pauseAccess === 'admin');
   const terminalTask = snapshot?.state.presentation === 'resolved' || snapshot?.state.presentation === 'closed'
@@ -2273,8 +2279,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const taskStart = !isInternalTaskReferenceV1(row.entryRef) ? 'first'
     : waitingToStart || terminalTask || startedStillReading || (handover !== undefined && !handover.released) ? 'none'
       : personHasTask ? 'menu' : 'first';
-  const storyAgentEntry = isInternalTaskReferenceV1(row.entryRef)
-    && (!canWriteTask || (taskStart === 'none' && handover === undefined)) ? null : agentEntry;
+  const storyAgentEntry = !canStartEntryWork
+    || (isInternalTaskReferenceV1(row.entryRef) && taskStart === 'none' && handover === undefined) ? null : agentEntry;
   const sourceInstanceId = selected?.sourceInstanceId;
   const taskTitle = snapshot?.title;
   const attachmentTitle = actionPresentation?.label;
@@ -2750,7 +2756,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       </TriageIssueCompletionScope>;
       const jobChat = job.shown.model === null ? undefined : job.activity.get(job.shown.model.root.key);
       const inJobStart = (page: React.ReactNode) => (
-        <TriageJobStartScope model={job.shown.model} isPhase={job.shown.parent !== null} sourceInstanceId={selected?.sourceInstanceId ?? ''} canStart={selected !== null && task.edit !== null}
+        <TriageJobStartScope model={job.shown.model} isPhase={job.shown.parent !== null} sourceInstanceId={selected?.sourceInstanceId ?? ''} canStart={selected !== null && canStartEntryWork && task.edit !== null}
           disabledReason={startDisabledReason} configuredActions={props.actions}
           settleDeletion={() => settleJobDeletion.current?.(undefined, { keepUnrelatedNotice: true })}
           refreshStartModel={job.refreshStartModel}>{page}</TriageJobStartScope>
@@ -2774,6 +2780,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
             ? props.exactRead?.taskVersion : undefined}
           target={props.target}
           actions={props.actions}
+          canStartWork={canStartEntryWork}
           workflowSubject={workflowSubject}
           {...(snapshot === undefined ? {} : { snapshot })}
           display={display}

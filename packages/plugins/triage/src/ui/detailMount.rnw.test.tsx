@@ -165,7 +165,7 @@ import { GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../../../scm-github/src/observ
 import { encodeGithubTriageConfiguration } from '../../../scm-github/src/triage/configuration.js';
 import { buildGithubCollisionScope } from '../../../scm-github/src/triage/identity.js';
 import { getGithubTriageEntry } from '../../../scm-github/src/triage/operations.js';
-import { GITHUB_REPOSITORY_RESPONSE } from '../../../scm-github/src/triage/__fixtures__/githubResponses.js';
+import { GITHUB_ISSUE_RESPONSE, GITHUB_OTHER_REPOSITORY_RESPONSE, GITHUB_REPOSITORY_RESPONSE } from '../../../scm-github/src/triage/__fixtures__/githubResponses.js';
 import { createStubGithubTransport, GITHUB_TEST_ACCOUNT } from '../../../scm-github/src/triage/testkit/githubTriage.test-support.js';
 import type { TriageAdmittedGetExecutorV1 } from '../composer/resolveForDispatch.js';
 import { GithubOverviewResultV1Schema } from '../../../scm-github/src/triage/detail/contracts.js';
@@ -642,6 +642,7 @@ function createHarness(options: Readonly<{
     deferLinkedEntry?: boolean;
     taskEdit?: boolean;
     sharedTask?: boolean; taskGraph?: TaskGraphFixture; taskInventory?: boolean;
+    sharedTaskAccess?: 'edit' | 'owner';
     uninstalledSource?: boolean;
     noActiveSource?: boolean;
     unavailableSourceCode?: string;
@@ -926,6 +927,7 @@ function createHarness(options: Readonly<{
                         viewer: testkitViewer({ involvement: options.authorPullRequest ? ['author'] : options.taskEdit || options.responsible ? ['assignee'] : [] }),
                         ...(options.authorPullRequest ? { repository: FIXTURE_FIX_REPOSITORY } : {}),
                         sourceUpdatedAtMs: observationRevision.current,
+                        ...(options.sharedTaskAccess === undefined ? {} : { detailData: { state: 'unstarted', access: options.sharedTaskAccess } }),
                         ...(options.responsible ? { taskFields: { title: 'Review onboarding checklist', body: 'Read it before Friday.' } } : options.taskEdit ? { taskFields: {
                             title: mutated ? 'Replace the duplicated normalizer after mutation' : 'Replace the duplicated normalizer',
                             body: 'Complete source notes\n\nPreserve Markdown.  \n', dueDate: '2026-11-20',
@@ -1079,7 +1081,7 @@ let currentHarness: ReturnType<typeof createHarness> | null = null;
 let lastPageLocation: Readonly<{ subPath: string; backLocation: string | undefined }> | null = null;
 let lastPageNavigation: PluginUiPageNavigationV1 | null = null;
 
-type OwnHost = Partial<Pick<PluginUiPresentationHost, 'taskOwnWork' | 'renderTaskPersonTop' | 'renderSessionQuestion' | 'renderSessionPart'>>;
+type OwnHost = Partial<Pick<PluginUiPresentationHost, 'taskOwnWork' | 'taskShareSheet' | 'renderTaskPersonTop' | 'renderSessionQuestion' | 'renderSessionPart'>>;
 function OwnPresentationHost({ children, parentMenu, ...own }: React.PropsWithChildren<OwnHost & Readonly<{ parentMenu?: boolean }>>) {
     const host = useOptionalPluginUiPresentationHost()!;
     return <PluginUiPresentationHostProviderInternal host={{ ...host, ...own, ...(parentMenu !== true ? {} : { renderPopover: popover => {
@@ -1121,6 +1123,7 @@ async function mountShell(
         absentEntryIds?: readonly string[];
         /** The host's private-work door, as the app binds it. */
         taskOwnWork?: HostTaskOwnWork;
+        taskShareSheet?: OwnHost['taskShareSheet'];
         renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
         parentMenu?: boolean;
         renderSessionQuestion?: PluginUiPresentationHost['renderSessionQuestion'];
@@ -1182,6 +1185,7 @@ async function mountShell(
         fixPullRequestState?: 'unprojected' | 'unreachable';
         taskEdit?: boolean;
         sharedTask?: boolean; taskGraph?: TaskGraphFixture; taskInventory?: boolean;
+        sharedTaskAccess?: 'edit' | 'owner';
         taskPin?: Readonly<{ entryRef: ReturnType<TaskGraphFixture['ref']>; title: string }>;
         readSession?: PluginUiTestkitHostHandlers['readSession'];
         sharedTaskEdit?: boolean;
@@ -1222,6 +1226,7 @@ async function mountShell(
         ...(options.deferLinkedEntry === undefined ? {} : { deferLinkedEntry: options.deferLinkedEntry }),
         ...(options.taskEdit === undefined ? {} : { taskEdit: options.taskEdit }),
         ...(options.sharedTask === undefined ? {} : { sharedTask: options.sharedTask }),
+        ...(options.sharedTaskAccess === undefined ? {} : { sharedTaskAccess: options.sharedTaskAccess }),
         ...(options.responsible === undefined ? {} : { responsible: options.responsible }),
         ...(options.taskGraph === undefined ? {} : { taskGraph: options.taskGraph, taskInventory: options.taskInventory }),
         ...(options.uninstalledSource === undefined ? {} : { uninstalledSource: options.uninstalledSource }),
@@ -1302,6 +1307,7 @@ async function mountShell(
                     : React.cloneElement(entry as unknown as React.ReactElement<{ dataClient?: PluginUiDataClient }>, { dataClient });
                 const own: OwnHost = {
                     ...(options.taskOwnWork === undefined ? {} : { taskOwnWork: options.taskOwnWork }),
+                    ...(options.taskShareSheet === undefined ? {} : { taskShareSheet: options.taskShareSheet }),
                     ...(options.renderTaskPersonTop === undefined ? {} : { renderTaskPersonTop: options.renderTaskPersonTop }),
                     ...(options.renderSessionQuestion === undefined ? {} : { renderSessionQuestion: options.renderSessionQuestion }),
                     ...(options.renderSessionPart === undefined ? {} : { renderSessionPart: options.renderSessionPart }),
@@ -4763,7 +4769,8 @@ describe('opening a row into the source detail', () => {
         expect(opens[0].view).toEqual(TRIAGE_TASK_DETAIL_DESTINATION_V1);
         expect(parseTriageRouteSubPathV1(opens[0].subPath).selection).toEqual(taskRef);
         const task = await mountShell({
-            subPath: opens[0].subPath, accountData: true, sharedTask: true, noScannedEntries: true, automaticDemandOnly: true,
+            subPath: opens[0].subPath, accountData: true, sharedTask: true, sharedTaskAccess: 'owner',
+            noScannedEntries: true, automaticDemandOnly: true,
         });
         await expect(task.getByRole('heading', { name: title })).resolves.toBeDefined();
         await press(task, 'button', /options$/i);
@@ -5009,7 +5016,7 @@ describe('opening a row into the source detail', () => {
                 subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
                     selection: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(entryId, owner) } }),
                 activeSurface: true, automaticDemandOnly: true, accountData: true, noScannedEntries: true,
-                sharedTask: true, responsible, taskOwnWork: { open },
+                sharedTask: true, sharedTaskAccess: owner === undefined ? 'owner' : 'edit', responsible, taskOwnWork: { open },
             });
             await expect(shell.getByRole('heading', { name: 'Review onboarding checklist' })).resolves.toBeDefined();
             const options = await vi.waitFor(async () => {
@@ -5973,6 +5980,46 @@ ${pullRequestUrl}`);
         }
     });
 
+    it('keeps launch offers on an open GitHub issue', async () => {
+        const repository = GITHUB_OTHER_REPOSITORY_RESPONSE;
+        const transport = createStubGithubTransport({ respond(request) {
+            switch (new URL(request.url).pathname) {
+                case `/repositories/${repository.id}`: return { status: 200, body: repository };
+                case '/user': return { status: 200, body: { login: 'colleague' } };
+                case `/repos/${repository.full_name}/issues/7`: return { status: 200, body: GITHUB_ISSUE_RESPONSE };
+                case `/repos/${repository.full_name}/issues/7/parent`: return { status: 404, body: {} };
+                case `/repos/${repository.full_name}/issues/7/sub_issues`:
+                case `/repos/${repository.full_name}/issues/7/blocked_by`: return { status: 200, body: [] };
+                default: return undefined;
+            }
+        } });
+        const source = { pluginId: GITHUB_TEST_ACCOUNT.service.pluginId, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 };
+        const entryRef = { source, kindId: 'issue', collisionScope: buildGithubCollisionScope(String(repository.id)), entryId: '7' };
+        const instance = TriageConfiguredSourceInstanceV1Schema.parse({
+            v: 1, instance: { source, sourceInstanceId: INSTANCE }, localInstanceKey: 'github.com',
+            binding: { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, account: GITHUB_TEST_ACCOUNT },
+            configuration: { v: 1, token: encodeGithubTriageConfiguration({ v: 1, scope: { kind: 'account' } }) },
+        });
+        const page = await mountShell({
+            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef }),
+            activeSurface: true, accountData: true, noScannedEntries: true, automaticDemandOnly: true,
+            launchInput: buildTriageEntryDetailLaunchInput({
+                entryRef, sourceInstance: instance.instance,
+            }) as unknown as JsonValue,
+            exactSource: { instance, descriptor: GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1,
+                executeGet: async (_operation, request) => {
+                    const result = await getGithubTriageEntry(request, transport.context);
+                    // The fixture crosses this provider boundary in-process; the Action wire carries JSON.
+                    return TriageGetResultV1Schema.parse(JSON.parse(JSON.stringify(result)));
+                },
+            },
+        });
+        await expect(page.findByRole('button', { name: 'Ask' })).resolves.toBeDefined();
+        await expect(page.findByRole('button', { name: 'Fix options' })).resolves.toBeDefined();
+        await pressGraphButton(page, 'More actions');
+        await expect(page.findByRole('menuitem', { name: 'Orchestrate this' })).resolves.toBeDefined();
+    });
+
     it('shows authorized work when the reader’s own GitHub connection gets an issue HTTP 404', async () => {
         const repository = GITHUB_REPOSITORY_RESPONSE;
         const issuePath = `/repos/${repository.full_name}/issues/7`;
@@ -6138,6 +6185,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     activeSurface?: boolean;
     renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
     hostedDetail?: boolean;
+    taskShareSheet?: OwnHost['taskShareSheet'];
     discussionTask?: ReturnType<TaskGraphFixture['ref']>;
     taskPageChrome?: boolean;
     parentMenu?: boolean;
@@ -6145,6 +6193,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
 } = {}) {
     return await mountShell({ taskGraph, taskInventory: options.taskInventory ?? (options.query !== undefined), taskPin: options.taskPin, sharedTask: true, hostedDetail: options.hostedDetail, renderTaskPersonTop: options.renderTaskPersonTop, parentMenu: options.parentMenu, activeSurface: options.activeSurface, accountData: true, noScannedEntries: options.exactPullRequestState === undefined,
         discussionTask: options.discussionTask,
+        taskShareSheet: options.taskShareSheet,
         taskPageChrome: options.taskPageChrome,
         launchInput: options.discussionTask === undefined ? undefined : buildTriageEntryDetailLaunchInput({
             entryRef: options.discussionTask,
@@ -8244,18 +8293,28 @@ it('uses the saved Start at once when sending an unstarted Task to a Session', a
     } finally { await graph.kit.dispose(); }
 });
 
-it.each(['view', 'edit'] as const)('shows Task Session controls only when the reader can edit (%s)', async (access) => {
+it.each([
+    ['view', 1440], ['view', 390], ['edit', 1440], ['edit', 390],
+] as const)('shows Task launch offers only when the reader can edit (%s at %ipx)', async (access, width) => {
     const graph = await graphFixture({ childOnly: true, access });
     try {
-        const page = await openGraphPage(graph, 'old');
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state: 'unstarted' };
+        const page = await openGraphPage(graph, 'old', { taskShareSheet: { open: vi.fn() } });
         await page.findByRole('heading', { name: 'Existing task' });
-        for (const name of ['Start a Session', 'Send to a Session…']) {
-            if (access === 'edit') {
-                await expect(page.findByRole('button', { name })).resolves.toBeDefined();
-            } else {
-                await expect(page.queryByRole('button', { name })).resolves.toBeUndefined();
-            }
+        await seesText(access === 'edit' ? 'Shared with you · You can edit' : 'Shared with you · View only');
+        await measureFillRegion(width);
+        const buttons = (await page.getAllByRole('button')).map(button => button.name ?? '');
+        for (const offer of [/^Start(?: with .+)?$/, /^Start options$/, /^Start a Session$/, /^Send to a Session…$/]) {
+            expect.soft(buttons.some(name => offer.test(name)), String(offer)).toBe(access === 'edit');
         }
+        await pressGraphButton(page, 'More actions');
+        await expect(page.findByRole('menuitem', { name: 'Share…' })).resolves.toBeDefined();
+        const menu = (await page.queryAllByRole('menuitem')).map(item => item.name?.split(' · ')[0]);
+        for (const name of ['Investigate', 'Orchestrate this']) {
+            expect.soft(menu.includes(name), name).toBe(access === 'edit');
+        }
+        expect.soft(buttons.includes('Ask') || menu.includes('Ask'), 'Ask').toBe(access === 'edit');
     } finally { await graph.kit.dispose(); }
 });
 

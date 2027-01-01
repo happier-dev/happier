@@ -34,13 +34,13 @@ export function TaskBaseNotice(props: Readonly<{
   predecessor: Readonly<{ entryRef: TriageEntryRefV1; name?: string }>;
   /** The branch exists, but not on the computer that was to start. */
   missingOnComputer: boolean;
-  onUseProject(): void;
-  onChoose(): void;
+  recovery?: Readonly<{ useProject(): void; chooseBranch(): void }>;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
   const theme = usePluginTheme();
   const { entryRef } = props.predecessor;
+  const { recovery } = props;
   const name = props.missingOnComputer ? undefined : props.predecessor.name?.trim() || undefined;
   const sentence = (shown: string) => text('plugins.triage.tasks.give.base.none', '“{name}” has no branch to build on. Nothing was sent.', { name: shown });
   const title = props.missingOnComputer
@@ -60,10 +60,10 @@ export function TaskBaseNotice(props: Readonly<{
         hoverColor={theme.colors.text} focusColor={theme.colors.focus} />
       {after}
     </HappierText> })}
-    action={<Row gap="small" align="center" wrap>
-      <Button size="small" variant="secondary" title={text('plugins.triage.tasks.give.base.useProject', 'Start from the project’s branch')} onPress={props.onUseProject} />
-      <Button size="small" variant="plain" title={text('plugins.triage.tasks.give.base.choose', 'Choose a branch…')} onPress={props.onChoose} />
-    </Row>} />;
+    {...(recovery === undefined ? {} : { action: <Row gap="small" align="center" wrap>
+      <Button size="small" variant="secondary" title={text('plugins.triage.tasks.give.base.useProject', 'Start from the project’s branch')} onPress={recovery.useProject} />
+      <Button size="small" variant="plain" title={text('plugins.triage.tasks.give.base.choose', 'Choose a branch…')} onPress={recovery.chooseBranch} />
+    </Row> })} />;
 }
 
 /** The link in the title's own size and the app's font. */
