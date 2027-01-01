@@ -4216,6 +4216,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.gifUnavailable": " · GIF indisponível",
   "plugins.design.ui.giveAgentsInASense": "Dê bom gosto aos agentes de {name}",
   "plugins.design.ui.goesOntoThePage": "Vai para a sua página. Sem nova versão.",
+  "plugins.design.ui.goesToAgentInThisSession": "Vai para {agent} nesta sessão e para todos com quem ela é compartilhada. Não pede um novo design.",
   "plugins.design.ui.goesToThisSessionAnd": "Vai para esta sessão e para todos com quem ela é compartilhada. Não pede um novo design.",
   "plugins.design.ui.goesWithNextRelease": "Sai na sua próxima versão.",
   "plugins.design.ui.googleFontsByName": "Google Fonts por nome",

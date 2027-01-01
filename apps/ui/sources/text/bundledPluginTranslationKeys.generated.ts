@@ -4214,6 +4214,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.gifUnavailable'
     | 'plugins.design.ui.giveAgentsInASense'
     | 'plugins.design.ui.goesOntoThePage'
+    | 'plugins.design.ui.goesToAgentInThisSession'
     | 'plugins.design.ui.goesToThisSessionAnd'
     | 'plugins.design.ui.goesWithNextRelease'
     | 'plugins.design.ui.googleFontsByName'
@@ -17160,6 +17161,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.gifUnavailable",
   "plugins.design.ui.giveAgentsInASense",
   "plugins.design.ui.goesOntoThePage",
+  "plugins.design.ui.goesToAgentInThisSession",
   "plugins.design.ui.goesToThisSessionAnd",
   "plugins.design.ui.goesWithNextRelease",
   "plugins.design.ui.googleFontsByName",
