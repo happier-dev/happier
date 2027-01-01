@@ -272,9 +272,11 @@ export function projectActionFailureCauseV1(
   try {
     const projected = error && typeof error === 'object' && 'failureCause' in error
       ? error.failureCause : isPluginError(error) ? error.data.failureCause : undefined;
-    if (projected !== undefined) return readActionFailureCauseV1(
-      projected && typeof projected === 'object' && 'actionCause' in projected ? projected.actionCause : projected,
-    );
+    if (projected !== undefined) {
+      const cause = readActionFailureCauseV1(
+        projected && typeof projected === 'object' && 'actionCause' in projected ? projected.actionCause : projected);
+      if (!('kind' in cause && cause.kind === 'unknown')) return cause;
+    }
   } catch { /* A diagnostic accessor cannot replace the original failure. */ }
   const diagnostic = readUnexpectedActionErrorDiagnosticV1(error);
   let stage: unknown;

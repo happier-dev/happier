@@ -164,6 +164,17 @@ it.each([
     .toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local' } });
 });
 
+it('opens a settings Action to a Session only for that Session\'s own Bot', () => {
+  const value = { anchor: 'coordination.bigWork', value: 'show_plan_first' };
+  const request = { actionId: 'settings.set' as const, currentMachineId: 'worker', target: { kind: 'session' as const, sessionId: 'bot-session' } };
+  expect(reconcileExternalActionTarget({ ...request, rawInput: { ...value, target: { kind: 'bot', serverId: 'home', sessionId: 'bot-session' } } }))
+    .toMatchObject({ kind: 'ready', target: request.target });
+  expect(reconcileExternalActionTarget({ ...request, rawInput: { ...value, target: { kind: 'bot', serverId: 'home', sessionId: 'another-bot' } } }))
+    .toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local' } });
+  expect(reconcileExternalActionTarget({ ...request, rawInput: { ...value, target: { kind: 'home', serverId: 'home' } } }))
+    .toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_required' } });
+});
+
 it('ignores incidental nested Machine data retained by a permissive Action schema', () => {
   expect(resolveExternalActionMachineTarget({ actionId: 'localServices.inventory.list',
     rawInput: { machineId: 'source', destination: { machineId: 'worker' } }, fallbackMachineId: 'source' }))

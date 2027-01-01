@@ -512,7 +512,7 @@ it('retains authenticated Session origin as automation authority and requires it
   const visualSchema = externalActionApi.externalActionExecutionAuthorizationRequestSchemaForActionV1('session.board.item.upsert');
   expect(visualSchema.parse(visualRequest)).toEqual(visualRequest);
   expect(externalActionApi.ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(visualRequest).success).toBe(false);
-  expect(externalActionApi.externalActionExecutionAuthorizationRequestSchemaForActionV1('settings.set').safeParse(visualRequest).success).toBe(false);
+  expect(externalActionApi.externalActionExecutionAuthorizationRequestSchemaForActionV1('settings.list').safeParse(visualRequest).success).toBe(false);
   expect(visualSchema.safeParse(request).success).toBe(false);
   expect(visualSchema.safeParse({ ...visualRequest, machineId: 'other-machine' }).success).toBe(false);
   expect(visualSchema.safeParse({ ...visualRequest, envelope: { ...visualRequest.envelope,
@@ -557,7 +557,7 @@ it.each([
   const routed = externalActionApi.externalActionExecutionAuthorizationRequestSchemaForActionV1;
   const machineRequest = signedRequest({ kind: 'machine', machineId });
   expect(routed(actionId).parse(machineRequest)).toEqual(machineRequest);
-  expect(routed('settings.set').safeParse(signedRequest(addressedSession, 'settings.set')).success).toBe(false);
+  expect(routed('settings.list').safeParse(signedRequest(addressedSession, 'settings.list')).success).toBe(false);
   const stop = signedRequest(addressedSession, 'session.stop');
   expect(routed('session.stop').parse(stop)).toEqual(stop);
   expect(routed(actionId).safeParse({ ...request, installationProof: undefined }).success).toBe(false);

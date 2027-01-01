@@ -13,7 +13,7 @@ describe('settings discovery', () => {
       expect(pages).toContain(pageId);
     }
   });
-  it.each([
+  it.each<[string, readonly string[] | undefined]>([
     ['sessionMessageCollect', undefined],
     ['automaticFixRounds', undefined],
     ['autonomousCheckIn', undefined],
@@ -26,7 +26,8 @@ describe('settings discovery', () => {
     ['saveAsTasks', ['when_it_helps', 'always', 'only_when_i_ask']],
   ])('offers the %s setting at every shared work setting target', (id, allowedValues) => {
     const declared = BUILT_IN_SETTINGS_DECLARATIONS_V1.find(setting => setting.anchor === `coordination.${id}`);
-    expect(declared?.targetKinds).toEqual(['home', 'project', 'team', 'group']);
+    const forBots = ['sessionMessageCollect', 'automaticFixRounds', 'autonomousCheckIn', 'bigWork', 'saveAsTasks'].includes(id);
+    expect(declared?.targetKinds).toEqual(['home', 'project', 'team', 'group', ...(forBots ? ['bot'] : [])]);
     expect(declared?.storage?.allowedValues).toEqual(allowedValues);
   });
 });
