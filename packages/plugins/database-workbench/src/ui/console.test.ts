@@ -582,6 +582,127 @@ it('keeps the failure of the SQL that is then saved under its name', async () =>
     expect(console.execution.get('run').error).toMatchObject({ message: 'Column missing' });
 });
 
+const adoptionConnection = { ownerAccountId: 'owner', connectionId: 'connection' };
+
+function adoptionConsole(engine: 'bigquery' | 'sqlite' = 'bigquery') {
+    const text = createConsoleState({ read: async () => null, write: async () => {} });
+    return createConsole({
+        consoleState: () => text, consoleSavedState: () => createConsoleSavedState(), target: () => ({
+            ...descriptor, engine, target: { kind: 'connection', ...adoptionConnection },
+            capabilities: [{ operation: 'statement.run', available: true, pricing: 'provider_bytes' }],
+        }),
+        statementRanges: databaseStatementRangesV1,
+        client: { presentDeviceStorageError(error) { throw error; } },
+    }, 'target', 1);
+}
+
+function adoptionQuery(sql: string, revision = 1): Parameters<ReturnType<typeof adoptionConsole>['openSaved']>[0] {
+    return { ...adoptionConnection, queryId: 'query', rowId: 'query:' + revision, revision, label: 'Query',
+        connectionRef: adoptionConnection, sql, parameters: [], visibility: 'private', contentDigest: 'a'.repeat(64),
+        status: 'draft', access: 'owner' };
+}
+
+const adoptionPage = {
+    ok: true, operation: 'statement.run', results: [{
+        columns: [{ name: 'value', nativeType: 'INT64', semanticType: 'integer' }],
+        rows: [{ cells: [{ type: 'integer', value: '1' }] }],
+        completeness: { complete: false, reason: 'page', continuation: {
+            kind: 'rerun', snapshot: false, input: 'original', demand: { rows: 1, window: { kind: 'rows', offset: 1 } },
+        } },
+    }],
+} as const;
+
+it.each([
+    { name: 'the query that ran', draft: 'select 1', savedSql: 'select 1;', keepRows: true },
+    { name: 'a different query', draft: 'select 1', savedSql: 'select 2', keepRows: false },
+    { name: 'only the selection', draft: 'select 1 + 2', selected: 'select 1', savedSql: 'select 1', keepRows: false },
+    { name: 'the full draft after a selection ran', draft: 'select 1 + 2', selected: 'select 1', savedSql: 'select 1 + 2', keepRows: true },
+])('keeps rows and Next only when saving the draft the run started from ($name)', async ({ draft, selected, savedSql, keepRows }) => {
+    const console = adoptionConsole();
+    const run = console.run();
+    const gesture = { signal: run.signal! };
+    await console.setText(draft);
+    if (selected !== undefined) console.setSelection({ start: 0, end: selected.length });
+    expect(await run.controller.prepare(gesture)).toMatchObject({ input: { statement: { sql: selected ?? draft } } });
+    run.controller.onSettled({ ok: true, result: adoptionPage });
+    expect(console.execution.get('run').result).toEqual(adoptionPage);
+
+    await console.setText(savedSql);
+    const query = adoptionQuery(savedSql);
+    expect(console.adoptSaved(query, query.sql)).toBe(true);
+    expect(console.execution.get('run').result).toEqual(keepRows ? adoptionPage : undefined);
+    const next = await console.next().controller.prepare(gesture);
+    if (keepRows) {
+        expect(next).toMatchObject({ input: { statement: { sql: selected ?? draft }, demand: { window: { offset: 1 } } } });
+    } else {
+        expect(next).toBeNull();
+    }
+});
+
+it.each([
+    { action: 'run', change: 'SQL' },
+    { action: 'run', change: 'parameter defaults' },
+    { action: 'explain', change: 'SQL' },
+    { action: 'estimate', change: 'SQL' },
+] as const)('drops a late $action answer after saving revised $change', async ({ action, change }) => {
+    const console = adoptionConsole();
+    const defaultsChanged = change === 'parameter defaults';
+    const sql = defaultsChanged ? 'select @value' : 'select 1';
+    const parameters = (value: string) => defaultsChanged
+        ? [{ name: 'value', defaultValue: { type: 'integer' as const, value } }]
+        : [];
+    const first = { ...adoptionQuery(sql), parameters: parameters('1') };
+    const second = { ...adoptionQuery(defaultsChanged ? sql : 'select 2', 2), parameters: parameters('2') };
+    await console.openSaved(first);
+    const binding = console[action]();
+    const gesture = { signal: binding.signal! };
+    expect(await binding.controller.prepare(gesture)).toMatchObject({ input: action === 'explain'
+        ? { statement: { sql: first.sql }, operation: 'statement.explain' }
+        : { savedQuery: { rowId: first.rowId }, ...(action === 'estimate' ? { pricing: { kind: 'estimate' } } : {}) },
+    });
+
+    await console.setText(second.sql);
+    expect(console.adoptSaved(second, second.sql)).toBe(true);
+    expect(console.execution.get('run').running).toBe(true);
+    const result = action === 'explain'
+        ? { ok: true, operation: 'statement.explain', format: 'text', plan: 'Plan for first revision', completeness: { complete: true } }
+        : action === 'estimate'
+            ? { ok: true, operation: 'statement.run', results: [], cost: { estimatedBytes: '1', preview: 'first revision' } }
+            : { ...adoptionPage, provenance: { savedQuery: { ownerAccountId: first.ownerAccountId,
+                rowId: first.rowId, revision: first.revision }, status: first.status } };
+    binding.controller.onSettled({ ok: true, result });
+
+    expect(console.execution.get('run')).toEqual({ mode: 'read', running: false });
+    expect(await console.next().controller.prepare(gesture)).toBeNull();
+    await console.openSaved(second);
+    expect(await console.run().controller.prepare(gesture)).toMatchObject({ input: { savedQuery: { rowId: second.rowId } } });
+});
+
+it('preserves an uncertain write after adopting a query for different SQL', async () => {
+    const console = adoptionConsole('sqlite');
+    const run = console.run();
+    const gesture = { signal: run.signal! };
+    const update = 'update items set note = 1';
+    const remove = 'delete from temp_items';
+    const draft = 'select 1;\n' + update + ';\n' + remove + ';\nselect 2';
+    await console.setText(draft);
+    console.setSelection({ start: draft.indexOf(update), end: draft.indexOf(remove) + remove.length });
+    console.setMode('write');
+    expect(await run.controller.prepare(gesture)).toMatchObject({ input: {
+        mode: 'write', statements: [{ sql: update }, { sql: remove }],
+    } });
+
+    const query = adoptionQuery('select 2');
+    await console.setText(query.sql);
+    expect(console.adoptSaved(query, query.sql)).toBe(true);
+    run.controller.onSettled({ ok: false, errorCode: 'action_outcome_unknown', error: 'Confirmation unavailable',
+        requestId: 'write-receipt', effectAttempted: true });
+    expect(console.execution.get('run')).toEqual({ mode: 'read', running: false });
+    console.closeSaved();
+    expect(console.execution.get('run').error).toMatchObject({ code: 'action_outcome_unknown', sentAsWrite: true,
+        outcomeUnknown: true, requestId: 'write-receipt' });
+});
+
 it('runs a contributed ClickHouse query from the ordinary Console cursor', async () => {
     const text = createConsoleState({ read: async () => null, write: async () => {} });
     const console = createConsole({

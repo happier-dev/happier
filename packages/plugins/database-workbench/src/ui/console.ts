@@ -123,7 +123,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
     let originalTarget: DatabaseDescriptorV1['target'] | undefined;
     // The requested page offset is absent when a saved-query open detaches the running result.
     let requestedOffset: number | undefined;
-    /** The text of the latest run: its failure belongs to this text. */
+    /** The full editor text when the attached execution started. */
     let ranSql: string | undefined;
     function keepWriteFailure(error: ConsoleExecution['error']) {
         if (!error?.sentAsWrite) return;
@@ -133,6 +133,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
     }
     function detachQueryExecution() {
         requestedOffset = undefined;
+        ranSql = undefined;
         originalRead = undefined;
         originalTarget = undefined;
         // An admitted run can still settle, but its result belongs to the previous query.
@@ -279,6 +280,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                 }
                 const sql = text.get().sql;
                 const descriptor = instance.target(targetKey);
+                if (estimateOnly && (mode !== 'read' || !hasPricedDatabaseStatements(descriptor))) return null;
                 const { target } = descriptor;
                 const statements = selectedStatements(explainMode ? 'read' : mode, !explainMode);
                 if (!statements.length) {
@@ -339,18 +341,12 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                     const read: ConsoleReadRequest = savedOperand
                         ? { operation: 'statement.run', mode, savedQuery: savedQueryRef(savedOperand), parameters: operands[0]!.parameters, ...readDemand }
                         : { operation: 'statement.run', target, mode, statement: operands[0]!, ...readDemand };
-                    if (estimateOnly) {
-                        if (!hasPricedDatabaseStatements(descriptor)) return null;
-                        execution.set('run', { mode, running: true });
-                        return { input: projectNativeJsonValueForTransport({ ...read, pricing: { kind: 'estimate' } }) };
-                    }
-                    originalRead = read;
+                    originalRead = estimateOnly ? { ...read, pricing: { kind: 'estimate' } } : read;
                     originalTarget = target;
                     execution.set('run', { mode, running: true });
-                    return { input: projectNativeJsonValueForTransport(read) };
+                    return { input: projectNativeJsonValueForTransport(originalRead) };
                 }
                 originalRead = undefined;
-                if (estimateOnly) return null;
                 execution.set('run', { mode, running: true });
                 const input = explainMode
                     ? { operation: 'statement.explain', target, statement: operands[0]!, mode: explainMode, accessMode: 'read', ...demand }
@@ -451,15 +447,10 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
             savedListRevision.set('list', savedListRevision.get('list') + 1);
             if (from !== held) return false;
             const run = execution.get('run');
-            const shown = run.result?.ok && 'provenance' in run.result ? run.result.provenance?.savedQuery : undefined;
-            if (shown && shown.rowId !== query.rowId) {
-                // Rows of the earlier revision can't stand, or page on, under the new one.
+            const pinned = originalRead && 'savedQuery' in originalRead ? originalRead.savedQuery : undefined;
+            if ((pinned && pinned.rowId !== query.rowId) || (ranSql !== undefined && !matchesSavedQuerySql({ sql }, ranSql))) {
                 keepWriteFailure(run.error);
                 detachQueryExecution();
-            } else if (run.error && ranSql !== undefined && !matchesSavedQuerySql({ sql }, ranSql)) {
-                keepWriteFailure(run.error);
-                const { error, ...rest } = run;
-                execution.set('run', rest);
             }
             saved.set('saved', { ...query, sql });
             return true;
