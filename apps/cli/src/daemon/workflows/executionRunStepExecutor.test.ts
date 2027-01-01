@@ -1211,6 +1211,29 @@ describe('workflow detached Execution Run step executor', () => {
     expect(reads).toBe(1);
   });
 
+  it.each([true, false])('prepares a person\'s Ask trigger as asking unless they started the Run themselves (scheduled=%s)', async scheduled => {
+    const params = baseParams({ execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default', conversation: { kind: 'fresh' } } });
+    const deps = { actionExecutor: { execute: async () => { throw new Error('No Run should start'); } }, workDepth: 0, buildActionContext,
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null };
+    let prepared: Awaited<ReturnType<typeof prepareWorkflowDetachedExecutionRunStep>> | undefined;
+    await createWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(),
+      prepareStep: async input => ({ preparedStep: prepared = await prepareWorkflowDetachedExecutionRunStep(deps, input) }),
+      executeStep: async () => ({ kind: 'completed', result: { done: true } }),
+      resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }),
+    }).run({
+      runId: params.runId, definition: { version: 1, inputs: [], defaults: params.execution, blocks: [params.step] },
+      inputs: {}, executionTarget: { kind: 'detached_run' }, authorization: params.authorization,
+      origin: { kind: 'direct',
+        authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'home', accountId: 'account-1' } },
+        actionPolicy: { surface: 'ui', authority: 'account_automation',
+          approvalProfileId: 'builtin:external_restricted', approvalProfileSource: 'trigger' } },
+      ...(scheduled ? { automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'schedule-1',
+        triggerRevision: 1, occurredAt: 1, evidence: { scheduledFor: 1 }, occurrenceKey: 'A'.repeat(43) }) } : {}),
+    });
+    expect(prepared?.runtimeSelection.workspaceWrites).toBe(scheduled ? 'ask' : undefined);
+  });
+
   it.each(['invalid_selection', 'unexpected_error', 'storage_unavailable'] as const)(
     'settles or reclaims detached preparation according to the failure (%s)',
     async (failure) => {

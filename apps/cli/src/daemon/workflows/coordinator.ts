@@ -473,11 +473,12 @@ export type WorkflowStepPreparer = (params: Readonly<{
   recoveryPreviousExecution?: WorkflowProgressEnvelopeV1['execution'];
   recoveryPreviousWorkspace?: WorkflowWorkspaceDescriptorV1;
   /** The accepted leaf's selection includes the admitted Session birth settings. */
-  execution: WorkflowStepExecutionSelection & Pick<WorkflowAcceptedStepExecutionSelectionV1, 'helperQuietReport' | 'sessionMessageCollect'>;
+  execution: WorkflowStepExecutionSelection & Pick<WorkflowAcceptedStepExecutionSelectionV1, 'helperQuietReport' | 'sessionMessageCollect' | 'workspaceWrites'>;
   participant?: WorkflowMaterializedLeafV1['participant'];
   executionTarget: WorkflowRunExecutionTargetV1;
   producerBinding: WorkflowProducerBinding;
   conversationBinding?: WorkflowConversationBinding;
+  automationCause?: AutomationRunCause;
   originSessionId?: string;
   origin?: WorkflowAcceptedOriginV1;
   onOriginInputOffered?: NonNullable<Parameters<WorkflowStepExecutor>[0]['onOriginInputOffered']>;
@@ -6920,6 +6921,7 @@ async function executeStepBlock(
         invocationRecordId: admitted.recordId,
         producerBinding,
         conversationBinding,
+        ...(context.automationCause ? { automationCause: context.automationCause } : {}),
         ...(context.originSessionId ? { originSessionId: context.originSessionId } : {}),
         ...(context.origin ? { origin: context.origin } : {}),
         ...(onOriginInputOffered ? { onOriginInputOffered } : {}),

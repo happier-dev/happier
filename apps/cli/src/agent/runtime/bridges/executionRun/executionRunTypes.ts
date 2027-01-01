@@ -213,6 +213,7 @@ export type ExecutionRunManagerStartParams = Readonly<{
   /** Host-captured creation choice, retained independently of later defaults. */
   nativeSandbox?: AgentSessionConfigurationSnapshotV1['nativeSandbox'];
   workspaceWrites?: RoleWorkspaceWritesV1;
+  workflowTriggerAsk?: true;
   retentionPolicy: 'ephemeral' | 'resumable';
   runClass: 'bounded' | 'long_lived';
   ioMode: 'request_response' | 'streaming';
