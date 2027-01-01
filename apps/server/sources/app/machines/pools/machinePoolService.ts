@@ -987,7 +987,12 @@ async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & R
     if (inventory.state !== 'known' && availableMachineIds.size === 0) {
         return outcome({ kind: "unavailable", poolId, reason: "presence_unavailable" });
     }
-    if (availableMachineIds.size === 0 && (connectedOnly || (presets.length === 0 && pressPurpose === undefined))) {
+    const disconnectedWorkflowMemberIds = pressPurpose === 'workflow' && params.existingOnly
+        ? new Set(eligibleComputers.flatMap(member => !member.deleting && member.presetId === undefined
+            && classifyMachineDaemonPresence(inventory, member.machineId) === 'disconnected' ? [member.machineId] : []))
+        : undefined;
+    if (availableMachineIds.size === 0 && !disconnectedWorkflowMemberIds?.size
+        && (connectedOnly || (presets.length === 0 && pressPurpose === undefined))) {
         return outcome({ kind: "unavailable", poolId, reason: "no_available_machine" });
     }
     const placement = {
@@ -1028,7 +1033,7 @@ async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & R
     const { startOrigin, repository } = params.input;
     const selected = await inReadSnapshot(tx => selectMachinePoolSessionComputersInTx(tx, {
         ...placement, requestKeys: params.requestKeys, repositoryPresentMachineIds: localRepositoryMachineIds,
-        startOrigin, fullMachineIds: pressure?.fullMachineIds,
+        startOrigin, fullMachineIds: pressure?.fullMachineIds, disconnectedWorkflowMemberIds,
         existingOnly, homeCompute, connectedOnly,
     }));
     return { ok: true, value: selected.map(choice => choice.kind !== 'resolved' ? choice : { ...choice,

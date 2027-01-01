@@ -63,6 +63,8 @@ type SessionPoolPlacement = MachinePoolActor & Readonly<{
     pressureLimits?: Omit<MachinePoolPressureWatchV1, 'poolId' | 'reportRoom'>;
     /** Full observations from the eligible machines for this Pool's policy. */
     fullMachineIds?: ReadonlySet<string>;
+    /** Existing Pool members that can take a Workflow step when they reconnect. */
+    disconnectedWorkflowMemberIds?: ReadonlySet<string>;
     /** Nobody can sign a new computer in for this work, so only those that exist count. */
     existingOnly?: boolean;
     /** Scoped placement uses only a connected Computer within its Session target. */
@@ -165,6 +167,7 @@ export async function selectMachinePoolSessionComputersInTx(tx: Tx, params: Sess
         if (automatic) {
             const blockers = computers.flatMap<MachinePoolCapacityBlockerV1>(member => {
                 const { machineId } = member;
+                if (params.disconnectedWorkflowMemberIds?.has(machineId)) return [{ machineId, reason: 'machine_busy' }];
                 if (!params.availableMachineIds.has(machineId) && !wakeable?.has(machineId)) return [];
                 if (!hasRoom(member)) return [{ machineId, reason: 'session_target_reached' as const }];
                 return fullMachineIds?.has(machineId) ? [{ machineId, reason: 'machine_busy' as const }] : [];

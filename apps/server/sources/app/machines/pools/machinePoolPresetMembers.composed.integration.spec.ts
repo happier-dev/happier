@@ -343,6 +343,67 @@ describe('a Machine Pool that starts computers from a saved setup', () => {
         },
     );
 
+    it('holds an automatic Workflow step while its Pool computers are offline, then selects the one that rejoins', async () => {
+        const secondMachineId = (await db.machine.create({ data: { id: randomUUID(), accountId: owner, metadata: '{}' } })).id;
+        const { poolId } = await savePool([ownMachineId, secondMachineId].map(machineId => ({
+            machineId, priorityTier: 0, enabled: true,
+        })));
+        const home = createAuthenticatedTestApp();
+        const closeSockets = startSocket(home);
+        registerMachinePoolRoutes(home, { io: home.machineDaemonPresence });
+        const homeOrigin = await home.listen({ host: '127.0.0.1', port: 0 });
+        const daemon = connectSocket(homeOrigin, {
+            path: '/v1/updates', transports: ['websocket'], forceNew: true, reconnection: false, autoConnect: false,
+            auth: await enrollMachineForSocket(secondMachineId),
+        });
+        const headers = { 'x-test-user-id': owner, 'content-type': 'application/json', connection: 'close' };
+        const path = '/v1/machines/pools/workflow-placement';
+        const select = () => home.inject({
+            method: 'POST', url: path, headers, payload: { operation: 'select', poolId, requestKeys: ['one'] },
+        });
+        const abort = new AbortController();
+        try {
+            const offline = await select();
+            expect(offline.statusCode).toBe(200);
+            const selection = offline.json();
+            expect(selection).toEqual({ kind: 'selected', results: [{ kind: 'waiting_for_capacity', poolId,
+                blockers: expect.arrayContaining([ownMachineId, secondMachineId].map(machineId => ({ machineId, reason: 'machine_busy' }))) }] });
+            const { blockers } = selection.results[0];
+
+            expect(await resolve(poolId, { purpose: 'workflow' })).toEqual({ kind: 'unavailable', poolId, reason: 'no_available_machine' });
+
+            let reply: unknown;
+            const held = fetch(`${homeOrigin}${path}`, {
+                method: 'POST', headers, signal: abort.signal, body: JSON.stringify({ operation: 'wait', poolId, blockers }),
+            }).then(async response => { reply = { status: response.status, body: await response.json() }; }).catch(() => undefined);
+            try {
+                const stayedHeld = await Promise.race([
+                    held.then(() => false),
+                    new Promise<boolean>(resolve => setTimeout(() => resolve(true), 250)),
+                ]);
+                expect(stayedHeld).toBe(true);
+                daemon.on(MACHINE_POOL_PRESSURE_WATCH_EVENT_V1, (_policy: MachinePoolPressureWatchV1, ack: (verdict: MachinePoolPressureReplyV1) => void) => {
+                    ack('room');
+                });
+                await new Promise<void>((ready, reject) => {
+                    daemon.once('connect', ready);
+                    daemon.once('connect_error', reject);
+                    daemon.connect();
+                });
+                await daemon.timeout(7_500).emitWithAck('ping');
+                await expect.poll(() => reply).toEqual({ status: 200, body: { kind: 'changed' } });
+                expect((await select()).json()).toMatchObject({ results: [{ kind: 'resolved', machineId: secondMachineId }] });
+            } finally {
+                abort.abort();
+                await held;
+            }
+        } finally {
+            daemon.disconnect();
+            await closeSockets();
+            await home.close();
+        }
+    }, 20_000);
+
     it('releases the same pressure hold when the full stopped computer disconnects', async () => {
         const presetId = await savePreset();
         const { poolId } = await savePool([presetMember(presetId)]);
