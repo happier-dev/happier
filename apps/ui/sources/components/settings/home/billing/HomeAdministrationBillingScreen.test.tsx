@@ -390,6 +390,14 @@ describe('HomeAdministrationBillingScreen', () => {
 });
 
 describe('Distribute resets', () => {
+    /** A refused press is said beside the button, where no scrolling can hide it. */
+    const expectRefusalInFooter = async (setChrome: ReturnType<typeof vi.fn>) => {
+        await waitForHomeGovernance(() => expect(setChrome.mock.calls.at(-1)?.[0]?.footer.props.status).toBeTruthy());
+        const footer = await renderScreen(setChrome.mock.calls.at(-1)?.[0]?.footer);
+        expect(ids(footer)).toContain('home-billing-bulk-message');
+        await footer.unmount();
+    };
+
     it('dismisses the near-limit reset without applying or reading the plan catalog', async () => {
         const home = await addHome({ plans: true });
         const scope = createServerAccountScope(home, 'account-ada')!;
@@ -456,7 +464,7 @@ describe('Distribute resets', () => {
             field(first, 'note').props.onChangeText('Outage recovery');
         });
         await pressFooter('apply');
-        await waitForHomeGovernance(() => expect(ids(first)).toContain('home-billing-bulk-message'));
+        await expectRefusalInFooter(setChrome);
         expect(interrupted).toMatchObject({ grant: { amount: 2 }, note: 'Outage recovery' });
         await pressFooter('cancel');
         expect(onClose).toHaveBeenCalledOnce();
@@ -469,6 +477,7 @@ describe('Distribute resets', () => {
         if (choice === 'change amount') {
             await act(async () => { field(reopened, 'amount').props.onChangeText('3'); });
             expect(ids(reopened)).not.toContain('home-billing-bulk-unfinished');
+            expect(reopened.getTextContent()).toContain('homeGovernance.billing.bulk.unfinishedNew(amount=2)');
             await pressFooter('apply');
             await waitForHomeGovernance(() => expect(ids(reopened)).toContain('home-billing-bulk-result'));
             const next = harness.requestsFor(APPLY_PATH).at(-1)?.input as Reset;
@@ -476,7 +485,7 @@ describe('Distribute resets', () => {
             expect(next.batchId).not.toBe(interrupted!.batchId);
         } else {
             await pressFooter('apply');
-            await waitForHomeGovernance(() => expect(ids(reopened)).toContain('home-billing-bulk-message'));
+            await expectRefusalInFooter(setChrome);
             await pressFooter('apply');
             await waitForHomeGovernance(() => expect(ids(reopened)).toContain('home-billing-bulk-result'));
             expect(harness.requestsFor(APPLY_PATH).map(request => request.input)).toEqual([
@@ -523,7 +532,7 @@ describe('Distribute resets', () => {
         };
         expect(harness.requestsFor(APPLY_PATH)).toHaveLength(0);
         await pressApply();
-        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-bulk-message'));
+        await expectRefusalInFooter(setChrome);
         expect(harness.requestsFor(APPLY_PATH)).toHaveLength(1);
         expect(confirmation).not.toHaveBeenCalled();
         expect(showModal).not.toHaveBeenCalled();

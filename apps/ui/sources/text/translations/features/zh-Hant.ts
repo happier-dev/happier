@@ -10087,6 +10087,7 @@ const zhHant: typeof en = {
             amount: '數量',
             amountMinutes: '數量（分鐘）',
             unfinished: ({ amount }: { amount: string }) => `先前一次 ${amount} 的重設中途停止了。這會將其完成，不會有人重複獲得。`,
+            unfinishedNew: ({ amount }: { amount: string }) => `這會開始一次新的重設。先前一次 ${amount} 的重設中途停止了；輸入該數量即可將其完成。`,
             note: '備註',
             optional: '選填',
             recorded: '將記錄在活動中',

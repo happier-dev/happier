@@ -10169,6 +10169,7 @@ const ca: typeof en = {
             amount: 'Quantitat',
             amountMinutes: 'Quantitat, en minuts',
             unfinished: ({ amount }: { amount: string }) => `Un restabliment anterior de ${amount} es va quedar a mitges. Això l’acaba i ningú no el rep dues vegades.`,
+            unfinishedNew: ({ amount }: { amount: string }) => `Això inicia un restabliment nou. Un d’anterior de ${amount} es va quedar a mitges; escriu aquesta quantitat per acabar-lo.`,
             note: 'Nota',
             optional: 'opcional',
             recorded: 'Queda registrat a Activitat',

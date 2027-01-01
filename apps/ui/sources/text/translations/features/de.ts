@@ -10178,6 +10178,7 @@ const de: typeof en = {
             amount: 'Menge',
             amountMinutes: 'Menge in Minuten',
             unfinished: ({ amount }: { amount: string }) => `Ein früherer Reset mit ${amount} ist auf halbem Weg stehen geblieben. Hiermit wird er abgeschlossen, und niemand bekommt ihn doppelt.`,
+            unfinishedNew: ({ amount }: { amount: string }) => `Hiermit beginnt ein neuer Reset. Ein früherer mit ${amount} ist auf halbem Weg stehen geblieben; gib diese Menge ein, um ihn abzuschließen.`,
             note: 'Notiz',
             optional: 'optional',
             recorded: 'Wird in Aktivität festgehalten',

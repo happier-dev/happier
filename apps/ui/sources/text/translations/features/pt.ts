@@ -10163,6 +10163,7 @@ const pt: typeof en = {
             amount: 'Quantidade',
             amountMinutes: 'Quantidade, em minutos',
             unfinished: ({ amount }: { amount: string }) => `Uma reposição anterior de ${amount} parou no meio. Isto a conclui, e ninguém a recebe duas vezes.`,
+            unfinishedNew: ({ amount }: { amount: string }) => `Isto inicia uma nova reposição. Uma anterior de ${amount} parou no meio; insira essa quantidade para concluí-la.`,
             note: 'Nota',
             optional: 'opcional',
             recorded: 'Fica registado em Atividade',

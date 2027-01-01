@@ -10197,6 +10197,7 @@ const pl: typeof en = {
             amount: 'Ilość',
             amountMinutes: 'Ilość w minutach',
             unfinished: ({ amount }: { amount: string }) => `Wcześniejszy reset o ${amount} zatrzymał się w połowie. To go dokończy i nikt nie dostanie go dwa razy.`,
+            unfinishedNew: ({ amount }: { amount: string }) => `To rozpoczyna nowy reset. Wcześniejszy o ${amount} zatrzymał się w połowie; wpisz tę ilość, aby go dokończyć.`,
             note: 'Notatka',
             optional: 'opcjonalnie',
             recorded: 'Zapisywane w Aktywności',

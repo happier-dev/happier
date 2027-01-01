@@ -10126,6 +10126,7 @@ const ja: typeof en = {
             amount: '量',
             amountMinutes: '量（分）',
             unfinished: ({ amount }: { amount: string }) => `以前の${amount}のリセットが途中で止まりました。これで完了し、二重に受け取る人はいません。`,
+            unfinishedNew: ({ amount }: { amount: string }) => `新しいリセットを開始します。以前の${amount}のリセットが途中で止まっています。完了するにはその量を入力してください。`,
             note: 'メモ',
             optional: '任意',
             recorded: 'アクティビティに記録されます',

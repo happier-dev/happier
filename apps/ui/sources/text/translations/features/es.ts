@@ -10064,6 +10064,7 @@ const es: typeof en = {
             amount: 'Cantidad',
             amountMinutes: 'Cantidad, en minutos',
             unfinished: ({ amount }: { amount: string }) => `Un reinicio anterior de ${amount} se quedó a medias. Esto lo termina y nadie lo recibe dos veces.`,
+            unfinishedNew: ({ amount }: { amount: string }) => `Esto inicia un reinicio nuevo. Uno anterior de ${amount} se quedó a medias; escribe esa cantidad para terminarlo.`,
             note: 'Nota',
             optional: 'opcional',
             recorded: 'Queda registrado en Actividad',

@@ -247,7 +247,11 @@ export function HomeBillingDistributeResetsSheet(
           />
         </ModalCardFooterActions>
       ) : (
-        <ModalCardFooterActions {...(phoneSheet ? {} : { lead: recorded })}>
+        <ModalCardFooterActions
+          {...(message
+            ? { status: message, statusTone: 'danger' as const, statusTestID: 'home-billing-bulk-message' }
+            : phoneSheet ? {} : { lead: recorded })}
+        >
           <RoundButton
             size="small"
             display="inverted"
@@ -270,6 +274,7 @@ export function HomeBillingDistributeResetsSheet(
   }, [
     apply,
     done,
+    message,
     onClose,
     onViewActivity,
     phase.kind,
@@ -400,6 +405,12 @@ export function HomeBillingDistributeResetsSheet(
             <Text variant="body" style={styles.secondary} testID="home-billing-bulk-unfinished">
               {t('homeGovernance.billing.bulk.unfinished', { amount: formatResetAmount(metric, displayAmount) })}
             </Text>
+          ) : unfinished && units !== null ? (
+            <Text variant="body" style={styles.secondary} testID="home-billing-bulk-unfinished-new">
+              {t('homeGovernance.billing.bulk.unfinishedNew', {
+                amount: formatResetAmount(metric, unfinished.amount / fromDisplayUnits(metric, 1)),
+              })}
+            </Text>
           ) : null}
         </HappierField>
         <HappierField
@@ -416,15 +427,6 @@ export function HomeBillingDistributeResetsSheet(
             testID="home-billing-bulk-note"
           />
         </HappierField>
-        {message ? (
-          <Text
-            variant="body"
-            style={styles.error}
-            testID="home-billing-bulk-message"
-          >
-            {message}
-          </Text>
-        ) : null}
         {phoneSheet ? recorded : null}
       </View>
     </CorePluginUiPresentationScope>
@@ -460,5 +462,4 @@ const styles = StyleSheet.create((theme) => ({
   whoText: { flexShrink: 1, color: theme.colors.text.primary },
   secondary: { color: theme.colors.text.secondary },
   result: { paddingBottom: theme.space.s16 },
-  error: { color: theme.colors.state.danger.foreground },
 }));

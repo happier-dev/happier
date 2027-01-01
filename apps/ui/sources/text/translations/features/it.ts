@@ -10177,6 +10177,7 @@ const it: typeof en = {
             amount: 'Quantità',
             amountMinutes: 'Quantità, in minuti',
             unfinished: ({ amount }: { amount: string }) => `Un ripristino precedente di ${amount} si è fermato a metà. Così lo completi e nessuno lo riceve due volte.`,
+            unfinishedNew: ({ amount }: { amount: string }) => `Questo avvia un nuovo ripristino. Uno precedente di ${amount} si è fermato a metà; inserisci quella quantità per completarlo.`,
             note: 'Nota',
             optional: 'facoltativa',
             recorded: 'Registrato in Attività',

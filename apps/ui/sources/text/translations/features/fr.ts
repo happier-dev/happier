@@ -10202,6 +10202,7 @@ const fr: typeof en = {
             amount: 'Quantité',
             amountMinutes: 'Quantité, en minutes',
             unfinished: ({ amount }: { amount: string }) => `Une réinitialisation précédente de ${amount} s’est arrêtée en cours de route. Ceci la termine, et personne ne la reçoit deux fois.`,
+            unfinishedNew: ({ amount }: { amount: string }) => `Ceci lance une nouvelle réinitialisation. Une précédente de ${amount} s’est arrêtée en cours de route ; saisis cette quantité pour la terminer.`,
             note: 'Note',
             optional: 'facultatif',
             recorded: 'Consigné dans Activité',

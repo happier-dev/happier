@@ -10066,6 +10066,7 @@ const zhHans: typeof en = {
             amount: '数量',
             amountMinutes: '数量（分钟）',
             unfinished: ({ amount }: { amount: string }) => `之前一次 ${amount} 的重置中途停止了。这会将其完成，不会有人重复获得。`,
+            unfinishedNew: ({ amount }: { amount: string }) => `这会开始一次新的重置。之前一次 ${amount} 的重置中途停止了；输入该数量即可将其完成。`,
             note: '备注',
             optional: '可选',
             recorded: '将记录在活动中',

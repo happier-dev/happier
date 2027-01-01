@@ -845,6 +845,7 @@ export const en = {
             amount: 'Amount',
             amountMinutes: 'Amount, in minutes',
             unfinished: ({ amount }: { amount: string }) => `An earlier reset of ${amount} stopped partway. This finishes it, and nobody gets it twice.`,
+            unfinishedNew: ({ amount }: { amount: string }) => `This starts a new reset. An earlier one of ${amount} stopped partway; enter that amount to finish it.`,
             note: 'Note',
             optional: 'optional',
             recorded: 'Recorded in Activity',
