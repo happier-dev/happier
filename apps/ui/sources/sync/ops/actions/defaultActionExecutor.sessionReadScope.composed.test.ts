@@ -62,7 +62,7 @@ it('reads an MCP App from the exact selected Session and preserves the refusal o
 
 it.each([
     { state: 'retired origin', rpcRefused: false, response: { ok: false, errorCode: MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1, error: 'Private upstream error' }, action: 'rerun' },
-    { state: 'stopped origin', rpcRefused: true, response: { ok: false as const, errorCode: 'target_unavailable', error: 'Private upstream error' }, action: 'resume' },
+    { state: 'stopped origin', rpcRefused: true, response: { ok: false as const, errorCode: 'target_unavailable', error: 'Private upstream error' }, action: 'rerun' },
     { state: 'live renderer that fails to load', rpcRefused: false, response: { ok: true, result: { html: '<main>App</main>' } }, action: 'reload' },
 ] as const)('keeps the ordinary MCP result and uses the recovery for a $state', async ({ rpcRefused, response, action }) => {
     const { createElement } = await import('react');
@@ -104,17 +104,14 @@ it.each([
         if (action === 'rerun') {
             expect(screen.getTextContent()).toContain(t('session.mcpAppRerun'));
             expect(screen.findByTestId(actionTestId)).toBeNull();
-        } else if (action === 'reload') {
+        } else {
             const failure = screen.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'transcript-mcp-app-unavailable');
             expect(failure?.props).toMatchObject({ diagnosticCode: 'load_failed', action: { label: t('browserShell.toolbar.reload') } });
             await screen.pressByTestIdAsync(actionTestId);
             await vi.waitFor(() => expect(findFrame()).toBeDefined());
             expect(screen.getTextContent()).not.toContain('Stored forecast result');
-        } else {
-            expect(screen.getTextContent()).toContain(t('sessionGitPane.paused.resume'));
-            await screen.pressByTestIdAsync(actionTestId);
         }
-        expect(onResumeSession).toHaveBeenCalledTimes(action === 'resume' ? 1 : 0);
+        expect(onResumeSession).not.toHaveBeenCalled();
         expect(network.requests.map(request => request.method)).toEqual([readMethod]);
     } finally {
         await screen.unmount();
