@@ -1801,7 +1801,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             'reason' | 'retryAtMs' | 'retryAfterMs' | 'resetsAtMs' | 'replayedFailureObservedAtMs'
             | 'usageLimitRecoveryStartedAtMs' | 'allowUnprovenUsageLimitRetry' | 'limitCategory' | 'quotaScope' | 'providerLimitId' | 'planType'>;
     }>): Promise<ConnectedServiceAuthGroupSwitchResult> {
-        const request = { ...input, ...input.failure, reason: input.failure?.reason ?? 'usage_limit' };
+        const request = { ...input.failure, ...input, reason: input.failure?.reason ?? 'usage_limit' };
         const refusedAccount = readRefusedUsageLimitAccount(request);
         const startedAtMs = this.deps.nowMs();
         let initial = await this.deps.loadState(input);
@@ -1812,7 +1812,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             return this.switchSelection({ ...request, allowCurrentProfileRetry: true }, 'classified_failure', input.installedGeneration);
         }
         if (input.failure && !input.failure.allowUnprovenUsageLimitRetry && input.observedProfileId && this.deps.recordObservedFailureState) {
-            await this.deps.recordObservedFailureState({ ...input, ...input.failure, loaded: initial });
+            await this.deps.recordObservedFailureState({ ...request, loaded: initial });
             if (!input.replacementOnly) initial = await this.deps.loadState(input);
         }
         if (input.replacementOnly) {

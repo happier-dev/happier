@@ -1,4 +1,5 @@
 import { BrokerConnectedAccountCredentialDeliveryError } from '@happier-dev/cli-common/connectedAccounts';
+import { ProtocolValidationError } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { refreshHeldRunBrokerCredential } from '../brokerMachineCredential';
 import { describePoolWithoutAccountV1 } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
@@ -1714,6 +1715,7 @@ export function createExecutionRunConnectedServicesBridge(
                 } });
             return isCurrent() ? result : { status: 'failed', reason: 'runtime_recovery_stale' };
         } catch (error) {
+            if (error instanceof ProtocolValidationError) return { status: 'failed', reason: error.code };
             return { status: 'failed', reason: CONNECTED_SERVICE_CURRENTNESS_AUTHORITY_FAILURE_CODES
                 .find(code => error instanceof Error && error.message === code) ?? 'runtime_recovery_failed' };
         }

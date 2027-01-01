@@ -36,6 +36,8 @@ import { subscribeRuntimeAuthQuota } from '../usageLimitRecovery/subscribeRuntim
 import { readRuntimeAuthUsageLimitFailureAtMs, RuntimeAuthRecoveryScheduler } from './RuntimeAuthRecoveryScheduler';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { recoverConnectedServiceRuntimeFailure } from './handleConnectedServiceRuntimeAuthFailure';
+import { ConnectedServiceTemporaryThrottleRetryScheduler } from './temporaryThrottleRetryScheduler';
 import { handleConnectedServiceRuntimeAuthFailureForSession } from './handleConnectedServiceRuntimeAuthFailureForSession';
 import { checkRuntimeAuthUsageLimitRecovery } from './checkRuntimeAuthUsageLimitRecovery';
 import { buildRuntimeAuthRecoveryAttemptTransitionLocalId, readRuntimeAuthRecoveryTranscriptLine } from './projection/connectedServiceRuntimeAuthRecoveryProjection';
@@ -279,6 +281,58 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
             read.mockRestore();
         }
     });
+    it('holds a limited Run on its qualified pool account until the known reset', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(1_000);
+        const resetAtMs = 121_000;
+        const serviceId = buildQualifiedPluginContributionKey(service);
+        const groupId = 'fallbacks';
+        const profileId = 'primary';
+        let currentGroup = group({ activeConnectedAccountId: profileId, generation: 7, runtimeStateRevision: 3 });
+        const coordinator = createPoolWakeCoordinator({
+            poolService: service, groupId, accountUsageStore: createProviderAccountUsageStore(),
+            readGroup: () => currentGroup, writeGroup: next => { currentGroup = next; },
+        });
+        const intents = new Map<string, unknown>();
+        const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
+            nowMs: Date.now, jitterMs: () => 0,
+            store: { read: key => intents.get(key) ?? null, write: (key, intent) => { intents.set(key, intent); } },
+            resume: async () => { throw new Error('The Run owns delivery of its continuation'); },
+        });
+        const cut = new AbortController();
+        const waiting = Promise.withResolvers<Readonly<{ status: string; nextCheckAtMs: number | null }>>();
+        const pending = recoverConnectedServiceRuntimeFailure({
+            scope: { kind: 'run', runId: 'limited-run' },
+            selection: { kind: 'group', serviceId, groupId, activeProfileId: profileId },
+            classification: { kind: 'usage_limit', usageLimitRecoveryPreference: 'wait', limitCategory: 'usage_limit',
+                serviceId, groupId, profileId, groupGeneration: 7, expectedCredentialRevision: primaryCredentialRevision,
+                resetsAtMs: resetAtMs, retryAfterMs: null, quotaScope: 'account',
+                action: null, planType: null, rateLimits: null, source: 'structured_provider_error' },
+            switchCoordinator: {
+                observeCurrentGenerationForRecovery: input => coordinator.observeCurrentGenerationForRecovery({ ...input, serviceId: service }),
+                switchAfterClassifiedFailure: input => coordinator.switchAfterClassifiedFailure({ ...input, serviceId: service }),
+            },
+            temporaryThrottleScheduler: scheduler,
+            continuation: { interruptedOriginId: 'interrupted-turn', resumePromptMode: 'standard', customResumePrompt: null,
+                recoveryKind: 'usage_limit' },
+            signal: cut.signal, isCurrent: () => !cut.signal.aborted, nowMs: Date.now,
+            onRecoveryWaiting: waiting.resolve,
+        });
+        try {
+            await expect(Promise.race([pending, waiting.promise])).resolves.toMatchObject({
+                status: 'waiting', nextCheckAtMs: resetAtMs,
+            });
+            expect(currentGroup).toMatchObject({ activeConnectedAccountId: profileId, generation: 7 });
+            expect(currentGroup.members.find(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member)
+                && member.connectedAccountId === profileId)).toMatchObject({ state: { quotaExhaustedUntilMs: resetAtMs } });
+        } finally {
+            cut.abort();
+            await pending.catch(() => undefined);
+            scheduler.dispose();
+            vi.useRealTimers();
+        }
+    });
+
     it.each(['pool evidence', 'Resume', 'Check now', 'new message'] as const)(
         'keeps the Ask Session on its own account for %s',
         async action => {

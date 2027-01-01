@@ -29,6 +29,7 @@ import {
   buildConnectedServiceCredentialRecord,
   QualifiedConnectedAccountCredentialSnapshotV4Schema,
   QualifiedConnectedAccountGroupV4Schema,
+  QualifiedConnectedAccountServiceRefSchema,
   QualifiedConnectedAccountGroupActiveAccountV4Schema,
   QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema,
   QualifiedConnectedAccountListResponseV4Schema,
@@ -686,6 +687,7 @@ async function createScenario() {
   const authAdapter = await getConnectedServiceRuntimeAuthAdapter('codex');
   if (!authAdapter) throw new Error('Admitted Codex classifier unavailable');
   let quotaProbeUnavailable = false;
+  let invalidRecoveryGroup = false;
   const accountUsageStore = createProviderAccountUsageStore();
   // A real unconfigured quota runtime reports incomplete evidence, not exhaustion.
   const quotas = new ConnectedServiceQuotasCoordinator({
@@ -701,7 +703,10 @@ async function createScenario() {
     token: credentials.token,
     nowMs: () => nowMs,
     api: {
-      readGroup: async () => currentGroup,
+      readGroup: async () => {
+        if (invalidRecoveryGroup) QualifiedConnectedAccountServiceRefSchema.parse("invalid-service");
+        return currentGroup;
+      },
       listAccounts: async () => accounts,
       setActiveAccount: async (input) => {
         const mutation =
@@ -1189,6 +1194,9 @@ async function createScenario() {
       runnerCurrent = false;
     },
     parentApplications: () => parentApplications,
+    returnInvalidRecoveryGroup() {
+      invalidRecoveryGroup = true;
+    },
     requireUnavailableQuotaProbe() {
       quotaProbeUnavailable = true;
     },
@@ -1240,6 +1248,7 @@ async function createScenario() {
       savedSignIn = null;
       runnerParentSessionId = null;
       quotaProbeUnavailable = false;
+      invalidRecoveryGroup = false;
       parentApplications = 0;
       credentialGate = null;
       nowMs = 1_000;
@@ -2647,6 +2656,20 @@ describe('composed finite Run model recovery', () => {
         : { status: 'continue' });
     },
   );
+
+  it('reports the typed protocol failure when the recovery group response is invalid', async () => {
+    const materialized = await scenario.materialize();
+    scenario.returnInvalidRecoveryGroup();
+
+    expect(await scenario.bridge.recoverRuntimeFailure({
+      runId, runnerPid, activationId: materialized.activationId,
+      nativeResumeId: 'native-partial', interruptedOriginId: 'failed-turn',
+      classification: {
+        ...scenario.classification(materialized),
+        kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account', providerLimitId: null, resetsAtMs: 20_000,
+      },
+    }, new AbortController().signal)).toEqual({ status: 'failed', reason: 'protocol_validation_failed' });
+  });
 
   it('uses the Run’s exact request-auth refusal at the exhausted pool reset', async () => {
     const materialized = await scenario.materialize();
