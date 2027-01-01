@@ -1,3 +1,6 @@
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import type { PendingApiKeyPermissionWithdrawal } from '@/sync/ops/connectedAccounts/connectedAccountComputerPermissions';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { EMBED_SESSION_BINDING_REQUIRED_ERROR, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionOutputV1Schema, formatAccountApiTokenCredentialV1, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, parseAccountApiTokenBearerV1, type AccountApiTokenSummaryV1, type AccountApiTokensUpdateActionInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ApiTokenGrantV1Schema, isApiTokenDeploymentVersionAnswerGrantV1, isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -137,6 +140,10 @@ export type ApiTokenSettingsState = Readonly<{
     operationTokenId: string | null;
     operationError: ApiTokenSettingsErrorCode | null;
     operationNotice: 'revoked' | 'revokedAll' | null;
+    privateCredentialWithdrawals?: Readonly<{
+        status: 'ready' | 'unavailable';
+        pending: readonly PendingApiKeyPermissionWithdrawal[];
+    }>;
     /** An existing token's access being edited (`account.apiTokens.update`). */
     accessEdit: Readonly<{
         tokenId: string;
@@ -163,7 +170,7 @@ export type ApiTokenSettingsControllerDependencies = Readonly<{
 export type ApiTokenSettingsController = Readonly<{
     getState(): ApiTokenSettingsState;
     subscribe(listener: () => void): () => void;
-    refresh(): Promise<void>;
+    refresh(options?: Readonly<{ retryPrivateCredentialWithdrawals: true }>): Promise<void>;
     /**
      * Reads the list again after something else changed the tokens. A read already under way may answer from before that
      * change, so it is let finish first. True once the list was read; false leaves the list as it was.
@@ -173,7 +180,7 @@ export type ApiTokenSettingsController = Readonly<{
     refreshEncryptionAvailability(): Promise<void>;
     setCreateDraft(draft: ApiTokenSettingsState['createDraft']): void;
     resetCreateDraft(): void;
-    createToken(input?: Readonly<{ draft: ApiTokenSettingsState['createDraft']; expiresAt: string | null }>): Promise<void>;
+    createToken(input?: Readonly<{ draft: ApiTokenSettingsState['createDraft']; expiresAt: string | null; privateCredential?: QualifiedConnectedAccountRef }>): Promise<void>;
     /** Adopts a human approval's show-once result for its captured Home, without another mint. */
     adoptCreatedToken(input: Readonly<{
         result: unknown;
@@ -422,6 +429,51 @@ export function createApiTokenSettingsController(
     const privateLabelsFor = (lifetime: ActiveServerAccountScopeLifetime) =>
         createCanonicalPrivateLabelClient(lifetime.scope);
 
+    const withApiKeyPermissions = async <T>(
+        lifetime: ActiveServerAccountScopeLifetime,
+        use: (broker: NonNullable<ReturnType<typeof import('@/sync/ops/connectedAccounts/connectedAccountBroker').createUiConnectedAccountBroker>>,
+            account: Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext').captureLazyActionAccountContext>>) => Promise<T>,
+    ) => {
+        const [{ captureLazyActionAccountContext }, { createUiConnectedAccountBroker }] = await Promise.all([
+            import('@/sync/ops/actions/actionAccountContext'), import('@/sync/ops/connectedAccounts/connectedAccountBroker'),
+        ]);
+        if (!lifetime.isCurrent()) return null;
+        const account = await captureLazyActionAccountContext(lifetime.scope.serverId, undefined, undefined, lifetime.scope);
+        try {
+            if (account.credentialAuthorityKind !== 'account' || !lifetime.isCurrent()) return null;
+            const broker = createUiConnectedAccountBroker(account);
+            return broker ? await use(broker, account) : null;
+        } finally {
+            account.dispose();
+        }
+    };
+
+    const publishPrivateCredentialWithdrawals = async (
+        lifetime: ActiveServerAccountScopeLifetime,
+        attempt: () => Promise<readonly PendingApiKeyPermissionWithdrawal[] | null>,
+        revokedIds?: ReadonlySet<string>,
+    ) => {
+        const pending = await attempt().catch(() => null);
+        if (retired || activeLifetime !== lifetime || !lifetime.isCurrent()) return;
+        const previous = state.privateCredentialWithdrawals;
+        if (pending === null) {
+            publish({ ...state, privateCredentialWithdrawals: { status: 'unavailable', pending: previous?.pending ?? [] } });
+            return;
+        }
+        const retained = revokedIds ? previous?.pending.filter(row => !revokedIds.has(row.tokenId)) ?? [] : [];
+        const status = revokedIds && previous?.status === 'unavailable' ? 'unavailable' : 'ready';
+        publish({ ...state, privateCredentialWithdrawals: { status, pending: [...retained, ...pending] } });
+    };
+
+    const withdrawRevokedKeyPermissions = async (
+        lifetime: ActiveServerAccountScopeLifetime | undefined, tokenIds: readonly string[],
+    ) => {
+        if (!lifetime || !tokenIds.length) return;
+        await publishPrivateCredentialWithdrawals(lifetime,
+            () => withApiKeyPermissions(lifetime, broker => broker.apiKeyPermissions.end(tokenIds)),
+            new Set(tokenIds));
+    };
+
     const labelBindingForToken = (tokenId: string) => ({
         entity: 'account_api_token', field: 'label', id: tokenId,
     } as const);
@@ -560,10 +612,10 @@ export function createApiTokenSettingsController(
         if (fullList && activeLifetime) lastKnownTokensByScope.set(activeLifetime, tokens);
         return tokens;
     };
-    const revealCreatedToken = (value: Readonly<{ token: string; apiToken: ApiTokenSettingsToken }>, token = value.token): void => {
+    const revealCreatedToken = (value: Readonly<{ token: string; apiToken: ApiTokenSettingsToken }>, token = value.token, createError: ApiTokenSettingsErrorCode | null = null): void => {
         publish({ ...state, phase: 'ready',
             tokens: updateKnownTokens(rows => [value.apiToken, ...rows.filter(row => row.tokenId !== value.apiToken.tokenId)]),
-            createPending: false, createError: null,
+            createPending: false, createError,
             reveal: { token, apiToken: value.apiToken, acknowledged: false },
         });
     };
@@ -678,9 +730,19 @@ export function createApiTokenSettingsController(
         });
         return true;
     };
-    const startListRead = (lifetime: ActiveServerAccountScopeLifetime): Promise<boolean> => {
+    const startListRead = (lifetime: ActiveServerAccountScopeLifetime, retryPrivateCredentialWithdrawals = false): Promise<boolean> => {
         if (listRead) return listRead;
-        const read = Promise.resolve().then(() => readList(lifetime)).finally(() => {
+        const read = Promise.resolve().then(async () => {
+            if (!retryPrivateCredentialWithdrawals) return readList(lifetime);
+            let listed: boolean | undefined;
+            await publishPrivateCredentialWithdrawals(lifetime, () => withApiKeyPermissions(lifetime,
+                broker => broker.apiKeyPermissions.retry(async () => {
+                    listed = await readList(lifetime);
+                    if (!listed) throw new Error('api_token_list_unavailable');
+                    return new Set(state.tokens.map(row => row.tokenId));
+                })));
+            return listed ?? readList(lifetime);
+        }).finally(() => {
             if (listRead === read) listRead = null;
         });
         listRead = read;
@@ -693,10 +755,12 @@ export function createApiTokenSettingsController(
             listeners.add(listener);
             return () => listeners.delete(listener);
         },
-        async refresh() {
+        async refresh(options) {
             if (retired) return;
             const lifetime = captureLifetime();
-            if (lifetime) await startListRead(lifetime);
+            if (!lifetime) return;
+            if (options?.retryPrivateCredentialWithdrawals) await listRead;
+            if (!retired && lifetime.isCurrent()) await startListRead(lifetime, options?.retryPrivateCredentialWithdrawals);
         },
         async refreshAfterChange(scope) {
             if (retired) return false;
@@ -792,6 +856,7 @@ export function createApiTokenSettingsController(
             availabilityRequest = null;
             publish({ ...state, createPending: true, createError: null,
                 operationError: state.operationError === 'team_authentication_required' ? null : state.operationError });
+            let plainWrappingSecret: Uint8Array | undefined;
             let prepared: (Awaited<ReturnType<typeof prepareApiTokenEncryptionAccess>>
                 & Readonly<{ account: Pick<EncryptionContext, 'serverIdentityId' | 'accountId'> }>) | null = null;
             try {
@@ -855,13 +920,33 @@ export function createApiTokenSettingsController(
                     publish({ ...state, createPending: false, createError: 'outcome_unknown', recoveryTokenId: attempt.tokenId });
                     return;
                 }
+                const selected = input?.privateCredential;
+                const privateCredential: { value?: Readonly<{ serverIdentityId: string; accountId: string; wrappingSecret: string }> } = {};
+                let permissionError: ApiTokenSettingsErrorCode | null = null;
+                if (selected) {
+                    const wrappingSecret = prepared?.wrappingSecret ?? (plainWrappingSecret = getRandomBytes(32));
+                    try {
+                        const enrolled = await withApiKeyPermissions(lifetime, async (broker, account) => {
+                            if (!account.serverIdentityId) return false;
+                            privateCredential.value = { serverIdentityId: account.serverIdentityId, accountId: account.accountId,
+                                wrappingSecret: encodeBase64(wrappingSecret, 'base64url') };
+                            await broker.apiKeyPermissions.allow({ ref: selected, tokenId: attempt.tokenId, name: label, wrappingSecret });
+                            return true;
+                        });
+                        if (!enrolled) permissionError = 'present_user_required';
+                    } catch (error) {
+                        if (!lifetime.isCurrent() || retired) return;
+                        permissionError = normalizeActionErrorCode(error instanceof Error ? error.message : null);
+                    }
+                    if (!lifetime.isCurrent() || attempt.dismissed || retired) return;
+                }
                 const token = prepared ? formatAccountApiTokenCredentialV1({
                     bearer: created.token, wrappingSecret: encodeBase64(prepared.wrappingSecret, 'base64url'),
                     ...prepared.account, contentPublicKey: prepared.encryptionAccess.contentPublicKey,
                     ...(prepared.encryptionAccess.v === 2 ? { accountXWingPublicKey: prepared.encryptionAccess.accountXWingPublicKey } : {}),
                     ...(prepared.permissionKeyHash ? { permissionKeyHash: prepared.permissionKeyHash } : {}),
-                }) : created.token;
-                revealCreatedToken({ token: created.token, apiToken: opened.tokens[0]! }, token);
+                }) : privateCredential.value ? formatAccountApiTokenCredentialV1({ ...privateCredential.value, bearer: created.token }) : created.token;
+                revealCreatedToken({ token: created.token, apiToken: opened.tokens[0]! }, token, permissionError);
             } catch (error) {
                 if (attempt.cancelled || retired || !lifetime.isCurrent()) return;
                 if (attempt.dismissed) {
@@ -881,6 +966,7 @@ export function createApiTokenSettingsController(
                     recoveryTokenId: null });
             } finally {
                 prepared?.wrappingSecret.fill(0);
+                plainWrappingSecret?.fill(0);
                 if (creation === attempt) { creation = null; activeRequest = null; }
                 attempt.finish();
                 if (!retired && lifetime.isCurrent() && state.recoveryTokenId) await controller.refresh();
@@ -916,6 +1002,7 @@ export function createApiTokenSettingsController(
         },
         async revokeToken(tokenId, target, confirmation) {
             if (retired || activeRequest) return false;
+            target ??= captureLifetime() ?? undefined;
             publish({ ...state, operation: 'revoke', operationTokenId: tokenId, operationError: null, operationNotice: null });
             const result = await run({
                 actionId: 'account.apiTokens.revoke',
@@ -938,10 +1025,12 @@ export function createApiTokenSettingsController(
                 operationNotice: 'revoked',
                 ...(state.recoveryTokenId === tokenId ? { recoveryTokenId: null, createError: state.createError === 'outcome_unknown' ? null : state.createError } : {}),
             });
+            await withdrawRevokedKeyPermissions(target, [tokenId]);
             return true;
         },
         async revokeAllTokens(target) {
             if (retired || activeRequest) return null;
+            target ??= captureLifetime() ?? undefined;
             publish({ ...state, operation: 'revokeAll', operationTokenId: null, operationError: null, operationNotice: null });
             const result = await run({
                 actionId: 'account.apiTokens.revokeAll',
@@ -962,6 +1051,7 @@ export function createApiTokenSettingsController(
                 operationNotice: 'revokedAll',
                 ...(state.recoveryTokenId ? { recoveryTokenId: null, createError: state.createError === 'outcome_unknown' ? null : state.createError } : {}),
             });
+            await withdrawRevokedKeyPermissions(target, result.value.revokedTokenIds ?? []);
             return result.value.revokedCount;
         },
         beginAccessEdit(tokenId) {

@@ -1,3 +1,5 @@
+import type { output } from 'zod/mini';
+import { BROKER_JOBS_PATH_V1, BrokerApiKeyPressDetailsV1Schema, BrokerJobSuccessV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readDirectModelGrantRequirementInTx } from '@/app/session/secretGrants/directModelChange';
@@ -30,8 +32,8 @@ import { SessionSendMessagePublicInputSchema } from '@happier-dev/protocol/actio
 import { SessionInputEnqueueResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { executeAdmittedHomeCloudSend } from '@/app/session/cloud/executeAdmittedHomeCloudSend';
 import { AgentsModelsListInputSchema } from '@happier-dev/protocol/actions/specs/agentCatalog';
-import { BROKER_SESSIONS_PATH, privateBrokerModelInventorySchema } from '@/app/deployments/privateBroker/privateBrokerSessionContract';
-import { submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { BROKER_SESSIONS_PATH, privateBrokerApiKeyHintAnswerSchema, privateBrokerModelInventorySchema, readPrivateBrokerApiKeyHostedAction } from '@/app/deployments/privateBroker/privateBrokerSessionContract';
+import { hasPrivateDeploymentBrokerSubmission, submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { readHomeCloudAgentModels } from '@/app/session/cloud/readHomeCloudAgentModels';
 import { readRetainedHomeCloudAction } from '@/app/session/cloud/readRetainedHomeCloudAction';
 import { reopenAdmittedHomeCloudSession, scheduleIdleHomeCloudWake } from '@/app/session/cloud/reopenAdmittedHomeCloudSession';
@@ -2010,6 +2012,11 @@ export function registerExternalActionRoutes(
                 if (!response) throw new Error('Protocol rejected external Home Action response');
                 return sendExternalActionResponse(reply, prepareExternalActionResponseEnvelopeV1(response));
             };
+            const inboundEnvelope = wrapped.success ? wrapped.data.envelope : rawEnvelope?.success ? rawEnvelope.data : undefined;
+            const apiKeyPress = inboundEnvelope?.v === 1 ? inboundEnvelope.apiKeyPress : undefined;
+            if (apiKeyPress && (!rawEnvelope?.success || request.authTokenKind !== 'api_token')) {
+                return sendExternalActionHttpError(reply, 'invalid_envelope', inboundEnvelope?.requestId);
+            }
             // Authentication already verified the signed price read against its root and original envelope.
             if (request.externalActionExecutionAuthorized && request.externalActionRootActionId === USAGE_PRICE_ACTION_IDS.get
                 && request.externalActionEffectActionId === actionId.data && actionId.data === USAGE_PRICE_ACTION_IDS.get
@@ -2158,11 +2165,63 @@ export function registerExternalActionRoutes(
                 });
                 return { policy, modeRejection };
             };
+            const apiKeyOrigin = request.authTokenKind === 'api_token' && 'grant' in principal
+                && requestPrincipal === principal && canUseHomeSession && rawEnvelope?.success
+                && envelope.v === 1 && !envelope.target && !envelope.brokerPress ? principal : undefined;
+            const refuseApiKeyPress = () => sendHomeRead({
+                ok: false, errorCode: 'broker_signer_unavailable', error: 'broker_signer_unavailable',
+            }, envelope.requestId);
+            const refuseUnsignedApiKey = (details?: output<typeof BrokerApiKeyPressDetailsV1Schema>) => sendHomeRead({
+                ok: false, errorCode: 'present_user_required', error: API_TOKEN_PRESENT_USER_REFUSAL,
+                ...(details ? { details } : {}),
+            }, envelope.requestId);
+
+            const replyToHomeAdmissionRefusal = (admission: Extract<Awaited<ReturnType<typeof admitHeadlessAction>>, { ok: false }>) => {
+                if (admission.errorCode === 'credential_scope_denied') {
+                    const { reason, deniedActionId } = admission.grantRefusal;
+                    return sendExternalActionCredentialScopeRefusal(reply, request, 'credential_action_admission', envelope.requestId,
+                        undefined, { admissionStage: 'execution_authorization', grantReason: reason,
+                            ...(reason === 'action_not_granted' ? { actionId: deniedActionId ?? actionId.data } : {}) });
+                }
+                return sendHomeRead({ ok: false, errorCode: admission.errorCode, error: admission.errorCode }, envelope.requestId);
+            };
+
+            async function readApiKeyHint(models: boolean) {
+                if (!apiKeyOrigin || envelope.surface === 'mcp') return;
+                const hint = {
+                    homeId: await getOrCreateServerIdentityId(), accountId: apiKeyOrigin.accountId,
+                    tokenId: apiKeyOrigin.credentialId, actionId: actionId.data, input: envelope.input,
+                };
+                return submitPrivateBrokerRequest(models ? BROKER_SESSIONS_PATH : BROKER_JOBS_PATH_V1,
+                    models ? { kind: 'models-api-key-hint', apiKeyHint: hint } : { apiKeyHint: hint },
+                    privateBrokerApiKeyHintAnswerSchema, lifetime.signal);
+            }
+            const models = actionId.data === AGENT_MODELS_LIST_ACTION_ID_V1
+                && typeof envelope.input === 'object' && envelope.input !== null && 'homeCloud' in envelope.input;
+            const hostedOperand = apiKeyOrigin && readPrivateBrokerApiKeyHostedAction(actionId.data, envelope.input);
+            if (apiKeyPress && (!apiKeyOrigin || (!models && !hostedOperand) || envelope.surface === 'mcp'
+                || apiKeyPress.tokenId !== apiKeyOrigin.credentialId || apiKeyPress.request.requester.accountId !== apiKeyOrigin.accountId
+                || apiKeyPress.request.actionId !== actionId.data || apiKeyPress.request.homeId !== await getOrCreateServerIdentityId())) {
+                return refuseApiKeyPress();
+            }
+            if (apiKeyOrigin && hostedOperand && envelope.surface !== 'mcp' && (apiKeyPress || hasPrivateDeploymentBrokerSubmission())) {
+                const admission = await admitHeadlessAction({
+                    actionId: ACTION_INVOKE_ACTION_ID_V1, actionInput: hostedOperand.input, principal: apiKeyOrigin, surface: 'api',
+                    homeApiKeyAction: { externalActionId: actionId.data, qualifiedActionId: hostedOperand.actionId },
+                });
+                if (!admission.ok) return replyToHomeAdmissionRefusal(admission);
+                const hint = apiKeyPress ? undefined : await readApiKeyHint(false);
+                if (apiKeyPress || hint?.ok && hint.hosted) {
+                    if (!apiKeyPress) return refuseUnsignedApiKey(hint?.ok && hint.hosted ? hint.details ?? undefined : undefined);
+                    const result = await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1,
+                        { apiKeyPress, input: envelope.input }, BrokerJobSuccessV1Schema, lifetime.signal);
+                    return sendHomeRead(result, envelope.requestId);
+                }
+            }
             if (actionId.data === AGENT_MODELS_LIST_ACTION_ID_V1 && envelope.v === 1
                 && typeof envelope.input === 'object' && envelope.input !== null && 'homeCloud' in envelope.input) {
-                if (!canUseHomeSession || !rawEnvelope?.success || envelope.target
-                    || requestPrincipal !== principal || request.authTokenKind !== 'account'
-                    || !isVerifiedPresentPersonRequest(request)) {
+                if (!canUseHomeSession || !rawEnvelope?.success || envelope.target || requestPrincipal !== principal
+                    || (!apiKeyOrigin && (request.authTokenKind !== 'account' || !isVerifiedPresentPersonRequest(request)))) {
                     return sendExternalActionHttpError(reply, 'present_user_required', envelope.requestId);
                 }
                 const input = AgentsModelsListInputSchema.safeParse(envelope.input);
@@ -2170,14 +2229,23 @@ export function registerExternalActionRoutes(
                 if (!input.data.homeCloud) return sendExternalActionHttpError(reply, 'invalid_envelope', envelope.requestId);
                 const admission = await admitHeadlessAction({
                     actionId: AGENT_MODELS_LIST_ACTION_ID_V1, actionInput: input.data, principal, surface: 'api',
+                    homeApiKeyAction: apiKeyOrigin && { externalActionId: AGENT_MODELS_LIST_ACTION_ID_V1 },
                 });
-                if (!admission.ok) return sendHomeRead({
-                    ok: false, errorCode: admission.errorCode, error: admission.errorCode,
-                }, envelope.requestId);
+                if (!admission.ok) return replyToHomeAdmissionRefusal(admission);
                 const { modeRejection } = await readHomeCloudPolicy();
                 if (modeRejection?.reason === 'encryption-mode-not-allowed') return sendHomeRead({
                     ok: false, errorCode: modeRejection.code, error: modeRejection.code, effectAttempted: false,
                 }, envelope.requestId);
+                if (apiKeyOrigin) {
+                    if (!apiKeyPress) {
+                        const hint = await readApiKeyHint(true);
+                        return refuseUnsignedApiKey(hint?.ok && hint.hosted ? hint.details ?? undefined : undefined);
+                    }
+                    const result = await submitPrivateBrokerRequest(BROKER_SESSIONS_PATH, {
+                        kind: 'models', apiKeyPress, input: envelope.input,
+                    }, privateBrokerModelInventorySchema, lifetime.signal);
+                    return sendHomeRead(result, envelope.requestId);
+                }
                 const brokerPress = envelope.v === 1 ? envelope.brokerPress : undefined;
                 if (brokerPress) {
                     if (brokerPress.request.requester.accountId !== principal.accountId) {

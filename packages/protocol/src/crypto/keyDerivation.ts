@@ -281,6 +281,11 @@ export function deriveApiTokenCallProofKeyV1(tokenSecret: Uint8Array): Uint8Arra
   return hkdf(sha256, tokenSecret, undefined, encodeUtf8('happier:api-token-call-proof-key:v1'), 32);
 }
 
+export function deriveApiTokenBrokerSigningSeedV1(tokenSecret: Uint8Array): Uint8Array {
+  requireKeyBytes(tokenSecret);
+  return hkdf(sha256, tokenSecret, undefined, encodeUtf8('happier:api-token-broker-signing:ml-dsa-65:v1'), 32);
+}
+
 /**
  * The key of a deployment record that the owner's computer writes for another person. It is sealed to that person, and
  * only the owner's own devices can derive it again. The Home picks the record's id, so the key names its Environment too.

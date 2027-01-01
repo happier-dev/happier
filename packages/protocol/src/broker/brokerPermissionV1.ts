@@ -1,4 +1,5 @@
 import { ManagedSep3415WebhookSaveResultV1Schema } from '../automations/automationEventSetupResultV1.js';
+import { ApiTokenUuidV4Schema } from '../auth/accountApiTokenCredentialV1.js';
 import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
 import { AutomationScheduleSchema } from '../automations/automationSchedule.js';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '../automations/automationTriggerIdentity.js';
@@ -63,6 +64,15 @@ const personSubject = () => z.strictObject({
     signingPublicKey: BrokerPermissionPublicKeyV1Schema,
 });
 
+const apiKeySubject = () => z.strictObject({
+    kind: z.literal('apiKey'),
+    rule: personSubject().shape.rule,
+    accountId: personSubject().shape.accountId,
+    signingPublicKey: personSubject().shape.signingPublicKey,
+    tokenId: ApiTokenUuidV4Schema,
+});
+export type BrokerApiKeyPermissionSubjectV1 = z.output<ReturnType<typeof apiKeySubject>>;
+
 const machineSubject = () => z.strictObject({
     kind: z.literal('machine'),
     binding: MachineInstallationBindingV1Schema,
@@ -116,6 +126,13 @@ const personPermission = () => z.strictObject({
     computerStart: z.optional(z.literal(true)),
 });
 
+const apiKeyPermission = () => z.strictObject({
+    ...permissionFields(),
+    subject: apiKeySubject(),
+    entries: BrokerPressV1Schema.shape.entries.check(z.maxLength(1)),
+    replaces: z.optional(z.never()),
+});
+
 const machinePermission = () => z.strictObject({
     ...permissionFields(),
     subject: machineSubject(),
@@ -123,7 +140,7 @@ const machinePermission = () => z.strictObject({
     entries: BrokerPressV1Schema.shape.entries.check(z.maxLength(1)),
 });
 
-const validPermission = (permission: z.output<ReturnType<typeof scheduledPermission> | ReturnType<typeof personPermission> | ReturnType<typeof machinePermission>>) =>
+const validPermission = (permission: z.output<ReturnType<typeof scheduledPermission> | ReturnType<typeof personPermission> | ReturnType<typeof machinePermission> | ReturnType<typeof apiKeyPermission>>) =>
     permission.issuedAt <= permission.startsAt
     && (!('endsAt' in permission) || (permission.startsAt < permission.endsAt
         && (!permission.withdrawsPredecessor || permission.replaces !== undefined)
@@ -136,7 +153,7 @@ const validPermission = (permission: z.output<ReturnType<typeof scheduledPermiss
     && permission.withdrawalPublicKey !== permission.receiptPublicKey;
 
 export const BrokerPermissionV1Schema = lazyZodSchema(() =>
-    z.union([scheduledPermission(), personPermission(), machinePermission()]).check(z.refine(validPermission)));
+    z.union([scheduledPermission(), personPermission(), machinePermission(), apiKeyPermission()]).check(z.refine(validPermission)));
 export type BrokerPermissionV1 = z.output<typeof BrokerPermissionV1Schema>;
 
 export const BrokerEventPermissionV1Schema = lazyZodSchema(() => z.strictObject({

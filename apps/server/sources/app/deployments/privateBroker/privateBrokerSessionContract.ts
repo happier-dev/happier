@@ -1,9 +1,13 @@
+import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
+import { ApiTokenUuidV4Schema } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { formatQualifiedPluginActionId, QualifiedPluginActionIdSchema } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { z } from 'zod/mini';
 
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { AGENT_MODELS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
-import { BrokerJobV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BrokerApiKeyHostedJobV1Schema, BrokerApiKeyPressDetailsV1Schema, BrokerJobV1Schema, BrokerPressV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import { PluginDiagnosticDataV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { AgentSessionRuntimeEventV1Schema, AgentSessionSelectionV1Schema } from '@happier-dev/protocol/runtime';
@@ -24,7 +28,7 @@ export const privateBrokerSendAdmissionSchema = z.strictObject({ ...sendProof, s
 export type PrivateBrokerSendAdmission = z.output<typeof privateBrokerSendAdmissionSchema>;
 export const privateBrokerSendAdmittedSchema = z.strictObject({ ok: z.literal(true), result: privateBrokerSendAdmissionSchema });
 
-export const privateBrokerSessionRequestSchema = z.discriminatedUnion('kind', [
+const accountSessionRequestSchema = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('models'), job: BrokerJobV1Schema }),
     z.strictObject({ kind: z.literal('start'), job: BrokerJobV1Schema, turnId: id, inputId: id }),
     z.strictObject({ kind: z.literal('admit-start-retry'), job: BrokerJobV1Schema, previousJob: z.optional(BrokerJobV1Schema) }),
@@ -44,6 +48,33 @@ export const privateBrokerSessionRequestSchema = z.discriminatedUnion('kind', [
     }) }),
     z.strictObject({ kind: z.literal('read'), ...target, after: z.nullable(z.string()), retainedTurn: z.optional(z.strictObject(turn)),
         startRetry: z.optional(startRetryRead) }),
+]);
+
+export const privateBrokerApiKeyHintInputSchema = z.strictObject({
+    homeId: id, accountId: id, tokenId: ApiTokenUuidV4Schema, actionId: BrokerPressV1Schema.shape.actionId,
+    input: StrictJsonValueSchema,
+});
+export const privateBrokerApiKeyHintAnswerSchema = z.discriminatedUnion('hosted', [
+    z.strictObject({ ok: z.literal(true), hosted: z.literal(false) }),
+    z.strictObject({ ok: z.literal(true), hosted: z.literal(true), details: z.nullable(BrokerApiKeyPressDetailsV1Schema) }),
+]);
+
+export function readPrivateBrokerApiKeyHostedAction(actionId: string, input: unknown) {
+    if (actionId !== ACTION_INVOKE_ACTION_ID_V1) {
+        const qualified = QualifiedPluginActionIdSchema.safeParse(actionId);
+        return qualified.success ? { actionId: qualified.data, input } : undefined;
+    }
+    const invoke = ActionInvokeInputSchema.safeParse(input);
+    if (!invoke.success) return undefined;
+    const { action, input: operand, ...machineContext } = invoke.data;
+    if (Object.values(machineContext).some(value => value !== undefined)) return undefined;
+    return { actionId: formatQualifiedPluginActionId(action), input: operand === undefined ? {} : operand };
+}
+
+export const privateBrokerSessionRequestSchema = z.union([
+    accountSessionRequestSchema,
+    z.extend(BrokerApiKeyHostedJobV1Schema, { kind: z.literal('models') }),
+    z.strictObject({ kind: z.literal('models-api-key-hint'), apiKeyHint: privateBrokerApiKeyHintInputSchema }),
 ]);
 
 export const privateBrokerStartRetryAdmissionSchema = z.strictObject({

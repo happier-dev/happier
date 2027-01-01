@@ -1199,6 +1199,26 @@ function createClient(
           ? { success: true as const, data: effectiveTarget }
           : (await loadExternalActionApi()).ExternalActionTargetV1Schema.safeParse(effectiveTarget))
         : undefined;
+      // An explicit hosted selection may send its input to the Home. Keep
+      // untargeted contributed Actions on the existing encrypted path by default.
+      const apiKeyHosted = encryption && credential.broker && effectiveTarget === undefined && options.surface !== 'mcp'
+        ? await (async () => {
+          const { ACTION_INVOKE_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1 } =
+            await import('@happier-dev/protocol/actions/actionIds');
+          if (actionId === AGENT_MODELS_LIST_ACTION_ID_V1) {
+            const { AgentsModelsListInputSchema } = await import('@happier-dev/protocol/actions/specs/agentCatalog');
+            const selection = AgentsModelsListInputSchema.safeParse(requestInput);
+            return selection.success && selection.data.homeCloud !== undefined;
+          }
+          if (options.hosted !== true) return false;
+          if (actionId === ACTION_INVOKE_ACTION_ID_V1) {
+            const { ActionInvokeInputSchema } = await import('@happier-dev/protocol/actions/actionInvokeInput');
+            return ActionInvokeInputSchema.safeParse(requestInput).success;
+          }
+          const { parseQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+          return parseQualifiedPluginActionId(actionId) !== null;
+        })()
+        : false;
       if (encryption && target && !target.success) {
         // Loaded only here: this module carries every Action id, and most calls name a target.
         const { isActionSpecReadActionIdV1, isWorkflowRunContentReadActionIdV1, isWorkflowRunSummaryActionIdV1 } = await import('@happier-dev/protocol/actions/actionIds');
@@ -1209,7 +1229,7 @@ function createClient(
         if (sealedReviewRead && !protectedInvocation) {
           throw new HappierTransportError('An encrypted Action requires an explicit target.', { code: 'target_required', requestId });
         }
-        if (!protectedInvocation && !homeCatalog && !isWorkflowRunSummaryActionIdV1(actionId) && !await executedAtHomeFromClearInput()) {
+        if (!protectedInvocation && !homeCatalog && !apiKeyHosted && !isWorkflowRunSummaryActionIdV1(actionId) && !await executedAtHomeFromClearInput()) {
           throw new HappierTransportError('An encrypted Action requires an explicit target.', {
             code: 'target_required', requestId,
           });
@@ -1496,17 +1516,19 @@ function createClient(
       const transportBody = authorization
         ? { v: 1, machineId: authorization.binding.machineId, envelope, executionAuthorization: authorization }
         : linkedTranscript?.success ? { v: 1, machineId: linkedTranscript.data.machineId, envelope } : envelope;
+      const send = (json: string) => requestJson({
+        path: `v1/actions/${encodeURIComponent(actionId)}`,
+        method: 'POST',
+        body: json,
+        requestId,
+        signal: options.signal,
+        allowAfterClose,
+        protectedResponse: protectedInvocation !== undefined,
+      });
+      const originalJson = JSON.stringify(transportBody);
       let body: unknown;
       try {
-        body = await requestJson({
-          path: `v1/actions/${encodeURIComponent(actionId)}`,
-          method: 'POST',
-          body: JSON.stringify(transportBody),
-          requestId,
-          signal: options.signal,
-          allowAfterClose,
-          protectedResponse: protectedInvocation !== undefined,
-        });
+        body = await send(originalJson);
       } catch (error) {
         if (cachedMachineTargetKey && credential.encryption && shouldInvalidateMachineMaterial(error)) {
           credential.encryption.invalidateMachineMaterial(cachedMachineTargetKey);
@@ -1519,9 +1541,35 @@ function createClient(
       }
       const openedExecution = protectedInvocation
         ? (await loadExternalActionEncryption()).openExternalActionResponseV2({ ...protectedInvocation, envelope: body }) : undefined;
-      const externalActionResponse = protectedInvocation
+      let externalActionResponse = protectedInvocation
         ? (openedExecution ? { actionId, requestId, execution: openedExecution } : null)
         : (await loadExternalActionApi()).parseExternalActionResponseEnvelopeV1(body);
+      if (transportBody === requestBody && !effectiveTarget && options.surface !== 'mcp' && credential.broker
+        && externalActionResponse?.actionId === actionId && externalActionResponse.requestId === requestId
+        && !externalActionResponse.execution.ok && externalActionResponse.execution.errorCode === 'present_user_required'
+        && externalActionResponse.execution.details !== undefined) {
+        const [api, broker, { computeActionInputApprovalDigestV1 }] = await Promise.all([
+          loadExternalActionApi(),
+          import('@happier-dev/protocol/broker/brokerJobV1'),
+          import('@happier-dev/protocol/actions/actionInputApprovalDigestV1'),
+        ]);
+        const hint = broker.BrokerApiKeyPressDetailsV1Schema.safeParse(externalActionResponse.execution.details);
+        const original = api.ExternalActionRequestEnvelopeV1Schema.safeParse(JSON.parse(originalJson));
+        if (hint.success && original.success) {
+          const { accountId, serverIdentityId: homeId, tokenId } = credential.broker;
+          const press = broker.BrokerApiKeyPressV1Schema.safeParse({
+            tokenId,
+            request: { ...hint.data, v: 1, homeId, operationId: globalThis.crypto.randomUUID(),
+              requester: { accountId, sessionId: null }, actionId,
+              inputDigest: computeActionInputApprovalDigestV1(actionId, original.data.input) },
+          });
+          if (press.success) {
+            const apiKeyPress = await credential.broker.sign(press.data);
+            body = await send(JSON.stringify({ ...original.data, apiKeyPress }));
+            externalActionResponse = api.parseExternalActionResponseEnvelopeV1(body);
+          }
+        }
+      }
       if (
         !externalActionResponse
         || externalActionResponse.actionId !== actionId

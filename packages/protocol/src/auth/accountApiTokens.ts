@@ -14,7 +14,7 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { PrivateLabelReadV1Schema, PrivateLabelStoredV1Schema, parsePrivateLabelStoredV1 } from '../crypto/privateLabelSchemaV1.js';
 import { AccountApiTokenBearerV1Schema, ApiTokenContentPublicKeySchema, ApiTokenHomeIdentitySchema, ApiTokenXWingContentPublicKeySchema,
   ApiTokenUuidV4Schema, accountApiTokenCanonicalBytesSchema } from './accountApiTokenCredentialV1.js';
-export { AccountApiTokenBearerV1Schema, AccountApiTokenCredentialV1Schema, formatAccountApiTokenCredentialV1,
+export { AccountApiTokenBearerV1Schema, AccountApiTokenCredentialV1Schema, EncryptedAccountApiTokenCredentialV1Schema, formatAccountApiTokenCredentialV1,
   parseAccountApiTokenBearerV1, parseAccountApiTokenCredentialV1, type AccountApiTokenCredentialV1,
   type ParsedAccountApiTokenBearerV1 } from './accountApiTokenCredentialV1.js';
 
@@ -330,6 +330,7 @@ export type AccountApiTokensRevokeAllActionInputV1 = z.infer<typeof AccountApiTo
 
 export const AccountApiTokensRevokeAllActionOutputV1Schema = lazyZodSchema(() => z.strictObject({
   revokedCount: z.number().check(z.int(), z.nonnegative()),
+  revokedTokenIds: z.optional(z.array(ApiTokenUuidV4Schema)),
 }));
 export type AccountApiTokensRevokeAllActionOutputV1 = z.infer<typeof AccountApiTokensRevokeAllActionOutputV1Schema>;
 

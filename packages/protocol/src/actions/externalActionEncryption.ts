@@ -13,7 +13,7 @@ import { MachineServiceLogsResourceContinuationV1Schema, MachineServiceLogsGener
 import { z } from '../zodRuntimePolicy.js';
 
 import { accountApiTokenCanonicalBytesSchema, ApiTokenChildStatementStringV1Schema } from '../auth/accountApiTokenCredentialV1.js';
-import { AccountApiTokenCredentialV1Schema } from '../auth/accountApiTokens.js';
+import { EncryptedAccountApiTokenCredentialV1Schema } from '../auth/accountApiTokens.js';
 import { isApiTokenChildGrantWithinOwnersV1, readUnverifiedApiTokenChildStatementAboutV1, readUnverifiedApiTokenChildStatementV1, verifyApiTokenChildStatementV1, withApiTokenApprovalSettingsV1 } from '../auth/apiTokenChildStatementV1.js';
 import { readApiTokenKeylessSessionStatusTargetV1 } from '../auth/apiTokenGrant.js';
 import { SESSION_STATUS_GET_ACTION_ID_V1 } from './actionIds.js';
@@ -95,8 +95,8 @@ export {
 
 /** Same-token encryption-only material; never a bearer or a Home-readable projection. */
 const ApiTokenContentAccessSchema = lazyZodSchema(() => z.strictObject({
-  contentPublicKey: AccountApiTokenCredentialV1Schema.shape.contentPublicKey,
-  wrappingSecret: AccountApiTokenCredentialV1Schema.shape.wrappingSecret,
+  contentPublicKey: EncryptedAccountApiTokenCredentialV1Schema.shape.contentPublicKey,
+  wrappingSecret: EncryptedAccountApiTokenCredentialV1Schema.shape.wrappingSecret,
 }));
 export type ExternalActionApiTokenContentAccessV2 = Readonly<z.infer<typeof ApiTokenContentAccessSchema>>;
 

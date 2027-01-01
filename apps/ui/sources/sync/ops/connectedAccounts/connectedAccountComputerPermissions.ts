@@ -1,7 +1,7 @@
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { BrokerMachinePermissionBatchSuccessV1Schema, HOME_BROKER_PERMISSIONS_PATH_V1,
+import { BrokerMachinePermissionBatchSuccessV1Schema, BrokerPermissionEnrollmentSuccessV1Schema, HOME_BROKER_PERMISSIONS_PATH_V1,
     HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, type BrokerPermissionRefV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
-import type { BrokerConnectedAccountCredentialV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { deriveBrokerApiKeySigningPublicKeyV1, type BrokerConnectedAccountCredentialV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 import type { QualifiedConnectedAccountCredentialSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
@@ -14,6 +14,7 @@ import type { MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machi
 import { MANAGED_GUEST_MACHINE_ID_PREFIX } from '@happier-dev/protocol/machines/machineDisplayNames';
 import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { readConnectedMetadataProfileInContext } from '@/sync/api/account/apiConnectedMetadataCatalog';
 import { readMachineActionBootstrap, readMachineCensus, readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { getConnectedAccountAuthentication, getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
@@ -24,6 +25,12 @@ import type { createUiConnectedAccountCredentialPersistence } from './connectedA
 
 type Kept = BrokerConnectedAccountCredentialV1;
 type Row = QualifiedConnectedAccountCredentialSnapshotV4;
+
+export type PendingApiKeyPermissionWithdrawal = Readonly<{
+    ref: QualifiedConnectedAccountRef;
+    tokenId: string;
+    name: string;
+}>;
 
 /** App-side producer for standing permissions stored with the exact selected credential. */
 export function createUiConnectedAccountComputerPermissions(input: Readonly<{
@@ -124,10 +131,10 @@ export function createUiConnectedAccountComputerPermissions(input: Readonly<{
         return (await enroll(signer, bindings.map(binding => ({ kept, binding })))).get(kept) ?? kept;
     }
 
-    async function readStored() {
+    async function readStored(kind?: Row['metadata']['kind']) {
         const profile = await readConnectedMetadataProfileInContext(account);
         const rows = await Promise.all(profile.connectedAccountsV4.filter(candidate => candidate.secretLocation === 'broker'
-            && candidate.kind === 'oauth').map(candidate => persistence.readBrokerCredentialSnapshot(candidate.ref)));
+            && (kind === undefined || candidate.kind === kind)).map(candidate => persistence.readBrokerCredentialSnapshot(candidate.ref)));
         return rows.filter(row => row !== null);
     }
 
@@ -136,8 +143,8 @@ export function createUiConnectedAccountComputerPermissions(input: Readonly<{
             expectedCredentialRevision: row.credentialRevision, expectedConfigurationRevision: row.configurationRevision });
     }
 
-    async function withdraw(signer: InstalledBrokerJobAuthority, permission: BrokerPermissionRefV1) {
-        const withdrawn = await withdrawInstalledBrokerComputerPermission(signer, { ...permission, brokerId },
+    async function withdraw(signer: InstalledBrokerJobAuthority, permission: BrokerPermissionRefV1, receiptPublicKey?: string) {
+        const withdrawn = await withdrawInstalledBrokerComputerPermission(signer, { ...permission, brokerId, receiptPublicKey },
             request => post(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, request)).catch(error => {
             const failure = parseActionExecuteFailure(error);
             if (failure?.errorCode === 'broker_permission_not_found') return failure;
@@ -163,7 +170,102 @@ export function createUiConnectedAccountComputerPermissions(input: Readonly<{
         if (unconfirmed) throw createActionExecuteFailureError(unconfirmed);
     }
 
+    function removeSavedApiKeyPermissions(ref: QualifiedConnectedAccountRef, permissionIds: ReadonlySet<string>) {
+        return persistence.reconcileCredentialMutation(ref, async current => {
+            if (current?.metadata.secretLocation !== 'broker') return;
+            const kept = await persistence.openBrokerCredential(current);
+            const previous = kept.apiKeyPermissions ?? [];
+            const remaining = previous.filter(item => !permissionIds.has(item.permission.permissionId));
+            if (remaining.length !== previous.length) await write(current, { ...kept, apiKeyPermissions: remaining });
+        });
+    }
+
+    async function allowApiKey(input: Readonly<{
+        ref: QualifiedConnectedAccountRef;
+        tokenId: string;
+        name: string;
+        wrappingSecret: Uint8Array;
+    }>) {
+        const { ref, tokenId, name } = input;
+        const row = await persistence.readBrokerCredentialSnapshot(ref);
+        if (!row) return fail('broker_credential_missing');
+        const kept = await persistence.openBrokerCredential(row);
+        const signer = await authority();
+        const signingPublicKey = await deriveBrokerApiKeySigningPublicKeyV1(input.wrappingSecret);
+        const prepared = await prepareInstalledBrokerPermission(signer, {
+            brokerId, wrappingKey, entries: [kept],
+            subject: { kind: 'apiKey', accountId: account.accountId, tokenId, signingPublicKey },
+        });
+        if (!prepared) return fail('broker_signer_unavailable');
+        const { ref: permission, enrollment, receiptPublicKey } = prepared;
+        // A lost response can leave the permission in effect. Keep the receipt pin before sending.
+        await write(row, { ...kept, apiKeyPermissions: [...(kept.apiKeyPermissions ?? []),
+            { tokenId, name, permission, receiptPublicKey }] });
+        const answer = await post(HOME_BROKER_PERMISSIONS_PATH_V1, enrollment).catch(async (error: unknown) => {
+            // A typed refusal before the enrollment write settles the attempt. A lost
+            // or invalid reply leaves the saved permission available for withdrawal.
+            if (parseActionExecuteFailure(error)?.effectAttempted === false) {
+                const cleanup = removeSavedApiKeyPermissions(ref, new Set([permission.permissionId]));
+                fireAndForget(cleanup, { tag: 'ConnectedAccount.removeRefusedApiKeyPermission', logError: false });
+                await cleanup.catch(() => undefined);
+            }
+            throw error;
+        });
+        const response = BrokerPermissionEnrollmentSuccessV1Schema.safeParse(answer);
+        if (!response.success || response.data.permissionId !== permission.permissionId
+            || response.data.permissionDigest !== permission.permissionDigest) return fail('broker_operation_unavailable');
+        return permission;
+    }
+
+    async function withdrawApiKeyPermissions(
+        rows: readonly (Row | null)[], matches: (tokenId: string) => boolean,
+    ): Promise<readonly PendingApiKeyPermissionWithdrawal[]> {
+        const pending: PendingApiKeyPermissionWithdrawal[] = [];
+        let signingAuthority: ReturnType<typeof authority> | undefined;
+        for (const original of rows) {
+            if (!original) continue;
+            const kept = await persistence.openBrokerCredential(original);
+            const affected = kept.apiKeyPermissions?.filter(({ tokenId }) => matches(tokenId)) ?? [];
+            const confirmed = new Set<string>();
+            for (const item of affected) {
+                try {
+                    const result = await withdraw(await (signingAuthority ??= authority()), item.permission, item.receiptPublicKey);
+                    if (result === true) confirmed.add(item.permission.permissionId);
+                } catch {
+                    // With no verified receipt, the saved record remains the source for retry.
+                }
+            }
+            if (confirmed.size) {
+                try {
+                    await removeSavedApiKeyPermissions(original.ref, confirmed);
+                } catch {
+                    // The Account record still needs to settle even when the receipt was accepted.
+                    confirmed.clear();
+                }
+            }
+            for (const item of affected) {
+                if (!confirmed.has(item.permission.permissionId)) pending.push({ ref: original.ref, tokenId: item.tokenId, name: item.name });
+            }
+        }
+        return pending;
+    }
+
     return {
+        apiKeyPermissions: {
+            allow: allowApiKey,
+            async end(tokenIds: readonly string[], ref?: QualifiedConnectedAccountRef) {
+                const wanted = new Set(tokenIds);
+                const rows = ref ? [await persistence.readBrokerCredentialSnapshot(ref)] : await readStored();
+                return withdrawApiKeyPermissions(rows, tokenId => wanted.has(tokenId));
+            },
+            async retry(readCurrentTokenIds: () => Promise<ReadonlySet<string>>) {
+                // Capture the credential records before reading the Home's full key list. An enrollment
+                // created after the list was read cannot become a withdrawal candidate.
+                const rows = await readStored();
+                const current = await readCurrentTokenIds();
+                return withdrawApiKeyPermissions(rows, tokenId => !current.has(tokenId));
+            },
+        },
         forAllComputers,
         async allowExisting(ref: QualifiedConnectedAccountRef) {
             const row = await persistence.readBrokerCredentialSnapshot(ref);
@@ -182,7 +284,7 @@ export function createUiConnectedAccountComputerPermissions(input: Readonly<{
         async paired(payload: MachineInstallationBindingPayloadV1) {
             if (payload.accountId !== account.accountId || payload.homeId !== account.serverIdentityId
                 || payload.machineId.startsWith(MANAGED_GUEST_MACHINE_ID_PREFIX)) return;
-            const rows = (await readStored()).filter(row => renewable(row.ref, row.authenticationModeId));
+            const rows = (await readStored('oauth')).filter(row => renewable(row.ref, row.authenticationModeId));
             const targets = (await Promise.all(rows.map(async row => ({ row, kept: await persistence.openBrokerCredential(row) }))))
                 .filter(({ kept }) => !kept.machinePermissions?.some(permission => permission.installationId === payload.installationId));
             if (!targets.length) return;
@@ -193,7 +295,7 @@ export function createUiConnectedAccountComputerPermissions(input: Readonly<{
             await Promise.all(targets.map(({ row, kept }) => write(row, enrolled.get(kept) ?? kept)));
         },
         async prepareRemoval(machineId: string) {
-            const rows = await readStored();
+            const rows = await readStored('oauth');
             if (!rows.length) return;
             const machine = await readMachineActionBootstrap({ request: account.request, machineId, includeAccessClass: true, signal });
             if (!machine?.installationId || machine.accessClass !== 'full' || machine.access?.custodian.accountId !== account.accountId) return;

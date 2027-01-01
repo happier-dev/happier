@@ -12,7 +12,7 @@ import {
     computeBrokerPermissionDelegateDigestV1, computeBrokerPermissionDigestV1, createBrokerPermissionDelegateContextV1,
     createBrokerPermissionSigningInputV1, createBrokerPermissionWithdrawalReceiptSigningInputV1,
     createBrokerPermissionWithdrawalSigningInputV1, type BrokerPermissionRefV1, type BrokerPermissionV1,
-    type BrokerMachinePermissionSubjectV1, type BrokerPersonPermissionSubjectV1, type BrokerScheduledPermissionSubjectV1,
+    type BrokerApiKeyPermissionSubjectV1, type BrokerMachinePermissionSubjectV1, type BrokerPersonPermissionSubjectV1, type BrokerScheduledPermissionSubjectV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BrokerPressV1Schema, SignedBrokerEntryV1Schema, verifyBrokerOwnerSignatureV1, type BrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { openBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
@@ -64,6 +64,8 @@ type PermissionTerms = Readonly<{ replaces?: BrokerPermissionRefV1 }> & (Readonl
     computerStart?: true;
 }> | Readonly<{
     subject: BrokerMachinePermissionSubjectV1;
+}> | Readonly<{
+    subject: Omit<BrokerApiKeyPermissionSubjectV1, 'rule'>;
 }> | Readonly<{
     event: Omit<BrokerEventPermissionV1['subject'], 'requester' | 'kind'>;
     actionId: BrokerPressV1['actionId'];
@@ -155,9 +157,10 @@ async function prepareInstalledBrokerPermissions<Permission extends BrokerPermis
             })();
             if (!terms) return null;
             const permissionId = computer?.permissionId ?? ('permissionId' in input ? input.permissionId : undefined) ?? randomUUID();
-            const ownMachine = terms.subject.kind === 'machine';
-            const receiptSeed = ownMachine ? deriveComputerPermissionReceiptSeed(signingSeed, permissionId) : getRandomBytes(32);
-            const withdrawalSeed = !ownMachine && !computer && !('event' in input) ? getRandomBytes(32) : undefined;
+            if (terms.subject.kind === 'apiKey' && terms.subject.accountId !== accountId) return null;
+            const accountWithdraws = terms.subject.kind === 'machine' || terms.subject.kind === 'apiKey';
+            const receiptSeed = accountWithdraws ? deriveComputerPermissionReceiptSeed(signingSeed, permissionId) : getRandomBytes(32);
+            const withdrawalSeed = !accountWithdraws && !computer && !('event' in input) ? getRandomBytes(32) : undefined;
             try {
                 const issuedAt = 'event' in input ? Math.floor(Date.now() / 1000) * 1000 : Date.now();
                 const header = {
@@ -326,13 +329,15 @@ export async function signInstalledBrokerPermissionWithdrawal(scope: PermissionW
 }
 
 export async function withdrawInstalledBrokerComputerPermission(authority: InstalledBrokerJobAuthority,
-    target: BrokerPermissionRefV1 & Pick<PermissionScope, 'brokerId'>,
+    target: BrokerPermissionRefV1 & Pick<PermissionScope, 'brokerId'> & Readonly<{ receiptPublicKey?: string }>,
     post: (withdrawal: NonNullable<Awaited<ReturnType<typeof signPermissionWithdrawal>>>) => Promise<unknown>,
 ): Promise<boolean | null> {
     return withInstalledBrokerJobSigningSeed(authority, false, async (homeId, seed) => {
-        const scope = { ...target, v: 1 as const, homeId, ownerAccountId: authority.accountId };
+        const { receiptPublicKey: pinnedKey, ...address } = target;
+        const scope = { ...address, v: 1 as const, homeId, ownerAccountId: authority.accountId };
         const withdrawal = await signPermissionWithdrawal(scope, seed);
         if (!withdrawal) return false;
+        if (pinnedKey) return verifyInstalledBrokerPermissionWithdrawal({ ...scope, receiptPublicKey: pinnedKey }, await post(withdrawal));
         const receiptSeed = deriveComputerPermissionReceiptSeed(seed, target.permissionId);
         try {
             const receiptPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(receiptSeed), 'base64url');

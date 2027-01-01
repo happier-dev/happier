@@ -1,6 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
-import { BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_PROVIDER_REGISTRATIONS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
+import { BROKER_PERMISSIONS_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { BrokerApiKeyHostedJobV1Schema, deriveBrokerApiKeySigningPublicKeyV1, signBrokerApiKeyPressV1, type BrokerApiKeyPressV1, BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_PROVIDER_REGISTRATIONS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createHostedRepositoryWebhookSealContextV1 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -11,6 +13,7 @@ import { createAccountTokenForTests } from '../../../../../ui/sources/dev/testki
 import {
     prepareInstalledBrokerEntry, prepareInstalledBrokerPress, sealInstalledBrokerOperand,
 } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
+import { prepareInstalledBrokerPermission } from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 
@@ -43,6 +46,7 @@ it.each(['signed', 'unsupported', 'home-token'] as const)('registers GitLab push
             expect(new Headers(init?.headers).get('authorization')).toBe('Bearer ' + pat);
             const request = `${init?.method} ${target.pathname}`;
             requests.push(request);
+            if (request === 'GET /api/v4/version') return Response.json({ version: '19.0.0' });
             if (request === 'POST /api/v4/projects/7301/hooks') {
                 expect(JSON.parse(await new Response(init?.body).text())).toEqual({
                     url: publicUrl, push_events: true, enable_ssl_verification: true, ...(homeToken ? { token: secret } : { signing_token: secret }),
@@ -68,7 +72,7 @@ it.each(['signed', 'unsupported', 'home-token'] as const)('registers GitLab push
         };
         const entry = await prepareInstalledBrokerEntry(authority, {
             brokerId, wrappingKey,
-            entry: { entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'personal-access-token', destination: 'https://gitlab.com', settings: {},
+            entry: { entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'personal-access-token', destination: mode === 'signed' ? null : 'https://gitlab.com', settings: {},
                 ref: { service: { pluginId, localId: 'gitlab-account' }, accountId: 'gitlab-person' } },
             secret: { credentialValues: { token: pat }, configurationValues: { baseUrl: 'https://gitlab.com' } },
         });
@@ -82,6 +86,48 @@ it.each(['signed', 'unsupported', 'home-token'] as const)('registers GitLab push
             brokerId, proofLifetimeMs, entries: [entry], actionId, input: { repositoryId, publicUrl, signingSecret, ...verification },
         });
         if (!signed) throw new Error('Expected the App to sign the registration');
+        if (mode === 'signed') {
+            const tokenId = randomUUID();
+            const wrappingSecret = randomBytes(32);
+            try {
+                const permission = await prepareInstalledBrokerPermission(authority, {
+                    brokerId, wrappingKey, entries: [entry],
+                    subject: { kind: 'apiKey', accountId, tokenId,
+                        signingPublicKey: await deriveBrokerApiKeySigningPublicKeyV1(wrappingSecret) },
+                });
+                if (!permission) throw new Error('Expected the App to enroll the API key');
+                const enrolled = await send(BROKER_PERMISSIONS_PATH_V1, permission.enrollment);
+                expect(enrolled.statusCode, enrolled.body).toBe(201);
+                const readSigningActionId = formatQualifiedPluginActionId({ pluginId, localId: 'repository/read-push-webhook-signing' });
+                const attempts = [
+                    { actionId, input: signed.input },
+                    { actionId: readSigningActionId, input: 'https://gitlab.com' },
+                ];
+                for (const { actionId: attemptedActionId, input } of attempts) {
+                    const press: BrokerApiKeyPressV1 = { tokenId, request: {
+                        v: 1, homeId, brokerId, issuedAt: signed.press.request.issuedAt, expiresAt: signed.press.request.expiresAt,
+                        requester: { accountId, sessionId: null }, entries: [{ entryDigest: entry.entryDigest }],
+                        actionId: attemptedActionId, operationId: randomUUID(),
+                        inputDigest: computeActionInputApprovalDigestV1(attemptedActionId, input),
+                    } };
+                    const signature = await signBrokerApiKeyPressV1(press, wrappingSecret, randomBytes);
+                    const job = BrokerApiKeyHostedJobV1Schema.parse({ apiKeyPress: { ...press, signature }, input });
+                    const refusal = await send(BROKER_JOBS_PATH_V1, job);
+                    expect(refusal.statusCode, refusal.body).toBe(403);
+                    expect(refusal.json()).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+                }
+                expect(requests).toEqual([]);
+                const readSigning = await prepareInstalledBrokerPress(authority, {
+                    brokerId, proofLifetimeMs, entries: [entry], actionId: readSigningActionId, input: 'https://gitlab.com',
+                });
+                if (!readSigning) throw new Error('Expected the App to sign the capability check');
+                const result = await send(BROKER_JOBS_PATH_V1, readSigning);
+                expect(result.json()).toEqual({ ok: true, result: { supportsSigning: true } });
+                expect(requests.splice(0)).toEqual(['GET /api/v4/version']);
+            } finally {
+                wrappingSecret.fill(0);
+            }
+        }
         const registration = await send(BROKER_JOBS_PATH_V1, signed);
         if (mode !== 'unsupported') {
             expect(registration.statusCode, registration.body).toBe(200);

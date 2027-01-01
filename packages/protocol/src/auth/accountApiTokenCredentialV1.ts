@@ -54,7 +54,7 @@ export const ApiTokenContentPublicKeySchema = accountApiTokenCanonicalBytesSchem
 export const ApiTokenXWingContentPublicKeySchema = accountApiTokenCanonicalBytesSchema(XWING_DRAFT11_PUBLIC_KEY_BYTES, 'base64url');
 /** What a maker stated about a token it made (`apiTokenChildStatementV1.ts`). */
 export const ApiTokenChildStatementStringV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^c1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/u)));
-export const AccountApiTokenCredentialV1Schema = lazyZodSchema(() => z.strictObject({
+const credentialFields = () => ({
   bearer: AccountApiTokenBearerV1Schema.check(z.refine((value) => {
     const parsed = parseAccountApiTokenBearerV1(value);
     return parsed !== null && accountApiTokenCanonicalBytesSchema(32, 'base64url').safeParse(parsed.secret).success;
@@ -62,6 +62,9 @@ export const AccountApiTokenCredentialV1Schema = lazyZodSchema(() => z.strictObj
   wrappingSecret: accountApiTokenCanonicalBytesSchema(32, 'base64url'),
   serverIdentityId: ApiTokenHomeIdentitySchema,
   accountId: z.string().check(z.minLength(1)),
+});
+export const EncryptedAccountApiTokenCredentialV1Schema = lazyZodSchema(() => z.strictObject({
+  ...credentialFields(),
   contentPublicKey: ApiTokenContentPublicKeySchema,
   accountXWingPublicKey: z.optional(ApiTokenXWingContentPublicKeySchema),
   /** Only a limited token has it: SHA-256 of the public key that checks what the owner signed about this token. */
@@ -69,6 +72,16 @@ export const AccountApiTokenCredentialV1Schema = lazyZodSchema(() => z.strictObj
   /** Only a token made by a limited token has it: what its maker stated about it. */
   childStatement: z.optional(ApiTokenChildStatementStringV1Schema),
 }));
+export const AccountApiTokenCredentialV1Schema = lazyZodSchema(() => z.union([
+  EncryptedAccountApiTokenCredentialV1Schema,
+  z.strictObject({
+    ...credentialFields(),
+    contentPublicKey: z.optional(z.never()),
+    accountXWingPublicKey: z.optional(z.never()),
+    permissionKeyHash: z.optional(z.never()),
+    childStatement: z.optional(z.never()),
+  }),
+]));
 export type AccountApiTokenCredentialV1 = z.infer<typeof AccountApiTokenCredentialV1Schema>;
 
 /** Invocation-local encoding. It must never be used as an HTTP bearer. */

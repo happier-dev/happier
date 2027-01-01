@@ -1,8 +1,12 @@
 import { ActionIdSchema } from '../actions/actionIds.js';
+import { ApiTokenUuidV4Schema } from '../auth/accountApiTokenCredentialV1.js';
 import {
-    ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, verifyAccountMlDsa65,
+    ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES,
+    deriveAccountMlDsa65PublicKey, signAccountMlDsa65, verifyAccountMlDsa65,
 } from '../crypto/accountMlDsa65.js';
+import { encodeBase64 } from '../crypto/base64.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
+import { deriveApiTokenBrokerSigningSeedV1 } from '../crypto/keyDerivation.js';
 import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '../auth/accountDirectory.js';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '../dataViews/hostedDataViewActionIdsV1.js';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
@@ -89,6 +93,30 @@ export const BrokerPressV1Schema = lazyZodSchema(() => z.strictObject({
 export type BrokerPressV1 = z.output<typeof BrokerPressV1Schema>;
 export const SignedBrokerPressV1Schema = lazyZodSchema(() => z.strictObject({
     request: BrokerPressV1Schema, signature: z.string().check(base64url),
+}));
+export const BrokerApiKeyPressV1Schema = lazyZodSchema(() => z.strictObject({
+    request: z.strictObject({
+        ...BrokerPressV1Schema.shape,
+        entries: z.tuple([BrokerEntryPinV1Schema]),
+        requester: z.strictObject({ accountId: id, sessionId: z.null() }),
+        schedulePermission: z.optional(z.never()),
+    }),
+    tokenId: ApiTokenUuidV4Schema,
+}));
+export type BrokerApiKeyPressV1 = z.output<typeof BrokerApiKeyPressV1Schema>;
+export const SignedBrokerApiKeyPressV1Schema = lazyZodSchema(() => z.extend(BrokerApiKeyPressV1Schema, {
+    signature: z.string().check(z.refine(value =>
+        decodeCanonicalBase64UrlFixedLength(value, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES) !== null)),
+}));
+export type SignedBrokerApiKeyPressV1 = z.output<typeof SignedBrokerApiKeyPressV1Schema>;
+export const BrokerApiKeyPressDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+    brokerId: id,
+    entries: BrokerApiKeyPressV1Schema.shape.request.shape.entries,
+    ...time(),
+}));
+export const BrokerApiKeyHostedJobV1Schema = lazyZodSchema(() => z.strictObject({
+    apiKeyPress: SignedBrokerApiKeyPressV1Schema,
+    input: StrictJsonValueSchema,
 }));
 export const BrokerDataViewDeliverySchedulePressV1Schema = lazyZodSchema(() => z.strictObject({
     ...BrokerPressV1Schema.shape,
@@ -193,6 +221,35 @@ export function createBrokerPressSigningInputV1(request: BrokerPressSigningReque
         request,
         ...(sealedInput === undefined ? {} : { sealedInputDigest: computeBrokerSealedSecretDigestV1(sealedInput) }),
     });
+}
+
+export function createBrokerApiKeyPressSigningInputV1(
+    { request, tokenId }: BrokerApiKeyPressV1,
+): Uint8Array {
+    return canonicalBytes({
+        domain: 'happier:broker:api-key-press:v1', request, tokenId,
+    });
+}
+
+export async function deriveBrokerApiKeySigningPublicKeyV1(tokenSecret: Uint8Array): Promise<string> {
+    const seed = deriveApiTokenBrokerSigningSeedV1(tokenSecret);
+    try {
+        return encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url');
+    } finally {
+        seed.fill(0);
+    }
+}
+
+export async function signBrokerApiKeyPressV1(
+    press: BrokerApiKeyPressV1, tokenSecret: Uint8Array, randomBytes: (length: number) => Uint8Array,
+): Promise<string> {
+    const seed = deriveApiTokenBrokerSigningSeedV1(tokenSecret);
+    try {
+        const signature = await signAccountMlDsa65(createBrokerApiKeyPressSigningInputV1(press), seed, randomBytes);
+        return encodeBase64(signature, 'base64url');
+    } finally {
+        seed.fill(0);
+    }
 }
 
 export function createBrokerPressSealContextV1(request: BrokerPressV1, keyId: string): Uint8Array {

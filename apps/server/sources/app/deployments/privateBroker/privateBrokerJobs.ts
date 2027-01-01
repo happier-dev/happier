@@ -12,7 +12,7 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1,
-    BrokerEntryEnrollmentV1Schema, BrokerJobSuccessV1Schema, BrokerEntryWithdrawalV1Schema, BrokerScopeEndV1Schema,
+    BrokerApiKeyHostedJobV1Schema, BrokerEntryEnrollmentV1Schema, BrokerJobSuccessV1Schema, BrokerEntryWithdrawalV1Schema, BrokerScopeEndV1Schema,
     createBrokerEntryPinSigningInputV1, readBrokerOwnerV1, readBrokerScopedEntryHeaderV1, sameBrokerOwnerV1,
     BROKER_WITHDRAWAL_ANSWER_KIND_V1, BROKER_WITHDRAWAL_REPLACEMENT_KIND_V1,
     computeSignedBrokerWithdrawalDigestV1, createBrokerWithdrawalSealContextV1,
@@ -56,9 +56,9 @@ import { BROKER_BINARY_CONTENT_TYPE } from './privateBrokerBinaryBody';
 import { registerPrivateBrokerSocialMedia } from './privateBrokerSocialMedia';
 import { openPrivateBrokerDataViewDeliveryOperand, runPrivateBrokerDataViewDelivery } from './privateBrokerDataViewDelivery';
 import { createPrivateBrokerJobProgress } from './privateBrokerJobProgress';
-import { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
+import { BROKER_SESSIONS_PATH, privateBrokerApiKeyHintInputSchema, readPrivateBrokerApiKeyHostedAction } from './privateBrokerSessionContract';
 import { createPrivateBrokerSessions } from './privateBrokerSessions';
-import { admitPrivateBrokerDataViewDeliverySchedulePress, admitPrivateBrokerMachinePermission, admitPrivateBrokerPersonPermission, admitPrivateBrokerScopedPermission, admitPrivateBrokerScheduledJob, admitPrivateBrokerSchedulePress, registerPrivateBrokerPermissionRoutes } from './privateBrokerPermissions';
+import { admitPrivateBrokerApiKeyPermission, admitPrivateBrokerDataViewDeliverySchedulePress, admitPrivateBrokerMachinePermission, admitPrivateBrokerPersonPermission, admitPrivateBrokerScopedPermission, admitPrivateBrokerScheduledJob, admitPrivateBrokerSchedulePress, readPrivateBrokerApiKeyPressDetails, registerPrivateBrokerPermissionRoutes } from './privateBrokerPermissions';
 import { brokerEntrySecret, openBrokerEntrySecret, openBrokerStoredEntrySecret, readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
 import { createBrokerEntryRenewal, type HostedBrokerCredentialLifecycle } from './privateBrokerEntryRenewal';
 import { readBrokerOAuthEntry, registerBrokerOAuth, type HostedBrokerOAuth, type HostedBrokerSignIn } from './privateBrokerOAuth';
@@ -112,6 +112,7 @@ export type BrokerHostedOperation = Readonly<{
     prepare: (input: unknown) => ((params: Invocation) => Promise<unknown>) | undefined;
     prepareStandingRead?: (input: unknown) => ((params: StandingReadInvocation) => Promise<unknown>) | undefined;
     repositoryWebhook?: import('@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1').HostedRepositoryWebhookDeclarationV1;
+    personSetupOnly?: true;
     /** A dedicated setup action grants lifecycle access to exactly the resource returned by its provider. */
     registration?: BrokerProviderRegistration<HostedCredential, Invocation['http']>;
 }>;
@@ -202,7 +203,7 @@ export async function admitBrokerPress(input: Readonly<{
     store: { readEntries(digests: readonly string[]): Promise<BrokerPinnedEntryRow[]> };
     settings: Pick<BrokerJobSettings, 'brokerId' | 'proofLifetimeMs' | 'restoredAt'>;
     readOAuthMode?: ReadOAuthMode;
-    admittedPerson?: Readonly<{ ownerAccountId: string; signingInput: Uint8Array }>;
+    admittedPermission?: Readonly<{ ownerAccountId: string; signingInput: Uint8Array }>;
     authenticatedHome: string | undefined;
     operation: Pick<BrokerHostedOperation, 'actionId' | 'allowsSessionRequester' | 'allowsScopedOwner'>;
     resolveSigningKey?: (entries: readonly BrokerEntryRow[]) => string | undefined;
@@ -215,8 +216,8 @@ export async function admitBrokerPress(input: Readonly<{
         || request.actionId !== operation.actionId || (request.requester.sessionId !== null && !operation.allowsSessionRequester)) {
         return brokerUnavailable();
     }
-    const person = input.admittedPerson;
-    const digest = readBrokerSignedPressDigest(job, person?.signingInput);
+    const permission = input.admittedPermission;
+    const digest = readBrokerSignedPressDigest(job, permission?.signingInput);
     if (!digest) return brokerUnavailable();
     const digests = request.entries.map(pin => pin.entryDigest);
     const entries = await store.readEntries(digests).catch(() => undefined);
@@ -227,14 +228,14 @@ export async function admitBrokerPress(input: Readonly<{
     const owner = readBrokerOwnerV1(first.scope);
     const resolvedKey = input.resolveSigningKey?.(entries);
     if (input.resolveSigningKey ? !resolvedKey : !entries.every(({ scope }) => sameBrokerOwnerV1(owner, readBrokerOwnerV1(scope)))
-        || (owner.kind === 'account' ? owner.accountId !== (person?.ownerAccountId ?? request.requester.accountId) : Boolean(person) || !operation.allowsScopedOwner)) {
+        || (owner.kind === 'account' ? owner.accountId !== (permission?.ownerAccountId ?? request.requester.accountId) : Boolean(permission) || !operation.allowsScopedOwner)) {
         return signerUnavailable();
     }
-    if (person && entries.some(({ scope }) => scope.ownerSigningPublicKey !== first.scope.ownerSigningPublicKey)) {
+    if (permission && entries.some(({ scope }) => scope.ownerSigningPublicKey !== first.scope.ownerSigningPublicKey)) {
         return signerUnavailable();
     }
     let signingPublicKey: string | undefined;
-    if (!person) {
+    if (!permission) {
         const signed = createBrokerPressSigningInputV1(request, job.sealedInput);
         for (const key of resolvedKey ? [resolvedKey] : readEntrySigningKeys(first)) {
             if ((resolvedKey || entries.every(entry => readEntrySigningKeys(entry).includes(key)))
@@ -521,6 +522,18 @@ export function registerPrivateBrokerJobRoutes(
     });
 
     app.post(BROKER_JOBS_PATH_V1, async (request, reply) => {
+        if (request.body && typeof request.body === 'object' && 'apiKeyHint' in request.body) {
+            const hint = privateBrokerApiKeyHintInputSchema.safeParse(request.body.apiKeyHint);
+            if (!hint.success || settings.authenticatedHome(request) !== hint.data.homeId) {
+                return reply.code(403).send(brokerUnavailable());
+            }
+            const operand = readPrivateBrokerApiKeyHostedAction(hint.data.actionId, hint.data.input);
+            const selection = operand && await readAction(operand.actionId);
+            if (!selection) return reply.send({ ok: true, hosted: false });
+            const details = await readPrivateBrokerApiKeyPressDetails(store, settings, hint.data,
+                row => supportsCredential(selection, row) && matchesCredentialMode(readOAuthMode, row.scope, row.oauth_completed === true));
+            return reply.header('Cache-Control', 'no-store').send({ ok: true, hosted: true, details });
+        }
         const hostedPush = BrokerHostedPushJobV1Schema.safeParse(request.body);
         if (hostedPush.success && settings.webhook) {
             return settings.webhook.runHostedPush(hostedPush.data, request, reply, outbound.fetch, closing.signal);
@@ -777,29 +790,39 @@ export function registerPrivateBrokerJobRoutes(
     async function executeJob(request: FastifyRequest, reply: FastifyReply, body: unknown,
         loadMedia?: () => Promise<readonly BrokerSocialMediaSource[] | ReturnType<typeof brokerFailure>>,
     ) {
-        const parsed = BrokerJobSubmissionV1Schema.safeParse(body);
+        const apiKeyJob = BrokerApiKeyHostedJobV1Schema.safeParse(body);
+        const parsed = apiKeyJob.success ? apiKeyJob : BrokerJobSubmissionV1Schema.safeParse(body);
         if (!parsed.success) return reply.code(403).send(brokerUnavailable());
         const payload = parsed.data;
         const scheduled = 'occurrence' in payload;
         const delegated = 'permission' in payload;
-        const ownerSealed = !scheduled && !delegated && payload.sealedInput !== undefined;
-        const scope = scheduled ? payload.occurrence : payload.press.request;
-        if (!matchesHome(scope, request) || ((delegated || ownerSealed) && loadMedia)) return reply.code(403).send(brokerUnavailable());
+        const apiKey = 'apiKeyPress' in payload;
+        const delegatedCredential = delegated || apiKey;
+        const ownerSealed = !scheduled && !delegated && !apiKey && payload.sealedInput !== undefined;
+        const scope = scheduled ? payload.occurrence : apiKey ? payload.apiKeyPress.request : payload.press.request;
+        if (!matchesHome(scope, request) || ((delegatedCredential || ownerSealed) && loadMedia)) return reply.code(403).send(brokerUnavailable());
         if (scheduled && scope.actionId === HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1) {
             return loadMedia ? reply.code(403).send(brokerUnavailable()) : executeDataViewDelivery(payload, request, reply);
         }
-        if (!loadMedia && !delegated && (!scheduled || payload.runtime === undefined)) {
+        if (!loadMedia && !delegated && !apiKey && (!scheduled || payload.runtime === undefined)) {
             const builtIn = scheduled ? settings.runBuiltInScheduled?.(payload, request, reply, outbound.fetch, readCredential)
                 : settings.runBuiltInPress?.(payload, request, reply, outbound.fetch, readCredential);
             if (builtIn) return await builtIn;
         }
         if (ownerSealed) return reply.code(403).send(brokerUnavailable());
-        const selection = await readAction(scope.actionId);
+        const operand = apiKey ? readPrivateBrokerApiKeyHostedAction(scope.actionId, payload.input) : undefined;
+        if (apiKey && !operand) return reply.code(403).send(brokerUnavailable());
+        const selection = await readAction(operand?.actionId ?? scope.actionId);
         if (!selection) return reply.code(403).send(brokerUnavailable());
         const { operation, plugin } = selection;
         const admittedPerson = delegated ? await admitPrivateBrokerPersonPermission(store, payload, settings) : undefined;
         if (admittedPerson && !admittedPerson.ok) return reply.code(403).send(admittedPerson);
         const person = admittedPerson;
+        const admittedKey = apiKey
+            ? await admitPrivateBrokerApiKeyPermission(store, payload.apiKeyPress, settings, settings.authenticatedHome(request))
+            : undefined;
+        if (admittedKey && !admittedKey.ok) return reply.code(403).send(admittedKey);
+        const admittedPermission = person ?? admittedKey;
         const input = 'input' in payload ? payload.input : person?.input;
         try {
             return await executeHostedJob(selection);
@@ -811,7 +834,7 @@ export function registerPrivateBrokerJobRoutes(
             if (input === undefined) return reply.code(403).send(brokerUnavailable());
             let run;
             try {
-                let operationInput = input;
+                let operationInput = operand ? operand.input : input;
                 if (scheduled) {
                     if (operation.scheduledRuntimeSchema) {
                         const runtime = operation.scheduledRuntimeSchema.safeParse(payload.runtime === undefined ? {} : payload.runtime);
@@ -830,7 +853,8 @@ export function registerPrivateBrokerJobRoutes(
             }
             if (!run) return reply.code(403).send(brokerUnavailable());
             const registration = operation.registration !== undefined;
-            if (registration && (scheduled || delegated || loadMedia || operation.effect !== 'write'
+            if (operation.personSetupOnly && (scheduled || delegatedCredential)) return reply.code(403).send(brokerUnavailable());
+            if (registration && (scheduled || delegated || apiKey || loadMedia || operation.effect !== 'write'
                 || payload.press.request.entries.length !== 1 || payload.press.request.schedulePermission
                 || payload.press.request.requester.sessionId !== null)) return reply.code(403).send(brokerUnavailable());
             let manualScheduleResourceId: string | undefined;
@@ -844,29 +868,31 @@ export function registerPrivateBrokerJobRoutes(
                 }
             } else {
                 const admitted = await admitBrokerPress({
-                    job: { press: payload.press, input },
+                    job: { press: apiKey ? payload.apiKeyPress : payload.press, input },
                     store: registration ? { readEntries: digests => store.readEntries(digests, { exactEntry: true }) } : store,
-                    settings, authenticatedHome: settings.authenticatedHome(request), operation, readOAuthMode,
-                    admittedPerson: person,
+                    settings, authenticatedHome: settings.authenticatedHome(request), readOAuthMode,
+                    operation: apiKey ? { actionId: scope.actionId } : operation,
+                    admittedPermission,
                     // A replay of this exact signed setup must see its stored settlement even after withdrawal.
                     // Consumption still rejects opening a withdrawn credential for a new operation.
                     allowWithdrawn: registration,
                 });
                 if (!admitted.ok) return reply.code(403).send(admitted);
-                const { request: job } = payload.press;
+                const { request: job } = apiKey ? payload.apiKeyPress : payload.press;
                 if (job.schedulePermission) {
                     if (person) return reply.code(403).send(brokerUnavailable());
                     manualScheduleResourceId = await admitPrivateBrokerSchedulePress(store, job);
                     if (!manualScheduleResourceId) return reply.code(403).send(brokerUnavailable());
                 }
                 authority = {
-                    ...admitted, operationId: job.operationId, requester: job.requester, permissionResourceId: person?.permissionResourceId,
+                    ...admitted, operationId: job.operationId, requester: job.requester, permissionResourceId: admittedPermission?.permissionResourceId,
                     press: admitted.signingPublicKey ? { homeId: job.homeId, signingPublicKey: admitted.signingPublicKey } : undefined,
                     manualOperationIds: [],
                 };
             }
             const { entries, digests, operationId, digest, requester, permissionResourceId, manualOperationIds } = authority;
             const validCredential = (row: BrokerPinnedEntryRow) => supportsCredential(selection, row)
+                && (!apiKey || row.scope.destination === null)
                 && (!scheduled || matchesCredentialMode(readOAuthMode, row.scope, row.oauth_completed === true));
             if (registration) {
                 const [entry] = entries;
@@ -882,7 +908,7 @@ export function registerPrivateBrokerJobRoutes(
             let invocationStarted = false;
             const progress = createPrivateBrokerJobProgress(store, operationId, manualScheduleResourceId);
             const readRetainedResult = async (previousOperationId: string) => {
-                if (person || previousOperationId === operationId) return undefined;
+                if (delegatedCredential || previousOperationId === operationId) return undefined;
                 const previous = await createPrivateBrokerJobProgress(store, previousOperationId).readOutcome();
                 return BrokerJobSuccessV1Schema.safeParse(previous?.result).data?.result;
             };
@@ -913,7 +939,7 @@ export function registerPrivateBrokerJobRoutes(
                                 const key = readBrokerEntryWrappingKey(settings, envelope.keyId);
                                 return key ? await openBrokerEntrySecret(key, context, envelope, schema) : null;
                             },
-                            openScopedCredential: person ? async () => { throw new PluginError({ code: 'broker_operation_unavailable' }); }
+                            openScopedCredential: delegatedCredential ? async () => { throw new PluginError({ code: 'broker_operation_unavailable' }); }
                                 : openScopedCredential,
                             ...('press' in authority && authority.press ? { press: authority.press } : {}),
                             publishProgress: person
@@ -940,7 +966,7 @@ export function registerPrivateBrokerJobRoutes(
                 const refusal = ActionExecuteFailureSchema.safeParse(result);
                 return reply.code(409).send(refusal.success ? refusal.data : brokerUncertain());
             }
-            const resumeUnsettled = !registration && !person && !scheduled && operation.resumeUnsettled;
+            const resumeUnsettled = !registration && !delegatedCredential && !scheduled && operation.resumeUnsettled;
             const execute = () => runConsumedPrivateBrokerOperation<readonly BrokerPinnedEntryRow[], JobSuccess>({
                 store, operationId, digest, success: BrokerJobSuccessV1Schema, signal: operationSignal,
                 consume: () => store.consumeJobEntries(digests, operationId, digest, { permissionResourceId, exactEntry: registration }),

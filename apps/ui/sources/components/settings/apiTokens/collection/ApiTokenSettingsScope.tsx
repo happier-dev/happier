@@ -16,6 +16,7 @@ import {
 import { createApiTokenSettingsController, type ApiTokenSettingsController } from '../apiTokenSettingsController';
 import { showApiTokenCreateModal } from '../showApiTokenCreateModal';
 import { useApiTokenExpiryRefresh } from '../useApiTokenExpiryRefresh';
+import { useHasPrivateSavedCredentials } from '../usePrivateSavedCredentials';
 
 const ApiTokenSettingsControllerContext = React.createContext<ApiTokenSettingsController | null>(null);
 const ApiTokenSettingsNowContext = React.createContext<number | null>(null);
@@ -28,6 +29,8 @@ const ApiTokenSettingsNowContext = React.createContext<number | null>(null);
 export const ApiTokenSettingsScope = React.memo(function ApiTokenSettingsScope(props: Readonly<{
     controller?: ApiTokenSettingsController;
     readOnMount?: boolean;
+    /** The token list itself: opening it also tries again to remove what revoked tokens could still use. */
+    retriesAccessRemoval?: boolean;
     children: React.ReactNode;
 }>) {
     const ownedRef = React.useRef<ApiTokenSettingsController | null>(null);
@@ -37,10 +40,13 @@ export const ApiTokenSettingsScope = React.memo(function ApiTokenSettingsScope(p
     const tokens = React.useSyncExternalStore(controller.subscribe, readTokens, readTokens);
     const nowMs = useApiTokenExpiryRefresh(tokens, useHostActivelyViewed(), controller);
     const activeServerAccountScope = useActiveServerAccountScope();
+    // Only an Account with a privately kept credential has anything to ask for.
+    const hasPrivateCredentials = useHasPrivateSavedCredentials();
+    const retriesAccessRemoval = props.retriesAccessRemoval === true && hasPrivateCredentials;
 
     React.useEffect(() => {
-        if (props.readOnMount !== false) void controller.refresh();
-    }, [activeServerAccountScope?.accountId, activeServerAccountScope?.serverId, controller, props.readOnMount]);
+        if (props.readOnMount !== false) void controller.refresh(retriesAccessRemoval ? { retryPrivateCredentialWithdrawals: true } : undefined);
+    }, [activeServerAccountScope?.accountId, activeServerAccountScope?.serverId, controller, props.readOnMount, retriesAccessRemoval]);
 
     // A key stopped, changed, added or revoked elsewhere reaches every open list.
     const serverId = activeServerAccountScope?.serverId;

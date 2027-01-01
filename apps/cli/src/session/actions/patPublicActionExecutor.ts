@@ -405,7 +405,7 @@ async function usesSessionOnlyPatTargets(params: Readonly<{
 }>): Promise<boolean> {
   const token = resolveCliApiTokenForSdk(params.credentials.token);
   const credential = parseAccountApiTokenCredentialV1(token);
-  if (credential && !credential.permissionKeyHash) return false;
+  if (credential?.contentPublicKey && !credential.permissionKeyHash) return false;
 
   const sdk = await import('@happier-dev/sdk');
   const client = params.sdkClient

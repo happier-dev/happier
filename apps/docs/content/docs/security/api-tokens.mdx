@@ -201,6 +201,22 @@ If the token sends steps or role changes of its own
 and a step starts an Agent, the start returns `run_access_denied` with reason
 `run_agent_start_not_granted`, and no Run is created. Use a full-access token for that.
 
+### Let a token use a saved credential
+
+On a Home with a private Broker, in 0.3 development builds, **Create token** offers
+**Saved credential** when the Broker keeps one of your connected accounts. Choose one,
+or leave it at **None**. Actions this token runs can then use that account without you.
+The token never receives the password or key itself. Read-only tokens, and limited
+tokens that can't run any plugin Action, aren't offered a credential.
+
+The token's grant and your **External API & SDK** settings still decide each call. If an
+Action is set to **Ask first**, a call with the saved credential stops with
+`approval_required` and approving it later doesn't finish that call. Set the Action to
+**Allowed** for calls that run without you.
+
+If Happier shows that the new token can't use the credential, revoke the token and create
+another one. An existing full-access token can't be given a credential afterwards.
+
 ### Limited tokens on an encrypted Account
 
 In 0.3 development builds, a limited token you create in the Happier app can start
@@ -518,6 +534,11 @@ when you need to remove every automation credential. Revocation takes effect on
 the server's next verification. If a Workflow is waiting to run work requested
 by a token that is no longer valid, Happier shows why. Start the work again
 from your signed-in account.
+
+If the token could use a [saved credential](#let-a-token-use-a-saved-credential), your Home
+refuses it at once. The private Broker then removes its access too. Until it confirms that,
+the token list shows **Access still being removed** with **Retry**, and Happier tries again
+each time you open the list.
 
 Revoking a token cannot take back content it already opened or erase a content
 key the holder saved. If the key was exposed, replace the Account recovery key

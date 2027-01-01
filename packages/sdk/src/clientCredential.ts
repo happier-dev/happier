@@ -1,6 +1,7 @@
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_MAKER_RULES_CHANGED_REFUSAL, API_TOKEN_RULES_CHANGED_REFUSAL, parseAccountApiTokenBearerV1, parseAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
+import type { BrokerApiKeyPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { HappierClientClosedError, HappierTransportError } from './errors.js';
 import type { ProtectedActionMaterial } from './machines.js';
@@ -62,11 +63,30 @@ export function createClientCredential(token: string) {
   if (identity === null || (token.startsWith('hapc_') && parsed === null)) {
     throw new TypeError('token must be an exact Happier API Token or encryption-capable credential');
   }
-  if (parsed === null) return { bearer, encryption: undefined, dispose: () => undefined };
+  if (parsed === null) return { bearer, broker: undefined, encryption: undefined, dispose: () => undefined };
 
-  const pins = { serverIdentityId: parsed.serverIdentityId, accountId: parsed.accountId,
-    contentPublicKey: parsed.contentPublicKey, tokenId: identity.tokenId };
+  const identityPins = { serverIdentityId: parsed.serverIdentityId, accountId: parsed.accountId, tokenId: identity.tokenId };
   const wrappingSecret = decodeBase64(parsed.wrappingSecret, 'base64url');
+  let disposed = false;
+  const clearWrappingSecret = () => {
+    disposed = true;
+    wrappingSecret.fill(0);
+  };
+  const broker = {
+    ...identityPins,
+    async sign(press: BrokerApiKeyPressV1) {
+      const { signBrokerApiKeyPressV1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
+      if (disposed) throw new HappierClientClosedError();
+      const signature = await signBrokerApiKeyPressV1(press, wrappingSecret,
+        length => globalThis.crypto.getRandomValues(new Uint8Array(length)));
+      if (disposed) throw new HappierClientClosedError();
+      return { ...press, signature };
+    },
+  };
+  if (parsed.contentPublicKey === undefined) {
+    return { bearer, broker, encryption: undefined, dispose: clearWrappingSecret };
+  }
+  const pins = { ...identityPins, contentPublicKey: parsed.contentPublicKey };
   const { accountXWingPublicKey, permissionKeyHash, childStatement } = parsed;
   let credential: OpenedCredential | undefined;
   let initialization: Promise<OpenedCredential> | undefined;
@@ -84,7 +104,6 @@ export function createClientCredential(token: string) {
   // invocation sees recipient readiness and rotation from the current projection.
   const activeSharedMaterial = new Map<ProtectedActionMaterial, number>();
   let rotatedContentKeyFingerprintPromise: Promise<string | undefined> | undefined;
-  let disposed = false;
 
   const openCredential = (retrieve: () => Promise<unknown>) => {
     if (disposed) return Promise.reject(new HappierClientClosedError());
@@ -263,6 +282,7 @@ export function createClientCredential(token: string) {
   };
   return {
     bearer,
+    broker,
     encryption: { pins, getMaterial, getEmbedSessionRecipient, getLimitedTokenCaller, signChildToken, getMachineMaterial, invalidateMachineMaterial, releaseMachineMaterial, rotatedContentKeyFingerprint,
       /** The v2 wrapping secret is eligible only inside a request sealed under this Account's current root. */
       apiTokenContentAccess: (usesCurrentAccountFrame: boolean) => {
@@ -272,8 +292,7 @@ export function createClientCredential(token: string) {
       },
     },
     dispose: () => {
-      disposed = true;
-      wrappingSecret.fill(0);
+      clearWrappingSecret();
       if (credential?.kind === 'account') {
         credential.material.machineKey.fill(0);
         credential.material.contentRoot?.fill(0);

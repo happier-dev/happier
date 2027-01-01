@@ -1,3 +1,4 @@
+import { ApiTokenUuidV4Schema } from '../auth/accountApiTokenCredentialV1.js';
 import { SavedSecretResourceIdV1Schema } from '../account/settings/savedSecretReferenceV1.js';
 import { QualifiedConnectedAccountRefSchema, type QualifiedConnectedAccountRef } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
@@ -113,6 +114,12 @@ export const BrokerConnectedAccountCredentialV1Schema = lazyZodSchema(() => z.st
     entryDigest: digest,
     machinePermissions: z.optional(z.array(z.strictObject({
         installationId: MachineInstallationIdentifierSchema,
+        permission: BrokerPermissionRefV1Schema,
+        receiptPublicKey: z.string().check(base64url),
+    })).check(z.refine(permissions => new Set(permissions.map(({ permission }) => permission.permissionId)).size === permissions.length))),
+    apiKeyPermissions: z.optional(z.array(z.strictObject({
+        tokenId: ApiTokenUuidV4Schema,
+        name: z.string().check(z.minLength(1)),
         permission: BrokerPermissionRefV1Schema,
         receiptPublicKey: z.string().check(base64url),
     })).check(z.refine(permissions => new Set(permissions.map(({ permission }) => permission.permissionId)).size === permissions.length))),

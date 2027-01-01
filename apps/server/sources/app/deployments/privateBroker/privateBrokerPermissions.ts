@@ -13,6 +13,7 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import {
     createBrokerPressSigningInputV1, hasValidBrokerPressTime, isAfterBrokerRestore, verifyBrokerOwnerSignatureV1, sameBrokerOwnerV1, readBrokerOwnerV1, HOME_BROKER_JOBS_PATH_V1,
+    createBrokerApiKeyPressSigningInputV1, BrokerApiKeyPressDetailsV1Schema, type SignedBrokerApiKeyPressV1,
     type BrokerPressTimeSettings, type BrokerPressV1, type BrokerSealedSecretV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
@@ -592,6 +593,7 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
         const { permission, signature, sealedDelegate, privateAnalyticsInput } = parsed.data;
         const { permissionId, homeId, brokerId, ownerAccountId: accountId, entries, subject, replaces, issuedAt } = permission;
         const permissionDigest = computeBrokerPermissionDigestV1(permission);
+        if (subject.kind === 'apiKey' && subject.accountId !== accountId) return reply.code(403).send(signerUnavailable());
         const ref = { permissionId, permissionDigest };
         const signingBytes = createBrokerPermissionSigningInputV1(permission);
         const existing = await readPermission(store, permissionId);
@@ -693,7 +695,12 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
                     : { permissionId: prior.permissionId, triggerRevision: previous.triggerRevision });
         }
         type EnrollmentResult = { resource_id: string | null; previous_permission: BrokerPermissionRefV1 | null };
-        const write = await admitBrokerAccount(store.pool, scope, client => client.query<EnrollmentResult>(`
+        const write = await admitBrokerAccount(store.pool, scope, async client => {
+            if (subject.kind === 'apiKey') {
+                const rows = await readApiKeyPermissionRows(client, scope, subject.tokenId, entries[0]!.entryDigest);
+                if (rows.some(row => !row.withdrawn)) return 'duplicate_api_key_permission' as const;
+            }
+            return client.query<EnrollmentResult>(`
             WITH predecessor AS (
                 SELECT resource_id, target FROM broker_credential_binding
                 WHERE resource_id = $6 AND scope = $2::jsonb AND target->>'kind' = 'permission'
@@ -725,15 +732,19 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
         `, [permissionResourceId(permissionId), scope, { kind: 'permission', permission, digest: permissionDigest,
             ...(occurrenceOperationId ? { occurrenceOperationId } : {}) },
             ownerKey, sealedDelegate, replaces ? permissionResourceId(replaces.permissionId) : null, replaces?.permissionDigest ?? null,
-            subject.kind, Boolean(stagedReplacement)]));
-        const result = write?.rows[0];
+            subject.kind, Boolean(stagedReplacement)]);
+        });
+        const result = write === 'duplicate_api_key_permission' ? undefined : write?.rows[0];
         if (result?.resource_id) return reply.code(201).send({ ok: true, ...ref });
-        const concurrent = write ? await readPermission(store, permissionId) : undefined;
+        const concurrent = (write || subject.kind === 'apiKey') ? await readPermission(store, permissionId) : undefined;
         if (matchesPermission(concurrent, ref, permission) && concurrent.signing_public_key === ownerKey) {
             return reply.code(200).send({ ok: true, ...ref });
         }
         if (result?.previous_permission) {
             return reply.code(403).send({ ...signerUnavailable(), details: { previousPermission: result.previous_permission } });
+        }
+        if (write === 'duplicate_api_key_permission') {
+            return reply.code(403).send({ ...brokerUnavailable(), effectAttempted: false });
         }
         return reply.code(403).send(brokerUnavailable());
     });
@@ -818,6 +829,70 @@ export async function admitPrivateBrokerRentalPerson(
     if (grant.withdrawn) return withdrawn();
     if (!isAfterBrokerRestore(Number(grant.issued_at), settings.restoredAt)) return brokerUnavailable();
     return { ok: true as const, permissionResourceId: grant.resource_id };
+}
+
+async function readApiKeyPermissionRows(
+    database: Pool | PoolClient, scope: PermissionScope, tokenId: string, entryDigest: string,
+) {
+    const { rows } = await database.query<Pick<PermissionRow, 'withdrawn' | 'target'> & { resource_id: string }>(`
+        SELECT resource_id, withdrawn, target FROM broker_credential_binding
+        WHERE scope = $1::jsonb AND target->>'kind' = 'permission'
+          AND target->'permission' @> $2::jsonb
+        ORDER BY withdrawn, (target #>> '{permission,issuedAt}')::bigint DESC, resource_id
+        LIMIT 2
+    `, [scope, { subject: { kind: 'apiKey', accountId: scope.accountId, tokenId }, entries: [{ entryDigest }] }]);
+    return rows;
+}
+
+/** Unsigned discovery returns only a live pin for this Account's own entry. */
+export async function readPrivateBrokerApiKeyPressDetails(
+    store: Store, settings: BrokerPressTimeSettings & { brokerId: string },
+    { homeId, accountId, tokenId }: Readonly<{ homeId: string; accountId: string; tokenId: string }>,
+    matches: (row: BrokerPinnedEntryRow) => boolean,
+): Promise<z.output<typeof BrokerApiKeyPressDetailsV1Schema> | null> {
+    const { brokerId } = settings;
+    const issuedAt = Date.now();
+    const scope = { homeId, brokerId, accountId };
+    const { rows } = await store.pool.query<{ entry_digest: string }>(`
+        SELECT target #>> '{permission,entries,0,entryDigest}' AS entry_digest
+        FROM broker_credential_binding
+        WHERE scope = $1::jsonb AND NOT withdrawn AND target->>'kind' = 'permission'
+          AND target->'permission' @> $2::jsonb
+          AND (target #>> '{permission,startsAt}')::bigint <= $3
+    `, [scope, { subject: { kind: 'apiKey', accountId, tokenId } }, issuedAt]);
+    const digests = rows.map(row => row.entry_digest);
+    if (!digests.length) return null;
+    const entries = await store.readEntries(digests);
+    const candidates = entries.filter(row => !row.withdrawn && row.envelope
+        && row.scope.homeId === homeId && row.scope.brokerId === brokerId && row.scope.destination === null
+        && sameBrokerOwnerV1(readBrokerOwnerV1(row.scope), { kind: 'account', accountId }) && matches(row));
+    if (candidates.length !== 1) return null;
+    const entryDigest = candidates[0]!.pinned_digest;
+    if (digests.indexOf(entryDigest) !== digests.lastIndexOf(entryDigest)) return null;
+    return { brokerId, entries: [{ entryDigest }], issuedAt, expiresAt: issuedAt + settings.proofLifetimeMs };
+}
+
+export async function admitPrivateBrokerApiKeyPermission(
+    store: Store, press: SignedBrokerApiKeyPressV1, settings: BrokerPressTimeSettings,
+    authenticatedHome: string | undefined,
+) {
+    const { request, signature, tokenId } = press;
+    const { homeId, brokerId, requester: { accountId } } = request;
+    if (homeId !== authenticatedHome) return signerUnavailable();
+    const [row, duplicate] = await readApiKeyPermissionRows(store.pool, { homeId, brokerId, accountId },
+        tokenId, request.entries[0].entryDigest);
+    if (!row || (duplicate && !duplicate.withdrawn)) return signerUnavailable();
+    const { permission } = row.target;
+    const signingInput = createBrokerApiKeyPressSigningInputV1(press);
+    if (permission.subject.kind !== 'apiKey'
+        || !await verifyBrokerOwnerSignatureV1(permission.subject.signingPublicKey, signature, signingInput)) {
+        return signerUnavailable();
+    }
+    if (row.withdrawn) return withdrawn();
+    const now = Date.now();
+    if (now < permission.startsAt || !isAfterBrokerRestore(permission.issuedAt, settings.restoredAt)
+        || !hasValidBrokerPressTime(request, now, settings)) return brokerUnavailable();
+    return { ok: true as const, ownerAccountId: accountId, signingInput, permissionResourceId: row.resource_id };
 }
 
 /** Resolve the signed subject once before opening the member operand or any entry. */

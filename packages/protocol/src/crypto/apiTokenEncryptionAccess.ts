@@ -2,7 +2,7 @@ import tweetnacl from 'tweetnacl';
 
 import type { AccountEncryptionCurrentnessResponse } from '../account/encryptionMode.js';
 import {
-  AccountApiTokenCredentialV1Schema,
+  EncryptedAccountApiTokenCredentialV1Schema,
   AccountApiTokenEncryptionAccessV1Schema,
   AccountApiTokenEncryptionAccessV2Schema,
   AccountApiTokensCreateActionInputV1Schema,
@@ -36,7 +36,7 @@ export type ApiTokenEncryptionAccessContextV2 = ApiTokenEncryptionAccessContextV
 }>;
 
 function deriveWrappingKey(context: ApiTokenEncryptionAccessContextV1, wrappingSecret: Uint8Array, xWingPublicKey?: string): Uint8Array {
-  const fields = AccountApiTokenCredentialV1Schema.shape;
+  const fields = EncryptedAccountApiTokenCredentialV1Schema.shape;
   if (
     !fields.serverIdentityId.safeParse(context.serverIdentityId).success
     || !fields.accountId.safeParse(context.accountId).success

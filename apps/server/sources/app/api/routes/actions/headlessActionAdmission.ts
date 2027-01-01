@@ -1,9 +1,11 @@
-import { normalizeActionsSettingsV1 } from "@happier-dev/protocol/actions/actionSettings";
+import { isActionEnabledByActionsSettings, normalizeActionsSettingsV1 } from "@happier-dev/protocol/actions/actionSettings";
 import { readPersonsYesV1, resolveActionApprovalRouting } from "@happier-dev/protocol/actions/actionApprovalPolicy";
 import { getActionSpec, type ActionSpec } from "@happier-dev/protocol/actions/actionSpecs";
 import { resolveCredentialActionAdmissionV1 } from "@happier-dev/protocol/actions/decisionAuthority";
 import { resolveActionSurfaceAvailability } from "@happier-dev/protocol/actions/actionSurfaceAvailability";
 import type { ExternalActionServerPrincipalV1 } from "@happier-dev/protocol/actions/externalActionApi";
+import { evaluateApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import type { QualifiedPluginActionId } from "@happier-dev/protocol/plugins/actions/qualifiedActionId";
 
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { openPlainAccountSettingsDbValue } from "@/app/encryption/accountSettingsStorage";
@@ -54,12 +56,24 @@ export async function admitHeadlessAction(input: Readonly<{
     principal: ExternalActionServerPrincipalV1;
     surface: keyof ActionSpec["surfaces"];
     approvalOwner?: "receiver";
+    /** A key calls these Actions directly on the Home, with no receiving computer to check its grant. */
+    homeApiKeyAction?: Readonly<{ externalActionId: string; qualifiedActionId?: QualifiedPluginActionId }>;
     /** Optional already-read Account state from `readHeadlessActionAccountState` for this request. */
     accountState?: HeadlessActionAccountState | null;
 }>) {
     const { actionId, actionInput, principal, surface, approvalOwner } = input;
     const spec = getActionSpec(actionId);
     const externalActionCredential = "grant" in principal ? principal : undefined;
+    const { homeApiKeyAction } = input;
+    const profileActionId = homeApiKeyAction?.qualifiedActionId;
+    const contributedDefinition = profileActionId ? { id: profileActionId } : undefined;
+    if (homeApiKeyAction && externalActionCredential) {
+        const grant = evaluateApiTokenGrantV1({
+            grant: externalActionCredential.grant, actionId: homeApiKeyAction.externalActionId, surface,
+            contributedQualifiedId: profileActionId, contributedDefinition,
+        });
+        if (!grant.ok) return { ok: false, errorCode: "credential_scope_denied", grantRefusal: grant } as const;
+    }
     const credential = resolveCredentialActionAdmissionV1({
         spec,
         actionInput,
@@ -84,7 +98,11 @@ export async function admitHeadlessAction(input: Readonly<{
         && !resolveActionSurfaceAvailability({ actionId, surface, settings }).available) {
         return { ok: false, errorCode: "action_disabled" } as const;
     }
-    const approval = resolveActionApprovalRouting({ actionId, spec, input: actionInput, context, settings, approvalOwner,
+    if (homeApiKeyAction && settings
+        && !isActionEnabledByActionsSettings(profileActionId ?? actionId, settings, { surface, actionDefinition: contributedDefinition })) {
+        return { ok: false, errorCode: "action_disabled" } as const;
+    }
+    const approval = resolveActionApprovalRouting({ actionId, spec, input: actionInput, context, settings, approvalOwner, profileActionId,
         accountSettingsUnreadable: account.encryptedSettings === 'stored' });
     if (approval.required) {
         return {
@@ -100,5 +118,5 @@ export async function admitHeadlessAction(input: Readonly<{
     return { ok: true, context, encryptionMode: encryption.mode, accountState: account,
         /** Null when Home can't read this Account's Settings. */
         accountSettings: opened?.accountSettings ?? null,
-        namedToken: readPersonsYesV1(context, actionId, actionInput) === "named_token" } as const;
+        namedToken: readPersonsYesV1(context, profileActionId ?? actionId, actionInput) === "named_token" } as const;
 }

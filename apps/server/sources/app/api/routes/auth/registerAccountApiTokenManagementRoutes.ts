@@ -285,7 +285,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
 
             const result = await auth.revokeAllApiTokens(request.userId);
             app.disconnectApiTokenSockets?.(result.revokedTokenIds);
-            return await reply.send({ revokedCount: result.revokedCount });
+            return await reply.send(result);
         },
     );
 

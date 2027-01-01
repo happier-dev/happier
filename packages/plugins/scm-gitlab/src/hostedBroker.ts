@@ -74,6 +74,7 @@ export const hostedBrokerContribution = {
     id: GITLAB_READ_PUSH_WEBHOOK_SIGNING_LOCAL_ID,
     actionId: GITLAB_READ_PUSH_WEBHOOK_SIGNING_ACTION_ID,
     effect: 'read' as const,
+    personSetupOnly: true as const,
     prepare(origin: unknown) {
       if (typeof origin !== 'string' || !normalizeGitlabConfiguredBaseUrl(origin)) return;
       return async (invocation: ProviderInvocation & { credentials: readonly Credential[] }) => {

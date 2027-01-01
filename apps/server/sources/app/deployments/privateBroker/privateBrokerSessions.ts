@@ -38,6 +38,7 @@ import {
     privateBrokerSessionRequestSchema, privateBrokerSessionSendAcceptedSchema, privateBrokerStartRetryAdmissionSchema,
     privateBrokerStartedTurnSchema, type privateBrokerSessionAcceptedSchema,
 } from './privateBrokerSessionContract';
+import { admitPrivateBrokerApiKeyPermission, readPrivateBrokerApiKeyPressDetails } from './privateBrokerPermissions';
 import type { admitBrokerPress, readBrokerSignedPressDigest, registerPrivateBrokerJobRoutes } from './privateBrokerJobs';
 import { brokerFailure, brokerUnavailable, brokerUncertain, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
 
@@ -363,9 +364,44 @@ export function createPrivateBrokerSessions(
             return reply;
         }
         const input = parsed.data;
+        if (input.kind === 'models-api-key-hint') {
+            const hint = input.apiKeyHint;
+            const original = AgentsModelsListInputSchema.safeParse(hint.input);
+            const selection = original.success ? original.data.homeCloud : undefined;
+            if (hint.homeId !== homeId || hint.actionId !== AGENT_MODELS_LIST_ACTION_ID_V1 || !selection) {
+                refuse();
+                return reply;
+            }
+            const signal = createRequestAbortSignal(reply);
+            const agent = await activateHomeCloudAgent(selection.agentTarget.identity, signal, reportBrokerCloudCleanupFailure);
+            if (!agent) {
+                refuse();
+                return reply;
+            }
+            try {
+                requireHomeCloudModelProbe(agent);
+                const { account } = agent.resolveCredentialBinding(selection.connectedServices);
+                const details = await readPrivateBrokerApiKeyPressDetails(store, settings, hint,
+                    row => 'service' in row.scope.ref && sameQualifiedConnectedAccountRef(account, row.scope.ref));
+                reply.header('Cache-Control', 'no-store').send({ ok: true, hosted: true, details });
+            } catch (error) {
+                refuse(failure(error));
+            } finally {
+                await agent.dispose().catch(reportBrokerCloudCleanupFailure);
+            }
+            return reply;
+        }
         if (input.kind === 'models') {
-            const { job } = input;
-            const admitted = await admit({ job, store, settings, authenticatedHome: homeId,
+            const apiKeyPress = 'apiKeyPress' in input ? input.apiKeyPress : undefined;
+            const admittedPermission = apiKeyPress ? await admitPrivateBrokerApiKeyPermission(store, apiKeyPress, settings, homeId) : undefined;
+            if (admittedPermission && !admittedPermission.ok) {
+                refuse(admittedPermission);
+                return reply;
+            }
+            const job: BrokerJobV1 = 'apiKeyPress' in input ? {
+                press: { request: input.apiKeyPress.request, signature: input.apiKeyPress.signature }, input: input.input,
+            } : input.job;
+            const admitted = await admit({ job, store, settings, authenticatedHome: homeId, admittedPermission,
                 operation: { actionId: AGENT_MODELS_LIST_ACTION_ID_V1 } });
             if (!admitted.ok) {
                 refuse(admitted);

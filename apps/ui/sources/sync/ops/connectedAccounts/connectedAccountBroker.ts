@@ -439,6 +439,7 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
         }
     }
     return {
+        apiKeyPermissions: computerPermissions.apiKeyPermissions,
         computerPermissions,
         async prepareCloudSessionCredentialTransfer(ref: QualifiedConnectedAccountRef, expectedCredentialRevision?: string | null):
             Promise<CloudSessionBrokerCredentialTransferV1 | undefined> {
