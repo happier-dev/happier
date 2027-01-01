@@ -103,6 +103,58 @@ function createDeps(overrides: Partial<{
 }
 
 describe('resolveExecutionRunConnectedServicesEnv', () => {
+    it.each([
+        { actionId: 'subagents.delegate.start', selection: 'profile', modelId: 'named-model' },
+        { actionId: 'subagents.delegate.start', selection: 'profile' },
+        { actionId: 'subagents.delegate.start', selection: 'service' },
+        { actionId: 'subagents.delegate.start', selection: 'profile', override: true },
+        { actionId: 'subagents.plan.start', selection: 'profile', modelId: 'named-model' },
+    ] as const)('keeps Run model selection with the account choice (%j)', async row => {
+        const target = { kind: 'builtInAgent', agentId: 'codex' } as const;
+        const key = 'agent:happier.agent.codex/codex';
+        const namedModel = 'modelId' in row ? row.modelId : undefined;
+        const override = 'override' in row;
+        const reasoningEffort = { optionId: 'reasoning_effort', value: 'high' };
+        const parent = { status: 'applied' as const, backendTarget: target, modelId: 'lead-model',
+            connectedServices: null, reasoningEffort };
+        const namedAccount = (profileId: string) => 'cs:' + OPENAI_CODEX_ACCOUNT_SERVICE_ID + ':profile:' + profileId;
+        const deps = createDeps({ resolveSessionSpawnDefaults: vi.fn(async () => ({ connectedServices: CONNECTED_BINDINGS })) });
+        const launches: unknown[] = [];
+        const executor = createActionExecutor({
+            ...createUnavailableActionTransportDeps(),
+            spawnConnectedServicesList: async () => { throw new Error('Named services and accounts need no account list'); },
+            executionRunStart: async (_sessionId, raw) => {
+                const input = ExecutionRunStartRequestSchema.parse(raw);
+                const selection = resolveExecutionRunChildSelection({ ...input, backendTarget: input.backendTarget ?? target,
+                    lifecycle: 'attached', parent });
+                const account = await resolveExecutionRunConnectedServicesSelection({
+                    launchAuthority: 'installed_account', backendId: 'codex', backendSourceKind: 'built_in',
+                    agentCatalogEntry: findCatalogEntry('codex'), connectedServices: selection.connectedServices,
+                    connectedServicesDefaultServiceIds: input.connectedServicesDefaultServiceIds, deps,
+                });
+                launches.push({ modelId: selection.modelId, reasoningEffort: selection.reasoningEffort,
+                    binding: account?.bindings.bindingsByServiceId[OPENAI_CODEX_ACCOUNT_SERVICE_ID] });
+                return { runId: 'run_' + launches.length, callId: 'call_' + launches.length, sidechainId: 'call_' + launches.length };
+            },
+        });
+        const result = await executor.execute(row.actionId, {
+            sessionId: 's1', instructions: 'Investigate the change.', backendTargetKeys: override ? ['agent:codex', key] : [key],
+            connectedServices: row.selection === 'service' ? 'openai-codex' : namedAccount('work'),
+            ...(namedModel ? { modelId: namedModel } : {}),
+            ...(override ? { connectedServicesByBackendTargetKey: { [key]: namedAccount('override') } } : {}),
+        }, { surface: 'ui' });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { results: override
+            ? [{ ok: true }, { ok: true }] : [{ ok: true }] } });
+        const chosen = { modelId: namedModel ?? 'lead-model', reasoningEffort: namedModel ? undefined : reasoningEffort };
+        const expectedBinding = row.selection === 'service' ? CONNECTED_BINDINGS.bindingsByServiceId[OPENAI_CODEX_ACCOUNT_SERVICE_ID]
+            : { source: 'connected', selection: 'profile', profileId: 'work' };
+        expect(launches).toHaveLength(override ? 2 : 1);
+        expect(launches).toEqual(expect.arrayContaining([
+            { ...chosen, binding: expectedBinding },
+            ...(override ? [{ ...chosen, binding: { source: 'connected', selection: 'profile', profileId: 'override' } }] : []),
+        ]));
+    });
+
     it('refuses a named default for a Run with no requester credential instead of opening the installed Account', async () => {
         const deps = createDeps({
             resolveSessionSpawnDefaults: vi.fn(async () => ({ connectedServices: CONNECTED_BINDINGS })),

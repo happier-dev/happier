@@ -157,12 +157,23 @@ it.each(profileStartCases)('retains the parent danger requirement after omitted 
     expect(fixture.deploymentEffects()).toBe(0);
   });
 
-it.each(profileStartCases)('retains the admitted profile through deferred approval and replay of $actionId',
-  async ({ actionId, surface }) => {
+it.each([
+  ...profileStartCases.map(testCase => ({ ...testCase, connectedAccount: false })),
+  { actionId: 'subagents.delegate.start', surface: 'agent', connectedAccount: true } as const,
+])('retains the admitted profile through deferred approval and replay of $actionId (account=$connectedAccount)',
+  async ({ actionId, surface, connectedAccount }) => {
+    const serviceId = 'happier.agent.codex/openai-codex';
+    let accountInventoryReads = 0;
+    let profileIds = ['work'];
+    const binding = { source: 'connected', selection: 'profile', profileId: 'work' };
     let stored: ApprovalRequest | null = null;
     let currentProfileId: string | null = 'danger-requires-review';
     let replayStartContext: ActionExecutorContext['agentStartContext'];
     const fixture = createProfiledRunStartFixture(surface, {
+      ...(connectedAccount ? { spawnConnectedServicesList: async () => {
+        accountInventoryReads++;
+        return { supportedServiceIds: [serviceId], items: [{ serviceId, profiles: profileIds.map(profileId => ({ profileId })) }] };
+      } } : {}),
       // Only authenticated Artifact storage and host Session reads are replaced.
       readActionApprovalProfileId: async () => ({ approvalProfileId: currentProfileId, approvalProfileTeamOrGroupDerived: false }),
       readApprovalProfile: profileReader('Review all work', {
@@ -191,10 +202,18 @@ it.each(profileStartCases)('retains the admitted profile through deferred approv
       defaultSessionMachineId: 'guest', interactivePresentation: undefined,
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
     };
-    expect(await fixture.executor.execute(actionId, fixture.inputFor(actionId), parent)).toMatchObject({
+    expect(await fixture.executor.execute(actionId, {
+      ...fixture.inputFor(actionId), ...(connectedAccount ? { connectedServices: 'cs:work' } : {}),
+    }, parent)).toMatchObject({
       ok: true, result: { kind: 'approval_request_created', artifactId: 'run-start-approval' },
     });
     expect(fixture.requests).toEqual([]);
+    if (connectedAccount) {
+      expect(stored).toMatchObject({ actionArgs: { connectedServicesByBackendTargetKey: {
+        'agent:happier.agent.codex/codex': { v: 2, bindingsByServiceId: { [serviceId]: binding } },
+      } } });
+      profileIds = ['different-account'];
+    }
     // Later Session preferences do not rewrite the child selection that was reviewed.
     currentProfileId = null;
     const decided = await fixture.executor.execute('approval.request.decide', {
@@ -204,6 +223,10 @@ it.each(profileStartCases)('retains the admitted profile through deferred approv
       ok: true, result: { execution: { ok: true } },
     });
     expect(fixture.requests).toMatchObject([{ approvalProfileId: fixture.profileId }]);
+    if (connectedAccount) {
+      expect(fixture.requests).toMatchObject([{ connectedServices: { v: 2, bindingsByServiceId: { [serviceId]: binding } } }]);
+      expect(accountInventoryReads).toBe(1);
+    }
     expect(await fixture.executor.execute('deployments.deploy', fixture.deployment, {
       ...fixture.parent, defaultSessionId: 'child-session', agentStartContext: undefined,
       approvalProfileId: fixture.requests[0]?.approvalProfileId,

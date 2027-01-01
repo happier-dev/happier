@@ -1006,6 +1006,68 @@ it.each(['execution.run.start', 'subagents.delegate.start'] as const)(
   },
 );
 
+it.each([
+  { selection: 'cs:happier.agent.codex/openai-codex:profile:work', profile: 'work' },
+  { selection: 'openai-codex:profile:work', profile: 'work' },
+  { selection: 'default', error: 'invalid_parameters' },
+  { selection: 'default', error: 'invalid_parameters', perTarget: true },
+  { selection: 'native' },
+  { selection: 'cs:shared', error: 'connected_service_auth_ambiguous' },
+  { selection: 'cs:profile:', error: 'invalid_parameters' },
+  { selection: 'cs:missing', error: 'connected_service_auth_not_found' },
+])('interprets the helper account $selection before starting the Run (per target: $perTarget)', async ({ selection, profile, error, perTarget }) => {
+  const serviceId = 'happier.agent.codex/openai-codex';
+  const context = { ...START_CONTEXT, baseline: { ...START_CONTEXT.baseline, configuration: {
+    agentTarget: parseBackendTargetKeyV2(START_TARGET_KEY),
+    connectedServices: { v: 2 as const, bindingsByServiceId: {
+      [serviceId]: { source: 'connected' as const, selection: 'profile' as const, profileId: 'parent' },
+    } },
+  } } };
+  const received: unknown[] = [];
+  const deps = createDeps({
+    resolveAgentStartContext: async () => context,
+    spawnConnectedServicesList: async () => ({
+      supportedServiceIds: [serviceId],
+      items: [{ serviceId, profiles: [{ profileId: 'work' }, { profileId: 'shared' }],
+        accountGroups: [{ groupId: 'shared' }] }],
+    }),
+    executionRunStart: async (_id, input) => {
+      received.push(input);
+      return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
+    },
+  });
+  const result = await createActionExecutor(deps).execute('subagents.delegate.start', {
+    sessionId: 's1', instructions: 'Do the work',
+    backendTargetKeys: [START_TARGET_KEY],
+    ...(perTarget ? { connectedServicesByBackendTargetKey: { [START_TARGET_KEY]: selection } } : { connectedServices: selection }),
+  }, { ...RUN_DISPATCHER_CALLER, actionCaller: context.caller, agentStartContext: context });
+  if (error) {
+    expect(result.ok ? 'accepted' : result.errorCode).toBe(error);
+    const path = perTarget ? ['connectedServicesByBackendTargetKey', START_TARGET_KEY] : ['connectedServices'];
+    expect(result).toMatchObject({ ok: false, errorCode: error, details: { issues: [
+      expect.objectContaining({ path, message: expect.stringContaining(selection),
+        expected: expect.stringContaining('"<serviceId>:<profileId>"') }),
+    ] } });
+    if (selection === 'default') {
+      expect(result).toMatchObject({ details: { issues: [expect.objectContaining({
+        message: expect.stringMatching(/leave .* field out.*"openai-codex"/i),
+        expected: expect.not.stringContaining('"default"'),
+      })] } });
+    }
+    expect(received).toHaveLength(0);
+    return;
+  }
+  expect(result).toMatchObject({ ok: true });
+  expect(received).toHaveLength(1);
+  if (profile) {
+    expect(received[0]).toMatchObject({ connectedServices: { v: 2, bindingsByServiceId: {
+      [serviceId]: { source: 'connected', selection: 'profile', profileId: profile },
+    } } });
+  } else {
+    expect(received[0]).toMatchObject({ connectedServices: null });
+  }
+});
+
 it.each(['execution.run.start', 'review.start', 'subagents.delegate.start'] as const)(
   'leaves the model, Provider and sign-ins of its own Session to the Run host through %s', async actionId => {
     const connectedServices = { v: 2 as const, bindingsByServiceId: {

@@ -97,7 +97,7 @@ export { resolveApprovalSurface } from './actionApprovalSurface.js';
 export { readTeamCredentialApprovalSources } from './specs/teamCredentialApproval.js';
 import { dispatchMachineControls1, dispatchMachineControls2, dispatchMachineControls3 } from './executor/machine/controls.js';
 import { dispatchMachineManaged } from './executor/machine/managed.js';
-import { dispatchAgentsSubagents1, dispatchAgentsSubagents2 } from './executor/agents/subagents.js';
+import { dispatchAgentsSubagents1, dispatchAgentsSubagents2, resolveSubagentConnectedServicesInput } from './executor/agents/subagents.js';
 import { dispatchReviewDispatch1, dispatchReviewDispatch2, readOtherPersonReviewRefusal, reviewScopeForInput } from './executor/review/dispatch.js';
 import { prepareReviewEngineAdmissionV1 } from './executor/review/engineAdmission.js';
 import { readAcceptedReviewReplayScmTargetV1, readReviewDocumentEditionV1, readReviewTaskReturnV1, saveReviewTaskCorrectionV1, takeReviewTaskReturnV1 } from './executor/review/rounds.js';
@@ -520,7 +520,7 @@ import {
   resolveActionSurfaceAvailability,
   type ActionSurfaceAvailability,
 } from './actionSurfaceAvailability.js';
-import { isComputerVoiceShareActionId, isPluginDevLoopActionIdV1, isRuntimeActionIdV1, isSessionAccessActionId, isSessionListActionId, SESSION_SPAWN_NEW_ACTION_ID_V1, ActionIdSchema, type ActionId, WorkflowActionIdV1Schema } from './actionIds.js';
+import { isComputerVoiceShareActionId, isPluginDevLoopActionIdV1, isRuntimeActionIdV1, isSessionAccessActionId, isSessionListActionId, SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1, SUBAGENTS_PLAN_START_ACTION_ID_V1, ActionIdSchema, type ActionId, WorkflowActionIdV1Schema } from './actionIds.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowDefinitionGetResultV1Schema, type WorkflowRunGetResultV1 } from '../workflows/actionsV1.js';
 import { executeWorkflowExperimentV1, isWorkflowVisitorPhaseV1, workflowExperimentCandidateBlocks, WorkflowExperimentInputV1Schema } from '../workflows/workflowExperimentV1.js';
 import { executeWorkflowVisitorPhaseV1 } from '../workflows/workflowVisitorReleaseV1.js';
@@ -5285,6 +5285,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           resolved => { ctx = { ...ctx, agentStartContext: resolved }; }, delegatedTarget?.scopeSideEffectClass, workflowSessionScope);
         if (currentSessionScopeFailure) return classifyExecutionRunStartPreDispatchFailure(actionId, currentSessionScopeFailure);
       }
+    }
+    if ((actionId === SUBAGENTS_DELEGATE_START_ACTION_ID_V1 || actionId === SUBAGENTS_PLAN_START_ACTION_ID_V1)
+      && (readRecord(admittedInput).connectedServices !== undefined || readRecord(admittedInput).connectedServicesByBackendTargetKey !== undefined)) {
+      const resolved = await resolveSubagentConnectedServicesInput(readRecord(admittedInput), ctx, deps);
+      if (!resolved.ok) return classifyExecutionRunStartPreDispatchFailure(actionId, resolved);
+      admittedInput = resolved.input;
     }
     if (!existingAdmission && !options?.approvalReplay && actionId === EXECUTION_RUN_START_ACTION_ID_V1 && deps.refuseAttachedAgentRunModel) {
       const authored = readRecord(input);

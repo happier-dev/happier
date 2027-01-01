@@ -187,14 +187,14 @@ function createSubagentActionSpecs() {
         {
           path: 'connectedServices',
           title: 'Connected services',
-          description: 'Optional blanket connected-services selection for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Use "native" to suppress connected accounts. An exact connectedServicesByBackendTargetKey entry overrides it.',
+          description: 'Optional account choice for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Name a service such as "openai-codex" to use its saved default, use "native" for native sign-in, or specify an account such as "cs:<serviceId>:profile:<id>". An exact connectedServicesByBackendTargetKey entry overrides it.',
           widget: 'json',
           optionsSourceId: 'sessions.spawn.connected_services.available',
         },
         {
           path: 'connectedServicesByBackendTargetKey',
           title: 'Connected services per target (json)',
-          description: 'Optional connected-services selection per backend target key. Accepts "native", a per-service string ("<service>:group:<id>", "<service>:<profileId>", "<service>:native"), an array, or the full object; omitted targets use the blanket selection, attached inheritance, or independent Account defaults. Enumerate valid selections via the shared session-spawn options source.',
+          description: 'Optional account choice keyed by the exact target. Accepts the same forms as connectedServices. An omitted entry uses the blanket selection if supplied. Otherwise, attached omission inherits the parent choice; independent starts use Account defaults.',
           widget: 'textarea',
           optionsSourceId: 'sessions.spawn.connected_services.available',
         },
@@ -299,14 +299,14 @@ function createSubagentActionSpecs() {
         {
           path: 'connectedServices',
           title: 'Connected services',
-          description: 'Optional blanket connected-services selection for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Use "native" to suppress connected accounts. An exact connectedServicesByBackendTargetKey entry overrides it.',
+          description: 'Optional account choice for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Name a service such as "openai-codex" to use its saved default, use "native" for native sign-in, or specify an account such as "cs:<serviceId>:profile:<id>". An exact connectedServicesByBackendTargetKey entry overrides it.',
           widget: 'json',
           optionsSourceId: 'sessions.spawn.connected_services.available',
         },
         {
           path: 'connectedServicesByBackendTargetKey',
           title: 'Connected services per target (json)',
-          description: 'Optional connected-services selection per backend target key. Accepts "native", a per-service string ("<service>:group:<id>", "<service>:<profileId>", "<service>:native"), an array, or the full object; omitted targets use the blanket selection, attached inheritance, or independent Account defaults. Enumerate valid selections via the shared session-spawn options source.',
+          description: 'Optional account choice keyed by the exact target. Accepts the same forms as connectedServices. An omitted entry uses the blanket selection if supplied. Otherwise, attached omission inherits the parent choice; independent starts use Account defaults.',
           widget: 'textarea',
           optionsSourceId: 'sessions.spawn.connected_services.available',
         },

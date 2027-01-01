@@ -388,6 +388,7 @@ export const MACHINE_LIST_ACTION_ID_V1 = 'machines.list' as const;
 export const WORKSPACE_FILES_EXEC_ACTION_ID_V1 = 'workspace.files.exec' as const;
 export const MACHINE_DETAIL_ACTION_ID_V1 = 'machines.detail' as const;
 export const SUBAGENTS_DELEGATE_START_ACTION_ID_V1 = 'subagents.delegate.start';
+export const SUBAGENTS_PLAN_START_ACTION_ID_V1 = 'subagents.plan.start';
 /** A verified new-Session invocation is accepted input before the Session exists. */
 export function isSessionSpawnNewActionIdV1(actionId: string): actionId is typeof SESSION_SPAWN_NEW_ACTION_ID_V1 {
   return actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
@@ -1232,7 +1233,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     REVIEW_APPLY_ACTION_ID_V1,
     'review.walkthrough',
     'review.explain_findings',
-    'subagents.plan.start',
+    SUBAGENTS_PLAN_START_ACTION_ID_V1,
     SUBAGENTS_DELEGATE_START_ACTION_ID_V1,
     SIDE_QUESTION_START_ACTION_ID,
     'voice_agent.start',
@@ -1857,7 +1858,7 @@ export function isCrewRowRunActionV1(actionId: string): actionId is 'execution.r
 
 /** Starts named after what they are for: each opens its Runs through a nested `execution.run.start`. */
 export function isIntentRunStartActionIdV1(value: string): boolean {
-  return value === SUBAGENTS_DELEGATE_START_ACTION_ID_V1 || value === 'subagents.plan.start' || value === 'voice_agent.start';
+  return value === SUBAGENTS_DELEGATE_START_ACTION_ID_V1 || value === SUBAGENTS_PLAN_START_ACTION_ID_V1 || value === 'voice_agent.start';
 }
 
 /** Run creation/recovery Actions that perform passive protocol preflight. */
