@@ -666,18 +666,32 @@ describe('Account review Actions', () => {
     expect(h.rows.size).toBe(2);
   });
 
-  it('refuses offline Generate for a revocable principal without a caller-side authority validator', async () => {
-    // Generate admits new agent work: the decide step is its one authority check.
-    const h = harness({ canContinue: false, authorization: { admittedPermissionCeiling: 'safe-yolo',
+  describe('a Run started with a token, where nothing here can look the token up', () => {
+    const tokenRun = (canContinue: boolean) => harness({ canContinue, authorization: { admittedPermissionCeiling: 'safe-yolo',
       principal: { kind: 'api', accountId: 'owner', principalId: 'api-user', credentialId: 'revocable-token' } } });
-    await expect(h.owner.execute({ actionId: 'workflow.run.invocations.complete_review', input: { ...target, mode: 'generate' },
-      context: { ...actor, callerPermissionMode: 'default' } })).rejects.toMatchObject({ code: 'run_access_denied' });
-    expect(h.rows.get(heldId)!.index.contentRevision).toBe('4');
-    expect(h.run.state).not.toBe('queued');
-    const use = harness({ authorization: { admittedPermissionCeiling: 'safe-yolo',
-      principal: { kind: 'api', accountId: 'owner', principalId: 'api-user', credentialId: 'revocable-token' } } });
-    await expect(use.owner.execute({ actionId: 'workflow.run.invocations.complete_review', input: { ...target, mode: 'use_result' },
-      context: actor })).rejects.toMatchObject({ code: 'run_access_denied' });
+
+    it.each([['use_result', 'completed'], ['generate', 'generation_requested']] as const)(
+      'lets the person in the App decide (%s)', async (mode, disposition) => {
+        await expect(tokenRun(false).owner.execute({ actionId: 'workflow.run.invocations.complete_review', input: { ...target, mode },
+          context: actor })).resolves.toMatchObject({ disposition });
+      });
+
+    it.each([
+      ['a token', { authority: 'account_automation' }], ['an Agent', { surface: 'agent', authority: 'account_automation' }],
+      ['an Agent’s Session', { actionCaller: { kind: 'session', sessionId: 'session-1' } }],
+      ['a document an Agent wrote', { agentAuthoredContent: true }], ['a document of another person', { contentFromAnotherPerson: true }],
+      ['an approved request', { approvedActionReplay: { artifactId: 'approved' } }],
+      ['a plugin page’s button', { presentedActionControlRequestId: 'page-button' }], ['Voice', { surface: 'voice' }],
+      ['the command line', { surface: 'cli' }], ['a person below the Run’s ceiling', { callerPermissionMode: 'default' }],
+    ] as const)('refuses %s', async (_who, context) => {
+      for (const mode of ['use_result', 'generate'] as const) {
+        const h = tokenRun(false);
+        await expect(h.owner.execute({ actionId: 'workflow.run.invocations.complete_review', input: { ...target, mode },
+          context: { ...actor, ...context } })).rejects.toMatchObject({ code: 'run_access_denied' });
+        expect(h.rows.get(heldId)!.index.contentRevision).toBe('4');
+        expect(h.run.state).not.toBe('queued');
+      }
+    });
   });
 
   it.each([true, false])('publishes separately only when a running step opts in (%s)', async showProvisionalResult => {
