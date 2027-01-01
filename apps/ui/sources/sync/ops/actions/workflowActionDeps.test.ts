@@ -1606,7 +1606,9 @@ describe('UI Workflow Action front door', () => {
                 if (cached === 'forbidden') expect(result).toMatchObject({ errorCode: 'target_unavailable',
                     details: { code: 'target_unavailable', reason: 'session_unavailable' } });
                 if (cached === 'http_503' || cached === 'network_error') {
-                    expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({ errorCode: 'storage_unavailable' });
+                    expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({
+                        errorCode: cached === 'network_error' ? 'server_unreachable' : 'storage_unavailable',
+                    });
                     expect(sessionReads).not.toEqual([]);
                     expect(h.transport).not.toHaveBeenCalled();
                 }

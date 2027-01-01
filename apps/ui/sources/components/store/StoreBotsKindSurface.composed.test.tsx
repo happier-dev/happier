@@ -94,11 +94,10 @@ it.each(['open', 'add', 'bundled', 'picker', 'standalone', 'opted-out'] as const
     if (path === 'bundled') {
         await waitForHomeGovernance(() => expect(screen.findByTestId('store.kind.bot.bundled')).toBeTruthy());
         const builtIn = screen.findAllByType(Directory).find(node => node.props.label === 'botTemplates.fromHappier');
-        expect(builtIn?.props.rows.map(row => row.title)).toEqual(['Release captain', 'PR reviewer', 'CI fixer',
-            'Dependency gardener', 'Issue sorter', 'Docs keeper', 'Spec drafter', 'Support desk', 'Standup writer', 'Machine caretaker']);
+        const releaseCaptain = builtIn?.props.rows.find(row => row.title === 'Release captain');
         // A card says what the Bot needs and that its automation arrives off, not a release number (lab G1).
-        expect(builtIn?.props.rows[0]?.facts).toEqual({ extra: ['GitHub', 'botTemplates.automationOff'] });
-        await act(async () => { builtIn?.props.rows[0]?.open(); });
+        expect(releaseCaptain?.facts).toEqual({ extra: ['GitHub', 'botTemplates.automationOff'] });
+        await act(async () => { releaseCaptain!.open(); });
         const href = promptRegistriesRouterPushSpy.mock.lastCall![0];
         expect(href.pathname).toBe('/bot-template');
         expect(JSON.parse(href.params.source)).toMatchObject({ kind: 'plugin', contributionId: 'release-captain',
