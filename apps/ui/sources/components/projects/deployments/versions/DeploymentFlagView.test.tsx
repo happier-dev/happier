@@ -214,6 +214,12 @@ it('offers what is left to do: everybody, the same in Production, the old code, 
     expect(text('visitor-flag.sentence')).toBe(t('visitorVersions.testDecidesUntil', { environment: 'Production', when: formatCalendarDate(new Date(resultOnMs), undefined, VISITOR_VERSIONS_NOW) }));
     expect(text('visitor-flag.off')).toBe(t('visitorVersions.turnOff'));
 
+    // The name of the Environment comes a moment later: no ID stands in for it.
+    const unnamed = createVisitorVersion({ audience: some, revision: 6, test: { ...createVisitorTest('running'), resultOnMs } });
+    await screen.update(page([{ ...unnamed, environmentName: unnamed.environmentId }]));
+    expect(text('visitor-flag.sentence')).not.toContain(unnamed.environmentId);
+    expect(screen.findByTestId('visitor-flag.test')).not.toBeNull();
+
     // Before its first day it decides nothing yet.
     await screen.update(page([createVisitorVersion({ audience: some, revision: 7, test: { ...createVisitorTest('planned'), startedAtMs: VISITOR_VERSIONS_NOW + DAY } })]));
     expect(text('visitor-flag.sentence')).toContain(t('visitorVersions.untilStart'));

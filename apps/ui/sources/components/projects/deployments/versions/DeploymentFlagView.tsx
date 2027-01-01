@@ -115,6 +115,8 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     React.useEffect(() => { setDraft(null); setNumber(null); }, [version.environmentId, version.revision]);
     const { audience, key, revision, choices } = version;
     const testRuns = versionTestHolds(version);
+    // Until its name is read, an Environment is only an ID.
+    const environmentRead = version.environmentName !== version.environmentId;
     const position = flagPosition(version);
     // What only the server asks for has nothing to see.
     const serverOnly = version.askedBy?.length === 1 && version.askedBy[0] === 'server';
@@ -344,9 +346,9 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                                 {guarded ? <FlagGuardSentence version={version} choices={guardChoices} titles={titles} old={old}
                                     onChange={({ guards, automatic }) => void run('steps', () => setLine(audience, { guards, automatic }))} />
                                 : <Text testID="visitor-flag.sentence" variant={quiet ? 'body' : 'reading'} style={[styles.sentence, quiet ? styles.sentenceQuiet : null]}>
-                                    {tested ? t('visitorVersions.offTestRuns') : testStarts ? testStarts : testRuns ? [testUntil === null ? t('visitorVersions.testDecides', { environment: version.environmentName })
+                                    {tested ? t('visitorVersions.offTestRuns') : testStarts ? testStarts : testRuns ? [!environmentRead ? null : testUntil === null ? t('visitorVersions.testDecides', { environment: version.environmentName })
                                         : t('visitorVersions.testDecidesUntil', { environment: version.environmentName, when: formatCalendarDate(new Date(testUntil), undefined, nowMs) }),
-                                        version.steps?.advance === 'automatic' && stepLooksOn(version) ? t('visitorVersions.guardAfterTest') : null].filter(Boolean).join(' ')
+                                        version.steps?.advance === 'automatic' && stepLooksOn(version) ? t('visitorVersions.guardAfterTest') : null].filter(Boolean).join(' ') || '\u00a0'
                                         : removes ? `${t('visitorVersions.everybodySince', { when: formatCalendarDate(new Date(version.publishedAtMs ?? version.changedAtMs), undefined, nowMs) })} ${oldName ? t('visitorVersions.oldInCode', { name: oldName }) : t('visitorVersions.oldOneInCode')}`
                                         : number !== null ? t('visitorVersions.numberDraft') : draft && effect ? effect.sentence : pageChange && position <= 1 ? t(chosenOnly ? 'visitorVersions.lookAsThey' : 'visitorVersions.keptHere') : pageChange && share >= 100 ? t('visitorVersions.everybodyOnPage') : position === 0 ? t(serverOnly ? 'visitorVersions.offLineServer' : 'visitorVersions.offLine') : position <= 1 ? t(!audience.us ? 'visitorVersions.onlyChosen' : 'visitorVersions.lookFirst') : share >= 100 ? t('visitorVersions.everybodyNow') : pageChange ? t('visitorVersions.pullShare', { count: share }) : uncounted ? t(version.steps?.advance === 'automatic' ? 'visitorVersions.uncountedStaysAuto' : 'visitorVersions.uncountedStays', { count: share }) : t('visitorVersions.goesOn')}
                                 </Text>}
@@ -374,7 +376,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                         {testRuns || draft || (uncounted && version.steps?.hold !== 'restored') ? null : <FlagGuardReport version={version} nowMs={nowMs} titles={titles} onLookInto={onLookInto} onTryWithVisitors={startsHere ? undefined : onTryWithVisitors} />}
                         {made ? <TestLinks links={testMakingLinks(made)} /> : null}
                         <VersionNotes notes={notes} />
-                        <FlagAbout history={history} historyAgain={historyAgain} code={code} page={pageChange} asked={version.environmentName === version.environmentId ? null : { where: version.environmentName, when: lastAskedWords(version.lastAskedOnDay, nowMs) }} flagKey={key} nowMs={nowMs} onWhy={onWhy} eventTitles={titles} />
+                        <FlagAbout history={history} historyAgain={historyAgain} code={code} page={pageChange} asked={!environmentRead ? null : { where: version.environmentName, when: lastAskedWords(version.lastAskedOnDay, nowMs) }} flagKey={key} nowMs={nowMs} onWhy={onWhy} eventTitles={titles} />
                     </View>
                 </BareSectionContent></ItemGroup>
             </ItemList>
