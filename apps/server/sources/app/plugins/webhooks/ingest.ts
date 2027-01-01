@@ -94,7 +94,7 @@ const DEFAULT_DEPENDENCIES: PluginWebhookIngestDependenciesV1 = {
     },
     resolveEndpoint: resolveActivePluginWebhookEndpointV1,
     async readSealRecipient(accountId) {
-        return await inReadSnapshot(tx => readAccountSealRecipientInTx(tx, accountId));
+        return await inReadSnapshot(tx => readAccountSealRecipientInTx(tx, accountId, { untilComputersReady: true }));
     },
     admitDelivery: admitPluginWebhookDeliveryV1,
     admitSep3415Endpoint: admitVerifiedSep3415WebhookEndpointV1,

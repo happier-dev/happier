@@ -2039,10 +2039,13 @@ set before replacing content or key envelopes. Retained envelopes remain
 readable under the released custody rules.
 
 Account notices and plugin webhook deliveries use
-`readAccountSealRecipientInTx` to select plain content, LEGACY to the classical binding before
-the Account write switch (refused if a recovery rotation proof exists without
-the switch), or OTHER to the current signed X-Wing binding once
-`accountScopedWriteV2At` is set. Account notices wrap their key with purpose
+`readAccountSealRecipientInTx` to select plain content, LEGACY to the classical
+binding while the Account hasn't enrolled (refused if a recovery rotation proof
+exists without the write switch), or OTHER to the current signed X-Wing binding
+from enrollment on, also while an older computer still waits for the new key.
+Plugin webhook deliveries and a Collection's first row are the exception: a
+computer consumes them, so they stay LEGACY until every computer has the new key
+(`accountScopedWriteV2At`). Account notices wrap their key with purpose
 `account-notice` under the Account content fence. Only the Home notice writer
 may use an OTHER owner key for `account_notice.v1`, and the Inbox opens it
 with that purpose. Plugin webhook

@@ -1,12 +1,12 @@
 import {
     deriveAccountEncryptionCurrentnessFromRow,
     isAccountContentKeyBindingRecoveryRequired,
-    readCurrentAccountPqBindingInTx,
+    readAccountResourceRecipientAdmissionsInTx,
     type AccountEncryptionCurrentnessResult,
     type VerifiedAccountContentKeyBinding,
 } from "@/app/encryption/accountContentKeyAdmission";
 
-import { projectVerifiedOtherResourceRecipientV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { Tx } from '@/storage/inTx';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -134,14 +134,18 @@ export function isAccountClassicalSealRetired(
 }
 
 /**
- * The one decision for content the Home itself seals to an Account (notices,
- * webhook deliveries). It follows the Account's own write
- * policy: once `accountScopedWriteV2At` is set (PQ upgrade completed, or a
- * recovery rotation committed) the Home seals OTHER to the current signed PQ
- * binding; before that it seals LEGACY to the classical binding, which no
- * rotation proof can then have retired.
+ * The one decision for content the Home itself seals to an Account. An enrolled
+ * Account receives OTHER to its current signed PQ binding, also while one of its
+ * computers still waits for the new key. An Account that hasn't enrolled receives
+ * LEGACY to its classical binding.
+ *
+ * `untilComputersReady` is for content that the Account's computers use up: a
+ * computer that can't open a webhook delivery drops it for good. That content stays
+ * LEGACY until `accountScopedWriteV2At` says that every computer has the new key.
  */
-export async function readAccountSealRecipientInTx(tx: Tx, accountId: string): Promise<AccountSealRecipient> {
+export async function readAccountSealRecipientInTx(
+    tx: Tx, accountId: string, options?: Readonly<{ untilComputersReady: true }>,
+): Promise<AccountSealRecipient> {
     const account = await tx.account.findUnique({
         where: {
             id: accountId,
@@ -161,12 +165,13 @@ export async function readAccountSealRecipientInTx(tx: Tx, accountId: string): P
     if (readiness.status === "unavailable") {
         return readiness.reason === "plain_account" ? { kind: "plain" } : { kind: "unavailable", reason: readiness.reason };
     }
-    if (account.accountScopedWriteV2At === null) {
-        return { kind: "legacy", binding: readiness.binding };
-    }
-    const current = await readCurrentAccountPqBindingInTx(tx, accountId);
-    return current
-        ? { kind: "other", recipient: projectVerifiedOtherResourceRecipientV1(current.binding) }
+    const switched = account.accountScopedWriteV2At !== null;
+    if (options?.untilComputersReady && !switched) return { kind: "legacy", binding: readiness.binding };
+    const admission = (await readAccountResourceRecipientAdmissionsInTx(tx, [accountId])).get(accountId);
+    if (admission?.status === "available") return { kind: "other", recipient: admission.value.recipient };
+    // Without a Home identity nobody can have enrolled, and the reader answers nothing.
+    return !switched && (!admission || admission.reason === "encryption_setup_required")
+        ? { kind: "legacy", binding: readiness.binding }
         : { kind: "unavailable", reason: "encryption_inconsistent" };
 }
 

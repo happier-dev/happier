@@ -564,7 +564,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
         const { envelope, payloadBytes } = stored;
         const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, endpoint.accountId, "content");
         if (fence.status !== "ready"
-            || !storedEnvelopeTargetsRecipient(stored, await readAccountSealRecipientInTx(tx, endpoint.accountId))) {
+            || !storedEnvelopeTargetsRecipient(stored, await readAccountSealRecipientInTx(tx, endpoint.accountId, { untilComputersReady: true }))) {
             return { kind: "accountEncryptionChanged" };
         }
 

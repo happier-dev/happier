@@ -1,3 +1,4 @@
+import tweetnacl from "tweetnacl";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
@@ -43,7 +44,7 @@ import type { StoreGet, StoreSet } from "../../../../ui/sources/sync/store/domai
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createSignedAccountContentBinding, createWaitingComputerFixture, enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
 import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
@@ -267,8 +268,9 @@ describe("automationCrudService (integration)", () => {
         }, prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }] }],
         teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [{ interval: 'month', amountMinor: 2400, currency: 'usd' }] },
         }) });
+        const recoverySecret = tweetnacl.randomBytes(32);
         const owner = await db.account.create({ data: {
-            ...createSignedAccountContentBinding(), encryptionMode: "e2ee", plan: "pro",
+            ...createSignedAccountContentBinding(undefined, tweetnacl.sign.keyPair.fromSeed(recoverySecret)), encryptionMode: "e2ee", plan: "pro",
         } });
         const workflow = formatWorkflowDefinitionRefV1({ kind: "plugin", contribution: {
             pluginId: "happier.social", localId: "social-weekly-learning",
@@ -321,6 +323,17 @@ describe("automationCrudService (integration)", () => {
             const stored = await app.inject({ method: "GET", url: `/v3/automations/${automationId}`, headers });
             expect.soft(stored.json()).toMatchObject({ enabled: false, templateVersion: 1 });
             expect(await db.automation.count({ where: { id: refusedId } })).toBe(0);
+
+            // With its new key the Account can receive the result, also while one of its computers still waits for that key.
+            await createWaitingComputerFixture(owner.id);
+            await enrollE2eeFixtureAccount(owner.id, recoverySecret);
+            expect(await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { accountScopedWriteV2At: true } }))
+                .toEqual({ accountScopedWriteV2At: null });
+            const turnedOn = await app.inject({ method: "PUT", url: `/v3/automations/${automationId}`, headers, payload: {
+                ...definition, description: null, expectedTemplateVersion: 1, enabled: true, removedTriggers: [],
+                triggers: [{ kind: "existing", triggerId, expectedRevision: saved.json().triggers[0].revision }] } });
+            expect(turnedOn.statusCode, turnedOn.body).toBe(200);
+            expect(turnedOn.json()).toMatchObject({ enabled: true });
         });
     });
 

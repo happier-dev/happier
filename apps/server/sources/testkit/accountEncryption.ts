@@ -97,6 +97,13 @@ export async function registerLegacyFullMachine(app: Pick<Fastify, 'inject'>, fi
     return { headers, installation, payload, signInId: (await auth.verifyToken(token))?.signIn?.id };
 }
 
+/** A computer from before the Account's enrollment. Until it has the new key, the Account's write switch waits for it. */
+export async function createWaitingComputerFixture(accountId: string): Promise<void> {
+    await db.machine.create({ data: { id: randomUUID(), accountId, metadata: "opaque", active: false,
+        installationKeyIsPredecessor: true, installationId: randomUUID(),
+        installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } });
+}
+
 /** Enroll a disposable E2EE Account through the production proof and persistence owners. */
 export async function enrollE2eeFixtureAccount(accountId: string, recoverySecret: Uint8Array): Promise<AccountPqEnrollmentV1> {
     let enrollment: AccountPqEnrollmentV1 | undefined;

@@ -107,6 +107,7 @@ import { emitPluginWebhookDeliveryCommittedWakeV1 } from "./wake";
 import { createInitialPluginWebhookCredentialV1, rotatePluginWebhookCredentialV1 } from "./credentialStore";
 import { claimPluginWebhookDeliveryV1 } from "./claimStore";
 import { discardPluginWebhookDeliveryV1, purgeExpiredPluginWebhookDeliveriesV1 } from "./retention";
+import { createSignedAccountContentBinding, createWaitingComputerFixture, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { RELEASE_FACTS, seedCurrentTarget, SERVER_IDENTITY_ID } from './deliveryStore.testkit';
 
 const emitUpdate = vi.spyOn(eventRouter, "emitUpdate");
@@ -596,16 +597,12 @@ describe("plugin webhook durable delivery admission", () => {
         const { account, route, endpoint } = await seedCurrentTarget("telegram_secret_token_v1");
         const contentKey = mode === "e2ee" ? tweetnacl.box.keyPair() : null;
         if (contentKey) {
-            const signing = tweetnacl.sign.keyPair();
-            await db.account.update({ where: { id: account.id }, data: {
-                encryptionMode: "e2ee",
-                publicKey: Buffer.from(signing.publicKey).toString("hex"),
-                contentPublicKey: Buffer.from(contentKey.publicKey),
-                contentPublicKeySig: Buffer.from(signAccountContentKeyBindingV1({
-                    accountSigningSecretKey: signing.secretKey,
-                    contentPublicKey: contentKey.publicKey,
-                })),
-            } });
+            const recoverySecret = tweetnacl.randomBytes(32);
+            await db.account.update({ where: { id: account.id }, data: { encryptionMode: "e2ee",
+                ...createSignedAccountContentBinding(contentKey.publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret)) } });
+            // A computer that waits for the new key drops what it can't open, so deliveries stay on the old key until then.
+            await createWaitingComputerFixture(account.id);
+            await enrollE2eeFixtureAccount(account.id, recoverySecret);
         }
         const { controller, managed } = await seedStoppedWakeTarget(account.id, wakeEnabled, power);
         if (notice) {

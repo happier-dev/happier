@@ -14,6 +14,7 @@ import { readPluginsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { pluginDataRoutes } from '@/app/api/routes/plugins/data/pluginDataRoutes';
+import { createSignedAccountContentBinding, createWaitingComputerFixture, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -72,6 +73,7 @@ describe('Plugin collection batch mutation & promotion SQL cost contracts (SQLit
         await db.accountPluginRelease.deleteMany();
         await db.accountPluginIntent.deleteMany();
         await db.accountChange.deleteMany();
+        await db.machine.deleteMany();
         await db.account.deleteMany();
     });
 
@@ -178,17 +180,16 @@ describe('Plugin collection batch mutation & promotion SQL cost contracts (SQLit
         };
     }
 
-    it('creates a protected first row only together with its current owner envelope', async () => {
+    it.each(['not enrolled', 'one computer waits for the new key'] as const)('creates a protected first row only together with its current owner envelope (%s)', async (account) => {
         const { accountId, pluginId, contractRef, mutate } = await seedCollection();
-        const auth = tweetnacl.sign.keyPair();
+        const recoverySecret = tweetnacl.randomBytes(32);
         const recipient = tweetnacl.box.keyPair();
-        await db.account.update({ where: { id: accountId }, data: {
-            encryptionMode: 'e2ee', publicKey: Buffer.from(auth.publicKey).toString('hex'),
-            contentPublicKey: Buffer.from(recipient.publicKey),
-            contentPublicKeySig: Buffer.from(signAccountContentKeyBindingV1({
-                contentPublicKey: recipient.publicKey, accountSigningSecretKey: auth.secretKey,
-            })),
-        } });
+        await db.account.update({ where: { id: accountId }, data: { encryptionMode: 'e2ee',
+            ...createSignedAccountContentBinding(recipient.publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret)) } });
+        if (account !== 'not enrolled') {
+            await createWaitingComputerFixture(accountId);
+            await enrollE2eeFixtureAccount(accountId, recoverySecret);
+        }
         const rowDataKey = randomBytes(32);
         const payload = { body: 'Private scheduled delivery' };
         const content = { t: 'encrypted', k: 'collection', c: sealPluginCollectionPrivatePayloadV1({

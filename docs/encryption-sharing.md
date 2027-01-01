@@ -2348,8 +2348,10 @@ uses the pinned Home, exact Account, and projected locator. Ordinary grant
 inspection and Session reads omit the preparation proof. The Team
 recipient census cannot cause a classical seal: `sealAccountRecipientDataKey`
 seals for another Account only with its verified X-Wing key. What the Home writes
-itself for an Account that hasn't enrolled still goes to its classical key
-(`sealToAccountRecipient.ts`).
+itself (`sealToAccountRecipient.ts`) also goes to that key once the Account has
+enrolled, and to its classical key before that. Plugin webhook deliveries and a
+Collection's first row stay on the classical key until every computer of the
+Account has the new one.
 
 Grant commit and Session birth use the same recipient selection. For OTHER,
 the grant transaction checks the current binding fingerprint before writing
