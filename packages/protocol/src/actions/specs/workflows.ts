@@ -392,6 +392,8 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
     },
     ...(actionId === WORKFLOW_RUN_UPDATE_ACTION_ID_V1 ? {
       projectObservationInput: redactObservationInputPaths('definition'),
+    } : actionId === 'workflow.run.invocations.complete_review' ? {
+      projectObservationInput: redactObservationInputPaths('update.definition'),
     } : actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID ? {
       projectObservationInput: redactObservationInputPaths('hostedDeliverySelection', 'spendingLimit.amount',
         'observationOnly.hostedDataViewAlert', 'observationOnly.hostedDataViewDigest',

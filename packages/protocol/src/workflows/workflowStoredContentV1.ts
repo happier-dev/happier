@@ -9,6 +9,7 @@ import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } fr
 import { parseSerializedJsonValue } from '../crypto/serializedJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { WorkflowRunRevisionAttributionV1Schema } from './workflowRunStepSettingsV1.js';
 import { StoredContentEnvelopeV1Schema } from '../automations/automationStoredContentEnvelopeV1.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { WorkflowAcceptedSnapshotListingV1Schema, WorkflowRunAcceptedContentV1Schema, WorkflowRunDisplaySummaryV1Schema, workflowRunStepNameKeyV1, type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowRunAcceptedContentV1, type WorkflowRunDisplaySummaryV1 } from './workflowDefinitionV1.js';
@@ -305,7 +306,7 @@ function sameBinding(left: WorkflowStoredContentBindingV1, right: WorkflowStored
 type WorkflowStoredEnvelopeInputV1 = Readonly<{ envelope: unknown }> | Readonly<{ serializedEnvelope: string }>;
 
 type WorkflowStoredEnvelopeValidationScopeV1 = Readonly<{
-  mode: 'plain' | 'e2ee'; binding: WorkflowStoredContentBindingV1;
+  mode: 'plain' | 'e2ee'; binding: WorkflowStoredContentBindingV1; allowReviewUpdateAttribution?: boolean;
 }>;
 
 export function validateWorkflowStoredEnvelopeOuterForModeV1(
@@ -327,7 +328,10 @@ function validateWorkflowStoredEnvelopeOuterForMode(
   lastAcceptedContent?: LastAcceptedContentV1,
 ): WorkflowStoredContentOuterValidationV1 {
   const validated = readWorkflowStoredEnvelopeOuterForModeV1(
-    'serializedEnvelope' in params ? { ...params, decodedJsonValidationOnly: true, lastAcceptedContent } : params,
+    {
+      ...params, rejectReviewUpdateAttribution: params.allowReviewUpdateAttribution !== true,
+      ...('serializedEnvelope' in params ? { decodedJsonValidationOnly: true, lastAcceptedContent } : {}),
+    },
   );
   return validated.kind === 'available'
     ? { kind: 'available', envelope: validated.envelope }
@@ -343,6 +347,7 @@ type ReadWorkflowStoredEnvelopeOuterV1 =
 function readWorkflowStoredEnvelopeOuterForModeV1(params: Readonly<{
   mode: 'plain' | 'e2ee'; binding: WorkflowStoredContentBindingV1; listing?: boolean;
   decodedJsonValidationOnly?: boolean;
+  rejectReviewUpdateAttribution?: boolean;
   lastAcceptedContent?: LastAcceptedContentV1;
 }> & WorkflowStoredEnvelopeInputV1): ReadWorkflowStoredEnvelopeOuterV1 {
   const binding = WorkflowStoredContentBindingV1Schema.safeParse(params.binding);
@@ -350,8 +355,8 @@ function readWorkflowStoredEnvelopeOuterForModeV1(params: Readonly<{
     ? createDecodedJsonValidationParseContext()
     : undefined;
   const envelope = 'serializedEnvelope' in params
-    ? parseSerializedWorkflowStoredEnvelopeV1(params.serializedEnvelope, parseContext)
-    : parseWorkflowStoredEnvelopeValueV1(params.envelope);
+    ? parseSerializedWorkflowStoredEnvelopeV1(params.serializedEnvelope, parseContext, params.rejectReviewUpdateAttribution)
+    : parseWorkflowStoredEnvelopeValueV1(params.envelope, undefined, params.rejectReviewUpdateAttribution);
   if (!binding.success || !envelope) return { kind: 'contentInvalid' };
   if ((params.mode === 'plain' && envelope.t !== 'plain')
     || (params.mode === 'e2ee' && envelope.t !== 'encrypted')) {
@@ -788,10 +793,39 @@ export function serializeWorkflowStoredContentEnvelopeV1(envelope: unknown): str
   return JSON.stringify(WorkflowStoredContentEnvelopeV1Schema.parse(envelope));
 }
 
+const REVIEW_UPDATE_ATTRIBUTION = 'reviewUpdateAttribution';
+
+const WorkflowReviewUpdateAttributionV1Schema = lazyZodSchema(() => z.strictObject({
+  requestId: WorkflowInvocationRecordIdSchema,
+  ...WorkflowRunRevisionAttributionV1Schema.shape,
+}));
+
+type WorkflowReviewUpdateAttributionV1 = z.infer<typeof WorkflowReviewUpdateAttributionV1Schema>;
+
+/** Home stamps the answer it has authorized. The sealed payload stays intact. */
+export function attributeWorkflowReviewUpdateV1(
+  serialized: string, attribution: WorkflowReviewUpdateAttributionV1,
+): string {
+  return JSON.stringify({ ...parseWorkflowStoredContentEnvelopeV1(serialized),
+    [REVIEW_UPDATE_ATTRIBUTION]: attribution });
+}
+
+export function readWorkflowReviewUpdateAttributionV1(serialized: string): WorkflowReviewUpdateAttributionV1 | undefined {
+  try {
+    const envelope: unknown = JSON.parse(serialized);
+    if (!envelope || typeof envelope !== 'object' || !(REVIEW_UPDATE_ATTRIBUTION in envelope)) return undefined;
+    return WorkflowReviewUpdateAttributionV1Schema.safeParse(envelope[REVIEW_UPDATE_ATTRIBUTION]).data;
+  } catch {
+    return undefined;
+  }
+}
+
 function parseWorkflowStoredEnvelopeValueV1(
   value: unknown,
   parseContext?: z.core.ParseContext<z.core.$ZodIssue>,
+  rejectReviewUpdateAttribution?: boolean,
 ): WorkflowStoredContentEnvelopeV1 | null {
+  if (rejectReviewUpdateAttribution && value && typeof value === 'object' && REVIEW_UPDATE_ATTRIBUTION in value) return null;
   const parsed = createStoredReadSchema(WorkflowStoredContentEnvelopeV1Schema).safeParse(value, parseContext);
   return parsed.success ? parsed.data : null;
 }
@@ -799,10 +833,11 @@ function parseWorkflowStoredEnvelopeValueV1(
 function parseSerializedWorkflowStoredEnvelopeV1(
   serialized: unknown,
   parseContext?: z.core.ParseContext<z.core.$ZodIssue>,
+  rejectReviewUpdateAttribution?: boolean,
 ): WorkflowStoredContentEnvelopeV1 | null {
   if (typeof serialized !== 'string') return null;
   try {
-    return parseWorkflowStoredEnvelopeValueV1(JSON.parse(serialized), parseContext);
+    return parseWorkflowStoredEnvelopeValueV1(JSON.parse(serialized), parseContext, rejectReviewUpdateAttribution);
   } catch {
     return null;
   }

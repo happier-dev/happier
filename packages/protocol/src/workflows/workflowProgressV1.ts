@@ -25,7 +25,7 @@ import { WorkflowMetricPeriodV1Schema } from './workflowMetricSeriesV1.js';
 import { WorkflowMetricNoticeCopyV1Schema, WorkflowMetricNoticeCurveV1Schema } from './workflowMetricAnomalyV1.js';
 import { WorkflowAddressedListReadingV1Schema, WorkflowAddressedReadingV1Schema, WorkflowCheckReadingV1Schema } from './workflowReadingV1.js';
 import { PROFILE_UPGRADE_REQUIRED_V1, WorkflowTargetUnavailableReasonV1Schema } from './workflowTargetUnavailableReasonV1.js';
-import { WorkflowPaidWorkObservationV1Schema, WorkflowRunReportOutcomeV1Schema } from './workflowRunStorageV1.js';
+import { WorkflowPaidWorkObservationV1Schema, WorkflowRunReportOutcomeV1Schema, WorkflowRunRevisionOperandV1Schema } from './workflowRunStorageV1.js';
 import { WorkflowDocumentParseFailureV1Schema } from './workflowDocumentSchemasV1.js';
 import { settlePublishedWorkflowStepImageReceipt } from './workflowResultFieldsV1.js';
 import { WorkflowSkippedReasonV1Schema } from './workflowSkippedReasonV1.js';
@@ -767,7 +767,8 @@ export const WorkflowReviewFollowUpV1Schema = lazyZodSchema(() => z.discriminate
 ]));
 export const WorkflowReviewDecisionV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('use_result'), requestedFromContentRevision: WorkflowDecimalV1Schema,
-    followUp: z.optional(WorkflowReviewFollowUpV1Schema), note: z.optional(z.string().check(z.minLength(1))) }),
+    followUp: z.optional(WorkflowReviewFollowUpV1Schema), note: z.optional(z.string().check(z.minLength(1))),
+    update: z.optional(WorkflowRunRevisionOperandV1Schema) }),
   z.strictObject({ kind: z.literal('generate'), requestedFromContentRevision: WorkflowDecimalV1Schema }),
   z.strictObject({ kind: z.literal('withdraw'), requestedFromContentRevision: WorkflowDecimalV1Schema }),
 ]));
@@ -975,6 +976,7 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   observationDeadline: z.optional(WorkflowObservationDeadlineV1Schema),
   workspace: zMini.optional(WorkflowWorkspaceProgressV1Schema),
   reason: z.optional(z.strictObject({ code: z.string().check(z.minLength(1)), message: z.optional(z.string()),
+    reviewUpdateRefused: z.optional(z.literal(true)),
     failureCause: z.optional(ActionFailureCauseV1Schema),
     details: z.optional(WorkflowReasonDetailsV1Schema),
     /** Exact failed input's source-owned issue; no issue or reset is inferred. */

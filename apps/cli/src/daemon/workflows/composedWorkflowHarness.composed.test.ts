@@ -4,7 +4,7 @@ import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import type { WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { WorkflowRunRevisionSubmissionV1Schema, workflowRunRevisionRecordIdV1, type WorkflowRunRevisionAdmittedSubmissionV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WorkflowRunRevisionSubmissionV1Schema, workflowRunRevisionRecordIdV1, type WorkflowRunRevisionAdmittedSubmissionV1, type WorkflowRunRevisionRecordV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { createBrowserDaemonRuntimeActionExecutor } from '@/daemon/browser/actions/runtimeActionExecutor';
@@ -39,7 +39,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import axios from 'axios';
+import axios, { AxiosError } from 'axios';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { SessionPullRequestUpdateV1Schema } from '@happier-dev/channels-protocol/v1';
 import { getAgentCliRuntimeSpec } from '@happier-dev/agents/cli/runtime';
@@ -89,6 +89,7 @@ import {
   admitHeldWorkflowRunEncryptionV1,
   WorkflowRunRecipientCensusResponseV1Schema,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+  sealWorkflowProgressStoredEnvelopeV1,
   sealAccountScopedBlobCiphertext,
   serializeWorkflowStoredContentEnvelopeV1,
   serializeAutomationRunExecutionRecipeV1,
@@ -8895,7 +8896,15 @@ it('replays a parallel item with only the finished sibling carried forward', asy
 });
 
 it.each([
-  { scenario: 'notes and restart', mode: 'plain', maxTries: 4 },
+  { scenario: 'continue after restart', mode: 'plain', maxTries: 4 },
+  { scenario: 'continue with an earlier review reason', mode: 'plain', maxTries: 4 },
+  { scenario: 'continue after answer approval', mode: 'plain', maxTries: 4 },
+  { scenario: 'continue after pause and resume', mode: 'plain', maxTries: 4 },
+  { scenario: 'continue after transport loss', mode: 'e2ee', maxTries: 4 },
+  { scenario: 'continue with stale revision', mode: 'plain', maxTries: 4 },
+  { scenario: 'continue with consent required', mode: 'plain', maxTries: 4 },
+  { scenario: 'continue without editor attribution', mode: 'plain', maxTries: 4 },
+  { scenario: 'continue without an update', mode: 'plain', maxTries: 4 },
   { scenario: 'raises tries', mode: 'e2ee', maxTries: 3 },
   { scenario: 'lowers tries', mode: 'plain', maxTries: 4 },
   { scenario: 'lowers time', mode: 'plain', maxTries: 4 },
@@ -8912,14 +8921,37 @@ it.each([
   const { encryption, admissionCensus, material } = await createDirectRunKeyFixture(mode);
   const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' },
     keyCensus: admissionCensus(runId), now: new Date().toISOString() });
-  const limitsOnly = scenario !== 'notes and restart';
+  const limitsOnly = !scenario.startsWith('continue ');
+  const refusal = scenario === 'continue with consent required' ? 'needs_new_start'
+    : scenario === 'continue with stale revision' ? 'stale_revision'
+      : scenario === 'continue without editor attribution' ? 'run_access_denied' : undefined;
+  const includesUpdate = scenario !== 'continue without an update';
+  let competingEdit: WorkflowRunRevisionAdmittedSubmissionV1 | undefined;
+  let competingWrite: Promise<WorkflowRunUpdateResultV1> | undefined;
+  let disconnectOnce = false;
+  let loseRevisionReply = false;
+  let loseRecoveryRead = false;
+  let loseAnswerReply = false;
   let submitRevision: ((input: WorkflowRunRevisionAdmittedSubmissionV1) => Promise<WorkflowRunUpdateResultV1>) | undefined;
   const editorStorage = { ...storage, execute: async (operation: Parameters<typeof storage.execute>[0]) => {
-    if (operation.operation !== 'run-revisions.submit') return await storage.execute(operation);
-    if (!submitRevision) throw new Error('Coordinator has not registered for Run edits');
+    if (operation.operation !== 'run-revisions.submit') {
+      const result = await storage.execute(operation.operation === 'invocations.complete_review'
+        && scenario === 'continue without editor attribution' ? { ...operation, updateRequestId: undefined } : operation);
+      if (operation.operation === 'invocations.complete_review' && loseAnswerReply) {
+        loseAnswerReply = false;
+        throw new AxiosError('Lost response', 'ECONNRESET');
+      }
+      return result;
+    }
     const submission = WorkflowRunRevisionSubmissionV1Schema.parse({ runId: operation.runId,
       requestId: operation.requestId, revisionRecord: operation.revisionRecord });
-    return await submitRevision({ ...submission, editorAccountId: accountId, editedAtMs: 42 });
+    const admitted = { ...submission, editorAccountId: accountId, editedAtMs: 42 };
+    if (operation.requestId === 'competing-edit') {
+      competingEdit = admitted;
+      return { kind: 'accepted', revision: admitted.revisionRecord.revision };
+    }
+    if (!submitRevision) throw new Error('Coordinator has not registered for Run edits');
+    return await submitRevision(admitted);
   } };
   const definitions = unexpectedWorkflowDefinitions();
   const owner = createWorkflowRunActionOwner({
@@ -8969,7 +9001,7 @@ it.each([
     await storage.execute({ operation: 'run-key.census', runId })) });
   if (openedKey.kind !== 'available') throw new Error(openedKey.reason);
   const runCrypto = openedKey.encryption.runCrypto;
-  const samples = [9, 10, 10, 6, 5, 4, 4];
+  const samples = limitsOnly ? [9, 10, 10, 6, 5, 4, 4] : [9, 10, 10, 6, 6, 6, 6];
   const commandRules: unknown[] = [];
   const machineCommandRun: NonNullable<Parameters<typeof createActionExecutor>[0]['machineCommandRun']> = async (command, target) => {
     const workspace = target.externalActionTarget?.kind === 'machine' && target.externalActionTarget.project?.directory;
@@ -9009,11 +9041,51 @@ it.each([
     prompts.push(text);
     return { status: 'accepted', localId: 'builder' };
   });
-  const coordinate = (attempt: number) => workflowDaemonProcess({ directory, storage, sessionInput, sessionStartup, action, encryption,
+  const workerStorage = { ...storage, execute: async (operation: Parameters<typeof storage.execute>[0]) => {
+    if (operation.operation === 'invocations.fact' && operation.lifecycle === 'waiting_for_review'
+      && scenario === 'continue with an earlier review reason') {
+      const row = storage.rowById(String(operation.invocationId));
+      if (!row) throw new Error('Review invocation missing');
+      const { id, sequence, parentRecordId, memberOrdinal, attempt } = row.index;
+      const binding = { v: 1 as const, purpose: 'invocation_progress' as const, accountId, runId,
+        recordId: id, sequence, parentRecordId, memberOrdinal, attempt };
+      const opened = openWorkflowProgressSnapshotV1({ ...runCrypto, binding,
+        envelope: parseWorkflowStoredContentEnvelopeV1(operation.contentEnvelope) });
+      if (opened.kind !== 'available') throw new Error(opened.kind);
+      if (opened.content.invocationPath.blockId === 'ask-me') {
+        return await storage.execute({ ...operation, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+          sealWorkflowProgressStoredEnvelopeV1({ ...runCrypto, binding,
+            progress: { ...opened.content, reason: { code: 'invalid_result_contract' } } }),
+        ) });
+      }
+    }
+    if (operation.operation === 'invocations.current' && competingWrite) await competingWrite;
+    if (operation.operation === 'transition' && operation.revisionRecord && loseRevisionReply) {
+      await storage.execute(operation);
+      loseRevisionReply = false;
+      loseRecoveryRead = true;
+      throw new AxiosError('Lost revision response', 'ECONNRESET');
+    }
+    if (operation.operation === 'get' && loseRecoveryRead) {
+      loseRecoveryRead = false;
+      throw new AxiosError('Lost recovery read', 'ECONNRESET');
+    }
+    if (operation.operation === 'run-revisions.read' && disconnectOnce
+      && (operation.selector as { recordId?: string } | undefined)?.recordId ===
+        workflowRunRevisionRecordIdV1(runId, accountId, 'continue-update')) {
+      disconnectOnce = false;
+      throw new AxiosError('Transport interrupted', 'ECONNRESET');
+    }
+    return await storage.execute(operation);
+  } };
+  const coordinate = (attempt: number) => workflowDaemonProcess({ directory, storage: workerStorage, sessionInput, sessionStartup, action, encryption,
     prepareAcceptedWorkspaceTarget: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input, inspectLocation: git.inspectLocation }),
   })({
     runId, attempt, expectedRevision: storage.run().revision, accountCurrentness: encryption.witness,
-    acceptedEnvelope: storage.acceptedEnvelope()!, registerRunRevisionSubmission: submit => { submitRevision = submit; },
+    acceptedEnvelope: storage.acceptedEnvelope()!, registerRunRevisionSubmission: submit => {
+      submitRevision = submit;
+      if (competingEdit) competingWrite = submit(competingEdit);
+    },
   });
   const admitted = (blockId: string, trial: number) => storage.rows().map(({ index }) => openRowProgress(storage, index, runCrypto))
     .findLast(progress => progress.invocationPath.blockId === blockId && progress.invocationPath.scope.some(frame =>
@@ -9080,8 +9152,6 @@ it.each([
       expect((await readEditor()).steps).toContainEqual(expect.objectContaining({
         blockId: 'trials', loopLimits: { maxIterations: maxTries, maxElapsedMs: 60_000, ...bounds },
       }));
-    } else {
-      await expect(update(updated, 'take-back', { said })).resolves.toEqual({ kind: 'accepted', revision: 2 });
     }
     gates[1]!.release.resolve();
     await expect(running).resolves.toMatchObject({ state: limitsOnly ? 'succeeded' : 'waiting_for_review' });
@@ -9105,13 +9175,90 @@ it.each([
   const review = storage.rows().find(({ index }) => index.lifecycle === 'waiting_for_review'
     && openRowProgress(storage, index, runCrypto).invocationPath.blockId === 'ask-me')?.index;
   if (!review) throw new Error('Try 3 did not park for review');
-  await expect(actions({ actionId: 'workflow.run.invocations.complete_review', context, input: {
-    runId, invocation: { recordId: review.id }, expectedContentRevision: review.contentRevision, mode: 'use_result', value: 'continue',
-  } })).resolves.toMatchObject({ disposition: 'completed', run: { state: 'queued' } });
-  await storage.execute({ operation: 'transition', runId, parentAttempt: 1, expectedRevision: storage.run().revision,
-    state: 'claimed', checkpointEnvelope: storage.checkpointEnvelope()! });
-  expect((await readEditor()).revision).toBe(2);
-  await expect(coordinate(1)).resolves.toMatchObject({ state: 'succeeded' });
+  const earlierReason = scenario === 'continue with an earlier review reason' ? { code: 'invalid_result_contract' } : undefined;
+  expect(openRowProgress(storage, review, runCrypto).reason).toEqual(earlierReason);
+  const requestId = 'continue-update';
+  let updateOperand;
+  if (includesUpdate) {
+    const editor = await readEditor();
+    expect(editor.revision).toBe(1);
+    if (scenario === 'continue with stale revision') {
+      await update(editor, 'competing-edit', { said, dontTryAgain });
+      expect(competingEdit?.revisionRecord.revision).toBe(2);
+    }
+    const { expectedRevision, definition } = editInput(editor, requestId, { said });
+    const blocks = definition.blocks.map(block => {
+      if (block.kind !== 'loop' || block.id !== 'trials' || block.repetition.kind !== 'until') return block;
+      const body = refusal === 'needs_new_start' ? block.body.map(member => {
+        if (member.kind !== 'group' || member.id !== 'trial-work') return member;
+        return { ...member, body: member.body.map(leaf => leaf.kind === 'step' && leaf.id === 'build'
+          ? { ...leaf, retry: { maxAttempts: 2 } } : leaf) };
+      }) : block.body;
+      return { ...block, repetition: { ...block.repetition, maxIterations: 5 }, body };
+    });
+    updateOperand = { requestId, expectedRevision, definition: { ...definition, blocks } };
+  }
+  const answer = { runId, invocation: { recordId: review.id }, expectedContentRevision: review.contentRevision,
+    mode: 'use_result', value: 'continue', ...(updateOperand ? { update: updateOperand } : {}) };
+  const answerContext = scenario === 'continue after answer approval'
+    ? { ...context, approvedActionReplay: { artifactId: 'approved-answer' } }
+    : context;
+  const submitAnswer = () => actions({ actionId: 'workflow.run.invocations.complete_review', context: answerContext, input: answer });
+  loseAnswerReply = true;
+  await expect(submitAnswer()).resolves.toMatchObject({ disposition: 'completed', run: { state: 'queued' } });
+  await expect(submitAnswer()).resolves.toMatchObject({ disposition: 'completed', run: { state: 'queued' } });
+  const claim = (attempt: number) => storage.execute({ operation: 'transition', runId, parentAttempt: attempt,
+    expectedRevision: storage.run().revision, state: 'claimed', checkpointEnvelope: storage.checkpointEnvelope()! });
+  await claim(1);
+  if (scenario === 'continue after pause and resume') {
+    await storage.execute({ operation: 'pause', runId, expectedRevision: storage.run().revision });
+    await expect(coordinate(1)).resolves.toMatchObject({ state: 'paused' });
+    expect(storage.run().state).toBe('paused');
+    await expect(storage.execute({ operation: 'run-revisions.read', runId,
+      selector: { recordId: workflowRunRevisionRecordIdV1(runId, accountId, requestId) } }))
+      .resolves.toMatchObject({ revisionRecord: null });
+    expect(admitted('what-counts-now', 4)).toBeUndefined();
+    await storage.execute({ operation: 'resume', runId, expectedRevision: storage.run().revision });
+    await claim(2);
+  }
+  if (scenario === 'continue after transport loss') {
+    disconnectOnce = true;
+    await expect(coordinate(1)).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+    expect(admitted('what-counts-now', 4)).toBeUndefined();
+    await claim(2);
+    loseRevisionReply = true;
+    await expect(coordinate(2)).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+    await expect(storage.execute({ operation: 'run-revisions.read', runId,
+      selector: { recordId: workflowRunRevisionRecordIdV1(runId, accountId, requestId) } }))
+      .resolves.toMatchObject({ revisionRecord: { revision: 2 } });
+    expect(admitted('what-counts-now', 4)).toBeUndefined();
+    await claim(3);
+  }
+  const finalAttempt = scenario === 'continue after transport loss' ? 3 : scenario === 'continue after pause and resume' ? 2 : 1;
+  await expect(coordinate(finalAttempt)).resolves.toMatchObject({ state: 'succeeded' });
+  const rejoined = await submitAnswer();
+  expect(rejoined).toMatchObject({ disposition: 'completed', invocation: { id: review.id } });
+  const reviewed = admitted('ask-me', 3);
+  expect(reviewed?.result).toBeDefined();
+  const revision = await storage.execute({ operation: 'run-revisions.read', runId,
+    selector: { recordId: workflowRunRevisionRecordIdV1(runId, accountId, requestId) } }) as { revisionRecord?: WorkflowRunRevisionRecordV1 };
+  if (refusal || !includesUpdate) {
+    expect(reviewed?.reason?.code).toBe(refusal);
+    expect(reviewed?.reason?.reviewUpdateRefused).toBe(refusal ? true : undefined);
+    expect(admitted('what-counts-now', 4)?.result).toMatchObject({ said, dontTryAgain });
+    expect(admitted('what-counts-now', 5)).toBeUndefined();
+    expect(revision.revisionRecord).toBeNull();
+    if (competingWrite) await expect(competingWrite).resolves.toEqual({ kind: 'accepted', revision: 2 });
+    return;
+  }
+  expect(reviewed?.reason).toEqual(earlierReason);
+  const acceptedRevision = openWorkflowRunRevisionRecordV1({ ...runCrypto, accountId, runId,
+    selector: { recordId: workflowRunRevisionRecordIdV1(runId, accountId, requestId) }, revisionRecord: revision.revisionRecord });
+  expect(acceptedRevision).toMatchObject({ kind: 'available', row: { revision: 2 },
+    content: { attribution: { editorAccountId: accountId, editedAtMs: Date.parse(storage.run().createdAt) } } });
+  const retained = await storage.execute({ operation: 'run-revisions.read', runId, selector: { afterRevision: 0, throughRevision: 10 } });
+  expect(retained).toMatchObject({ revisionRecords: [{ revision: 1 }, { revision: 2 }] });
+  expect(admitted('what-counts-now', 5)).toBeDefined();
   const trial4 = admitted('what-counts-now', 4)?.result;
   expect(trial4).toMatchObject({ said });
   expect(trial4).not.toHaveProperty('dontTryAgain');

@@ -176,10 +176,13 @@ export const WorkflowRunRevisionRangeV1Schema = lazyZodSchema(() => z.strictObje
 }).check(z.refine(range => range.afterRevision < range.throughRevision)));
 export type WorkflowRunRevisionRangeV1 = z.infer<typeof WorkflowRunRevisionRangeV1Schema>;
 
-export const WorkflowRunRevisionSubmissionV1Schema = lazyZodSchema(() => z.strictObject({
-  runId: z.string().check(z.minLength(1)),
+export const WorkflowRunRevisionOperandV1Schema = lazyZodSchema(() => z.strictObject({
   requestId: WorkflowInvocationRecordIdSchema,
   revisionRecord: WorkflowRunRevisionRecordV1Schema,
+}));
+export const WorkflowRunRevisionSubmissionV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: z.string().check(z.minLength(1)),
+  ...WorkflowRunRevisionOperandV1Schema.shape,
 }));
 export type WorkflowRunRevisionSubmissionV1 = z.infer<typeof WorkflowRunRevisionSubmissionV1Schema>;
 

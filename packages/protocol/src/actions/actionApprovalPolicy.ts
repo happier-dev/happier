@@ -1,7 +1,7 @@
 import { isFileEditorMutationActionId } from './scopeActionIdsV1.js';
 import { readSessionAttentionRunCauseV1 } from '../automations/automationRunCause.js';
 import { startsWithoutRequesterAccountKeyV1 } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
-import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_COMMENT_VERIFICATION_ACTION_IDS_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { WORKFLOW_RUN_UPDATE_ACTION_ID_V1, ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_COMMENT_VERIFICATION_ACTION_IDS_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
 import { isSharedRequesterActionV1 } from './actionRequestAttributionV1.js';
 import { isRefusedForAnotherPersonV1 } from './executor/accountChangeRefusal.js';
@@ -736,6 +736,13 @@ function requiresPermissionChangePersonDecision(args: ResolveActionApprovalRouti
     || readExplicitActionApprovalPreferenceV1(actionId, args.settings, args.context, args.approvalScope) !== false || credentialRequiresApproval));
 }
 
+/** The Run edit that an answer to a waiting question carries. Its caller needs the rights of `workflow.run.update` too. */
+export function readReviewAnswerRunUpdateV1(actionId: string, input: unknown): Readonly<Record<string, unknown>> | null {
+  if (actionId !== 'workflow.run.invocations.complete_review') return null;
+  const { runId, update } = readRecord(input);
+  return update === undefined ? null : { runId, ...readRecord(update) };
+}
+
 /** The owner pressed a button that another person wrote: it asks where that person's own Agent would be asked or refused. */
 function asksForAnotherPersonsButton(args: ResolveActionApprovalRoutingArgs, settings: ActionsSettingsV1 | null | undefined): boolean {
   const actionId = args.profileActionId ?? args.actionId;
@@ -751,6 +758,12 @@ function asksForAnotherPersonsButton(args: ResolveActionApprovalRoutingArgs, set
 }
 
 export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingArgs): ActionApprovalRoutingDecision {
+  const runUpdate = readReviewAnswerRunUpdateV1(args.actionId, args.input);
+  if (runUpdate) {
+    const edit = resolveActionApprovalRouting({ ...args, actionId: WORKFLOW_RUN_UPDATE_ACTION_ID_V1, profileActionId: undefined,
+      spec: getActionSpec(WORKFLOW_RUN_UPDATE_ACTION_ID_V1), input: runUpdate });
+    if (edit.required || edit.uiConfirmationRequired) args = { ...args, requiredByPolicy: true };
+  }
   const policy = args.spec.approvalPolicy;
   const approvalControl = policy?.control === true;
   const policyActionId = args.profileActionId ?? args.actionId;

@@ -1618,6 +1618,7 @@ export type WorkflowCoordinatorDependencies = Readonly<{
   cleanupStop?: WorkflowCleanupStop;
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
   store: WorkflowCoordinatorStore;
+  settleReviewUpdate?: (row: WorkflowCoordinatorInvocation) => Promise<void>;
   homeViewCheck?: WorkflowHomeViewCheckContext;
   /** Origin-owned context readers. Their content is retained in the existing invocation input. */
   sessionContext?: Pick<WorkflowValueResolutionRuntime, 'resolveSessionContext' | 'resolveSessionContextField' | 'createSessionContextFieldResolver' | 'resolveDiscussionContext'>;
@@ -4375,6 +4376,10 @@ async function executeWaitBlock(
   const failure = persistedFailure(row, context.automationCause);
   if (failure) throw failure;
   if (row.lifecycle !== 'completed') throw new WorkflowRuntimeInterruption();
+  if (row.review?.decision?.kind === 'use_result' && row.review.decision.update
+    && !context.seed?.isSeeded(row.recordId)) {
+    await context.deps.settleReviewUpdate?.(row);
+  }
 }
 
 async function requireWorkflowWorkspace(

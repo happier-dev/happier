@@ -20,6 +20,7 @@ import { joinExternalActionInvocationContentV1, sealExternalActionRequestV2, spl
 import { WorkflowApprovedOperationParentV1Schema } from '../../actions/approvedOperationV1.js';
 import { DeploymentChildRpcV1Schema } from '../../deployments/deploymentChildRpcV1.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
+import type { ActionsSettingsV1 } from '../../actions/actionSettings.js';
 import { admitPresentUserConfirmationV1, recordPresentUserApprovalV1 } from '../../actions/executor/approvalReview.js';
 import { createHostReviewedChildPortV1 } from '../../actions/executor/deploymentRoleChild.js';
 import { SessionPlacementSelectionV1Schema } from './sessionPlacementSelectionV1.js';
@@ -1654,6 +1655,22 @@ describe('requester bootstrap installation confidentiality', () => {
     expect(project(true)).toHaveProperty('requesterPolicy.actionChoices',
       { settingsVersion: 4, settings: { v: 1, actions: settings.actions } });
     expect(project(false)).not.toHaveProperty('requesterPolicy.actionChoices');
+  });
+
+  it('applies the choices for a Run change to an answer that carries one, before it leaves the requester', () => {
+    const project = (update: boolean, edit: ActionsSettingsV1['actions'][string]) => bootstrap.projectExternalActionRequesterInvocationV1({
+      actionId: 'workflow.run.invocations.complete_review', target: { kind: 'machine', machineId: 'machine' },
+      account: { accountId: 'guest' }, context: { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' } },
+      requesterPolicy: { requestId: 'answer', settingsVersion: 4, settingsWithheld: true,
+        input: { runId: 'run', invocation: { recordId: 'question' }, expectedContentRevision: '1', mode: 'use_result', value: 'yes',
+          ...(update ? { update: { requestId: 'edit', expectedRevision: 0, definition: { version: 1, blocks: [] } } } : {}) },
+        settings: { v: 1, actions: { 'workflow.run.update': edit },
+          approvalWaivedSurfaces: { 'workflow.run.invocations.complete_review': ['agent'] } } } });
+    const off = { disabledSurfaces: ['agent' as const] };
+    const ask = { approvalRequiredSurfaces: ['agent' as const] };
+    expect(project(true, off)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    expect(project(true, ask)).toMatchObject({ requesterPolicy: { approvalRequired: true } });
+    for (const edit of [off, ask]) expect(project(false, edit)).toMatchObject({ requesterPolicy: { approvalRequired: false } });
   });
 
   it('rejects malformed or small-order installation keys before sealing sensitive material', () => {

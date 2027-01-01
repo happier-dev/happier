@@ -341,76 +341,72 @@ export function updateWorkflowBlock<TDraft extends WorkflowDraftLists>(
   return rewriteWorkflowBlocks(draft, block => block.id === blockId ? update(block) : block);
 }
 
-/** Applies a set of block edits in one traversal, preserving untouched subtree identity. */
+/** Applies descendant edits before their container edits, preserving untouched subtree identity. */
 export function rewriteWorkflowBlocks<TDraft extends WorkflowDraftLists>(
   draft: TDraft,
   update: (block: WorkflowBlock) => WorkflowBlock,
 ): TDraft {
   const rewriteList = (list: readonly WorkflowBlock[]): readonly WorkflowBlock[] => {
     let listChanged = false;
-    const next = list.map((block): WorkflowBlock => {
-      const replacement = update(block);
-      if (replacement !== block) {
-        listChanged = true;
-        return replacement;
-      }
-      switch (block.kind) {
-        case 'step':
-        case 'action':
-        case 'workflow':
-        case 'wait':
-        case 'code': {
-          if (!block.onFailure?.steps) return block;
-          const steps = rewriteList(block.onFailure.steps);
-          if (steps === block.onFailure.steps) return block;
-          listChanged = true;
-          return { ...block, onFailure: { ...block.onFailure, steps: [...steps] } };
-        }
-        case 'finish':
-          return block;
-        case 'parallel': {
-          let branchChanged = false;
-          const branches = block.branches.map((branch): WorkflowParallelBranch => {
-            const inner = rewriteList(branch.blocks);
-            if (inner === branch.blocks) return branch;
-            branchChanged = true;
-            return { ...branch, blocks: inner };
-          });
-          if (!branchChanged) return block;
-          listChanged = true;
-          return { ...block, branches };
-        }
-        case 'loop': {
-          const body = rewriteList(block.body);
-          let repetition = block.repetition;
-          if (block.repetition.kind === 'evaluate') {
-            const evaluator = block.repetition.evaluator;
-            const replacement = rewriteList([evaluator])[0]!;
-            if (replacement !== block.repetition.evaluator && (replacement.kind === 'step' || replacement.kind === 'action')) {
-              repetition = { ...block.repetition, evaluator: replacement };
-            }
-          }
-          if (body === block.body && repetition === block.repetition) return block;
-          listChanged = true;
-          return { ...block, body, repetition };
-        }
-        case 'if': {
-          const thenBlocks = rewriteList(block.then);
-          const otherwiseBlocks = rewriteList(block.otherwise);
-          if (thenBlocks === block.then && otherwiseBlocks === block.otherwise) return block;
-          listChanged = true;
-          return { ...block, then: thenBlocks, otherwise: otherwiseBlocks };
-        }
-        case 'group': {
-          const body = rewriteList(block.body);
-          const always = block.always && rewriteList(block.always);
-          if (body === block.body && always === block.always) return block;
-          listChanged = true;
-          return { ...block, body, ...(always === undefined ? {} : { always }) };
-        }
-      }
+    const next = list.map(block => {
+      const replacement = update(rewriteChildren(block));
+      listChanged ||= replacement !== block;
+      return replacement;
     });
     return listChanged ? next : list;
+  };
+
+  const rewriteChildren = (block: WorkflowBlock): WorkflowBlock => {
+  switch (block.kind) {
+    case 'step':
+    case 'action':
+    case 'workflow':
+    case 'wait':
+    case 'code': {
+      if (!block.onFailure?.steps) return block;
+      const steps = rewriteList(block.onFailure.steps);
+      if (steps === block.onFailure.steps) return block;
+      return { ...block, onFailure: { ...block.onFailure, steps: [...steps] } };
+    }
+    case 'finish':
+      return block;
+    case 'parallel': {
+      let branchChanged = false;
+      const branches = block.branches.map((branch): WorkflowParallelBranch => {
+        const inner = rewriteList(branch.blocks);
+        if (inner === branch.blocks) return branch;
+        branchChanged = true;
+        return { ...branch, blocks: inner };
+      });
+      if (!branchChanged) return block;
+      return { ...block, branches };
+    }
+    case 'loop': {
+      const body = rewriteList(block.body);
+      let repetition = block.repetition;
+      if (block.repetition.kind === 'evaluate') {
+        const evaluator = block.repetition.evaluator;
+        const replacement = rewriteList([evaluator])[0]!;
+        if (replacement !== block.repetition.evaluator && (replacement.kind === 'step' || replacement.kind === 'action')) {
+          repetition = { ...block.repetition, evaluator: replacement };
+        }
+      }
+      if (body === block.body && repetition === block.repetition) return block;
+      return { ...block, body, repetition };
+    }
+    case 'if': {
+      const thenBlocks = rewriteList(block.then);
+      const otherwiseBlocks = rewriteList(block.otherwise);
+      if (thenBlocks === block.then && otherwiseBlocks === block.otherwise) return block;
+      return { ...block, then: thenBlocks, otherwise: otherwiseBlocks };
+    }
+    case 'group': {
+      const body = rewriteList(block.body);
+      const always = block.always && rewriteList(block.always);
+      if (body === block.body && always === block.always) return block;
+      return { ...block, body, ...(always === undefined ? {} : { always }) };
+    }
+  }
   };
 
   const blocks = rewriteList(draft.blocks);

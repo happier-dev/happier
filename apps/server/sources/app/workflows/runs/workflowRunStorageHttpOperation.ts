@@ -56,7 +56,7 @@ const InvocationFactOperationSchema = z.strictObject({
     waitEndsAt: z.optional(WorkflowWaitEndsAtV1Schema),
     waitDateOnly: z.optional(z.literal(true)),
     onStop: z.optional(z.nullable(WorkflowRunOnStopV1Schema)),
-    contentEnvelope: WorkflowRunStoredEnvelopeStringSchema, cancelCleanup: z.optional(z.literal(true)), resolution: z.optional(z.enum(["observed_terminal_execution", "root_list_progress", "root_answer_recording"])),
+    contentEnvelope: WorkflowRunStoredEnvelopeStringSchema, cancelCleanup: z.optional(z.literal(true)), resolution: z.optional(z.enum(["observed_terminal_execution", "root_list_progress", "root_answer_recording", "review_update_refusal"])),
     discussionRound: z.optional(WorkflowDiscussionRoundProgressV1Schema),
     destinationWrites: z.optional(z.array(WorkflowRunDestinationWriteV1Schema).check(z.minLength(1))),
     frontier: z.optional(z.strictObject({ expectedParentRevision: z.number().check(z.int(), z.nonnegative()),
@@ -72,7 +72,7 @@ const InvocationFactOperationSchema = z.strictObject({
 }).check(z.superRefine((value, context) => {
     const observation = value.expectedRevision !== undefined;
     if (observation
-        ? value.parentAttempt !== undefined || value.resolution === undefined
+        ? value.parentAttempt !== undefined || value.resolution === undefined || value.resolution === "review_update_refusal"
         : value.parentAttempt === undefined || value.resolution === "root_list_progress" || value.resolution === "root_answer_recording") {
         context.addIssue({ code: "custom", message: "Invocation facts require one exact worker attempt or terminal observation revision" });
     }
@@ -167,7 +167,8 @@ export const WorkflowRunStorageHttpOperationSchema = lazyZodSchema(() => z.discr
     }),
     InvocationFactOperationSchema,
     z.strictObject({ operation: z.literal("invocations.publish_draft"), ...InvocationContentWriteShape }),
-    z.strictObject({ operation: z.literal("invocations.complete_review"), ...InvocationContentWriteShape, mode: z.enum(["use_result", "generate", "withdraw"]) }),
+    z.strictObject({ operation: z.literal("invocations.complete_review"), ...InvocationContentWriteShape, mode: z.enum(["use_result", "generate", "withdraw"]),
+        updateRequestId: z.optional(WorkflowInvocationRecordIdSchema) }),
     z.strictObject({ operation: z.literal("usage.month"), publisherMachineId: z.string().check(z.minLength(1)),
         runId: z.string().check(z.minLength(1)), parentAttempt: z.number().check(z.int(), z.nonnegative()) }),
     z.strictObject({ operation: z.literal("usage.spending"), publisherMachineId: z.string().check(z.minLength(1)),

@@ -1131,6 +1131,55 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('lets an answer read and name a Run change only for a credential that may also edit the Run', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const { app } = await createApp(fixture.team.id);
+        const actionId = 'workflow.run.invocations.complete_review';
+        const editId = 'workflow.run.update';
+        const createToken = async (ids: string[]) => (await auth.createApiToken({ accountId: fixture.account.id, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(fixture.account.id, ids.join(', ')),
+            grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids }, approve: false } })).token;
+        try {
+            const runId = crypto.randomUUID();
+            const path = '/v3/automations/runs/workflow-storage';
+            const publisherMachineId = fixture.machine.id;
+            const answerWith = async (token: string) => {
+                const root = await mint(app, fixture, actionId, { ...fixture.envelope, requestId: crypto.randomUUID(), input: {
+                    runId, invocation: { recordId: crypto.randomUUID() }, expectedContentRevision: '1', mode: 'use_result', value: 'yes' } }, token);
+                const post = (body: Record<string, unknown>) => app.inject({ method: 'POST', url: path, payload: body,
+                    headers: { ...machineHeaders({ authorizationToken: root.token, effectActionId: actionId, method: 'POST', path, body,
+                        privateKey: fixture.keyPair.secretKey }),
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                        keyPair: fixture.keyPair, machineId: fixture.machine.id, installationId: fixture.machine.installationId!, path, body }) } });
+                const complete = { operation: 'invocations.complete_review', publisherMachineId, runId, invocationId: crypto.randomUUID(),
+                    invocationAttempt: '0', expectedContentRevision: '1', mode: 'use_result',
+                    accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, contentEnvelope: 'sealed' };
+                return {
+                    read: await post({ operation: 'run-revisions.read', publisherMachineId, runId, selector: { afterRevision: 0, throughRevision: 1 } }),
+                    plain: await post(complete), update: await post({ ...complete, updateRequestId: 'answer-edit' }),
+                    submit: await post({ operation: 'run-revisions.submit', publisherMachineId, runId, requestId: 'answer-edit',
+                        revisionRecord: { id: 'answer-edit', revision: 1, contentEnvelope: 'sealed' } }),
+                };
+            };
+            const answerOnly = await answerWith(await createToken([actionId]));
+            const both = await answerWith(await createToken([actionId, editId]));
+            const signedIn = await answerWith(await auth.createToken(fixture.account.id, undefined,
+                { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' }));
+            for (const refused of [answerOnly.read, answerOnly.update]) {
+                expect(refused.statusCode, refused.body).toBe(403);
+                expect(refused.json()).toMatchObject({ error: 'credential_scope_denied', details: { reason: 'action_not_granted', actionId: editId } });
+            }
+            // No Run exists here: whatever passes the authorization is answered by the storage route.
+            expect(both.read.statusCode, both.read.body).toBe(404);
+            expect(signedIn.read.statusCode, signedIn.read.body).toBe(404);
+            for (const admitted of [answerOnly.plain, both.plain, both.update, signedIn.plain, signedIn.update]) {
+                expect([401, 403], admitted.body).not.toContain(admitted.statusCode);
+            }
+            // The answer carries the change; it never submits a revision itself.
+            for (const outside of [answerOnly.submit, both.submit, signedIn.submit]) expect(outside.statusCode, outside.body).toBe(401);
+        } finally { await app.close(); }
+    });
+
     it('stamps the custodian display name beside the custodian account on a foreign Session spawn root only', async () => {
         const requester = await createFixture({ qualifiedPat: false });
         const custodian = await createFixture({ qualifiedPat: false });

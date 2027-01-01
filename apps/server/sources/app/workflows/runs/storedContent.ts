@@ -21,6 +21,7 @@ type WorkflowStoredEnvelopeAssertionInput = Readonly<{
     raw: string;
     mode: "plain" | "e2ee";
     binding: WorkflowStoredContentBindingV1;
+    allowReviewUpdateAttribution?: boolean;
 }>;
 
 /** Ciphertext-blind Account-mode validation shared by parent and invocation bodies. */
@@ -28,7 +29,8 @@ export function assertWorkflowStoredEnvelopeOuterForMode(
     params: WorkflowStoredEnvelopeAssertionInput,
     validate: ReturnType<typeof createWorkflowStoredEnvelopeBatchValidatorV1> = validateWorkflowStoredEnvelopeOuterForModeV1,
 ): void {
-    const result = validate({ mode: params.mode, binding: params.binding, serializedEnvelope: params.raw });
+    const result = validate({ mode: params.mode, binding: params.binding, serializedEnvelope: params.raw,
+        allowReviewUpdateAttribution: params.allowReviewUpdateAttribution });
     if (result.kind === "available") return;
     throw new WorkflowStoredContentError(result.kind === "modeMismatch" ? "content_unavailable" : "invalid_input");
 }

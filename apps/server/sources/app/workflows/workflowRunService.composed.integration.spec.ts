@@ -214,7 +214,7 @@ function checkpointEnvelope(accountId: string, runId: string, rootRecordId: stri
         checkpoint: { kind: "happier.workflow-checkpoint.v1", rootRecordId, nextSequence: nextSequence.toString(), frontier: { nextBlockOrdinal, paused: false } },
     }));
 }
-function progressEnvelope(params: { accountId: string; runId: string; id: string; sequence: bigint; parentRecordId: string | null; memberOrdinal: bigint; attempt?: bigint; previousAttemptRecordId?: string; logicalInvocationRecordId?: string; reason?: string; result?: string; review?: WorkflowReviewV1; blockKind?: "root" | "step" | "parallel" | "group" | "action"; blockId?: string; container?: { kind: "parallel"; nextBranchOrdinal: string }; stepProgress?: { completed: number; total: number } }) {
+function progressEnvelope(params: { accountId: string; runId: string; id: string; sequence: bigint; parentRecordId: string | null; memberOrdinal: bigint; attempt?: bigint; previousAttemptRecordId?: string; logicalInvocationRecordId?: string; reason?: string; result?: string; review?: WorkflowReviewV1; blockKind?: "root" | "step" | "wait" | "parallel" | "group" | "action"; blockId?: string; container?: { kind: "parallel"; nextBranchOrdinal: string }; stepProgress?: { completed: number; total: number } }) {
     const attempt = params.attempt ?? 0n;
     const isStructuralRoot = params.parentRecordId === null && attempt === 0n;
     return serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
@@ -1899,13 +1899,16 @@ describe("workflowRunService (integration)", () => {
             resultDelivery: deliver ? undefined : { kind: "originating_session" } })).rejects.toMatchObject({ code: "currentness_conflict" });
     });
 
-    async function seedPendingAdmission(withOrigin = false, nextBlockOrdinal?: number, hasCleanup = false) {
-        const seeded = await seed();
+    async function seedPendingAdmission(withOrigin = false, nextBlockOrdinal?: number, hasCleanup = false,
+        editableSource?: { owner: Awaited<ReturnType<typeof seed>>; sourceArtifactId: string; visibleTeamId: string }) {
+        const seeded = editableSource?.owner ?? await seed();
         const runId = randomUUID();
         const rootId = randomUUID();
         const invocationId = randomUUID();
         const origin = { kind: "direct" as const, ...(withOrigin ? { originSessionId: seeded.sessionId } : {}) };
-        await admitWorkflowRun({ ...seeded, runId, origin, acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId,
+        await admitWorkflowRun({ ...seeded, runId, origin,
+            ...(editableSource ? { sourceArtifactId: editableSource.sourceArtifactId, visibleTeamId: editableSource.visibleTeamId } : {}),
+            acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId,
             ...(hasCleanup ? { definition: { ...definition, blocks: [{ kind: "group", id: "cleanup-group", body: definition.blocks,
                 always: [{ kind: "wait", id: "cleanup", document: { text: "Release temporary work", references: [], attachments: [] } }],
             }] } } : {}),
@@ -3121,6 +3124,96 @@ describe("workflowRunService (integration)", () => {
             });
             expect((await getWorkflowRun(seeded)).run.state).toBe("queued");
         } finally { await app.close(); }
+    });
+
+    it("attributes a saved Continue change to the authenticated editor and refuses a viewer", async () => {
+        const owner = await seed();
+        const editor = await seed();
+        const viewer = await seed();
+        const team = await db.team.create({ data: { name: "Run members" } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.accountId, role: "admin" },
+            { teamId: team.id, accountId: editor.accountId, role: "member" },
+            { teamId: team.id, accountId: viewer.accountId, role: "member" },
+        ] });
+        const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.accountId,
+            header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
+        await db.artifactGrant.createMany({ data: [
+            { principalKind: "team", artifactId: artifact.id, teamId: team.id,
+                accessLevel: "view", createdByAccountId: owner.accountId },
+            { principalKind: "account", artifactId: artifact.id, accountId: editor.accountId,
+                accessLevel: "edit", createdByAccountId: owner.accountId },
+        ] });
+        const seeded = await seedPendingAdmission(false, undefined, false, { owner, sourceArtifactId: artifact.id, visibleTeamId: team.id });
+        const binding = { ...seeded, id: seeded.invocationId, sequence: 1n, parentRecordId: seeded.rootId,
+            memberOrdinal: 0n, blockKind: "wait" as const };
+        await commitWorkflowInvocationFact({ ...seeded.fact, lifecycle: "waiting_for_review", contentEnvelope: progressEnvelope(binding) });
+        const held = await getWorkflowRunInvocation({ ...seeded, invocationId: seeded.invocationId });
+        const { attributeWorkflowReviewUpdateV1, readWorkflowReviewUpdateAttributionV1, sealWorkflowRunRevisionStoredEnvelopeV1 }
+            = await import("@happier-dev/protocol/workflows/workflowStoredContentV1");
+        const { workflowRunRevisionRecordIdV1 } = await import("@happier-dev/protocol/workflows/workflowRunStorageV1");
+        const requestId = randomUUID();
+        const recordId = workflowRunRevisionRecordIdV1(seeded.runId, editor.accountId, requestId);
+        const revisionRecord = { id: recordId, revision: 1, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+            sealWorkflowRunRevisionStoredEnvelopeV1({ mode: "plain",
+                binding: { v: 1, purpose: "run_revision", accountId: owner.accountId, runId: seeded.runId, recordId, revision: 1 },
+                revision: { requestDigest: "a".repeat(43), settings: [], materializedLeaves: [] },
+            })) };
+        const contentEnvelope = progressEnvelope({ ...binding, result: "continue", review: { decision: {
+            kind: "use_result", requestedFromContentRevision: held.invocation.index.contentRevision,
+            update: { requestId, revisionRecord },
+        } } });
+        const payload = { operation: "invocations.complete_review", mode: "use_result", runId: seeded.runId,
+            invocationId: seeded.invocationId, invocationAttempt: "0", expectedContentRevision: held.invocation.index.contentRevision,
+            accountCurrentness: await accountCurrentness(owner.accountId), updateRequestId: requestId, contentEnvelope };
+        const [editorHttp, viewerHttp] = await Promise.all([editor, viewer].map(actor => createReviewStorageApp(actor.accountId)));
+        const send = (http: typeof editorHttp, body: typeof payload) => http.app.inject({
+            method: "POST", url: "/v3/automations/runs/workflow-storage", headers: http.headers, payload: body,
+        });
+        try {
+            const denied = await send(viewerHttp, payload);
+            expect(denied.json()).toMatchObject({ error: "run_access_denied" });
+            const forged = await send(editorHttp, { ...payload, contentEnvelope: attributeWorkflowReviewUpdateV1(contentEnvelope,
+                { requestId, editorAccountId: owner.accountId, editedAtMs: 42 }) });
+            expect(forged.json()).toMatchObject({ error: "invalid_input" });
+            const untouched = await getWorkflowRunInvocation({ ...seeded, invocationId: seeded.invocationId });
+            expect(untouched.invocation).toEqual(held.invocation);
+            const before = Date.now();
+            const saved = await send(editorHttp, payload);
+            expect(saved.statusCode, saved.body).toBe(200);
+            const current = await getWorkflowRunInvocation({ ...seeded, invocationId: seeded.invocationId });
+            const attribution = readWorkflowReviewUpdateAttributionV1(current.invocation.contentEnvelope);
+            expect(attribution).toMatchObject({ requestId, editorAccountId: editor.accountId });
+            expect(attribution!.editedAtMs).toBeGreaterThanOrEqual(before);
+            expect(attribution!.editedAtMs).toBeLessThanOrEqual(Date.now());
+            expect(parseWorkflowStoredContentEnvelopeV1(current.invocation.contentEnvelope))
+                .toEqual(parseWorkflowStoredContentEnvelopeV1(contentEnvelope));
+            expect(current.invocation.index.lifecycle).toBe("completed");
+
+            const warning = progressEnvelope({ ...binding, result: "continue", reason: "stale_revision", review: { decision: {
+                kind: "use_result", requestedFromContentRevision: held.invocation.index.contentRevision,
+                update: { requestId, revisionRecord },
+            } } });
+            const run = (await getWorkflowRun(seeded)).run;
+            let parentAttempt = seeded.fact.parentAttempt;
+            if (run.state === "queued") {
+                const { run: claim } = await claimAutomationRun({ ...seeded, scope: "workflow", leaseDurationMs: 30_000 });
+                if (!claim || claim.id !== seeded.runId) throw new Error("Missing resumed Workflow claim");
+                parentAttempt = claim.attempt;
+            }
+            await expect(commitWorkflowInvocationFact({ ...seeded.fact, parentAttempt,
+                resolution: "review_update_refusal", expectedLifecycle: "completed", lifecycle: "completed",
+                expectedContentRevision: BigInt(current.invocation.index.contentRevision), contentEnvelope: warning,
+            })).resolves.toMatchObject({ lifecycle: "completed" });
+            const settled = await getWorkflowRunInvocation({ ...seeded, invocationId: seeded.invocationId });
+            expect(settled.invocation).toMatchObject({ index: { lifecycle: "completed" }, contentEnvelope: warning });
+        } finally {
+            await Promise.all([editorHttp.app.close(), viewerHttp.app.close()]);
+            await db.artifactGrant.deleteMany({ where: { artifactId: artifact.id } });
+            await db.artifact.delete({ where: { id: artifact.id } });
+            await db.teamMembership.deleteMany({ where: { teamId: team.id } });
+            await db.team.delete({ where: { id: team.id } });
+        }
     });
 
     it.each(["use_result", "generate", "withdraw"] as const)("serializes %s with parking in both orders without losing the wake", async (mode) => {

@@ -2231,10 +2231,11 @@ function isTargetRestrictedTokenBinding(binding: ExternalActionExecutionAuthoriz
     return !('authentication' in binding) && binding.grant.targets !== null;
 }
 
-function refuseScopedTokenGrant(proof: ExternalActionExecutionRequestProof, reason: ApiTokenGrantDenialReasonV1): false {
+function refuseScopedTokenGrant(proof: ExternalActionExecutionRequestProof, reason: ApiTokenGrantDenialReasonV1,
+    actionId = proof.effectActionId): false {
     proof.onRefusal?.('credential_action_admission', {
         ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied',
-        details: { reason, actionId: proof.effectActionId },
+        details: { reason, actionId },
     });
     return false;
 }
@@ -7413,7 +7414,7 @@ function isWorkflowRunActionHttpPurpose(verified: VerifiedSignedChildRequest,
         'workflow.run.invocations.get': invocationReads,
         'workflow.run.invocations.retry': [...invocationReads, 'invocations.recover'],
         'workflow.run.invocations.publish_draft': [...invocationReads, 'invocations.publish_draft'],
-        'workflow.run.invocations.complete_review': [...invocationReads, 'invocations.complete_review'],
+        'workflow.run.invocations.complete_review': [...invocationReads, 'run-revisions.read', 'invocations.complete_review'],
     };
     // A Review's declared child keeps the root credential and original target;
     // its storage purposes are exactly those of the child Workflow operation.
@@ -7445,8 +7446,17 @@ function isWorkflowRunActionHttpPurpose(verified: VerifiedSignedChildRequest,
     // Signed HTTP ingress verifies external Action reads once; storage retains
     // strict parsing, resource, mode and CAS checks. Only executor operations
     // require a separate worker publisher proof.
-    return typeof body.operation === 'string' && (allowed.includes(body.operation) || reattachFact)
-        && body.publisherMachineId === verified.binding.machineId;
+    if (typeof body.operation !== 'string' || !allowed.includes(body.operation) && !reattachFact
+        || body.publisherMachineId !== verified.binding.machineId) return false;
+    // An answer may carry a change to the Run. Only then it reads the revisions and names its request,
+    // and only for a credential that may also edit the Run.
+    if (actionId === 'workflow.run.invocations.complete_review' && 'grant' in verified.binding
+        && (body.operation === 'run-revisions.read' || body.updateRequestId !== undefined)) {
+        const edit = evaluateApiTokenGrantV1({ grant: verified.binding.grant, actionId: WORKFLOW_RUN_UPDATE_ACTION_ID_V1,
+            target: verified.binding.target, targetMachineId: verified.binding.machineId });
+        if (!edit.ok) return refuseScopedTokenGrant(proof, edit.reason, WORKFLOW_RUN_UPDATE_ACTION_ID_V1);
+    }
+    return true;
 }
 
 /** The installed host derives private operands; domain routes still own current resource access. */

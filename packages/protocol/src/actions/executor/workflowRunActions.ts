@@ -4564,7 +4564,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (!callerAccess.canEdit) {
       return { kind: 'unavailable', reason: 'run_access_denied' };
     }
-    if (accepted.machineId === null || (snapshot.run.state !== 'running' && snapshot.run.state !== 'claimed')) {
+    if (accepted.machineId === null
+      || (snapshot.run.state !== 'running' && snapshot.run.state !== 'claimed' && snapshot.run.state !== 'waiting_for_review')) {
       return { kind: 'unavailable', reason: 'ineligible_state' };
     }
     try {
@@ -4633,12 +4634,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     args: WorkflowActionExecuteArgs<'workflow.run.update'>,
     opened: Awaited<ReturnType<typeof readAccepted>>,
     ingress: WorkflowIngressContextV1 | undefined,
+    admission: 'update' | 'review' = 'update',
   ): Promise<WorkflowRunUpdateResultV1 | { revisionRecord: WorkflowRunRevisionRecordV1 }> => {
     const { accepted, snapshot, accountId, enc } = opened;
     const { runId, requestId, expectedRevision, definition } = args.input;
     const { context } = args;
     const { signal } = context;
-    if (!projectRunCallerAccess(snapshot.keyCensus).canEdit) throw workflowError('run_access_denied');
+    if (admission === 'update' && !projectRunCallerAccess(snapshot.keyCensus).canEdit) throw workflowError('run_access_denied');
     const actor = await readRunEditorAccountId(context);
     const recordId = workflowRunRevisionRecordIdV1(runId, actor, requestId);
     const requestDigest = workflowRunUpdateRequestDigestV1(args.input);
@@ -4650,8 +4652,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         || prepared.row.revision !== expectedRevision + 1) throw workflowError('content_unavailable');
       return { revisionRecord: prepared.row };
     }
-    if (reviewed?.artifactId) throw workflowError('content_unavailable');
-    await assertRunControllerAuthority(args, accepted, deps);
+    if (admission === 'update' && reviewed?.artifactId) throw workflowError('content_unavailable');
+    if (admission === 'update') await assertRunControllerAuthority(args, accepted, deps);
     const replay = await readDefinitionEdit(opened, { recordId }, signal);
     if (replay) return replay.content.requestDigest === requestDigest
       ? { kind: 'accepted' as const, revision: replay.row.revision } : { kind: 'unsupported_change' as const };
@@ -5269,7 +5271,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       || context.externalActionTarget !== undefined
       || await deps.resolveAccountId(signal) !== opened.snapshot.run.ownerAccountId) throw workflowError('run_access_denied');
     if (args.actionId !== 'workflow.run.invocations.complete_review') throw workflowError('ineligible_state');
-    if (args.input.mode !== 'use_result' || args.input.note !== undefined || args.input.followUp !== undefined) throw workflowError('invalid_input');
+    if (args.input.mode !== 'use_result' || args.input.note !== undefined
+      || args.input.followUp !== undefined || args.input.update !== undefined) throw workflowError('invalid_input');
     const decision = WorkflowActionApprovalDecisionV1Schema.safeParse(args.input.value);
     if (!decision.success) throw workflowError('invalid_input');
     const facts = WorkflowActionApprovalFactsV1Schema.safeParse(prior.progress.result).data;
@@ -5314,7 +5317,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       if (args.actionId !== 'workflow.run.invocations.complete_review') throw workflowError('ineligible_state');
       if (args.input.mode !== 'use_result' || args.input.value !== undefined || args.input.note !== undefined
-        || args.input.followUp !== undefined) throw workflowError('invalid_input');
+        || args.input.followUp !== undefined || args.input.update !== undefined) throw workflowError('invalid_input');
       const prior = await readAdmissionReview(input.runId, input.invocation.recordId, signal, true);
       const progress = applyWorkflowInvocationFactV1({ ...prior.progress, review: { ...prior.progress.review,
         decision: { kind: 'use_result', requestedFromContentRevision: input.expectedContentRevision } } }, {}, {
@@ -5370,6 +5373,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const submittedValue = normalizeCodeResult('value' in args.input ? args.input.value : undefined);
     const wait = structure.leaf.kind === 'wait' ? structure.leaf : undefined;
     const fieldless = wait !== undefined && contract === undefined;
+    const update = args.actionId === 'workflow.run.invocations.complete_review' && args.input.mode === 'use_result'
+      ? args.input.update : undefined;
+    if (update && !wait) throw workflowError('invalid_input');
     const note = args.actionId === 'workflow.run.invocations.complete_review' && args.input.mode === 'use_result'
       ? args.input.note?.trim() || undefined : undefined;
     const requireValidValue = (value: WorkflowProgressEnvelopeV1['result']) => {
@@ -5393,7 +5399,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (args.input.mode === 'withdraw') return sameStrictJsonValue(row.progress.review?.resultSource, suppliedResultSource);
       const source = row.progress.review?.resultSource;
       const compareSource = args.input.value !== undefined || (wait !== undefined && source !== undefined);
-      return decision.kind === 'use_result' && decision.note === note
+      if (decision.kind !== 'use_result') return false;
+      if (update && decision.update) {
+        const { revisionRecord } = decision.update;
+        const prepared = openWorkflowRunRevisionRecordV1({ ...openMode(opened.enc), accountId: opened.accountId,
+          runId: input.runId, selector: { recordId: revisionRecord.id }, revisionRecord });
+        if (update.requestId !== decision.update.requestId || prepared.kind !== 'available'
+          || prepared.content.requestDigest !== workflowRunUpdateRequestDigestV1(update)) return false;
+      } else if (update || decision.update) return false;
+      return decision.note === note
         && sameStrictJsonValue(decision.followUp ?? null, args.input.followUp ?? null)
         && (!compareSource || sameStrictJsonValue(source, suppliedResultSource))
         && (submittedValue === undefined || sameStrictJsonValue(readReviewAnswer(row.progress.result), submittedValue));
@@ -5454,10 +5468,18 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (!matchesWorkflowAcceptedDefinitionV1(child.accepted.authoredDefinition, plan.proposal,
             ingressContext ? { context: ingressContext } : {})) throw workflowError('invalid_input');
       }
+      let preparedUpdate;
+      if (update) {
+        const prepared = await prepareRunUpdate({ actionId: 'workflow.run.update', context: args.context,
+          input: { runId: input.runId, ...update } }, opened, ingressContext, 'review');
+        if ('kind' in prepared) throw workflowError(prepared.kind === 'accepted' ? 'currentness_conflict' : prepared.kind);
+        preparedUpdate = { requestId: update.requestId, revisionRecord: prepared.revisionRecord };
+      }
       progress = WorkflowProgressEnvelopeV1Schema.parse({ ...prior.progress, ...(value === undefined ? {} : { result: recordReviewAnswer(value) }),
         review: { ...prior.progress.review, ...(wait || args.input.value !== undefined ? { resultSource: suppliedResultSource } : {}),
           decision: { kind: 'use_result', requestedFromContentRevision: input.expectedContentRevision,
-            ...(note === undefined ? {} : { note }), ...(args.input.followUp ? { followUp: args.input.followUp } : {}) } } });
+            ...(note === undefined ? {} : { note }), ...(args.input.followUp ? { followUp: args.input.followUp } : {}),
+            ...(preparedUpdate ? { update: preparedUpdate } : {}) } } });
     } else if (args.input.mode === 'withdraw') {
       if (!wait) throw workflowError('ineligible_state');
       if (!workflowWaitAsksForAnswerV1(wait)) throw workflowError('invalid_input', undefined,
@@ -5480,7 +5502,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       stored = await deps.storage.execute({ operation: completing ? 'invocations.complete_review' : 'invocations.publish_draft',
         runId: input.runId, invocationId: prior.index.id, invocationAttempt: prior.index.attempt,
         expectedContentRevision: input.expectedContentRevision, accountCurrentness: opened.enc.witness, contentEnvelope,
-        ...(args.actionId === 'workflow.run.invocations.complete_review' ? { mode: args.input.mode } : {}) }, signal ? { signal } : {});
+        ...(args.actionId === 'workflow.run.invocations.complete_review' ? { mode: args.input.mode } : {}),
+        ...(update ? { updateRequestId: update.requestId } : {}) }, signal ? { signal } : {});
     } catch (error) {
       if (completing && isIndeterminateWrite(error)) {
         const fresh = await openAccepted(input.runId, signal);

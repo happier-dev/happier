@@ -1,3 +1,4 @@
+import { attributeWorkflowReviewUpdateV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRevisionRecordV1Schema, type WorkflowRunRevisionRecordV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AxiosError } from 'axios';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -522,7 +523,10 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
               || (operation.expectedLifecycle === 'outcome_uncertain' && operation.lifecycle === 'outcome_uncertain')
               || ((operation.lifecycle === 'failed' || operation.lifecycle === 'cancelled')
                 && isTerminalAutomationRunStateV3(state)));
-        if (isTerminalWorkflowInvocationLifecycleV1(row.index.lifecycle) && !terminalAnswerRecording
+        const isReviewUpdateRefusal = operation.resolution === 'review_update_refusal'
+          && operation.expectedRevision === undefined && operation.parentAttempt !== undefined
+          && operation.lifecycle === 'completed' && row.index.lifecycle === 'completed' && row.index.parentRecordId !== null;
+        if (isTerminalWorkflowInvocationLifecycleV1(row.index.lifecycle) && !terminalAnswerRecording && !isReviewUpdateRefusal
           && !(row.index.lifecycle === 'outcome_uncertain' && resolvesObservedTerminal)) {
           throw storageError('currentness_conflict');
         }
@@ -598,7 +602,11 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         const updated = { index: { ...row.index,
           lifecycle: operation.mode === 'generate' ? 'waiting_for_review' as const : 'completed' as const,
           contentRevision: (BigInt(row.index.contentRevision) + 1n).toString() },
-          contentEnvelope: String(operation.contentEnvelope) };
+          contentEnvelope: typeof operation.updateRequestId === 'string'
+            ? attributeWorkflowReviewUpdateV1(String(operation.contentEnvelope), {
+              requestId: operation.updateRequestId, editorAccountId: keyCensus.ownerAccountId, editedAtMs: Date.parse(now),
+            })
+            : String(operation.contentEnvelope) };
         rows.set(row.index.id, updated);
         return { run: summary(), invocation: updated,
           disposition: operation.mode === 'generate' ? 'generation_requested' : 'completed' };

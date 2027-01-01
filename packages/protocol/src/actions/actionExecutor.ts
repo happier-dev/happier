@@ -485,7 +485,7 @@ import { parseInputTypeOptionsSourceId } from '../inputs/inputTypes.js';
 import { readInputFieldOptionsSourceId } from '../inputs/inputTypeRuntime.js';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
 import { readUnattendedPresetPreparationEvidenceV1 } from './managedPresetPreparationApproval.js';
-import { isSharedRequesterActionV1, isSignedCliMachineGrantReviewInvocationV1, readActionApprovalDeciderRequirement, readSideChatUiApprovalRoute, readExternalActionRequesterPolicy, readWorkflowTokenApprovalSurface, resolveActionApprovalRouting, type ActionApprovalPolicyScopeV1, type ActionApprovalRoutingDecision } from './actionApprovalPolicy.js';
+import { isSharedRequesterActionV1, isSignedCliMachineGrantReviewInvocationV1, readActionApprovalDeciderRequirement, readReviewAnswerRunUpdateV1, readSideChatUiApprovalRoute, readExternalActionRequesterPolicy, readWorkflowTokenApprovalSurface, resolveActionApprovalRouting, type ActionApprovalPolicyScopeV1, type ActionApprovalRoutingDecision } from './actionApprovalPolicy.js';
 import { readActionCallerLedSubtreeSessionIds } from './executor/sessionLedSubtree.js';
 import { resolveApprovalRequestApproveAdmission, readPluginInstallApprovalPendingReview, type PluginInstallApprovalPendingReview } from './actionApprovalPresentation.js';
 import { resolveRequestedSessionModeId } from './sessionModeIds.js';
@@ -2022,7 +2022,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // the new Machine has no identity yet. The incumbent grant owner therefore
     // must admit spawn without a substituted target before compute is purchased.
     const continuationResult = copyResult.ok && managedContinuation && Object.keys(managedContinuation).length > 0
-      ? evaluateApiTokenGrantV1({ grant, actionId: 'workflowRun' in managedContinuation ? 'workflow.run.start' : 'session.spawn_new' }) : copyResult;
+      ? evaluateApiTokenGrantV1({ grant, actionId: 'workflowRun' in managedContinuation ? 'workflow.run.start' : 'session.spawn_new' })
+      : copyResult.ok && !rootInputAction && readReviewAnswerRunUpdateV1(actionId, input)
+      ? { deniedActionId: WORKFLOW_RUN_UPDATE_ACTION_ID_V1,
+        ...evaluateScope({ grant, surface: credentialSurface, actionId: WORKFLOW_RUN_UPDATE_ACTION_ID_V1, target, targetMachineId }) } : copyResult;
     if (continuationResult.ok) return null;
     const deniedActionId = continuationResult.deniedActionId ?? (inheritedRead ? contributedQualifiedId : undefined) ?? actionId;
     return {
@@ -5562,6 +5565,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const credentialFailure = existingAdmission || sessionReadSet || sessionTarget && ctx.sessionTargetsV1 && !options?.sessionTargetLeaf
       ? null : await admitCredentialScope(actionId, ctx, admittedInput, hostInternal, options?.sessionTargetLeaf === true);
     if (credentialFailure) return credentialFailure;
+    if (!existingAdmission && readReviewAnswerRunUpdateV1(actionId, admittedInput)) {
+      const edit = resolveAvailabilityForContext(getActionSpec(WORKFLOW_RUN_UPDATE_ACTION_ID_V1), ctx, hostInternal, undefined, readInvocationSettings);
+      if (edit?.available === false) return { ...actionDisabled(edit), effectAttempted: false };
+    }
     if (!existingAdmission && actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
       const input = parsed.data as AdmittedActionInputById['session.message.send'];
       if ('message' in input && 'modelSelection' in input && input.modelSelection && !isModelRefGrantedByConstraintsV1(

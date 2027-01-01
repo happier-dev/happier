@@ -1159,11 +1159,14 @@ export const WorkflowRunEditResultV1Schema = lazyZodSchema(() => z.strictObject(
   ...WorkflowRunEditRequestV1Schema.shape,
   originSessionId: z.string().check(z.minLength(1)),
 }));
-export const WorkflowRunUpdateRequestV1Schema = lazyZodSchema(() => z.strictObject({
-  runId: WorkflowRunIdV1Schema,
+const WorkflowRunUpdateOperandV1Schema = lazyZodSchema(() => z.strictObject({
   requestId: WorkflowInvocationRecordIdSchema,
   expectedRevision: RevisionSchema,
   definition: WorkflowDefinitionV1Schema,
+}));
+export const WorkflowRunUpdateRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: WorkflowRunIdV1Schema,
+  ...WorkflowRunUpdateOperandV1Schema.shape,
 }));
 export const WorkflowRunUpdateResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('accepted'), revision: RevisionSchema }),
@@ -1291,7 +1294,8 @@ export const WorkflowInvocationPublishDraftRequestV1Schema = lazyZodSchema(() =>
 export const WorkflowInvocationPublishDraftResultV1Schema: typeof WorkflowInvocationGetResultV1Schema = WorkflowInvocationGetResultV1Schema;
 export const WorkflowInvocationCompleteReviewRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('mode', [
   z.strictObject({ ...workflowReviewTargetV1Shape(), mode: z.literal('use_result'),
-    value: zMini.optional(StrictJsonValueSchema), followUp: zMini.optional(WorkflowReviewFollowUpV1Schema), note: z.optional(z.string()) }),
+    value: zMini.optional(StrictJsonValueSchema), followUp: zMini.optional(WorkflowReviewFollowUpV1Schema), note: z.optional(z.string()),
+    update: z.optional(WorkflowRunUpdateOperandV1Schema) }),
   z.strictObject({ ...workflowReviewTargetV1Shape(), mode: z.literal('generate'),
     acknowledgeUncertainPriorEffects: z.optional(z.literal(true)) }),
   z.strictObject({ ...workflowReviewTargetV1Shape(), mode: z.literal('withdraw') }),

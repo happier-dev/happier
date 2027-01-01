@@ -82,7 +82,7 @@ import { MachineSetupPlanInputV1Schema, MachineSetupRequesterPresetV1Schema, typ
 import { isBackupReceiverSetupChildOperandV1, isSessionWorkspaceReturnCaptureChildOperandV1, readReviewedMachineRpcChildFamilyV1 } from '../../machines/peer/mediation/rpc/reviewedChildFamilyV1.js';
 import { HostReviewedParentV1Schema, type HostReviewedParentV1 } from '../../actions/approvedOperationV1.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, isManagedControlAdmissionActionIdV1, isManagedCreationContinuationRootV1, isManagedCreationMutationActionIdV1 } from '../../machines/managed/actionIdsV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ActionIdSchema, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ActionIdSchema, WORKFLOW_RUN_UPDATE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../../actions/actionIds.js';
 import { SessionCreationTagV1Schema, type SessionCreationTagV1 } from './sessionCreationIdentityV1.js';
 import { getActionSpec } from '../../actions/actionSpecs.js';
 import { DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
@@ -91,7 +91,7 @@ import { isAppApprovedAgentSessionInputInvocationV1, isPresentUserHostInvocation
 import { ActionRequestAttributionV1Schema, materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '../../actions/actionRequestAttributionV1.js';
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
 import { resolveActionSurfaceAvailability } from '../../actions/actionSurfaceAvailability.js';
-import { resolveActionApprovalRouting } from '../../actions/actionApprovalPolicy.js';
+import { readReviewAnswerRunUpdateV1, resolveActionApprovalRouting } from '../../actions/actionApprovalPolicy.js';
 import { SessionApprovalProfilePolicyV1Schema } from '../../actions/approvalProfileActionRowV1.js';
 import { ApprovalProfileIdV1Schema, ApprovalProfileResolutionV1Schema, ApprovalProfileV1Schema, resolveProfiledActionsSettingsV1 } from '../../actions/approvalProfiles.js';
 import { SessionApprovalConsentRowV1Schema } from '../../actions/sessionApprovalConsentsV1.js';
@@ -458,12 +458,15 @@ export function projectExternalActionRequesterInvocationV1(args: RequesterInvoca
   const surface = isAppApprovedAgentSessionInputInvocationV1(actionId.data, invocation) ? 'ui' : invocation.surface;
   const context = { ...args.context, surface, authority: invocation.authority,
     actionCaller: args.context.actionCaller ?? invocation.caller, presentUserConfirmation: invocation.presentUserConfirmation };
-  const effective = resolveProfiledActionsSettingsV1(settings, context.approvalProfileId, {
-    actionId: actionId.data, boundProfile: context.approvalProfile,
-    approvalProfileTeamOrGroupDerived: context.approvalProfileTeamOrGroupDerived, context,
-  }).settings;
-  const availability = resolveActionSurfaceAvailability({ actionId: actionId.data, definition: spec,
-    surface: context.surface, callerSurface: context.callerSurface, placement: context.placement, settings: effective });
+  const readAvailability = (id: ActionId) => resolveActionSurfaceAvailability({ actionId: id, definition: getActionSpec(id),
+    surface: context.surface, callerSurface: context.callerSurface, placement: context.placement,
+    settings: resolveProfiledActionsSettingsV1(settings, context.approvalProfileId, {
+      actionId: id, boundProfile: context.approvalProfile,
+      approvalProfileTeamOrGroupDerived: context.approvalProfileTeamOrGroupDerived, context,
+    }).settings });
+  const own = readAvailability(actionId.data);
+  const availability = own.available && readReviewAnswerRunUpdateV1(actionId.data, input)
+    ? readAvailability(WORKFLOW_RUN_UPDATE_ACTION_ID_V1) : own;
   if (!availability.available) return {
     ok: false, errorCode: 'action_disabled', error: 'action_disabled', details: availability, effectAttempted: false,
   };

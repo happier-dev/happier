@@ -382,10 +382,10 @@ export function registerWorkflowRunStorageRoutes(
                         ...(body.firstAdmissionParentRevision === undefined ? {} : { firstAdmissionParentRevision: body.firstAdmissionParentRevision }),
                         ...(body.destinationWrites ? { destinationWrites: body.destinationWrites } : {}),
                         ...(body.discussionRound ? { discussionRound: body.discussionRound } : {}) };
-                    if (body.expectedRevision !== undefined && body.resolution !== undefined) {
+                    if (body.expectedRevision !== undefined && body.resolution !== undefined && body.resolution !== "review_update_refusal") {
                         return await commitWorkflowInvocationFact({ ...fact, expectedRevision: body.expectedRevision, resolution: body.resolution }, prepareLifecyclePools);
                     }
-                    if (body.parentAttempt === undefined || (body.resolution !== undefined && body.resolution !== "observed_terminal_execution")) {
+                    if (body.parentAttempt === undefined || (body.resolution !== undefined && body.resolution !== "observed_terminal_execution" && body.resolution !== "review_update_refusal")) {
                         throw new WorkflowRunServiceError("invalid_input");
                     }
                     return await commitWorkflowInvocationFact({ ...fact, parentAttempt: body.parentAttempt,

@@ -51,7 +51,7 @@ export {
     type WorkflowActiveRunSnapshotV1,
     type ScheduleTriggerPolicyV1,
 } from './workflowPreflightAndDedupe';
-import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { attributeWorkflowReviewUpdateV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { isAutomationRunPreExecutionFailureDetailCodeV1, parseAutomationRunFailureDetailStoredEnvelopeV1, validateAutomationRunFailureDetailStoredEnvelopeOuterForModeV1,
@@ -3780,7 +3780,7 @@ function projectWorkflowInvocationProgress(
     if (!row) return null;
     const index = projectInvocation(row);
     try {
-        assertWorkflowStoredEnvelopeOuterForMode({ raw: row.contentEnvelope, mode: census.encryptionMode,
+        assertWorkflowStoredEnvelopeOuterForMode({ raw: row.contentEnvelope, allowReviewUpdateAttribution: true, mode: census.encryptionMode,
             binding: { v: 1, purpose: "invocation_progress", accountId: census.ownerAccountId, runId: census.runId,
                 recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
                 memberOrdinal: index.memberOrdinal, attempt: index.attempt } });
@@ -4019,12 +4019,14 @@ async function settleWorkflowInvocationReviewTx(
 
 /** Completes an admitted review with the shared Run access, envelope and invocation CAS owner. */
 export async function completeWorkflowInvocationReview(input: WorkflowReviewMutationInput & Readonly<{
-    mode: "use_result" | "generate" | "withdraw"; authentication?: TeamOperationAuthenticationContext;
+    mode: "use_result" | "generate" | "withdraw"; updateRequestId?: string; authentication?: TeamOperationAuthenticationContext;
 }>) {
     const result = await inTx(async (tx) => {
         const current = await loadWorkflowReviewMutationTx(tx, input);
         if (current.row.lifecycle !== "waiting_for_review") throw new WorkflowRunServiceError("currentness_conflict");
         if (current.row.waitDateOnly === true) throw new WorkflowRunServiceError("ineligible_state");
+        if (input.updateRequestId !== undefined && (input.mode !== "use_result" || current.triggerAdmission
+            || current.actionApproval || current.row.parentRecordId === null)) throw new WorkflowRunServiceError("invalid_input");
         const now = new Date();
         if (current.row.waitEndsAt !== null && current.row.waitEndsAt <= now) {
             await settleWorkflowInvocationReviewTx(tx, current, "skipped", undefined, now, input.lifecyclePoolSelections);
@@ -4043,12 +4045,16 @@ export async function completeWorkflowInvocationReview(input: WorkflowReviewMuta
             }
             if (input.mode !== "use_result") throw new WorkflowRunServiceError("invalid_input");
         }
+        const contentEnvelope = input.updateRequestId === undefined ? input.contentEnvelope
+            : attributeWorkflowReviewUpdateV1(input.contentEnvelope, {
+                requestId: input.updateRequestId, editorAccountId: input.accountId, editedAtMs: now.getTime(),
+            });
         const { run, row, reconciledDelivery } = await settleWorkflowInvocationReviewTx(tx, current,
-            input.mode === "generate" ? "waiting_for_review" : "completed", input.contentEnvelope, now, input.lifecyclePoolSelections);
+            input.mode === "generate" ? "waiting_for_review" : "completed", contentEnvelope, now, input.lifecyclePoolSelections);
         const invocationAttention = reconciledDelivery?.invocationAttention === undefined
             ? undefined
             : reconciledDelivery.invocationAttention ? new Set([input.runId]) : new Set<string>();
-        return { run: await projectRunInTx(tx, run, input.accountId, invocationAttention), invocation: { index: projectInvocation(row), contentEnvelope: input.contentEnvelope },
+        return { run: await projectRunInTx(tx, run, input.accountId, invocationAttention), invocation: { index: projectInvocation(row), contentEnvelope },
             disposition: input.mode === "generate" ? "generation_requested" as const : "completed" as const };
     }, {
         // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
@@ -4163,7 +4169,7 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
         // Both history and newest-member windows disclose the same admitted
         // progress sidecar and spend the same exact response-byte budget.
         const discloseProgressEnvelope = (row: InvocationRow): [string, string] => {
-            assertWorkflowStoredEnvelopeOuterForMode({ raw: row.contentEnvelope, mode, binding: { v: 1, purpose: "invocation_progress", accountId: keyCensus.ownerAccountId, runId: params.runId, recordId: row.id, sequence: row.sequence.toString(), parentRecordId: row.parentRecordId, memberOrdinal: row.memberOrdinal.toString(), attempt: row.attempt.toString() } });
+            assertWorkflowStoredEnvelopeOuterForMode({ raw: row.contentEnvelope, allowReviewUpdateAttribution: true, mode, binding: { v: 1, purpose: "invocation_progress", accountId: keyCensus.ownerAccountId, runId: params.runId, recordId: row.id, sequence: row.sequence.toString(), parentRecordId: row.parentRecordId, memberOrdinal: row.memberOrdinal.toString(), attempt: row.attempt.toString() } });
             return [row.id, row.contentEnvelope];
         };
         const isKnownProgress = (row: Pick<InvocationRow, "id" | "contentRevision">) =>
@@ -4405,7 +4411,7 @@ export async function getWorkflowRunInvocation(params: Readonly<{ accountId: str
         const mode = keyCensus.encryptionMode;
         const row = await tx.workflowRunInvocation.findFirst({ where: { id: params.invocationId, runId: params.runId }, select: { ...invocationSelect, filmEnvelope: true } });
         if (!row || isWorkflowRunRevisionRecordV1(row)) throw new WorkflowRunServiceError("run_not_found");
-        assertWorkflowStoredEnvelopeOuterForMode({ raw: row.contentEnvelope, mode, binding: { v: 1, purpose: "invocation_progress", accountId: keyCensus.ownerAccountId, runId: params.runId, recordId: row.id, sequence: row.sequence.toString(), parentRecordId: row.parentRecordId, memberOrdinal: row.memberOrdinal.toString(), attempt: row.attempt.toString() } });
+        assertWorkflowStoredEnvelopeOuterForMode({ raw: row.contentEnvelope, allowReviewUpdateAttribution: true, mode, binding: { v: 1, purpose: "invocation_progress", accountId: keyCensus.ownerAccountId, runId: params.runId, recordId: row.id, sequence: row.sequence.toString(), parentRecordId: row.parentRecordId, memberOrdinal: row.memberOrdinal.toString(), attempt: row.attempt.toString() } });
         const destinationEnvelopes = row.parentRecordId === null
             ? (await readWorkflowDestinationEnvelopesByRootInTx(tx, [row.id])).get(row.id)
             : undefined;
@@ -4436,6 +4442,7 @@ export async function getCurrentWorkflowRunInvocation(params: Readonly<{
         if (!row) return { invocation: null, parentRevision: run.revision, keyCensus };
         assertWorkflowStoredEnvelopeOuterForMode({
             raw: row.contentEnvelope,
+            allowReviewUpdateAttribution: true,
             mode,
             binding: {
                 v: 1,
@@ -4698,7 +4705,7 @@ type WorkflowInvocationFactParams = Readonly<{
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
     cancelCleanup?: true;
 } & (
-    | { parentAttempt: number; expectedRevision?: never; resolution?: "observed_terminal_execution" }
+    | { parentAttempt: number; expectedRevision?: never; resolution?: "observed_terminal_execution" | "review_update_refusal" }
     | { expectedRevision: number; parentAttempt?: never; resolution: "observed_terminal_execution" | "root_list_progress" | "root_answer_recording" }
 )> & WorkflowLifecyclePoolInput;
 
@@ -4723,6 +4730,11 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
     const inputDeliverable = params.expectedLifecycle !== "admitting" && params.lifecycle === "admitting";
     const terminalAnswerRecording = params.resolution === "root_answer_recording";
     const recoveredRootProgress = params.resolution === "root_list_progress";
+    const reviewUpdateRefusal = params.resolution === "review_update_refusal";
+    if (reviewUpdateRefusal && (observation || params.expectedLifecycle !== "completed" || params.lifecycle !== "completed"
+        || params.cancelCleanup || params.discussionRound || params.destinationWrites?.length || params.onStop !== undefined)) {
+        throw new WorkflowRunServiceError("invalid_input");
+    }
     const rootProjection = terminalAnswerRecording || recoveredRootProgress;
     if (terminalAnswerRecording && (params.expectedLifecycle !== "completed" || params.lifecycle !== "completed"
         || params.cancelCleanup || params.discussionRound || params.destinationWrites?.length)) {
@@ -4781,9 +4793,9 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
         } satisfies Prisma.AutomationRunWhereInput
             : observation ? workflowInvocationObservationRunWhere({ accountId: params.accountId,
             runId: params.runId, machineId: params.machineId, expectedRevision: parentCurrentness })
-            : inputAdmission ? workflowInputAdmissionWhere({
+            : inputAdmission || reviewUpdateRefusal ? workflowInputAdmissionWhere({
                 accountId: params.accountId, runId: params.runId, machineId: params.machineId,
-                parentAttempt: parentCurrentness, allowCancelCleanup: true,
+                parentAttempt: parentCurrentness, allowCancelCleanup: inputAdmission,
             }) : {
             id: params.runId, accountId: params.accountId,
             assignments: { some: { machineId: params.machineId } }, workflowCustodyState: "pending",
@@ -4833,6 +4845,9 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
         if (!current || isWorkflowRunRevisionRecordV1(current)
             || current.contentRevision !== params.expectedContentRevision) throw new WorkflowRunServiceError("currentness_conflict");
         if (waitEndsAt !== undefined && current.parentRecordId === null) throw new WorkflowRunServiceError("invalid_input");
+        if (reviewUpdateRefusal && (current.parentRecordId === null || current.waitDateOnly === true
+            || isWorkflowAdmissionReviewInvocationV1(current)
+            || isWorkflowActionApprovalInvocationV1(current))) throw new WorkflowRunServiceError("invalid_input");
         if (destinationWrites.length && current.parentRecordId !== null) throw new WorkflowRunServiceError("invalid_input");
         validateWorkflowDestinationWrites({ ...params, mode, writes: destinationWrites });
         if (params.discussionRound && current.parentRecordId !== null) throw new WorkflowRunServiceError('invalid_input');
@@ -4855,7 +4870,7 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
             if (destinationWrites.length) throw new WorkflowRunServiceError("invalid_input");
             return await acknowledge(current, run.revision);
         }
-        if (isTerminalWorkflowInvocationLifecycleV1(current.lifecycle) && !terminalAnswerRecording
+        if (isTerminalWorkflowInvocationLifecycleV1(current.lifecycle) && !terminalAnswerRecording && !reviewUpdateRefusal
             && !(current.lifecycle === "outcome_uncertain" && resolvesObservedTerminal)) {
             throw new WorkflowRunServiceError("currentness_conflict");
         }
@@ -5059,7 +5074,7 @@ export async function recordWorkflowRunOriginInputWithdrawn(params: Readonly<{
         const cancelled = current.lifecycle === "cancel_requested" || current.lifecycle === "cancelled" || terminal;
         if (!paused && !cancelled) throw new WorkflowRunServiceError("currentness_conflict");
         const lifecycle = cancelled ? "cancelled" : "pending";
-        assertWorkflowStoredEnvelopeOuterForMode({ raw: current.contentEnvelope, mode, binding: { v: 1, purpose: "invocation_progress", accountId: params.accountId, runId: params.runId, recordId: current.id, sequence: current.sequence.toString(), parentRecordId: current.parentRecordId, memberOrdinal: current.memberOrdinal.toString(), attempt: current.attempt.toString() } });
+        assertWorkflowStoredEnvelopeOuterForMode({ raw: current.contentEnvelope, allowReviewUpdateAttribution: true, mode, binding: { v: 1, purpose: "invocation_progress", accountId: params.accountId, runId: params.runId, recordId: current.id, sequence: current.sequence.toString(), parentRecordId: current.parentRecordId, memberOrdinal: current.memberOrdinal.toString(), attempt: current.attempt.toString() } });
         if (current.lifecycle === lifecycle) return { index: projectInvocation(current) };
         const expectedLifecycle = ORIGIN_INPUT_CANDIDATE_LIFECYCLES.find((state) => state === current.lifecycle);
         if (!expectedLifecycle) throw new WorkflowRunServiceError("currentness_conflict");
