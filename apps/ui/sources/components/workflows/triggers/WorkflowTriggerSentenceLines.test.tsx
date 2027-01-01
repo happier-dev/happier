@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { FOLDER_FILE_ARRIVED_EVENT_REF_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -364,6 +365,28 @@ it('lets the Folder Watch machine prerequisite wrap in the Source field', async 
     expect(instruction).toHaveLength(1);
     expect(instruction[0]!.props.numberOfLines).toBeUndefined();
   } finally { await screen.unmount(); }
+});
+
+it.each([
+  [EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, 'ask'],
+  [null, 'run'],
+  [undefined, null],
+] as const)('shows the configured Event approval choice (%s) with the source', async (defaultApprovalProfileId, choice) => {
+  const eventRef = { pluginId: 'acme.deploy', localId: 'released' };
+  const screen = await renderScreen(
+    <WorkflowTriggerBlock testID="event" title="Event" when={{ kind: 'pluginEvent', value: {
+      kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: 'source', sourceContractVersion: 1,
+      sourceConfig: {}, displayLabel: 'Releases', filter: null, maximumObservationAgeMs: null,
+      observationTransport: { kind: 'durablePush' }, defaultApprovalProfileId,
+    } }} enabled incomplete={false} startOptions={[]} onSelectStart={() => {}}
+      onChangeWhen={() => {}} onRemove={() => {}} machineId={null} serverId={null} />,
+  );
+  expect(screen.getTextContent()).toContain('Releases');
+  if (choice === null) {
+    expect(screen.getTextContent()).not.toContain(t('workflows.triggers.guided.profile.stranger.title'));
+  } else {
+    expect(screen.getTextContent()).toContain(t(`workflows.triggers.guided.profile.stranger.${choice}`));
+  }
 });
 
 it('keeps the end of configured Folder Watch paths visible in their Source fields', async () => {

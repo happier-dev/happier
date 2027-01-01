@@ -93,7 +93,7 @@ import {
 import { useProposedScheduleOccurrence } from './useProposedScheduleOccurrence';
 import { useScheduleNextDates } from './useScheduleNextDates';
 import { useTriggerScheduleCommands } from './useTriggerScheduleCommands';
-import { EventSourceApprovalProfile } from '@/components/automations/editor/EventSourceApprovalProfile';
+import { EventSourceApprovalProfile, readEventSourceApprovalChoice } from '@/components/automations/editor/EventSourceApprovalProfile';
 import { ScheduleTimeZoneField } from './ScheduleTimeZoneField';
 import {
   isDeployFinishedTrigger,
@@ -319,27 +319,37 @@ export function WorkflowTriggerBlock(
       editorMaxHeight={eventStep.maxHeight}
       editorPresentation={hostedStep && !props.folderSetup ? 'floating' : 'inFlow'}
       folderSetup={props.folderSetup}
-      renderEntry={(entry) => (<>
-        <TrackRow
-          label={t('workflows.triggers.card.source')}
-          trackKey={`${props.testID}-source`}
-        >
-          <View style={styles.selectBox}>
-            <FieldButton
-              testID={`${props.testID}-configure-event`}
-              label={t('workflows.triggers.card.source')}
-              value={setupNeedsMachine ? t('automations.form.trigger.eventCatalogNeedsMachine')
-                : props.eventSourceIssue ? t('workflows.triggers.activity.history.sourceUnavailable')
-                  : entry.detail ?? t(props.folderSetup ? 'session.composerBanners.promptLink.chooseFolder' : 'workflows.triggers.card.setUp')}
-              valueIsPath={folderEvent && !setupNeedsMachine && !props.eventSourceIssue && entry.detail !== undefined}
-              onPress={setupNeedsMachine ? undefined : entry.onPress}
-            />
-          </View>
-        </TrackRow>
-        {props.eventSourceIssue
-          ? <PluginTriggerSourceLine testID={`${props.testID}-source-issue`} tone="warning" reason={props.eventSourceIssue} />
-          : null}
-      </>)}
+      showSavedApprovalChoice={hostedStep !== null}
+      renderEntry={(entry) => {
+        const choice = readEventSourceApprovalChoice(entry.defaultApprovalProfileId);
+        return <>
+          <TrackRow
+            label={t('workflows.triggers.card.source')}
+            trackKey={`${props.testID}-source`}
+          >
+            <View style={styles.selectBox}>
+              <FieldButton
+                testID={`${props.testID}-configure-event`}
+                label={t('workflows.triggers.card.source')}
+                value={setupNeedsMachine ? t('automations.form.trigger.eventCatalogNeedsMachine')
+                  : props.eventSourceIssue ? t('workflows.triggers.activity.history.sourceUnavailable')
+                    : entry.detail ?? t(props.folderSetup ? 'session.composerBanners.promptLink.chooseFolder' : 'workflows.triggers.card.setUp')}
+                valueIsPath={folderEvent && !setupNeedsMachine && !props.eventSourceIssue && entry.detail !== undefined}
+                onPress={setupNeedsMachine ? undefined : entry.onPress}
+              />
+            </View>
+          </TrackRow>
+          {choice !== null ? (
+            <TrackRow label={t('workflows.triggers.guided.profile.stranger.title')}
+              trackKey={`${props.testID}-approval-choice`} labelAlign="center">
+              <Text style={styles.value}>{t(`workflows.triggers.guided.profile.stranger.${choice}`)}</Text>
+            </TrackRow>
+          ) : null}
+          {props.eventSourceIssue
+            ? <PluginTriggerSourceLine testID={`${props.testID}-source-issue`} tone="warning" reason={props.eventSourceIssue} />
+            : null}
+        </>;
+      }}
     />
   ) : null;
   const effectivelyEnabled = props.enabled && !props.scheduleSetOff;

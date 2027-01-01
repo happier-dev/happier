@@ -484,7 +484,9 @@ async function runStartup(f: Awaited<ReturnType<typeof createFixture>>, started:
     }),
     observeOperation: (operation, options) => operations.handlers.getV2({ operationId: operation.operationId,
       ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
-      ...(options.includeSetupReview ? { includeSetupReview: true } : {}) }, { ...rpcContext, ...(options.signal ? { signal: options.signal } : {}) }),
+      ...(options.includeSetupReview ? { includeSetupReview: true } : {}),
+      ...(options.sinceRevision !== undefined ? { sinceRevision: options.sinceRevision } : {}) },
+      { ...rpcContext, ...(options.signal ? { signal: options.signal } : {}) }),
     cancelOperation: async operation => operations.runner.cancel({ accountId: 'bob', machineId }, operation.operationId), cleanupOnFailure: async () => {},
   }));
 }
@@ -2274,7 +2276,15 @@ describe('prepareHeldWorkflowSessionStart', () => {
     await withGuestRun('guest', async f => {
       const home = await serveWaitingRule(f, 'failed');
       const credentials = withWaitingRule(f);
-      const startup = runStartup(f, await f.prepare(credentials), credentials).then(() => 'started', () => 'ended');
+      const observations: Parameters<NonNullable<Parameters<typeof runObservedWorkflowSessionStartup>[0]['onObservation']>>[0][] = [];
+      let finish!: () => void;
+      const finishStartup = new Promise<void>(resolve => { finish = resolve; });
+      const startup = runStartup(f, await f.prepare(credentials), credentials, {
+        creationKey: `workflow:${runId}:step`,
+        request: { credentials, directory: process.cwd(), machineId, accountEncryptionCurrentness: null, workDepth: 1,
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+        onObservation: async operation => { observations.push(operation); },
+      }, undefined, async () => { await finishStartup; }).then(() => 'started', () => 'ended');
       const inHome = <T,>(run: () => Promise<T>) => runWithServerHttpBaseUrl('http://home.test', run);
       const { artifactId, yes } = await vi.waitFor(async () => {
         const [artifactId] = home.artifacts.rows.keys();
@@ -2313,7 +2323,20 @@ describe('prepareHeldWorkflowSessionStart', () => {
       // The Home delivers a yes in the guest's name to the waiting step, as the decision's own owner does on this computer.
       expect(await getSharedBlockingApprovalCoordinator().resolveBlockingDecision({ artifactId, request: yes,
         decision: 'approve', decisionAuthority: 'present_user' })).toEqual({ resolved: true });
-      expect(await startup).toBe(answers === 'guest' ? 'started' : 'ended');
+      try {
+        if (answers === 'guest') {
+          await vi.waitFor(() => {
+            const hold = observations.findIndex(operation => operation.progress?.kind === 'phase'
+              && operation.progress.phase === 'waiting_for_approval');
+            expect(hold).toBeGreaterThanOrEqual(0);
+            expect(observations.slice(hold + 1)).toContainEqual(expect.objectContaining({ state: 'running' }));
+            expect(observations.at(-1)?.progress).not.toMatchObject({ phase: 'waiting_for_approval' });
+          });
+        }
+      } finally {
+        finish();
+        expect(await startup).toBe(answers === 'guest' ? 'started' : 'ended');
+      }
       expect(f.births).toHaveLength(answers === 'guest' ? 1 : 0);
     });
   });

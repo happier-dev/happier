@@ -888,7 +888,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     [derivedStructure, props.definition, props.frozenChildren, props.invocations, reviewers, structureProgressById, suiteTests]);
     // Rows keep their identity through live updates that change no recorded status.
     const recordedStatuses = useStableValueBySignature(projectedStatuses,
-        [...projectedStatuses].map(([id, status]) => `${id}:${status.label}`).join('|'));
+        [...projectedStatuses].map(([id, status]) => `${id}:${status.label}:${status.sessionStarting === true}`).join('|'));
     const held = props.run.heldStep;
     const permissionHold = held?.kind === 'child_session_permission' ? held : null;
     const attentionRows = React.useMemo(
@@ -1379,6 +1379,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         : undefined;
     const runningStep = runningInvocation === undefined ? null : invocationLabel(runningInvocation);
     const runningOccurrence = runningInvocation === undefined ? null : invocationOccurrenceLabel(runningInvocation);
+    const runningStepLabel = runningStep === null ? null : runningOccurrence === null ? runningStep : `${runningStep} · ${runningOccurrence}`;
+    const runningStatus = runningInvocation === undefined ? undefined : recordedStatuses.get(runningInvocation.id);
+    const sessionStarting = runningStatus?.sessionStarting && outcomeWord === t('workflows.runState.running')
+        ? runningStatus.label : null;
     // A Run held only on a Wait for you that Needs you already names says so in its status word alone, rather than
     // "Waiting for you — X is waiting for you." beside the row naming X (U8 R4 A1).
     const holdNamedBelow = props.run.state === 'waiting_for_review' && firstAttention !== undefined
@@ -1399,7 +1403,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             historyComplete: props.invocationHistoryComplete,
             failure: failedStepLabel === null ? null : { step: failedStepLabel, lifecycle: failedStepFacts?.lifecycle },
             setup: runSetupOutcome,
-            runningStep: runningStep === null ? null : runningOccurrence === null ? runningStep : `${runningStep} · ${runningOccurrence}`,
+            runningStep: runningStepLabel,
             attention: firstAttention === undefined || firstAttentionLabel === null ? null : {
                 step: firstAttentionOccurrence === null ? firstAttentionLabel : `${firstAttentionLabel} · ${firstAttentionOccurrence}`,
                 waitForYou: attentionWaitsForYou(firstAttention) || asksQuestion(firstAttention),
@@ -1423,9 +1427,12 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const testHeadline = stopPending || outcomeIsAttention || props.run.hasFailedSteps && workflowRunEndShowsFailedSteps(props.run.state) ? null
         : purpose === 'test' ? describeWorkflowTestOutcome({ run: props.run, stoppedStep })
             : suiteResults === null ? null : describeWorkflowSuiteOutcome({ run: props.run, counts: suiteCounts, stoppedStep });
-    const headlineWord = testHeadline?.word ?? outcomeWord;
-    const headlineLine = testHeadline === null ? outcomeLine : testHeadline.sentence === '' ? testHeadline.word
-        : t('workflows.run.outcomeLine', testHeadline);
+    const headlineWord = testHeadline?.word ?? sessionStarting ?? outcomeWord;
+    const headlineLine = testHeadline !== null
+        ? testHeadline.sentence === '' ? testHeadline.word : t('workflows.run.outcomeLine', testHeadline)
+        : sessionStarting === null ? outcomeLine : formatWorkflowRunOutcomeLine({
+            word: sessionStarting, sentence: runningStepLabel ?? sessionStarting,
+        });
     const failureReason = props.errorIsFailureReason ? null
         : machineEndedReason !== null ? (testHeadline === null ? null : machineEndedReason)
         : unansweredReason !== null ? unansweredReason

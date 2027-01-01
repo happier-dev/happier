@@ -730,7 +730,7 @@ export type WorkflowSessionStartupHost = Readonly<{
   sessionCreationInstallation?: Pick<CurrentMachineInstallation['identity'], 'installationId' | 'privateKey'>;
   transport(operation: Parameters<Parameters<HostActionOperationRuntime['observeExecution']>[0]['execute']>[0]): DirectSpawnedSessionTransport;
   observeOperation(operation: ActionCompletionOperation, options: Readonly<{
-    waitForTerminal: boolean; includeSetupReview: boolean; signal?: AbortSignal;
+    waitForTerminal: boolean; includeSetupReview: boolean; signal?: AbortSignal; sinceRevision?: number;
   }>): Promise<unknown>;
   cancelOperation(operation: ActionCompletionOperation): Promise<unknown>;
   cleanupOnFailure(): Promise<void>;
@@ -764,12 +764,13 @@ export async function runObservedWorkflowSessionStartup(
     if (cancelAcceptedStartup) cancelAcceptedStartup();
     else if (address) await host.cancelOperation(address);
   };
-  const read = async (waitForTerminal: boolean, includeSetupReview: boolean, readSignal = observation.signal) => {
+  const read = async (waitForTerminal: boolean, includeSetupReview: boolean, readSignal = observation.signal, sinceRevision?: number) => {
     if (!address || address.serverId !== host.serverId || address.machineId !== host.machineId) {
       throw new Error('workflow_invocation_fact_conflict');
     }
     const parsed = ActionOperationGetV1ResponseSchema.parse(await host.observeOperation(address, {
       waitForTerminal, includeSetupReview, ...(readSignal ? { signal: readSignal } : {}),
+      ...(sinceRevision !== undefined ? { sinceRevision } : {}),
     }));
     const operation = parsed.kind === 'found' ? parsed.operation
       : readRetainedWorkflowSessionStartupFailure(input.retainedOperationSnapshot, address, input.creationKey);
@@ -1104,15 +1105,14 @@ export async function runObservedWorkflowSessionStartup(
     const completion = (async () => {
       let operation = initialOperation ?? await read(false, false);
       if (!initialOperation) await input.onObservation?.(operation);
-      if (operation.state === 'running' || operation.state === 'accepted') {
-        operation = await read(true, true);
+      while ((operation.state === 'running' || operation.state === 'accepted') && !operation.observation) {
+        const held = operation.setupReview
+          || operation.progress?.kind === 'phase' && operation.progress.phase === 'waiting_for_approval';
+        // Let the operation's revision stream carry the release before Session birth.
+        const next = await read(true, !held, observation.signal, held ? operation.revision : undefined);
+        if (next.revision === operation.revision) break;
+        operation = next;
         if (operation.state !== 'succeeded') await input.onObservation?.(operation);
-        if (operation.setupReview || operation.progress?.kind === 'phase' && operation.progress.phase === 'waiting_for_approval') {
-          // The explicit review read publishes the hold. Its original operation
-          // then owns consent and birth while this terminal-only read waits.
-          operation = await read(true, false);
-          if (operation.state === 'failed') await input.onObservation?.(operation);
-        }
       }
       if (operation.state === 'cancelled') throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
       if (operation.state === 'failed') {

@@ -1,4 +1,4 @@
-import { SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WORKFLOW_FINAL_REPORT_RESULT_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { normalizeWorkflowRunResultPreview } from '@/components/workflows/presentation/resultPreview';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -3388,6 +3388,35 @@ describe('WorkflowRunContent', () => {
     expect(outcome).not.toContain(`workflows.run.${other}`);
     const row = screen.findAllByType(Item).find(item => item.props.testID === 'workflow-run-needs-you-step-held');
     expect(row?.props.subtitle).toBe(sessionPermissionPending ? 'workflows.invocationState.waiting_for_approval' : word);
+  });
+
+  it('says the Run is starting and removes Review when its Session startup hold clears', async () => {
+    const run = createWorkflowRunSummaryFixture({ id: 'run-1', state: 'running' });
+    const row = createWorkflowInvocationIndexFixture({
+      id: 'start', parentRecordId: 'root', memberOrdinal: '0', sequence: '1', lifecycle: 'waiting_for_approval',
+    });
+    const root = createWorkflowInvocationIndexFixture({ id: 'root', parentRecordId: null, memberOrdinal: '0', sequence: '0' });
+    const screen = await renderContent({
+      run: { ...run, attentionRequired: true },
+      definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'step', id: 'write', name: 'Write the file',
+        document: { text: 'Write the file', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] }),
+      invocationStructure: new Map([
+        ['root', { invocationId: 'root', blockId: '$root', nodeId: null, occurrence: [], isFrame: true, coverageKind: 'structural' }],
+        ['start', { invocationId: 'start', blockId: 'write', nodeId: 'write', occurrence: [], isFrame: false, coverageKind: 'executable' }],
+      ]),
+      invocations: [root, row],
+      invocationProgressById: new Map([['start', WorkflowProgressEnvelopeV1Schema.parse({
+        kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'write', scope: [] }, blockKind: 'step',
+        attempt: '0', logicalInvocationRecordId: 'start', execution: {
+          kind: 'action', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, actionRequestId: 'request', localInputId: 'request',
+          input: { creationKey: 'request' }, awaitedOperations: [{ key: 'startup', serverId: 'home', machineId: 'computer', operationId: 'op' }],
+        },
+      })]]),
+    });
+    expect(screen.findByTestId('workflow-run-needs-you-start')).toBeTruthy();
+    await screen.updateContent({ run, invocations: [root, { ...row, lifecycle: 'running' }] });
+    expect(screen.findByTestId('workflow-run-needs-you-start')).toBeNull();
+    expect(String(screen.findByTestId('workflow-run-outcome')?.props.children)).toContain('"word":"workflows.start.starting"');
   });
 
   it('shows no usage line when the provider supplied none', async () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WorkflowProgressEnvelopeV1Schema, type WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createWorkflowSuiteRunFixture } from '@/dev/testkit/fixtures/workflowSuiteRunFixtures';
 
@@ -108,6 +109,24 @@ describe('the tests of a suite', () => {
             invocations: [createWorkflowInvocationIndexFixture({ id: 'held', lifecycle: 'waiting_for_approval' })],
             progressById: new Map([['held', { blockKind: 'step', ...progress } as unknown as WorkflowProgressEnvelopeV1]]) });
         expect(statuses.get('held')?.label).toBe(label);
+    });
+
+    it('names the start of a Session after its approval hold is released', () => {
+        const id = 'start';
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', invocationPath: { blockId: id, scope: [] }, blockKind: 'action', attempt: '0',
+            logicalInvocationRecordId: id, execution: {
+                kind: 'action', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, actionRequestId: 'request', localInputId: 'request',
+                input: { creationKey: 'request' }, awaitedOperations: [{ key: 'startup', serverId: 'home', machineId: 'computer', operationId: 'op' }],
+            },
+        });
+        const status = (lifecycle: 'running' | 'waiting_for_approval' | 'completed') => projectWorkflowRecordedStatuses({
+            definition: null, reviewers: new Map(), tests: [], structure: new Map(),
+            invocations: [createWorkflowInvocationIndexFixture({ id, lifecycle })], progressById: new Map([[id, progress]]),
+        }).get(id);
+        expect(status('waiting_for_approval')).toBeUndefined();
+        expect(status('running')).toMatchObject({ label: 'workflows.start.starting' });
+        expect(status('completed')).toBeUndefined();
     });
 
     it('marks a test and its setup "Not set up" on their step rows, and leaves the step that stopped its own state', () => {

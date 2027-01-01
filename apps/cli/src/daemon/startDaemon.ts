@@ -5517,7 +5517,8 @@ export async function startDaemon(
                       observeOperation: async (operation, options) => await input.machineActionDirectTargetTransport.invoke(
                         ACTION_OPERATION_RPC_METHODS_V2.get, { operationId: operation.operationId,
                           ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
-                          ...(options.includeSetupReview ? { includeSetupReview: true } : {}) },
+                          ...(options.includeSetupReview ? { includeSetupReview: true } : {}),
+                          ...(options.sinceRevision !== undefined ? { sinceRevision: options.sinceRevision } : {}) },
                         options.signal ? { signal: options.signal } : undefined),
                       cancelOperation: async operation => await input.machineActionDirectTargetTransport.invoke(
                         ACTION_OPERATION_RPC_METHODS_V1.cancel, { operationId: operation.operationId }),

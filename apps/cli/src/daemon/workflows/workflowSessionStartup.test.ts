@@ -467,6 +467,7 @@ describe('workflowSessionStartup observation and pre-spawn concurrency contracts
     const creationKey = `workflow:${runId}:${invocationId}`;
     const launchErrorCode = 'agent_cli_not_runnable';
     const observedHold = createDeferred<void>();
+    const finishStartup = createDeferred<void>();
     const observations: ActionOperationSnapshotV1[] = [];
     const operations = createHostActionOperationRuntime({
       machineId: scope.machineId,
@@ -477,7 +478,7 @@ describe('workflowSessionStartup observation and pre-spawn concurrency contracts
 
     let launchResponse: ReturnType<typeof operations.observeExecution> | undefined;
 
-    await expect(runAdmittedObservedWorkflowSessionStartup({
+    const startup = runAdmittedObservedWorkflowSessionStartup({
       creationKey,
       request: {
         credentials,
@@ -512,6 +513,7 @@ describe('workflowSessionStartup observation and pre-spawn concurrency contracts
           });
           await observedHold.promise;
           operation.operationProgress.update({ label: 'Continuing' });
+          await finishStartup.promise;
           return {
             type: 'error',
             errorCode: 'SPAWN_FAILED',
@@ -523,16 +525,27 @@ describe('workflowSessionStartup observation and pre-spawn concurrency contracts
       }),
       observeOperation: async (target, options) => {
         // The launch reply can arrive before the terminal-only observation.
-        if (options.waitForTerminal && !options.includeSetupReview) await launchResponse;
+        const { sinceRevision } = options;
+        if (options.waitForTerminal && !options.includeSetupReview && sinceRevision === undefined) await launchResponse;
         return operations.handlers.getV2({
           operationId: target.operationId,
           ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
           ...(options.includeSetupReview ? { includeSetupReview: true } : {}),
+          ...(sinceRevision !== undefined ? { sinceRevision } : {}),
         }, options.signal ? { signal: options.signal } : undefined);
       },
       cancelOperation: async target => operations.runner.cancel(scope, target.operationId),
       cleanupOnFailure: async () => {},
-    })).rejects.toMatchObject({ code: launchErrorCode });
+    });
+    const startupOutcome = expect(startup).rejects.toMatchObject({ code: launchErrorCode });
+    try {
+      await vi.waitFor(() => expect(observations).toContainEqual(expect.objectContaining({
+        state: 'running', progress: expect.objectContaining({ label: 'Continuing' }),
+      })));
+    } finally {
+      finishStartup.resolve();
+      await startupOutcome;
+    }
     await expect(launchResponse).resolves.toMatchObject({
       ok: true, result: { type: 'error', launchError: { code: launchErrorCode } },
     });

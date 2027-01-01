@@ -419,6 +419,30 @@ describe('linked AgentState approvals without a matching call', () => {
 });
 
 describe('linked Session permission deliveries', () => {
+    it.each(['approved', 'denied'] as const)('restores the offered write path for a %s call from transcript alone', status => {
+        const scope = { id: requestId, turnId, toolCallId };
+        const meta = { source: 'runtime', runtimeTurnId: turnId };
+        const call = row(1, { type: 'tool-call', callId: toolCallId, name: 'Write', input: { provider: 'OpenCode' } }, {
+            ...meta, runtimeEventKind: 'tool-call',
+        });
+        const offer = row(2, {
+            type: 'tool-call', callId: requestId, id: `permission-request:${requestId}:200:pending`,
+            name: 'Write', input: { file_path: '/home/happier/hello.txt' }, permission: { ...scope, status: 'pending', nativeChoices },
+        });
+        const settlement = row(3, {
+            type: 'tool-call', callId: requestId, id: `permission-request:${requestId}:200:settled`,
+            name: 'Write', input: {}, permission: { ...scope, status, decision: status },
+        });
+        const result = row(4, { type: 'tool-result', callId: toolCallId, output: status, isError: status === 'denied' }, {
+            ...meta, runtimeEventKind: 'tool-result',
+        });
+        for (const batches of [[[call, offer, settlement, result]], [[call, settlement, result], [offer]]]) {
+            expect(apply(batches)).toMatchObject([{ tool: {
+                input: { provider: 'OpenCode', file_path: '/home/happier/hello.txt' }, permission: { status },
+            } }]);
+        }
+    });
+
     it.each(['approved', 'denied'] as const)('shows each %s call once across state, transcript and paging', status => {
         const orders = ['state first', 'offer first', 'call first', 'result first', 'newest page first', 'distinct request ids', 'distinct request ids on reload'] as const;
         for (const order of orders) {

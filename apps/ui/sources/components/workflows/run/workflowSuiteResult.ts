@@ -1,3 +1,4 @@
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowRunAcceptedContextV1, WorkflowSuiteMemberResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
@@ -258,15 +259,22 @@ export function projectWorkflowRecordedStatuses(params: Readonly<{
     structure: ReadonlyMap<string, WorkflowInvocationStructureEntry>;
     progressById: ReadonlyMap<string, WorkflowProgressEnvelopeV1> | undefined;
     frozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>>;
-}>): ReadonlyMap<string, WorkflowRecordedStatus> {
-    const statuses = new Map<string, WorkflowRecordedStatus>();
+}>): ReadonlyMap<string, WorkflowRecordedStatus & Readonly<{ sessionStarting?: true }>> {
+    const statuses = new Map<string, WorkflowRecordedStatus & Readonly<{ sessionStarting?: true }>>();
     for (const { id, lifecycle, waitDateOnly } of params.invocations) {
-        if (isWorkflowQuestionHold(lifecycle, params.progressById?.get(id))) {
+        const progress = params.progressById?.get(id);
+        const execution = progress?.execution;
+        if (lifecycle === 'running' && execution?.kind === 'action' && execution.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+            && execution.awaitedOperations?.some(operation => operation.key === 'startup')) {
+            const { variant, marker } = describeWorkflowInvocationLifecycle(lifecycle);
+            statuses.set(id, { label: t('workflows.start.starting'), variant, marker, named: false, sessionStarting: true });
+        }
+        if (isWorkflowQuestionHold(lifecycle, progress)) {
             const { variant, marker } = describeWorkflowInvocationLifecycle(lifecycle);
             statuses.set(id, { label: t('tools.askUserQuestion.trayWaits'), variant, marker, named: false });
         }
         if (lifecycle !== 'skipped' && waitDateOnly !== true) continue;
-        const status = describeWorkflowWaitDateStatus(lifecycle, params.progressById?.get(id)?.wait ?? (lifecycle === 'skipped' ? undefined
+        const status = describeWorkflowWaitDateStatus(lifecycle, progress?.wait ?? (lifecycle === 'skipped' ? undefined
             : readWorkflowAuthoredWait(params.definition, params.frozenChildren, params.structure.get(id))));
         if (status !== null) statuses.set(id, status);
     }

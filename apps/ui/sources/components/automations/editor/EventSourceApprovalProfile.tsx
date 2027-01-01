@@ -12,6 +12,10 @@ import type { PluginEventAutomationComposerModel } from './usePluginEventAutomat
 /** A stored profile to read by id; Account settings and the built-in ones need no read. */
 const readableId = (id: string | null | undefined) => id == null || getBuiltInApprovalProfileV1(id) ? undefined : id;
 
+export function readEventSourceApprovalChoice(profileId: string | null | undefined): 'run' | 'ask' | null {
+    return profileId === null ? 'run' : profileId === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID ? 'ask' : null;
+}
+
 /**
  * How the runs of one trigger start. Where strangers can write to its source the person chooses once, with nothing
  * preselected, and what they choose holds. A profile chosen before is named until they pick one of the two.
@@ -53,7 +57,7 @@ export function EventSourceApprovalProfile({ scope, value, strangersCanWrite, on
         title={t('workflows.triggers.guided.profile.stranger.title')}
         subtitle={[strangersCanWrite ? t('workflows.triggers.guided.profile.stranger.reaches') : undefined, outcome, existingSessionNotice, keptProfilesNotice]
             .filter((line) => line !== undefined).join(' ') || undefined}
-        value={value === null ? 'run' : value === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID ? 'ask' : null}
+        value={readEventSourceApprovalChoice(value)}
         onChange={(choice) => onChange(choice === 'run' ? null : EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)}
         options={[
             { id: 'run', label: t('workflows.triggers.guided.profile.stranger.run') },

@@ -226,10 +226,20 @@ function hasDifferentRequestTime(current: TranscriptPermission, incoming: Transc
 
 /** Returns whether the row changed the tool. A fuller record from the Agent's own state is never replaced. */
 function applyTranscriptPermission(tool: ToolCall, permission: TranscriptPermission, options: Readonly<{ toolId: string; createdAt: number; hasCall: boolean; input: unknown }>): boolean {
-    if (tool.permission && (tool.permission.status !== 'pending' || hasDifferentRequestTime(tool.permission, permission))) return false;
+    const current = tool.permission;
+    if (current && hasDifferentRequestTime(current, permission)) return false;
     if (permission.status === 'pending') {
-        // A call that already has its outcome is no longer waiting for anybody.
-        if (tool.state !== 'running') return false;
+        // The offered operands can arrive after the call completes or on an older page.
+        // Recover them from the matching offer without restoring its pending state.
+        if (tool.state !== 'running' || (current && current.status !== 'pending')) {
+            if (current ? current.id !== options.toolId : !permission.toolCallId || !permission.turnId) return false;
+            const requested = permission.nativeChoices ? asRecord(options.input) : null;
+            if (!requested) return false;
+            const input = { ...requested, ...asRecord(tool.input) };
+            if (sameStrictJsonValue(tool.input, input)) return false;
+            tool.input = input;
+            return true;
+        }
         if (tool.permission) {
             const { questionFormV1 } = permission;
             if (tool.permission.id !== options.toolId || !questionFormV1
@@ -244,6 +254,7 @@ function applyTranscriptPermission(tool: ToolCall, permission: TranscriptPermiss
         tool.startedAt = null;
         return true;
     }
+    if (current && current.status !== 'pending') return false;
     const requestCreatedAt = permission.requestCreatedAt ?? tool.permission?.requestCreatedAt;
     tool.permission = { id: options.toolId, ...tool.permission, ...permission, requestCreatedAt };
     if (tool.state !== 'running') return true;
