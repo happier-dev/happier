@@ -81,7 +81,7 @@ function ChatScene() {
         </View>
         <View style={styles.opened} onLayout={event => setWidth(event.nativeEvent.layout.width)}>
             <View style={[styles.picture, { height: width * 0.56 }]}>{width > 0 ? KINDS.page!.picture({ width, height: width * 0.56 }) : null}</View>
-            <ArtifactResultFactsLine artifact={OPENED} collaboration={null} earlier={false} openThreadList={noop} audience={ONLY_ME} />
+            <ArtifactResultFactsLine artifact={OPENED} collaboration={null} openThreadList={noop} audience={ONLY_ME} />
         </View>
     </View>;
 }

@@ -23,7 +23,6 @@ type AllResultsCopy = Readonly<{
     /** The page of the earlier version on screen. */
     openVersion: (params: Readonly<{ n: number }>) => string;
     /** Under an opened result, in place of its facts. */
-    earlierVersion: string;
     /** Back to the conversation that made it, with the result named in its message. */
     askForChange: string;
     madeBy: string;
@@ -65,7 +64,6 @@ export const allResultsTranslations = {
         latest: ({ n }) => `Latest: ${n}`,
         goToVersion: ({ n }) => `Go to version ${n}`,
         openVersion: ({ n }) => `Open version ${n}`,
-        earlierVersion: 'This is an earlier version.',
         askForChange: 'Ask for a change',
         madeBy: 'Made by',
         whereItStands: 'Where it stands',
@@ -100,7 +98,6 @@ export const allResultsTranslations = {
         latest: ({ n }) => `Neueste: ${n}`,
         goToVersion: ({ n }) => `Zu Version ${n}`,
         openVersion: ({ n }) => `Version ${n} öffnen`,
-        earlierVersion: 'Das ist eine frühere Version.',
         askForChange: 'Ändern lassen',
         madeBy: 'Erstellt von',
         whereItStands: 'Stand',
@@ -135,7 +132,6 @@ export const allResultsTranslations = {
         latest: ({ n }) => `Última: ${n}`,
         goToVersion: ({ n }) => `Ir a la versión ${n}`,
         openVersion: ({ n }) => `Abrir la versión ${n}`,
-        earlierVersion: 'Esta es una versión anterior.',
         askForChange: 'Pedir un cambio',
         madeBy: 'Hecho por',
         whereItStands: 'Estado',
@@ -170,7 +166,6 @@ export const allResultsTranslations = {
         latest: ({ n }) => `Dernière : ${n}`,
         goToVersion: ({ n }) => `Aller à la version ${n}`,
         openVersion: ({ n }) => `Ouvrir la version ${n}`,
-        earlierVersion: 'C’est une version antérieure.',
         askForChange: 'Faire modifier',
         madeBy: 'Fait par',
         whereItStands: 'Où ça en est',
@@ -205,7 +200,6 @@ export const allResultsTranslations = {
         latest: ({ n }) => `Ultima: ${n}`,
         goToVersion: ({ n }) => `Vai alla versione ${n}`,
         openVersion: ({ n }) => `Apri la versione ${n}`,
-        earlierVersion: 'Questa è una versione precedente.',
         askForChange: 'Chiedi una modifica',
         madeBy: 'Creato da',
         whereItStands: 'A che punto è',
@@ -240,7 +234,6 @@ export const allResultsTranslations = {
         latest: ({ n }) => `Mais recente: ${n}`,
         goToVersion: ({ n }) => `Ir para a versão ${n}`,
         openVersion: ({ n }) => `Abrir a versão ${n}`,
-        earlierVersion: 'Esta é uma versão anterior.',
         askForChange: 'Pedir alteração',
         madeBy: 'Feito por',
         whereItStands: 'Situação',
@@ -275,7 +268,6 @@ export const allResultsTranslations = {
         latest: ({ n }) => `Darrera: ${n}`,
         goToVersion: ({ n }) => `Ves a la versió ${n}`,
         openVersion: ({ n }) => `Obre la versió ${n}`,
-        earlierVersion: 'Aquesta és una versió anterior.',
         askForChange: 'Demana un canvi',
         madeBy: 'Fet per',
         whereItStands: 'Estat',
@@ -310,7 +302,6 @@ export const allResultsTranslations = {
         latest: ({ n }) => `Najnowsza: ${n}`,
         goToVersion: ({ n }) => `Przejdź do wersji ${n}`,
         openVersion: ({ n }) => `Otwórz wersję ${n}`,
-        earlierVersion: 'To jest wcześniejsza wersja.',
         askForChange: 'Poproś o zmianę',
         madeBy: 'Autor',
         whereItStands: 'Stan',
@@ -345,7 +336,6 @@ export const allResultsTranslations = {
         latest: ({ n }) => `Последняя: ${n}`,
         goToVersion: ({ n }) => `К версии ${n}`,
         openVersion: ({ n }) => `Открыть версию ${n}`,
-        earlierVersion: 'Это более ранняя версия.',
         askForChange: 'Нужна правка',
         madeBy: 'Автор',
         whereItStands: 'Состояние',
@@ -380,7 +370,6 @@ export const allResultsTranslations = {
         latest: ({ n }) => `最新: ${n}`,
         goToVersion: ({ n }) => `バージョン ${n} へ`,
         openVersion: ({ n }) => `バージョン ${n} を開く`,
-        earlierVersion: 'これは以前のバージョンです。',
         askForChange: '変更を頼む',
         madeBy: '作成者',
         whereItStands: '状況',
@@ -415,7 +404,6 @@ export const allResultsTranslations = {
         latest: ({ n }) => `最新：${n}`,
         goToVersion: ({ n }) => `前往版本 ${n}`,
         openVersion: ({ n }) => `打开版本 ${n}`,
-        earlierVersion: '这是较早的版本。',
         askForChange: '请求修改',
         madeBy: '制作者',
         whereItStands: '当前状态',
@@ -450,7 +438,6 @@ export const allResultsTranslations = {
         latest: ({ n }) => `最新：${n}`,
         goToVersion: ({ n }) => `前往版本 ${n}`,
         openVersion: ({ n }) => `開啟版本 ${n}`,
-        earlierVersion: '這是較早的版本。',
         askForChange: '請求修改',
         madeBy: '製作者',
         whereItStands: '目前狀態',

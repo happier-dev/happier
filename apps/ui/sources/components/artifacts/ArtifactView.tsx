@@ -477,8 +477,8 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         {unreachable}
         {content}
         <ResultAccepted acceptance={acceptance} bodyVersion={openedVersion} actionsFollow={!pinned} />
-        {!pinned ? resultActions : acceptance ? null : <View style={styles.factsUnderWork} />}
-        <ArtifactResultFacts {...facts} earlier={earlier !== null} openThreadList={openThreadList} />
+        {!pinned ? resultActions : acceptance || earlier ? null : <View style={styles.factsUnderWork} />}
+        {earlier ? null : <ArtifactResultFacts {...facts} openThreadList={openThreadList} />}
         {openedVersion === undefined ? null : <ResultChecks checks={artifact.provenance?.checks} bodyVersion={openedVersion}
             serverId={fileSourceServerId} />}
         <ArtifactMadeBy {...facts} />
@@ -619,11 +619,11 @@ function ArtifactFacts(props: ArtifactFactsProps) {
     );
 }
 
-/** Under an opened result and its actions: what it is, or that a newer one exists (lab agents-at-work, story 2 "Look at one"). */
+/** Under the newest version of an opened result and its actions: what it is. An earlier one says so among its actions (lab agents-at-work, story 2 "Look at one"). */
 function ArtifactResultFacts(props: Omit<React.ComponentProps<typeof ArtifactResultFactsLine>, 'audience'> & Pick<ArtifactFactsProps, 'provenanceAddress'>) {
     const { artifact } = props;
     // A Doc's own page already reads who has it; any other result asks once, here, where it is said.
-    const audience = useArtifactAudience(props.earlier || props.collaboration ? null : {
+    const audience = useArtifactAudience(props.collaboration ? null : {
         artifactId: artifact.id, header: artifact.rawHeader ?? {}, ...projectArtifactOwnerFacts(artifact),
         access: artifact.access, publicAudience: artifact.publicAudience,
     }, props.provenanceAddress.serverId ?? undefined);
@@ -631,10 +631,9 @@ function ArtifactResultFacts(props: Omit<React.ComponentProps<typeof ArtifactRes
 }
 
 export function ArtifactResultFactsLine(props: Pick<ArtifactFactsProps, 'artifact' | 'collaboration' | 'fileFacts'>
-    & Readonly<{ earlier: boolean; openThreadList: () => void; audience: ArtifactAudience | null }>) {
+    & Readonly<{ openThreadList: () => void; audience: ArtifactAudience | null }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    if (props.earlier) return <Text style={[styles.factLine, styles.resultFacts]} testID="artifact:earlierVersion">{t('sessionWork.allResults.earlierVersion')}</Text>;
     const facts = readFacts(props.artifact, props.collaboration, { versionShown: true, result: true, openThreadList: props.openThreadList, fileFacts: props.fileFacts, audience: props.audience });
     const audience = facts.find(fact => fact.key === 'audience');
     return <View style={styles.resultFactRow} testID="artifact:facts">
@@ -775,6 +774,7 @@ export function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
         const lead = earlier ? <RoundButton testID="artifact:viewLatest" size={size}
             title={earlier.latest.bodyVersion === undefined ? t('artifacts.browser.history.viewLatest')
                 : t('sessionWork.allResults.goToVersion', { n: earlier.latest.bodyVersion })} onPress={earlier.onViewLatest} /> : null;
+        const earlierWords = earlier ? <Text style={[styles.factLine, styles.resultFacts]} testID="artifact:earlierVersion">{t('artifacts.browser.history.earlier')}</Text> : null;
         const page = (display: 'default' | 'secondary') => <RoundButton testID="artifact:openPage" size={size} display={display} disabled={openPage === null}
             title={earlier && bodyVersion !== undefined ? t('sessionWork.allResults.openVersion', { n: bodyVersion }) : t('sessionWork.cameBack.open.page')}
             onPress={openPage ?? undefined} />;
@@ -801,7 +801,8 @@ export function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
             {network.panel}
         </>;
         if (props.pinned) return <PagePinnedBar testID="artifact:foot" appearance={props.pinned === 'pane' ? 'embedded' : 'page'} style={props.pinned === 'pane' ? styles.paneFoot : undefined}>
-            <View ref={anchorRef} collapsable={false} style={fix ? styles.phoneFix : null} testID="artifact:actions">
+            <View ref={anchorRef} collapsable={false} style={fix || earlier ? styles.phoneFix : null} testID="artifact:actions">
+                {earlierWords}
                 {pictureWarning ? <View style={styles.actions}>{pictureWarning}</View> : null}
                 {fix ? work : null}
                 <RoundButtonSizeScope size={wide ? 'large' : size} presentation="uniform"><View style={styles.phoneRow}>
@@ -814,8 +815,11 @@ export function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
                 </View></RoundButtonSizeScope>
             </View>
         </PagePinnedBar>;
-        return <View ref={anchorRef} collapsable={false} style={[styles.resultActions, Platform.OS === 'web' && !phone ? styles.resultFoot : null]} testID="artifact:actions">
-            {useAgain}{lead}{fix ? <>{work}{acceptButton}</> : <>{acceptButton}{work}</>}{fix && isPage && !phone ? page('secondary') : null}{ask}{rest}
+        const buttons = <>
+            {useAgain}{fix ? <>{work}{acceptButton}</> : <>{acceptButton}{work}</>}{fix && isPage && !phone ? page('secondary') : null}{ask}{rest}{lead}
+        </>;
+        return <View ref={anchorRef} collapsable={false} style={[styles.resultActions, Platform.OS === 'web' && !phone ? [styles.resultFoot, earlier ? styles.earlierFoot : null] : null]} testID="artifact:actions">
+            {earlier ? <>{earlierWords}<View style={styles.earlierButtons}>{buttons}</View></> : buttons}
             {pictureWarning}
         </View>;
     }
@@ -1073,6 +1077,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     // It reaches as far out as a finding's slip, so none shows beside it.
     resultFoot: { position: 'sticky' as ViewStyle['position'], bottom: 0, zIndex: 1, backgroundColor: theme.colors.surface.base,
         marginHorizontal: -theme.space.s12, paddingHorizontal: theme.space.s12 },
+    // The words on the left, the step to the newest on the right; where both don't fit, the words stand above the buttons.
+    earlierFoot: { marginTop: theme.space.s12, marginHorizontal: -PANE_TEXT_INSET_PX, paddingHorizontal: PANE_TEXT_INSET_PX,
+        borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.subtle },
+    earlierButtons: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: theme.space.s8, marginLeft: 'auto', maxWidth: '100%' },
     paneFoot: { paddingHorizontal: PANE_TEXT_INSET_PX, paddingVertical: theme.space.s12, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.subtle },
     phoneFix: { gap: theme.space.s8 },
     phoneRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s8 },

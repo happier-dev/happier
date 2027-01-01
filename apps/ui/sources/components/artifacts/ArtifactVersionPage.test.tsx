@@ -248,6 +248,24 @@ describe('An Artifact opened at the version its link names', () => {
         await screen.unmount();
     });
 
+    it.each([
+        ['a Document', {}, 1440], ['a Document on a phone', {}, 390], ['a page on a phone', { page: true }, 390],
+        ['a Document beside its conversation', { pane: true }, 1440], ['a Document beside its conversation on a phone', { pane: true }, 390],
+    ] as const)('says once, among its actions, that %s is an earlier version', async (_what, { pane, ...of }: Readonly<{ pane?: boolean; page?: boolean }>, width) => {
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 844, scale: 1, fontScale: 1 });
+        const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', ...of,
+            ...(pane ? { render: serverId => <ArtifactDetailsTabView resource={{ kind: 'artifact', artifactId: 'report', bodyVersion: 2 }} title="Customer update"
+                serverId={serverId} sessionId="maker" onChooseVersion={() => {}} onNamed={() => {}} onClose={() => {}} /> } : {}) });
+        try {
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('artifact:viewLatest')).not.toBeNull());
+            expect(screen.findHostByTestId('artifact:foot') !== null).toBe(width === 390 && !of.page);
+            const words = t('artifacts.browser.history.earlier');
+            expect(screen.getTextContent(screen.findByTestId('artifact:actions')!)).toContain(words);
+            expect(screen.findAllHostsByTestId('artifact:earlierVersion')).toHaveLength(1);
+            expect(screen.getTextContent().split(words)).toHaveLength(2);
+        } finally { dimensions.mockRestore(); await screen.unmount(); }
+    });
+
     it('says who accepted the version that is open, on every reopening, and nothing for one nobody accepted', async () => {
         const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', ownTitle: true,
             acceptance: { 2: { acceptedBy: { bodyVersion: 2, displayName: 'Sam' }, acceptedAt: 12_345 }, 3: null } });
