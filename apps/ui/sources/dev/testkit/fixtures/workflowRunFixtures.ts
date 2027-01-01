@@ -63,7 +63,7 @@ export function createWorkflowRunSummaryFixture(overrides: SummaryOverrides = {}
 /** The same accepted Workflow row is replayed through both Account transports. */
 export async function createPressedTeamWorkflowReplayFixture(input: Readonly<{
     accountId: string; machineId: string; serverIdentityId: string; installationId: string;
-    contentRoot: Uint8Array; contentKeyFingerprint: string; presetSecret?: boolean;
+    contentRoot: Uint8Array; contentKeyFingerprint: string; presetSecret?: boolean; acceptedRunId?: string;
     randomBytes: (length: number) => Uint8Array;
 }>) {
     const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
@@ -118,14 +118,15 @@ export async function createPressedTeamWorkflowReplayFixture(input: Readonly<{
     const dataEncryptionKey = encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
         purpose: 'workflow-run', contentRoot, dataKey: runDataKey, randomBytes,
     }));
+    const acceptedRunId = input.acceptedRunId ?? runId;
     const body = {
-        run: createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: accountId, machineId }),
+        run: createWorkflowRunSummaryFixture({ id: acceptedRunId, ownerAccountId: accountId, machineId }),
         acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
             mode: 'e2ee', runDataKey, randomBytes, acceptedSnapshot: { ...accepted.snapshot, startChoicesReceipt },
-            binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+            binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: acceptedRunId },
         })),
         checkpointEnvelope: null, resultEnvelope: null,
-        keyCensus: { runId, ownerAccountId: accountId, visibleTeamId: null, encryptionMode: 'e2ee', access: 'owner',
+        keyCensus: { runId: acceptedRunId, ownerAccountId: accountId, visibleTeamId: null, encryptionMode: 'e2ee', access: 'owner',
             ownerAccountCurrentness: { mode: 'e2ee', version: 1, contentKeyFingerprint },
             dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey, recipients: [] },
     };

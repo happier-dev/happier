@@ -1293,11 +1293,18 @@ export async function readRunStartChoicesContentRoot(account: LazyActionAccountC
 export async function prepareAccountWorkflowReplaySource(account: LazyActionAccountContext,
     request: Pick<WorkflowRunStartRequestV1, 'source' | 'inputs' | 'roleOverrides'> & Readonly<{ runId?: string }>,
     machineId: string, contentRoot: Uint8Array | undefined, signal: AbortSignal | undefined) {
+    const prepared = await readAccountWorkflowReplay(account, request, machineId, contentRoot, signal);
+    return prepared?.kind === 'source' ? prepared.source : undefined;
+}
+
+async function readAccountWorkflowReplay(account: LazyActionAccountContext,
+    request: Pick<WorkflowRunStartRequestV1, 'source' | 'inputs' | 'roleOverrides'> & Readonly<{ runId?: string }>,
+    machineId: string, contentRoot: Uint8Array | undefined, signal: AbortSignal | undefined, recoverRunId?: string) {
     const replayRunId = readWorkflowStartSourceRunIdV1(request.source);
     if (!replayRunId || replayRunId === request.runId) return undefined;
     const { createWorkflowRunAccountStorage } = await import('./automations/apiWorkflowRunStorage');
-    const { prepareWorkflowReplaySourceV1 } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
-    return await prepareWorkflowReplaySourceV1({
+    const replay = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
+    const ports: Parameters<typeof replay.prepareWorkflowReplaySourceV1>[0] = {
         runId: replayRunId, targetMachineId: machineId, request,
         storage: createWorkflowRunAccountStorage(account),
         encryption: contentRoot ? { witness: { mode: 'e2ee' }, material: createAccountScopedCryptoMaterialSnapshotV1({
@@ -1308,7 +1315,11 @@ export async function prepareAccountWorkflowReplaySource(account: LazyActionAcco
                 dataKeyPurpose: 'workflow-run', workClass: 'interactive', signal,
             })) ?? null,
         signal,
-    });
+    };
+    if (recoverRunId === undefined) return { kind: 'source' as const, source: await replay.prepareWorkflowReplaySourceV1(ports) };
+    const prepared = await replay.prepareWorkflowReplayStartV1({ ...ports, destinationRunId: recoverRunId, requesterAccountId: account.accountId });
+    if (prepared.kind === 'existing') account.assertCurrent();
+    return prepared;
 }
 
 const ACTION_REQUEST_ORIGIN = {
@@ -2136,7 +2147,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const contentRoot = custody?.accountMode === 'e2ee' ? await readRunStartChoicesContentRoot(account, params.signal) : undefined;
                 if (custody?.accountMode === 'e2ee' && !contentRoot) return failure('requester_account_material_unavailable');
                 restrictedReplayContentRoot = contentRoot;
-                restrictedReplay = await prepareAccountWorkflowReplaySource(account, choices.request, receivingMachineId, contentRoot, params.signal);
+                const prepared = await readAccountWorkflowReplay(account, choices.request, receivingMachineId, contentRoot, params.signal, choices.request.runId);
+                if (prepared?.kind === 'existing') return { ok: true, result: prepared.existing };
+                restrictedReplay = prepared?.source;
             } catch (error) {
                 if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
                 return parseActionExecuteFailure(error) ?? failure('content_unavailable');
@@ -3286,8 +3299,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     // A direct Workflow also brings the person's saved sources and selected launch facts.
                     if (confirmedRun?.success) {
                         const replay = readWorkflowFullReplayRequestV1(confirmedRun.data.source);
-                        const replaySource = restrictedReplay
-                            ?? await prepareAccountWorkflowReplaySource(account, confirmedRun.data, root.machineId, contentRoot, params.signal);
+                        const prepared = restrictedReplay ? undefined
+                            : await readAccountWorkflowReplay(account, confirmedRun.data, root.machineId, contentRoot, params.signal, confirmedRun.data.runId);
+                        if (prepared?.kind === 'existing') return { ok: true, result: prepared.existing };
+                        const replaySource = restrictedReplay ?? prepared?.source;
                         workflowReplaySourceKey = replaySource?.key;
                         const reviewKey = reviewDiscussionId ? await openReviewKey(reviewDiscussionId) : undefined;
                         if (reviewDiscussionId && !reviewKey) return { ...failure('review_record_unavailable'), effectAttempted: false };

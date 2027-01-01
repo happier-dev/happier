@@ -2407,12 +2407,16 @@ async function prepareOriginalAccountAction(
       const accountMaterial = mode.mode === 'e2ee' && replayRunId ? createCliAccountScopedCryptoMaterialSnapshot(input.credentials, true) : null;
       if (mode.mode === 'e2ee' && replayRunId && !accountMaterial) return fail('requester_account_material_unavailable');
       if (replayRunId && replayRunId !== choices.request.runId) {
-        const { prepareWorkflowReplaySourceV1 } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
+        const { prepareWorkflowReplayStartV1 } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
         const { createWorkflowRunStorageClient } = await import('@/daemon/workflows/workflowRunStorageClient');
-        replay = await prepareWorkflowReplaySourceV1({ runId: replayRunId, targetMachineId: machine.id, request: choices.request,
+        const prepared = await prepareWorkflowReplayStartV1({ runId: replayRunId, targetMachineId: machine.id, request: choices.request,
+          destinationRunId: choices.request.runId, requesterAccountId: accountId,
           storage: createWorkflowRunStorageClient({ token: input.credentials.token, serverHttpBaseUrl: homeUrl }),
           encryption: accountMaterial ? { witness: { mode: 'e2ee' }, material: accountMaterial } : { witness: { mode: 'plain' } },
           signal: input.signal });
+        if (prepared.kind === 'existing') return { deliver: async () => await isCurrent()
+          ? { ok: true, result: prepared.existing } : fail('target_unavailable', 'dispatch.currentness') };
+        replay = prepared.source;
         replaySourceKey = replay?.key;
         if (restrictedWorkflow && fullReplay) {
           restrictedWorkflowStepActionIds = replay?.stepActionIds;

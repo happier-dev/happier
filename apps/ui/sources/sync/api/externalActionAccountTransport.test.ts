@@ -5328,7 +5328,7 @@ describe('captured Account Action response decoding', () => {
     it.each(['signed encrypted', 'chosen Ask', 'chosen Allow', 'predecessor Account with a saved Session step and named model',
         'predecessor Account with a saved Session step and named model after a content key change',
         'predecessor Account with a background step', 'background step with requester content', 'encrypted replay',
-        'encrypted occurrence replay', 'encrypted occurrence replay with new Roles', 'exact encrypted Test step', 'encrypted replay with new input', 'encrypted replay with a participant Preset', 'encrypted Review replay', 'encrypted replay with a replacement engine', 'unreadable encrypted replay',
+        'encrypted occurrence replay', 'encrypted occurrence replay with new Roles', 'exact encrypted Test step', 'encrypted replay with new input', 'encrypted replay with a participant Preset', 'encrypted Review replay', 'encrypted replay with a replacement engine', 'unreadable encrypted replay', 'repeat after a lost reply',
         'replay away from the computer that ran it', 'signed plain', 'other installation key', 'another Run answered',
         'Workflow with a chosen Preset', 'Workflow with a typed secret Preset', 'Workflow with an own saved secret Preset',
         'Workflow with an own saved secret only', 'Run again with a shared Preset', 'Workflow with a deleted secret Preset',
@@ -5436,8 +5436,9 @@ describe('captured Account Action response decoding', () => {
         const replayWithParticipant = variant === 'encrypted replay with a participant Preset';
         const replayWithReplacement = variant === 'encrypted replay with a replacement engine';
         const reviewReplay = variant === 'encrypted Review replay' || replayWithReplacement;
+        const lostReply = variant === 'repeat after a lost reply';
         const replay = variant === 'encrypted replay' || replayWithParticipant || replayWithNewInput
-            || reviewReplay || variant === 'unreadable encrypted replay' || otherComputer;
+            || reviewReplay || variant === 'unreadable encrypted replay' || otherComputer || lostReply;
         const exactTestStep = variant === 'exact encrypted Test step';
         const hasReplaySource = replay || occurrenceReplay || exactTestStep;
         const presetId = 'guest-review-preset';
@@ -5614,7 +5615,9 @@ describe('captured Account Action response decoding', () => {
         };
         const workflowStoragePath = 'POST /v3/automations/runs/workflow-storage';
         let sourceSnapshot: unknown;
+        const replayReads: string[] = [];
         if (hasReplaySource) {
+            const snapshotRunId = lostReply ? input.runId : sourceRunId;
             const { LaunchProfileV2Schema } = await import('@happier-dev/protocol/profiles/v2/schema');
             const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Guest reviewer', createdAt: 1, updatedAt: 2 });
             const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
@@ -5670,18 +5673,22 @@ describe('captured Account Action response decoding', () => {
             const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
                 mode: 'e2ee', runDataKey: sourceKey, randomBytes: getRandomBytes, acceptedSnapshot: accepted.snapshot,
                 binding: { v: 1, purpose: 'accepted_snapshot', accountId: captured.accountId,
-                    runId: variant === 'unreadable encrypted replay' ? input.runId : sourceRunId },
+                    runId: variant === 'unreadable encrypted replay' ? input.runId : snapshotRunId },
             }));
             const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
-            const run = createWorkflowRunSummaryFixture({ id: sourceRunId, ownerAccountId: captured.accountId, machineId: sourceMachineId,
+            const run = createWorkflowRunSummaryFixture({ id: snapshotRunId, ownerAccountId: captured.accountId, machineId: sourceMachineId,
                 ...(occurrenceReplay || exactTestStep ? { sourceArtifactId: savedWorkflowId } : {}) });
             sourceSnapshot = { run, acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null, keyCensus: {
-                runId: sourceRunId, ownerAccountId: captured.accountId, visibleTeamId: null, encryptionMode: 'e2ee', access: 'owner',
+                runId: snapshotRunId, ownerAccountId: captured.accountId, visibleTeamId: null, encryptionMode: 'e2ee', access: 'owner',
                 ownerAccountCurrentness: { mode: 'e2ee', version: 1,
                     contentKeyFingerprint: createAccountEncryptionCurrentnessFixtureForCredentials(captured.credentials).contentKeyFingerprint },
                 dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey, recipients: [],
             } };
-            homes.answer(serverId, workflowStoragePath, { body: sourceSnapshot });
+            homes.answer(serverId, workflowStoragePath, lostReply ? { select: body => {
+                const { runId } = body as { runId: string };
+                replayReads.push(runId);
+                return runId === input.runId ? { body: sourceSnapshot } : { status: 404, body: { error: 'run_not_found' } };
+            } } : { body: sourceSnapshot });
         }
         const askedSessions = vi.fn();
         const servedSessions = new Map(await Promise.all([...sessionKeys.keys()].map(async id => [id, await servedSession(id)] as const)));
@@ -5813,6 +5820,12 @@ describe('captured Account Action response decoding', () => {
         }
         if (contentKeyChanged) {
             expect(dispatched).toMatchObject({ ok: false, errorCode: 're_link_required' });
+            expect(received).not.toHaveBeenCalled();
+            return;
+        }
+        if (lostReply) {
+            expect(dispatched).toMatchObject({ ok: true, result: { admission: 'existing', run: { id: input.runId, ownerAccountId: captured.accountId } } });
+            expect(replayReads).toEqual([sourceRunId, input.runId]);
             expect(received).not.toHaveBeenCalled();
             return;
         }

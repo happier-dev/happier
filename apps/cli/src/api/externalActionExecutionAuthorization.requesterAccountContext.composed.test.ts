@@ -449,6 +449,7 @@ it.each([
   { accessClass: 'restricted', signer: 'custodian', sharedPool: true },
   { accessClass: 'restricted', signer: 'custodian', explicitTeamModel: true },
   { accessClass: 'restricted', signer: 'custodian', teamModelReplay: 'present preset' },
+  { accessClass: 'restricted', signer: 'custodian', teamModelReplay: 'lost reply' },
   { accessClass: 'restricted', signer: 'custodian', teamModelReplay: 'deleted preset' },
   { accessClass: 'restricted', signer: 'custodian', teamModelReplay: 'deleted preset with a secret' },
   { accessClass: 'restricted', signer: 'custodian', explicitTeamModel: true, plain: true },
@@ -497,11 +498,15 @@ it.each([
   const groupId = 'pressed-workflow-pool';
   const poolName = 'Workflow coding';
   const explicitTeamModel = 'explicitTeamModel' in row;
+  const runId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
+  const lostReply = 'teamModelReplay' in row && row.teamModelReplay === 'lost reply';
+  const replayReads: string[] = [];
   const replay = 'teamModelReplay' in row ? await (async () => {
     const { createPressedTeamWorkflowReplayFixture } = await import('../../../ui/sources/dev/testkit/fixtures/workflowRunFixtures');
     return createPressedTeamWorkflowReplayFixture({ accountId: 'bob', machineId: 'alice-machine',
       serverIdentityId: homeIdentityId, installationId: receiver.installation.installationId,
       presetSecret: row.teamModelReplay === 'deleted preset with a secret',
+      ...(lostReply ? { acceptedRunId: runId } : {}),
       contentRoot: deriveAccountContentRootV2(secret), randomBytes,
       contentKeyFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint! });
   })() : undefined;
@@ -560,6 +565,10 @@ it.each([
       },
     } : {}),
     wrongWorkflowRunId: 'wrongRun' in row,
+    ...(lostReply && replay ? { readWorkflowReplay(runId: string) {
+      replayReads.push(runId);
+      return runId === replay.body.run.id ? replay.body : undefined;
+    } } : {}),
     ...(replay ? { workflowReplay: replay.body, restrictedProfile: {
       installationXWingPublicKey: receiver.installation.installationXWingPublicKey,
       observeGrants: async () => { throw new Error('The pressed Workflow should not send any sign-in grants'); },
@@ -584,7 +593,6 @@ it.each([
     }),
     onRequestPath: path => { if (path) paths.push(path); },
   });
-  const runId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
   const targetMachine = { kind: 'machine', machineId: 'alice-machine' } as const;
   const step = { kind: 'step', document: { text: 'Read the project', references: [], attachments: [] },
     input: [], result: { kind: 'text' } };
@@ -714,6 +722,12 @@ it.each([
   });
 
   const seen = JSON.stringify({ result, events, paths });
+  if (lostReply) {
+    expect(result, seen).toMatchObject({ ok: true, result: { admission: 'existing', run: { id: runId, ownerAccountId: 'bob' } } });
+    expect(replayReads).toEqual([replay?.runId, runId]);
+    expect(target.readReceived()).toBeUndefined();
+    return;
+  }
   if (sharedPool && !plain && !lendsPool) {
     expect(result, seen).toMatchObject({ ok: false, errorCode: 'hosted_worker_use_not_allowed',
       error: 'Choose your own computer with Full access to use this sign-in.', effectAttempted: false });
@@ -3013,6 +3027,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   /** Home binds an encrypted pressed Workflow to the custodian-signed installation. */
   workflowInstallation?: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
   workflowReplay?: unknown;
+  readWorkflowReplay?: (runId: string) => unknown;
   wrongWorkflowRunId?: boolean;
   teamPoolDiscovery?: (input: unknown) => TeamCredentialResourceDiscoveryPageV1;
   /** Home marks an encrypted background Run for this other person's Machine. */
@@ -3110,8 +3125,13 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     options.onRequestPath?.(request.url);
     options.onRequestAuthorization?.(request.headers.authorization);
     const respond = (value: unknown) => { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(value)); };
-    if (options.workflowReplay && request.method === 'POST' && request.url === '/v3/automations/runs/workflow-storage') {
-      return respond(options.workflowReplay);
+    if ((options.workflowReplay || options.readWorkflowReplay) && request.method === 'POST' && request.url === '/v3/automations/runs/workflow-storage') {
+      if (!options.readWorkflowReplay) return respond(options.workflowReplay);
+      const { runId } = JSON.parse(await text(request));
+      const snapshot = options.readWorkflowReplay(runId);
+      if (snapshot) return respond(snapshot);
+      response.statusCode = 404;
+      return respond({ error: 'run_not_found' });
     }
     if (options.apiToken && request.url === `/v1/actions/${WORKFLOW_RUN_START_ACTION_ID_V1}`) {
       expect(request.headers.authorization).toBe(`Bearer ${options.apiToken}`);

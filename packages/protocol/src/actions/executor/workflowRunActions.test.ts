@@ -4891,13 +4891,15 @@ definition:
     let loseReply = false;
     let sharedSourceId: string | undefined;
     let unreadableSourceId: string | undefined;
+    let sourceRefusal = 'run_not_found';
     const client = (accountId: string) => {
       const storageError = (code: string) => Object.assign(new Error(code), { code });
       const owner = createWorkflowAccountRunActionOwner({
         ...ownerDeps({ execute: async operation => {
           if (operation.operation === 'get') {
             const snapshot = snapshots.get(operation.runId);
-            if (!snapshot || operation.runId === unreadableSourceId) throw storageError('run_not_found');
+            if (operation.runId === unreadableSourceId) throw storageError(sourceRefusal);
+            if (!snapshot) throw storageError('run_not_found');
             if (snapshot.run.ownerAccountId === accountId) return snapshot;
             if (snapshot.run.id !== sharedSourceId) throw storageError('run_not_found');
             return { ...snapshot, keyCensus: { ...snapshot.keyCensus, access: 'view' } };
@@ -5014,6 +5016,27 @@ definition:
     await expect.soft(again(client('account-1'), expectedId)).resolves.toMatchObject({
       ok: true, result: { run: { id: childId }, admission: 'existing' },
     });
+
+    const caller = { kind: 'session' as const, sessionId: 'origin-1', starterDepth: 0, turnDepth: 0 };
+    const guestTurn: ActionExecutorContext = {
+      ...author.context, surface: 'agent', authority: 'account_automation',
+      agentStartContext: { caller,
+        baseline: { machineId: 'machine-a', directory: '/repo', configuration: { permissionMode: 'default' } },
+        roles: {}, callerPermissionCeiling: 'default', ledSubtreeSessionIds: [], workDepthLimit: 4 },
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+        'review.new_round': ['agent'], 'workflow.run.start': ['agent'],
+      } }),
+      actionCaller: caller,
+      actionRequestAttributionV1: { requestRef: 'turn', requester: { serverId: 'home', accountId: 'guest' },
+        persona: { serverId: 'home', sessionId: 'origin-1' }, origin: null },
+    };
+    for (const refusal of [undefined, 'content_unavailable', 'storage_unavailable']) {
+      unreadableSourceId = refusal === undefined ? undefined : expectedId;
+      sourceRefusal = refusal ?? 'run_not_found';
+      const result = await again({ executor: author.executor, context: guestTurn }, expectedId);
+      expect.soft(result, `${refusal ?? 'source readable'}: ${result.ok ? 'accepted' : result.errorCode}`)
+        .toMatchObject({ ok: true, result: { run: { id: childId }, admission: 'existing' } });
+    }
 
     const child = snapshots.get(childId);
     if (!child) throw new Error('continued_review_missing');
@@ -7937,6 +7960,9 @@ definition:
           if (!canReadSource) throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
           return source;
         }
+        if (operation.runId === nextRunId && !operation.prepareAdmission) {
+          throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        }
         if (operation.runId === nextRunId && operation.prepareAdmission) {
           if (scenario === 'destination_denied') throw Object.assign(new Error('run_access_denied'), { code: 'run_access_denied' });
           return { run: null, keyCensus: destinationCensus };
@@ -7981,7 +8007,11 @@ definition:
           sealed_machine_mismatch: 'target_unavailable' }[scenario];
         await expect(start).rejects.toMatchObject({ code,
           ...(scenario === 'sealed_machine_mismatch' ? { details: { reason: 'target_binding_mismatch' } } : {}) });
-        if (scenario === 'source_denied') expect(executeStorage.mock.calls.map(([operation]) => operation.operation)).toEqual(['get']);
+        if (scenario === 'source_denied') {
+          expect(executeStorage.mock.calls.map(([operation]) => operation)).toEqual([
+            { operation: 'get', runId }, { operation: 'get', runId: nextRunId },
+          ]);
+        }
       }
       const sourceOpens = openAccepted.mock.calls.filter(([params]) => params.binding.runId === runId);
       expect(sourceOpens).toHaveLength(scenario === 'allowed' || scenario === 'sealed_machine_mismatch' ? 1 : 0);
@@ -8556,6 +8586,80 @@ definition:
     await expect(execute()).resolves.toMatchObject({ admission: 'created' });
     expect(reads).toEqual([destinationRunId, runId]);
   });
+
+  it.each(['ordinary', 'repeat', 'event'] as const)(
+    'recovers a committed %s start after its reply is lost', async kind => {
+      const prior = runSnapshot();
+      const destinationRunId = '88888888-8888-4888-8888-888888888888';
+      const otherRunId = '99999999-9999-4999-8999-999999999999';
+      const reads: string[] = [];
+      let sourceAvailable = true;
+      let sourceErrorCode = 'run_not_found';
+      let requesterAccountId = 'account-1';
+      let admission: ReturnType<typeof runSnapshot> | undefined;
+      let admits = 0;
+      const owner = createWorkflowAccountRunActionOwner({
+        ...ownerDeps({ execute: async operation => {
+          if (operation.operation === 'get') {
+            reads.push(operation.runId);
+            if (operation.runId === destinationRunId && admission) {
+              return requesterAccountId === 'account-1' ? admission
+                : { ...admission, keyCensus: { ...admission.keyCensus, access: 'view' } };
+            }
+            if (operation.runId === runId && sourceAvailable && requesterAccountId === 'account-1') return prior;
+            throw Object.assign(new Error('unavailable Run'), { code: sourceErrorCode });
+          }
+          if (operation.operation !== 'admit') throw new Error('unexpected storage operation');
+          admits += 1;
+          expect(admission).toBeUndefined();
+          admission = { ...prior, run: { ...prior.run, id: destinationRunId, state: 'running' },
+            acceptedEnvelope: String(operation.acceptedEnvelope),
+            keyCensus: { ...prior.keyCensus, runId: destinationRunId } };
+          throw new Error('lost response');
+        } }),
+        resolveAccountId: async () => requesterAccountId,
+        prepareWorkspace: async () => ({ ok: true, workspaceTarget: {
+          project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' },
+        } }),
+        resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+      });
+      const draft = { version: 1, defaults: {}, blocks: [{ kind: 'code', id: 'check', code: 'return input;' }] };
+      const input = WorkflowRunStartRequestV1Schema.parse({ runId: destinationRunId, source: kind === 'repeat'
+        ? { kind: 'inline', definition, replay: { runId } }
+        : { kind: 'inline', definition: draft, ...(kind === 'event' ? {
+          testStep: { fromOccurrencePath: { blockId: 'check', scope: [] }, eventSourceRunId: runId },
+        } : {}) },
+      });
+      const execute = (request = input, directory = '/repo') => owner.execute({ actionId: 'workflow.run.start', input: request,
+        context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+          externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory } } },
+      });
+
+      await expect(execute()).rejects.toMatchObject({ code: 'workflow_outcome_unresolved' });
+      expect(admission?.run).toMatchObject({ id: destinationRunId, state: 'running' });
+      if (kind === 'ordinary') expect(reads).toEqual([destinationRunId]);
+      sourceAvailable = false;
+
+      if (kind !== 'ordinary') {
+        await expect(execute({ ...input, runId: otherRunId })).rejects.toMatchObject({ code: 'run_not_found' });
+        requesterAccountId = 'account-2';
+        await expect(execute()).rejects.toMatchObject({ code: 'run_not_found' });
+        requesterAccountId = 'account-1';
+        sourceErrorCode = 'run_access_denied';
+      }
+
+      reads.length = 0;
+      await expect(execute()).resolves.toMatchObject({ admission: 'existing', run: { id: destinationRunId, state: 'running' } });
+      expect(reads).toEqual(kind === 'ordinary' ? [destinationRunId]
+        : kind === 'repeat' ? [runId, destinationRunId] : [destinationRunId, runId]);
+      if (kind === 'repeat' && input.source.kind === 'inline') {
+        await expect.soft(execute(input, '/other-project')).rejects.toMatchObject({ code: 'run_access_denied' });
+        await expect(execute({ ...input, source: { ...input.source, replay: { runId: otherRunId } } }))
+          .resolves.toMatchObject({ admission: 'existing', run: { id: destinationRunId } });
+      }
+      expect(admits).toBe(1);
+    },
+  );
 
   it('refuses a Test step container or failure handler before admitting a Run', async () => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');

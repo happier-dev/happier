@@ -622,6 +622,72 @@ function assertWorkflowFullReplayAvailable(
   if (readWorkflowRunRepeatSettings(checkpoint)) throw workflowError('ineligible_state');
 }
 
+type WorkflowReplaySourceRead = Parameters<typeof prepareWorkflowReplaySourceV1>[0];
+
+function isStartSourceRefusal(error: unknown) {
+  const code = parseActionExecuteFailure(error)?.errorCode;
+  return code === 'run_not_found' || code === 'run_access_denied' || code === 'history_not_readable' || code === 'waiting_for_keys';
+}
+
+async function readStartSourceOrExisting<S, E>(source: () => Promise<S>, recover: () => Promise<E>, signal?: AbortSignal) {
+  try {
+    return { kind: 'source' as const, source: await source() };
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (!isStartSourceRefusal(error)) throw error;
+    try {
+      const existing = await recover();
+      signal?.throwIfAborted();
+      return { kind: 'existing' as const, existing };
+    } catch (refusal) {
+      signal?.throwIfAborted();
+      if (!parseActionExecuteFailure(refusal)) throw refusal;
+      throw error;
+    }
+  }
+}
+
+function assertStartRunOwner(snapshot: ReturnType<typeof parseSnapshot>, runId: string, accountId: string | undefined) {
+  // The requester owns this admission by Run id even if the refused source id changed.
+  const { run, keyCensus } = snapshot;
+  if (run.id !== runId || keyCensus.runId !== runId || keyCensus.access !== 'owner'
+    || run.ownerAccountId !== accountId || keyCensus.ownerAccountId !== accountId) throw workflowError('run_access_denied');
+}
+
+function projectExistingStart({ run }: ReturnType<typeof parseSnapshot>, accepted: WorkflowRunAcceptedContentV1) {
+  return WorkflowActionOutputSchemasV1['workflow.run.start'].parse({ run: { ...run,
+    origin: projectAcceptedOrigin('origin' in accepted ? accepted.origin : undefined, run.origin) }, admission: 'existing',
+    ...(accepted.testSelection ? { testSelection: accepted.testSelection } : {}) });
+}
+
+async function getRequesterReplaySnapshot({ storage, signal }: WorkflowReplaySourceRead, runId: string) {
+  try {
+    return parseSnapshot(await storage.execute({ operation: 'get', runId }, signal ? { signal } : undefined));
+  } catch (error) {
+    if (isNotFound(error)) throw workflowError('run_not_found');
+    translateStorageError(error);
+  }
+}
+
+async function openRequesterReplayContent({ encryption, openOwnerKey, signal }: WorkflowReplaySourceRead,
+  runId: string, snapshot: ReturnType<typeof parseSnapshot>) {
+  const resolved = await resolveWorkflowRunDataKeyV1({ encryption, census: snapshot.keyCensus, ...(openOwnerKey ? { openOwnerKey } : {}) });
+  signal?.throwIfAborted();
+  if (resolved.kind !== 'available') throw workflowError(resolved.reason);
+  return { enc: resolved.encryption, accepted: readStoredAcceptedContent(runId, snapshot, resolved.encryption) };
+}
+
+export async function prepareWorkflowReplayStartV1(params: WorkflowReplaySourceRead & {
+  destinationRunId: string; requesterAccountId: string;
+}) {
+  return readStartSourceOrExisting(() => prepareWorkflowReplaySourceV1(params), async () => {
+    const snapshot = await getRequesterReplaySnapshot(params, params.destinationRunId);
+    assertStartRunOwner(snapshot, params.destinationRunId, params.requesterAccountId);
+    const { accepted } = await openRequesterReplayContent(params, params.destinationRunId, snapshot);
+    return projectExistingStart(snapshot, accepted);
+  }, params.signal);
+}
+
 /** A requester prepares replay material from the source Run they can open. */
 export async function prepareWorkflowReplaySourceV1(params: Readonly<{
   runId: string;
@@ -632,22 +698,12 @@ export async function prepareWorkflowReplaySourceV1(params: Readonly<{
   openOwnerKey?: WorkflowRunOwnerKeyOpenerV1;
   signal?: AbortSignal;
 }>) {
-  const { runId, targetMachineId, storage, encryption, openOwnerKey, signal } = params;
-  let snapshot: ReturnType<typeof parseSnapshot>;
-  try {
-    snapshot = parseSnapshot(await storage.execute({ operation: 'get', runId }, signal ? { signal } : undefined));
-  } catch (error) {
-    if (isNotFound(error)) throw workflowError('run_not_found');
-    translateStorageError(error);
-  }
+  const { runId, targetMachineId, encryption } = params;
+  const snapshot = await getRequesterReplaySnapshot(params, runId);
   const { keyCensus: census } = snapshot;
   if (snapshot.run.id !== runId || census.runId !== runId) throw workflowError('content_unavailable');
   if (encryption.witness.mode === 'e2ee' && census.encryptionMode !== 'e2ee') return undefined;
-  const resolved = await resolveWorkflowRunDataKeyV1({ encryption, census, ...(openOwnerKey ? { openOwnerKey } : {}) });
-  signal?.throwIfAborted();
-  if (resolved.kind !== 'available') throw workflowError(resolved.reason);
-  const enc = resolved.encryption;
-  const accepted = readStoredAcceptedContent(runId, snapshot, enc);
+  const { enc, accepted } = await openRequesterReplayContent(params, runId, snapshot);
   if (accepted.machineId !== targetMachineId) return undefined;
   const key = enc.runCrypto.mode === 'e2ee' ? { runId, runDataKey: encodeBase64(enc.runCrypto.runDataKey) } : undefined;
   if (params.request?.source.kind === 'inline' && params.request.source.testStep !== undefined) return { key };
@@ -1990,15 +2046,23 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       try { return await projectExisting(); }
       catch (error) { if (!isNotFound(error)) throw error; }
     }
-    const replaySource = fullReplay
-      ? await readAccepted(fullReplay.runId, args.context.signal, undefined, undefined, { readReplaySource: true }) : undefined;
+    const signal = args.context.signal;
+    const readSource = (id: string, snapshot?: ReturnType<typeof parseSnapshot>) =>
+      readAccepted(id, signal, undefined, snapshot, { readReplaySource: true });
+    const replay = fullReplay && await readStartSourceOrExisting(() => readSource(fullReplay.runId), projectOwnedExisting, signal);
+    if (replay?.kind === 'existing') return replay.existing;
+    const replaySource = replay?.source;
     const visibleTeamId = occurrenceReplay ? undefined : testStep ? null : replaySource ? replaySource.snapshot.keyCensus.visibleTeamId
       : inputSource.kind === 'saved' || inputSource.kind === 'inline' ? inputSource.visibleTeamId : undefined;
     const readStartAccount = () => Promise.all([
       encryption(args.context.signal),
       deps.resolveAccountId(args.context.signal),
     ]);
-    const seedSnapshot = seedAddress && fromOccurrencePath ? await getSnapshot(seedAddress.seededFromRunId, args.context.signal) : undefined;
+    const seed = seedAddress && fromOccurrencePath
+      ? await readStartSourceOrExisting(() => getSnapshot(seedAddress.seededFromRunId, signal), projectOwnedExisting, signal)
+      : undefined;
+    if (seed?.kind === 'existing') return seed.existing;
+    const seedSnapshot = seed?.source;
     if (seedSnapshot) {
       if (rawSource.kind !== 'inline' || seedSnapshot.run.sourceArtifactId !== rawSource.sourceArtifactId) throw workflowError('invalid_input');
       assertRunMachineRestriction(args.context, seedSnapshot.run.machineId);
@@ -2006,22 +2070,41 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const seedAccount = seedSnapshot ? await readStartAccount() : undefined;
     const seedDestination = seedAccount && await readStartDestination(seedAccount[0],
       testStep ? seedSnapshot?.run.machineId ?? undefined : requestedTarget?.machineId);
-    const seededSource = seedSnapshot && seedAddress
-      ? await readAccepted(seedAddress.seededFromRunId, args.context.signal, undefined, seedSnapshot, { readReplaySource: true }) : undefined;
+    const openedSource = seedSnapshot && seedAddress
+      ? await readStartSourceOrExisting(() => readSource(seedAddress.seededFromRunId, seedSnapshot),
+        () => projectOwnedExisting(seedDestination?.existing), signal)
+      : undefined;
+    if (openedSource?.kind === 'existing') return openedSource.existing;
+    const seededSource = openedSource?.source;
     // The Home row can reject the wrong Machine early. Check the sealed placement before using the source.
     if (seededSource) {
       assertRunResourceRestriction(args.context, { machineId: seededSource.accepted.machineId,
         project: seededSource.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
     }
+    async function projectOwnedExisting(snapshot?: ReturnType<typeof parseSnapshot>): Promise<PreparedStart> {
+      snapshot ??= await getSnapshot(input.runId, signal);
+      const requester = args.context.actionRequestAttributionV1
+        ? args.context.actionRequestAttributionV1.requester?.accountId
+        : readActionPrincipalAccountIdV1(args.context) ?? await deps.resolveAccountId(signal);
+      assertStartRunOwner(snapshot, input.runId, requester);
+      const existing = await readAccepted(input.runId, signal, undefined, snapshot);
+      assertRunResourceRestriction(args.context, { machineId: existing.accepted.machineId,
+        project: existing.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
+      if (combined && !sameStrictJsonValue(existing.accepted.approvedOperation?.parent, combined.parent)) throw workflowError('run_access_denied');
+      return preparedExisting(existing);
+    }
+
     const readRecordedTestEvent = async () => {
       if (eventSourceRunId === undefined) return undefined;
-      const source = await readAccepted(eventSourceRunId, args.context.signal, undefined, undefined, { readReplaySource: true });
-      assertRunResourceRestriction(args.context, { machineId: source.accepted.machineId,
-        project: source.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
-      return source.accepted.triggerEventValues;
+      const { accepted } = await readSource(eventSourceRunId);
+      assertRunResourceRestriction(args.context, { machineId: accepted.machineId,
+        project: accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
+      return accepted.triggerEventValues;
     };
     let eventRead: ReturnType<typeof readRecordedTestEvent> | undefined;
-    const recordedTestEvent = () => eventRead ??= readRecordedTestEvent();
+    const readEvent = () => eventRead ??= readRecordedTestEvent();
+    const recordedTestEvent = (recover = projectOwnedExisting) => eventSourceRunId === undefined ? undefined
+      : readStartSourceOrExisting(readEvent, recover, signal);
     if (replaySource && fullReplay?.intent === undefined) assertWorkflowFullReplayAvailable(replaySource);
     const previous = replaySource ?? seededSource;
     const previousOrigin = previous?.accepted.origin;
@@ -2323,13 +2406,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const existing = await readAccepted(input.runId, args.context.signal,
         reviewContinuationSourceRunId === undefined ? admittedTarget?.machineId : undefined, snapshot);
       if (reviewContinuationSourceRunId !== undefined) {
-        const previousRound = readRecord(existing.accepted.inputs[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]);
-        if (existing.snapshot.keyCensus.access !== 'owner' || previousRound.runId !== reviewContinuationSourceRunId
-          || previousRound.reviewerIds !== undefined) throw workflowError('currentness_conflict');
+        if (existing.snapshot.keyCensus.access !== 'owner') throw workflowError('currentness_conflict');
         assertRunResourceRestriction(args.context, { machineId: existing.accepted.machineId,
           project: existing.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
         return preparedExisting(existing);
       }
+      const event = await recordedTestEvent(() => projectOwnedExisting(existing.snapshot));
+      if (event?.kind === 'existing') return event.existing;
       const existingSeed = 'executionSeed' in existing.accepted ? existing.accepted.executionSeed : undefined;
       const sameSeed = existingSeed?.kind === executionAdmission?.kind
         && sameStrictJsonValue(existingSeed?.fromOccurrencePath, fromOccurrencePath)
@@ -2429,15 +2512,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       await assertAcceptedAuthorizationCurrent(existing.accepted.authorization, args.context.signal, deps.isAcceptedAuthorizationCurrent);
       if (executionAdmission?.kind === 'test_step' && seedAddress === undefined
         && !sameStrictJsonValue(existing.accepted.triggerEventValues ?? [], projectRecordedWorkflowTriggerEventValuesV1(
-          [existing.accepted.definition, ...Object.values(existing.accepted.frozenChildren)], await recordedTestEvent()))) {
+          [existing.accepted.definition, ...Object.values(existing.accepted.frozenChildren)], event?.source))) {
         throw workflowError('currentness_conflict');
       }
       return preparedExisting(existing);
     }
     function preparedExisting(existing: Awaited<ReturnType<typeof readAccepted>>): PreparedStart {
-      const result = WorkflowActionOutputSchemasV1['workflow.run.start'].parse({ run: { ...existing.snapshot.run,
-        origin: projectAcceptedOrigin(existing.accepted.origin, existing.snapshot.run.origin) }, admission: 'existing',
-        ...(existing.accepted.testSelection ? { testSelection: existing.accepted.testSelection } : {}) });
+      const result = projectExistingStart(existing.snapshot, existing.accepted);
       return { snapshot: existing.accepted, execute: async (context: ActionExecutorContext) => {
         context.signal?.throwIfAborted();
         if (!executionAdmission) await prepareRunRecipients(input.runId, existing.enc, existing.snapshot.keyCensus,
@@ -2481,7 +2562,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (destination?.existing) return await projectExisting(destination.existing);
     const admissionCensus = destination?.census;
     // A Code Test may open the source Event only once its destination has been checked.
-    const recordedTriggerEventValues = await recordedTestEvent();
+    const event = await recordedTestEvent();
+    if (event?.kind === 'existing') return event.existing;
+    const recordedTriggerEventValues = event?.source;
     let openedSeed: WorkflowRunExecutionSeedV1['source'];
     const editedSeedLeaves = new Map<string, WorkflowRunEditedLeafV1>();
     if (seededSource && seedAddress && fromOccurrencePath) {
