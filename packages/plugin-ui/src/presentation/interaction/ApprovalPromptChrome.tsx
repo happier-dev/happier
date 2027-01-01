@@ -62,7 +62,8 @@ export type HappierApprovalPromptChromeProps = Readonly<{
   /**
    * Bounded: the height the card would take unbounded (head, all facts, decision) and the least it can take
    * (head and decision), for a host sharing its room between cards. A card with no decision to pin is never
-   * cut (its least is its whole height), so the host scrolls between whole cards. `comfortable` is the least that
+   * cut (its least is its whole height), so the host scrolls between whole cards; it asks for no more than its
+   * head (`comfortable`), so a failed card never makes the host grow. `comfortable` is otherwise the least that
    * also keeps its first fact (the field a request asks for) and its decision's explanation in view at once: what a
    * host with room to spare gives it. `floor` is what it can never give up, its head and decision: a host whose room
    * is below the minimum gives it at least that, and the kept first fact scrolls instead of pushing the decision out.
@@ -283,8 +284,8 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
     + (decisionContextInFacts ? 0 : decisionContextFootprint) : 0;
   useEffect(() => {
     if (naturalHeight > 0) onMeasure?.({ natural: naturalHeight, minimum: pinned ? boundedMinHeight : naturalHeight,
-      comfortable: pinned ? comfortableHeight : naturalHeight, floor: pinned ? floorHeight : naturalHeight });
-  }, [boundedMinHeight, comfortableHeight, floorHeight, naturalHeight, onMeasure, pinned]);
+      comfortable: pinned ? comfortableHeight : headHeight, floor: pinned ? floorHeight : naturalHeight });
+  }, [boundedMinHeight, comfortableHeight, floorHeight, headHeight, naturalHeight, onMeasure, pinned]);
   const surface: HappierPortableStyle = compact ? { overflow: 'hidden', borderRadius: props.cardRadius, backgroundColor: props.colors.surface } : {
     borderRadius: inline ? 0 : props.cardRadius,
     borderWidth: inline ? 0 : 1,
@@ -317,7 +318,9 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
           {props.subtitle ? renderText({ role: 'subtitle', text: props.subtitle, numberOfLines: props.subtitleNumberOfLines,
             style: { ...resolveHappierTextStepStyle(resolveHappierWorkTextStep('cardWord'), typography), color: props.colors.subtitle } }) : null}
         </View>
-        {props.headerAccessory}
+        {/* A control taller than the title's line reaches past it evenly, so its words share the title's centre. */}
+        {!props.headerAccessory || compact ? props.headerAccessory
+          : <View style={{ height: ICON_SIZE, justifyContent: 'center' }}>{props.headerAccessory}</View>}
       </View>
       {!hasBody && !decisionContextInFacts ? null : pinned ? (
         <View ref={factsWindowRef} style={{ flexShrink: 1, minHeight: 0 }} onFocus={onFactFocus} onBlur={onFactBlur}>

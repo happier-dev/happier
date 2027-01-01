@@ -37,7 +37,7 @@ import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 
 /** In the Session's own card the facts take the card's anatomy, and its folding, failure and output lines. */
 export type DeploymentFactsCard = Pick<React.ComponentProps<typeof ActionApprovalFieldsCard>,
-  'collapsed' | 'summary' | 'failureTechnicalDetails' | 'outputText'>;
+  'collapsed' | 'settled' | 'summary' | 'failureTechnicalDetails' | 'outputText'>;
 
 type PlatformReview =
   | Extract<DeploymentApprovalReviewV1, { platformRollback: unknown }>['platformRollback']

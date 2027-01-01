@@ -51,7 +51,13 @@ vi.mock('@/components/tools/shell/approvals/ApprovalPromptCard', async () => {
         footer={<View testID="ordinary-decision" style={{ height: parts.decision }} />}>
         <View style={{ height: 400 }} />
     </ApprovalPromptChrome>;
-    return { ApprovalPromptCard: (props: { artifact: { id: string } }) => props.artifact.id === 'ordinary' ? <Ordinary /> : <ApprovalPromptChrome testID="card" chrome="inline" tone="attention" title="Request a secret" subtitle={parts.summary}
+    // A request that ran and failed: no decision to keep in view, closed from its head.
+    const Failed = () => <ApprovalPromptChrome testID="failed" chrome="inline" tone="danger" title="Couldn't finish" titleNumberOfLines={1}
+        mark={<View testID="failed-mark" style={{ width: 16, height: 16 }} />}
+        headerAccessory={<View testID="failed-dismiss" style={{ width: 60, height: 28 }} />}>
+        <View testID="failed-facts" style={{ height: 500 }} />
+    </ApprovalPromptChrome>;
+    return { ApprovalPromptCard: (props: { artifact: { id: string } }) => props.artifact.id === 'failed' ? <Failed /> : props.artifact.id === 'ordinary' ? <Ordinary /> : <ApprovalPromptChrome testID="card" chrome="inline" tone="attention" title="Request a secret" subtitle={parts.summary}
         decisionContext={{ content: <View testID="consent" style={{ height: parts.consent }} />, reveal: false }}
         footer={<View testID="decision" style={{ height: parts.decision }} />}>
         <View style={{ gap: 8 }}>
@@ -161,6 +167,16 @@ describe('a private entry in the composer tray, as a browser lays it out', () =>
             expect(layout.rect(id).receivesPointer).toBe(true);
             expect(layout.rect(id).bottom).toBeLessThanOrEqual(layout.rect('agentInput.permissionRequests.scroll').bottom + 1);
         }
+    });
+
+    it('keeps a failed request with its Details open to the tray\'s share, with Dismiss on its title\'s line', async () => {
+        const failed = [{ artifact: { id: 'failed' }, approval: { status: 'failed' } }] as unknown as Approvals;
+        const layout = await renderTray({ share: 248, ceiling: 640 }, failed);
+        expect(layout.rect('agentInput.permissionRequests.scroll').height).toBeCloseTo(248, 0);
+        // The rest scrolls in the tray.
+        expect(layout.rect('failed-facts').height).toBeCloseTo(500, 0);
+        const centre = (id: string) => layout.rect(id).top + layout.rect(id).height / 2;
+        expect(centre('failed-dismiss')).toBeCloseTo(centre('failed-mark'), 0);
     });
 
     it('gives a request without a consent block the height it had: its share, never less than its head and decision', async () => {

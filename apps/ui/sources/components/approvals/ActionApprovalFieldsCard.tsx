@@ -178,6 +178,8 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
     outputText?: string;
     /** Card only: the arguments start behind their "Details" line (a phone's inline prompt keeps its decision in view). */
     collapsed?: boolean;
+    /** Folded card only: what was asked is settled, so no fact leads and every one waits behind "Details". */
+    settled?: boolean;
     /** Folded card only: the summary sentence the card already reads; a fact whose value it names is not said again. */
     summary?: string | null;
     /**
@@ -500,8 +502,9 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
         // what they approve before Approve is in reach, with the permission it asks for and that permission's limit;
         // the remaining facts wait behind one quiet "Details" line.
         // A card that cannot be approved leads with only the reason why, so Deny stays in a phone tray's reach (VC p347).
-        const isLead = (row: typeof foldedRows[number], index: number) => noticeKeys.size > 0
-            ? noticeKeys.has(row.key) : index === 0 || standingKeys.has(row.key);
+        // Once it has failed nothing is left to approve: what happened leads, and every fact of the request folds.
+        const isLead = (row: typeof foldedRows[number], index: number) => !props.settled && (noticeKeys.size > 0
+            ? noticeKeys.has(row.key) : index === 0 || standingKeys.has(row.key));
         // Forty cells would push the answer off a phone: the lead names the first few, and Details keeps the whole list.
         const longLists = new Map(cardRows.flatMap((row, index) => {
             const source = rows[index]!;
@@ -512,12 +515,14 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
             return values ? { ...row, value: joinList([...values.slice(0, LEAD_LIST_LIMIT), t('taskDeletion.andMore', { count: values.length - LEAD_LIST_LIMIT })]) } : row;
         });
         const remainingRows = foldedRows.filter((row, index) => !isLead(row, index) || longLists.has(row.key));
+        const foldedThreads = props.settled ? threads : null;
+        const hasDetails = remainingRows.length > 0 || foldedThreads !== null;
         return (
-            <FoldedApprovalFacts keepInView={standingKeys.size > 0} before={threads}
+            <FoldedApprovalFacts keepInView={!props.settled && standingKeys.size > 0} before={foldedThreads ? null : threads}
                 lead={leadRows.length > 0 ? <HappierApprovalFields {...look} testID="approvals.first-fact" anatomy="stack" rows={leadRows} /> : null}
                 // "Details" names facts: with none left after the lead, the codes fold behind Technical details itself.
-                after={remainingRows.length === 0 ? technicalDetails : null}
-                details={remainingRows.length === 0 ? null : onDetailsLineLayout => <ExpandableItem
+                after={hasDetails ? null : technicalDetails}
+                details={!hasDetails ? null : onDetailsLineLayout => <ExpandableItem
                     testID="approvals.details-disclosure"
                     expanded={detailsOpen}
                     onExpandedChange={setDetailsOpen}
@@ -537,6 +542,7 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
                     )}
                 >
                     <View style={styles.disclosureBody}>
+                        {foldedThreads}
                         <HappierApprovalFields {...look} anatomy="stack" rows={remainingRows} footer={technicalDetails} />
                     </View>
                 </ExpandableItem>} />
@@ -757,6 +763,7 @@ const styles = StyleSheet.create((theme) => ({
         gap: theme.space.s8,
     },
     disclosureBody: {
+        gap: theme.space.s8,
         paddingTop: theme.space.s8,
     },
 }));

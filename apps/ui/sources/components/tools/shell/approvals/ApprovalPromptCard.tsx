@@ -424,6 +424,8 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
             {computerNotice ? <Text style={styles.previewText}>{computerNotice.text}</Text> : null}
         </View>
     );
+    const showsFields = !heldAnswer && actionFields.rows.length > 0 && !(settledFailure && props.approval.input === null);
+    const receipt = deliveryReceipt ? <PromptDeliveryReceipt receipt={deliveryReceipt} resend={resultResend} /> : null;
     return (
         <ApprovalPromptChrome
             testID="approval-prompt-card"
@@ -452,19 +454,23 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
                     serverId={approvalHome.serverId} onNavigate={onOpenReason} />
             ) : null}
             {consentWithDecision ? null : checksCard}
-            {deliveryReceipt ? <PromptDeliveryReceipt receipt={deliveryReceipt} resend={resultResend} /> : null}
+            {heldAnswer ? receipt : null}
             {heldAnswer ? heldAnswer.letter({ head: false, reason: failure?.reason, ...(answerFoot && props.approval.status === 'open' && !decisionRecorded ? { foot: null } : {}) }) : failure?.reason && !checksCarryRefusal ? (
                 <View testID="approval-prompt-execution-failure" accessibilityRole="alert">
                     <Text style={styles.previewText}>{failure.reason}</Text>
                 </View>
             ) : null}
+            {/* Why it failed reads before whether the Agent heard of it and the press that tells it again. */}
+            {heldAnswer ? null : receipt}
             {/* A card is not a page section, wherever it sits: its disclosures stay the inline toggle. */}
             <ItemGroupRowPositionBoundary>
-                {failure && failure.technicalDetails.length > 0 ? <ApprovalTechnicalDetails lines={failure.technicalDetails} /> : null}
+                {failure && failure.technicalDetails.length > 0 && !(settledFailure && showsFields) ? <ApprovalTechnicalDetails lines={failure.technicalDetails} /> : null}
                 {/* A settled live-only request keeps no operands. */}
-                {!heldAnswer && actionFields.rows.length > 0 && !(settledFailure && props.approval.input === null) ? (
-                    <ActionApprovalFieldsCard presentation={actionFields} databaseTarget={databaseTarget} serverId={approvalHome.serverId}
-                        collapsed={(props.chrome ?? 'card') === 'inline' && props.approval.status === 'open'} />
+                {showsFields ? (
+                    <ActionApprovalFieldsCard key={settledFailure ? 'failed' : 'asked'} presentation={actionFields}
+                        databaseTarget={databaseTarget} serverId={approvalHome.serverId} settled={settledFailure}
+                        failureTechnicalDetails={settledFailure ? failure?.technicalDetails : undefined}
+                        collapsed={settledFailure || (props.chrome ?? 'card') === 'inline' && props.approval.status === 'open'} />
                 ) : null}
             </ItemGroupRowPositionBoundary>
             {computerNotice || cannotRun ? <Text style={styles.previewText}>{computerNotice?.text ?? cannotRun}</Text> : approvalRouteUnavailable ? (
@@ -720,10 +726,11 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     // Declared before the branches below return, so a card that changes branch keeps one hook order.
     const [cardSummary, setCardSummary] = React.useState<string | null>(null);
     // A prompt waiting on a decision shows what it changes and keeps the rest behind Details, at every width.
-    const factsCard = React.useMemo(() => ({ summary: draftAnswer ?? cardSummary,
+    const failedForGood = failureOutcome !== null && props.approval.status !== 'open';
+    const factsCard = React.useMemo(() => ({ summary: draftAnswer ?? cardSummary, settled: failedForGood,
         failureTechnicalDetails: failureOutcome?.technicalDetails, outputText: toolOutput,
         collapsed: failureOutcome !== null || draftAnswer !== null || (chrome === 'inline' && props.approval.status === 'open') }),
-    [cardSummary, chrome, draftAnswer, failureOutcome, props.approval.status, toolOutput]);
+    [cardSummary, chrome, draftAnswer, failedForGood, failureOutcome, props.approval.status, toolOutput]);
 
     // An approved Agent visual is that visual's one transcript occurrence (owner amendment 2026-10-26): the same
     // live reference and controls as an Allowed call, at the request's position, with no card around it.
@@ -763,7 +770,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     // A settled failure heads with what failed on one line, then says why and what to do in full beneath it, then
     // Details: a reason cut into the headline lost its next step in the tray and at 390 (DESIGN-ACCEPT-152 #5). The live
     // request beside it already says what the Action does, so the failure does not repeat that.
-    const settledFailure = failureOutcome !== null && props.approval.status !== 'open' && !petImport?.outcome;
+    const settledFailure = failedForGood && !petImport?.outcome;
     const cardTitle = petImport?.outcome ? requestTitle : failureOutcome ? failureOutcome.headline : requestTitle;
     // A summary that only repeats the title says nothing more: the card reads it once.
     // The failure headline names the action, so a summary that only repeats that name is not a second line.
@@ -799,6 +806,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
         <ToolOutcomeStatus testID={declined ? 'approval-prompt-declined' : 'approval-prompt-done'} label={formatApprovalStatusLabel(props.approval.status)}
             glyph={declined ? 'minus-circle' : 'check'} tone="quiet" />
     ) : null;
+    const receipt = deliveryReceipt ? <PromptDeliveryReceipt receipt={deliveryReceipt} resend={resultResend} settledStatus={settledStatus} /> : null;
     return (
         <ApprovalPromptChrome
             testID="approval-prompt-card"
@@ -894,7 +902,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                     serverId={approvalHome.serverId}
                     onNavigate={transcriptSource.navigate ? onOpenReason : undefined} />
             ) : null}
-            {deliveryReceipt ? <PromptDeliveryReceipt receipt={deliveryReceipt} resend={resultResend} settledStatus={settledStatus} /> : null}
+            {settledFailure ? null : receipt}
             {draftAnswer !== null ? (
                 <DiscussionDraftAnswer testID="approval-prompt-discussion-draft" answer={draftAnswer} />
             ) : null}
@@ -920,6 +928,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                     ) : null}
                 </View>
             ) : null}
+            {settledFailure ? receipt : null}
             {failureOutcome?.code === 'sandbox_unavailable' && !decisionDisabled ? (
                 <BrowserSandboxAllowOnCard request={props.approval} serverId={approvalHome.serverId} />
             ) : null}
@@ -952,7 +961,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             ) : (computerAction || experimentChoice.proposal || taskReturn || fileEditorPrompt) && !failureOutcome && !toolOutput ? null
             : shownFields && (deploymentRequest || shownFields.rows.length > 0 || failureOutcome || toolOutput) ? (
                 // A card is not a page section, wherever it sits: its disclosures stay the inline toggle.
-                <ItemGroupRowPositionBoundary>
+                <ItemGroupRowPositionBoundary key={failedForGood ? 'failed' : 'asked'}>
                     {deploymentRequest ? <DeploymentRequestFacts reading={deploymentRequest} request={props.approval}
                         serverId={approvalHome.serverId} card={factsCard} decided={props.approval.status !== 'open'} testID="approval-prompt" />
                         : <ActionApprovalFieldsCard {...factsCard} presentation={shownFields} request={props.approval}

@@ -1769,6 +1769,7 @@ describe('ApprovalPromptCard', () => {
                 decision: { kind: 'approve', decidedAtMs: 2 },
                 execution: { executedAtMs: 3, ok: false, errorCode: 'approval_execution_failed' },
                 delivery: { status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false },
+                secretInputPaths: [],
             } : {}),
         });
         const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
@@ -1785,6 +1786,13 @@ describe('ApprovalPromptCard', () => {
             expect(screen.getTextContent()).toContain('approvals.failureNamed');
             expect(screen.findByTestId('approval-prompt-delivery')?.props.accessibilityLabel).toBe(t('session.askRecord.notSent'));
             expect(screen.findByTestId('approval-prompt-send-again')).not.toBeNull();
+            // Why it failed reads first, then whether the Agent heard of it; what was asked waits behind Details.
+            const order = ['approval-prompt-execution-failure', 'approval-prompt-delivery', 'approvals.folded-details-line'];
+            const seen = screen.findAll(node => typeof node.type === 'string' && order.includes(node.props.testID)).map(node => node.props.testID);
+            expect([...new Set(seen)]).toEqual(order);
+            for (const fact of ['verdant', 'qualified']) expect(screen.getTextContent()).not.toContain(fact);
+            await expandDisclosureAsync(screen.findAllByTestId('approvals.details-disclosure'));
+            for (const fact of ['verdant', 'qualified']) expect(screen.getTextContent()).toContain(fact);
         }
         expect(screen.getTextContent()).not.toContain('dev.leads-fixture/actions/update-stage');
         if (scenario === 'open') {
@@ -2277,6 +2285,8 @@ describe('ApprovalPromptCard', () => {
         // The executor's own words and its code wait in Details, collapsed.
         expect(text).not.toContain('EISDIR');
         expect(text).not.toContain('filesystem_operation_failed');
+        // Nothing is left to approve, so no fact of the request leads the card.
+        expect(screen.findByTestId('approvals.first-fact')).toBeNull();
         const expand = async (testID: string) => expandDisclosureAsync(screen.findAllByTestId(testID), testID);
         await expand('approvals.details-disclosure');
         await expand('approvals.technical-details');
