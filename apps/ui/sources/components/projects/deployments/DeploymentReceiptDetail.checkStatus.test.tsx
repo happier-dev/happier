@@ -166,6 +166,9 @@ it('says which computer is off, keeps the unknown outcome and lets the person ch
     await screen.pressByTestIdAsync(CHECK);
     await settled(() => expect(screen.getTextContent()).toContain(t('projects.deployments.services.backupUnchecked')));
     expect(screen.getTextContent()).toContain('Build box');
+    // The computer has to come back; the deployment's targets can't change that.
+    expect(screen.findAll(node => String(node.props.testID ?? '').startsWith('project-deployments.outcome.refused.')
+      && String(node.props.testID).endsWith('.action'))).toHaveLength(0);
     expect(screen.findByTestId(NOTICE)).not.toBeNull();
     await screen.pressByTestIdAsync(CHECK);
     await settled(() => expect(screen.findByTestId('project-deployments.receipt.outcome.succeeded')).not.toBeNull());

@@ -2719,7 +2719,10 @@ export function DeployOutcomeBanner(
   const details = outcome.failure?.details;
   const blockingAction = backupBusy && isRecord(details) && typeof details.blockingOperationKind === 'string'
     ? findActionSpec(details.blockingOperationKind) : undefined;
-  const recovery = backupBusy || leadsNowhere || ownDeploy || unconfirmedSetting || unconfirmedDns ? null : typedRecovery;
+  // Only the controller reads a platform, so an unavailable computer is that one: it has to come back, nothing is set up wrong.
+  const checkMachineAway = props.copy === 'check'
+    ? resolveMachineTargetUnavailableReasonCopy(outcome.failure?.details, props.controllerMachine) : null;
+  const recovery = checkMachineAway || backupBusy || leadsNowhere || ownDeploy || unconfirmedSetting || unconfirmedDns ? null : typedRecovery;
   const recoveryMachineId = recovery?.nextAction.machineId
     ?? (recovery?.nextAction.destination === 'machines' ? props.machineId : undefined);
   const storedRemedy = failure?.technicalDetails.find(line => line.key === 'failure-remedy')?.value;
@@ -2737,7 +2740,7 @@ export function DeployOutcomeBanner(
       tone={
         needsReview
           ? 'warning'
-          : unsupported || outcome.reason === 'machine'
+          : unsupported || checkMachineAway || outcome.reason === 'machine'
           ? 'neutral'
           : 'danger'
       }
@@ -2776,9 +2779,7 @@ export function DeployOutcomeBanner(
           : rebind ? rebind.remedy : rollbackResponseUnavailable ? t('projects.deployments.receipt.rollbackResponseUnavailableBody')
           : unconfirmedSetting ? t('projects.deployments.settingChangeUnconfirmed')
           : unconfirmedDns ? t('projects.deployments.editors.domainDnsUnconfirmed')
-          // Only the controller reads a platform, so an unavailable computer is that one.
-          : (props.copy === 'check' ? resolveMachineTargetUnavailableReasonCopy(outcome.failure?.details, props.controllerMachine) : null)
-            ?? readDeploymentComputerNotShared(outcome.failure?.failureCause, props.controllerMachine ?? null) ?? canonicalReason ?? (ownDeploy ? typedRecovery?.remedy : recovery?.remedy) ?? (outcome.reason === 'permission'
+          : checkMachineAway ?? readDeploymentComputerNotShared(outcome.failure?.failureCause, props.controllerMachine ?? null) ?? canonicalReason ?? (ownDeploy ? typedRecovery?.remedy : recovery?.remedy) ?? (outcome.reason === 'permission'
           ? t('projects.deployments.managersOnly')
           : outcome.reason === 'machine' && props.machine !== null
             ? t('projects.deployments.machineOffline', {
