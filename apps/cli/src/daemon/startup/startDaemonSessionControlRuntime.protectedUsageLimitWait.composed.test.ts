@@ -361,8 +361,11 @@ async function startProtectedRunner(home: ProtectedRecoveryHome) {
   });
   expect(client.hasOwnerMetadataAuthority()).toBe(true);
   expect(client.canWriteOwnerMetadata()).toBe(false);
-  await reach('daemon native open attestation', expect.poll(
-    () => h.tracked.agentRuntimeDaemonServiceSessionOpenAttestation?.request.sessionId).toBe(h.sessionId));
+  const opened = await Promise.race([
+    h.daemon.awaitAgentSessionOpen({ sessionId: h.sessionId, timeoutMs: null, signal: h.signal }),
+    fatal,
+  ]);
+  expect(opened).toMatchObject({ status: 'opened', request: { sessionId: h.sessionId } });
   const turn = (turnId: string) => ({ v: 1 as const, sessionId: h.sessionId, turnId, agentId: 'codex' as const });
   const beginTurn = async (turnId: string, observedAt: number) => {
     await client.enqueueSessionTurnMutation({ ...turn(turnId), action: 'begin', mutationId: `${turnId}-begin`, observedAt });
