@@ -18,11 +18,12 @@ describe('sessionMessageCatchUp (stored-content envelopes)', () => {
   const newConstraints = { models: null, permissionModes: null, futureLimit: true };
   const unreadableValue = { ...receipt, sessionRelationship: 'futureRestrictedRelationship' };
   const receipts = [
-    { ...receipt, futureField: true, admittedTarget: { ...target, futureField: true } },
+    { ...receipt, futureField: true },
     { ...receipt, callerInputConstraints: newConstraints },
     unreadableValue,
     null,
     receipt,
+    { ...receipt, admittedTarget: { ...target, futureField: true } },
   ];
   const rows = receipts.map((inputAdmissionReceipt, index) => ({
     id: `m${11 + index}`, seq: 11 + index, createdAt: 1, updatedAt: 1, localId: `input-${index}`,
@@ -44,10 +45,11 @@ describe('sessionMessageCatchUp (stored-content envelopes)', () => {
       expect.objectContaining({ id: 'm13', content: rows[2].content, inputAdmissionReceipt: unreadableValue }),
       expect.objectContaining({ id: 'm14', content: rows[3].content, inputAdmissionReceipt: null }),
       expect.objectContaining({ id: 'm15', content: rows[4].content, inputAdmissionReceipt: receipt }),
+      expect.objectContaining({ id: 'm16', content: rows[5].content, inputAdmissionReceipt: receipts[5] }),
     ]);
   });
 
-  it('delivers live input with new receipt fields, refuses unknown restrictions, and delivers the next input', () => {
+  it('delivers live input with new receipt fields, refuses unknown authority fields, and delivers the next input', () => {
     const emit = vi.fn();
     const receivedMessageIds = new Set<string>();
     let lastObservedMessageSeq = 10;
@@ -94,7 +96,7 @@ describe('sessionMessageCatchUp (stored-content envelopes)', () => {
         lastObservedUserMessageSeq = result.lastObservedUserMessageSeq;
       },
     });
-    expect(updates).toHaveLength(5);
+    expect(updates).toHaveLength(rows.length);
     expect([...receivedMessageIds]).toEqual(['m11', 'm15']);
     expect(lastObservedUserMessageSeq).toBe(15);
     expect(emit.mock.calls.filter(([kind]) => kind === 'user-message')).toEqual([]);
