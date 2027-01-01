@@ -141,6 +141,45 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
         }
     });
 
+    it("refuses the current proof of an encrypted Account whose stored content key is incomplete", async () => {
+        harness.resetEnv({ HAPPIER_SERVER_IDENTITY_ID: "srv_pqc_account_incomplete" });
+        await auth.init();
+        const signing = tweetnacl.sign.keyPair();
+        const signingSeed = new Uint8Array(32).fill(85);
+        const account = await db.account.create({
+            data: {
+                publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
+                encryptionMode: "e2ee",
+                contentPublicKey: new Uint8Array(tweetnacl.box.keyPair().publicKey),
+                pqSigningPublicKey: new Uint8Array(await deriveAccountMlDsa65PublicKey(signingSeed)),
+            },
+        });
+        const app = createTestApp();
+        registerKeyChallengeAuthRoute(app);
+        try {
+            const issued = await app.inject({
+                method: "POST", url: "/v1/auth/challenge", payload: { expectedAccountId: account.id },
+            });
+            const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.json());
+            const proofSuite = "ml-dsa-65";
+            const signature = await signAccountMlDsa65(createKeyChallengeProofSigningInputV3({
+                proofSuite, purpose: "account", credentialKind: "account", locator: signing.publicKey,
+                challenge: { ...challenge, expectedAccountId: account.id },
+            }), signingSeed, randomBytes);
+            const refused = await app.inject({
+                method: "POST", url: "/v1/auth", payload: {
+                    publicKey: privacyKit.encodeBase64(signing.publicKey), signature: privacyKit.encodeBase64(signature),
+                    proofSuite, challengeId: challenge.challengeId, expectedAccountId: account.id,
+                },
+            });
+            expect(refused.statusCode, refused.body).toBe(401);
+            expect(refused.json()).toEqual({ error: "Invalid token" });
+            await expect(db.accountSignIn.count({ where: { accountId: account.id } })).resolves.toBe(0);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("refuses a prior proof and accepts the current full-size proof exactly once for the enrolled locator", async () => {
         harness.resetEnv({ HAPPIER_SERVER_IDENTITY_ID: "srv_pqc_account_prior_proof" });
         await auth.init();
@@ -202,8 +241,6 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
                     proofSuite,
                     challengeId: challenge.challengeId,
                     expectedAccountId: account.id,
-                    contentPublicKey: privacyKit.encodeBase64(contentPublicKey),
-                    contentPublicKeySig: privacyKit.encodeBase64(contentPublicKeySig),
                 },
             });
             const accepted = await redeem();
@@ -465,8 +502,10 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
                     locator: signing.publicKey,
                     challenge: { ...challenge, expectedAccountId: account.id },
                 }), pqSeed, randomBytes);
+                // An enrolled Account's content key is already stored, so its proof brings none.
+                const { contentPublicKey: _contentPublicKey, contentPublicKeySig: _contentPublicKeySig, ...proofOnly } = payload;
                 const pqPayload = {
-                    ...payload,
+                    ...proofOnly,
                     proofSuite: "ml-dsa-65",
                     signature: privacyKit.encodeBase64(pqSignature),
                 };

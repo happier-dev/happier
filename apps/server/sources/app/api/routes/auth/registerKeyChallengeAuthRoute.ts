@@ -17,7 +17,6 @@ import { resolveEffectiveDefaultAccountEncryptionMode } from '@happier-dev/proto
 import { shouldDenyPublicSignupProvisioningAction } from "@/app/integrations/publicUrl/publicSignupProvisioningPolicy";
 import {
     admitAccountContentKey,
-    readAccountPqRecipientEnrollmentInTx,
     deriveAccountEncryptionCurrentnessFromRow,
     isAccountContentKeyBindingRecoveryRequired,
     verifyAccountContentKeyBinding,
@@ -434,11 +433,6 @@ function registerKeyChallengeAuthRoutesForPurpose(
                     }
                     const claimed = await claimAccountProofInTx(tx, expectedAccount.id);
                     if (claimed.encryptionMode !== expectedAccount.encryptionMode) throw new InvalidAccountKeyChallengeProof();
-                    if (contentKeyBinding === null && claimed.encryptionMode === "e2ee") {
-                        // Only the admitted rotated binding can rejoin without the immutable predecessor attestation.
-                        const proof = await readAccountPqRecipientEnrollmentInTx(tx, expectedAccount.id);
-                        if (proof?.binding.v !== 2) throw new InvalidAccountKeyChallengeProof();
-                    }
                     if (directoryHome) {
                         await ensureSameServiceHomeEntryInTx(tx, { accountId: expectedAccount.id, preparation: directoryHome });
                     }
