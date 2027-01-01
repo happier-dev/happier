@@ -1127,6 +1127,27 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
 
+function needsTranslationCallSiteParse(
+    text: string,
+    english: ReadonlySet<string>,
+    frameworkKeys: ReadonlySet<string> | undefined,
+): boolean {
+    // TypeScript accepts escaped identifiers and two whitespace characters outside JS \s.
+    if (/\\u(?:0074|\{0*74\})/.test(text)) return true;
+    const possibleCalls = /\bt[\s\u0085\u200b]*(?=\(|<|\?\.|\/[/*])/g;
+    // A non-string first token cannot be a StringLiteral. Comments, escaped strings,
+    // type arguments and optional calls take the syntax-tree path.
+    const firstArgument = /\([\s\u0085\u200b]*(?:"([^"\\\r\n]*)"|'([^'\\\r\n]*)'|(?=[^"'/\s\u0085\u200b]))/y;
+    for (const match of text.matchAll(possibleCalls)) {
+        firstArgument.lastIndex = match.index + match[0].length;
+        const argument = firstArgument.exec(text);
+        if (!argument) return true;
+        const key = argument[1] ?? argument[2];
+        if (key !== undefined && !english.has(key) && !frameworkKeys?.has(key)) return true;
+    }
+    return false;
+}
+
 it('resolves literal translation call-site keys to English leaves', () => {
     const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
     const files: string[] = [];
@@ -1159,6 +1180,7 @@ it('resolves literal translation call-site keys to English leaves', () => {
         const pluginFile = file.startsWith(pluginRoot + sep);
         const text = readFileSync(file, 'utf8');
         if (!/\bt\s*\(/.test(text)) continue;
+        if (!needsTranslationCallSiteParse(text, english, pluginFile ? frameworkKeys : undefined)) continue;
         const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
         function visit(node: ts.Node): void {
             if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 't'
