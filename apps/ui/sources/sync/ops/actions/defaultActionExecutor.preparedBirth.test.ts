@@ -507,7 +507,8 @@ it.each([
         const launch = new Headers(http.init.headers).get(SESSION_LAUNCH_HEADER_V1);
         expect(launch && JSON.parse(launch)).toEqual({
             machineId: 'asleep-machine',
-            ...(protectedBirth && targetAccount === 'recipient' ? { installationId: 'test-installation' } : {}),
+            ...(preparedFirst || (protectedBirth && targetAccount === 'recipient') ? { installationId: 'test-installation' } : {}),
+            ...(preparedFirst ? { preparedFirstMessage: true } : {}),
             profileDigest: projectAutomationSessionLifecycleLaunchProfileId('birth-preset'),
         });
         if (teamAudience && events.length === 1) {
