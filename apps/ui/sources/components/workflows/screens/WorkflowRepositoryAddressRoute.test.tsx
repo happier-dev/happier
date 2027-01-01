@@ -23,9 +23,9 @@ const initial = storage.getState();
 beforeEach(() => storage.setState({ profileScope: scope, projectAccountRows: createProjectAccountRowsFixture(scope, { status: 'loading', coverage: 'unknown' }) }));
 afterEach(() => { standardCleanup(); storage.setState(initial, true); });
 
-async function open(projectSourceId = 'ref-ledger') {
+async function open(projectSourceId = 'ref-ledger', folder: Readonly<{ machineId?: string; rootPath?: string }> = {}) {
     const placements: WorkflowProjectTargetV1[] = [];
-    const route = () => <WorkflowRepositoryAddressRoute projectSourceId={projectSourceId} lifetime={lifetime}
+    const route = () => <WorkflowRepositoryAddressRoute projectSourceId={projectSourceId} {...folder} lifetime={lifetime}
         onOpenCollection={() => {}}>{project => { placements.push(project); return <></>; }}</WorkflowRepositoryAddressRoute>;
     const screen = await renderScreen(route());
     const state = () => screen.findAllByType(SurfaceStateCard).map(card => card.props.kind);
@@ -51,5 +51,15 @@ describe('a Workflow file opened by its address', () => {
         await list(checkout('home', '/work/ledger'));
         expect(state()).toEqual(['unavailable']);
         expect(placements).toEqual([]);
+    });
+
+    it('opens the folder through the Project that has it now when the addressed one is gone', async () => {
+        const { placements, state, list } = await open('ref-gone', { machineId: 'machine', rootPath: '/work/ledger' });
+        expect(state()).toEqual(['loading']);
+        await list(checkout('home', '/work/ledger'));
+        expect(placements.length).toBeGreaterThan(0);
+        for (const project of placements) expect(project).toEqual({
+            machineId: 'machine', directory: '/work/ledger', workspaceRefId: 'ref-ledger',
+        });
     });
 });

@@ -37,6 +37,9 @@ const result = {
 const tokenFor = (label: string, index: number) =>
   formatInlineReferenceTokenV1({ label, ref: `workflowInput:${index}` });
 const labelFor = () => 'Analysis result';
+/** Reads an input that is still declared before the one that was removed. */
+const GONE_IN_ALL = { kind: 'all', conditions: ['childText', 'kept'].map((name) => ({
+  kind: 'compare', operator: 'eq', left: { kind: 'input', name }, right: { kind: 'literal', value: 'blue' } })) };
 
 it('asks for a step when the workflow has none yet', () => {
   const draft = { ...createWorkflowEditorDraft({ draftId: 'no-step' }), blocks: [] };
@@ -222,6 +225,22 @@ describe('Action text field seam', () => {
     const draft = createWorkflowEditorDraft({ draftId: 'gone-input', blocks: [action] });
     const [issue] = workflowIssuesForBlock(validateWorkflowEditorDraft(draft), action.id, draft);
     expect(formatWorkflowIssueText(issue!, draft)).toBe(t('workflows.issue.inputGone', { input: 'Child Text' }));
+  });
+
+  it.each([
+    ['a condition', { kind: 'if', id: 'check', then: [analysis], otherwise: [], when: GONE_IN_ALL }],
+    ['an Until', { kind: 'loop', id: 'repeat', body: [analysis], repetition: { kind: 'until', maxIterations: 3, stopWhen: GONE_IN_ALL } }],
+    ['a round limit', { kind: 'loop', id: 'repeat', body: [analysis],
+      repetition: { kind: 'until', maxIterations: { kind: 'input', name: 'childText' }, stopWhen: { kind: 'exists', value: { kind: 'input', name: 'kept' } } } }],
+    ['a step that inherits its conversation', analysis, { conversation: { kind: 'input', name: 'childText' } }],
+  ])('names the removed workflow input in %s', (_place, block, defaults = {}) => {
+    const draft = { ...createWorkflowEditorDraft({ draftId: 'gone-input', blocks: [block as WorkflowStep] }), defaults: defaults as never,
+      inputs: [{ name: 'kept', valueType: 'string' as const, required: false }] };
+    const texts = validateWorkflowEditorDraft(draft).issues
+      .filter(({ code }) => code === 'missing_reference' || code === 'invalid_input')
+      .map((issue) => formatWorkflowIssueText(issue, draft));
+    expect(texts.length).toBeGreaterThan(0);
+    expect(new Set(texts)).toEqual(new Set([t('workflows.issue.inputGone', { input: 'Child Text' })]));
   });
 
   it("says a value is missing without naming the condition's place as a field", () => {

@@ -10643,7 +10643,9 @@ describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
         }
     });
 
-    it('links child Debug to the selected frozen attempt and the child Workflow despite a shared step ID', async () => {
+    it.each([
+        '00000000-0000-4000-8000-0000000000cc', 'repo:.happier/workflows/child.yaml',
+    ])('links child Debug to the selected frozen attempt and the child Workflow despite a shared step ID (%s)', async (childSourceRef) => {
         await prepareRunAdmissionFixture();
         setEditorMachines([createMachineFixture({ id: 'machine-1', activeAt: Date.now() })]);
         const { storeWorkflowDebugRunSeed } = await import('@/sync/domains/workflows/workflowDebugRunSeed');
@@ -10652,7 +10654,6 @@ describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
             { kind: 'workflow' as const, blockId: 'child-call' },
             { kind: 'iteration' as const, blockId: 'review-each', index: 1 },
         ] };
-        const childSourceRef = '00000000-0000-4000-8000-0000000000cc';
         const sourceAttemptId = '77777777-7777-4777-8777-777777777777';
         const runId = '88888888-8888-4888-8888-888888888888';
         const debugRunSeedId = storeWorkflowDebugRunSeed({
@@ -10668,7 +10669,7 @@ describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
                     body: createWorkflowDefinitionFixture().blocks,
                 }] }) },
             },
-            inputs: {}, project: { machineId: 'machine-1', directory: '/repo' }, executionTarget: { kind: 'session' },
+            inputs: {}, project: { machineId: 'machine-1', directory: '/repo', workspaceRefId: 'repo-project' }, executionTarget: { kind: 'session' },
         });
         const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved',
             definitionId: SAVED_TRIGGER_WORKFLOW_ID, debugRunSeedId }} />);
@@ -10682,7 +10683,10 @@ describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
         const serverId = getStorage().getState().profileScope!.serverId;
         expect(routerSpy.push).toHaveBeenLastCalledWith(createWorkflowInvocationRoute(runId, sourceAttemptId, serverId));
         await screen.pressByTestIdAsync('workflow-editor-debug-open-child-workflow');
-        expect(routerSpy.push).toHaveBeenLastCalledWith(createWorkflowDefinitionRoute(childSourceRef, serverId));
+        // The Run's folder still opens a child file after its Project was removed.
+        expect(routerSpy.push).toHaveBeenLastCalledWith(childSourceRef.startsWith('repo:')
+            ? { pathname: '/workflows/new', params: { serverId, projectSourceId: 'repo-project', machineId: 'machine-1', rootPath: '/repo', workflow: childSourceRef } }
+            : createWorkflowDefinitionRoute(childSourceRef, serverId));
         await screen.pressByTestIdAsync('workflow-editor-debug-rerun');
         await vi.waitFor(() => expect(runStartSpy).toHaveBeenCalledOnce());
         expect(runStartSpy.mock.calls[0]![0].source).toMatchObject({ sourceArtifactId: SAVED_TRIGGER_WORKFLOW_ID,

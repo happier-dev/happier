@@ -2511,6 +2511,7 @@ describe('WorkflowRunScreen', () => {
             const route = routerSpy.push.mock.calls.at(-1)?.[0] as { params: { repositoryEditorContextId: string } };
             expect(route).toEqual({ pathname: '/workflows/new', params: {
                 serverId: storeState.state.profileScope?.serverId, projectSourceId: project.workspaceRefId, workflow,
+                machineId: project.machineId, rootPath: project.directory,
                 repositoryEditorContextId: expect.any(String),
             } });
             const { readRepositoryWorkflowEditorContext } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');

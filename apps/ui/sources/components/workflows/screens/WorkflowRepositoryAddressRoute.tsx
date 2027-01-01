@@ -20,18 +20,21 @@ type Props = Readonly<{
     children: (project: WorkflowProjectTargetV1) => React.ReactElement;
 }>;
 
-/** Project rows resolve registered checkouts. Captured file navigation names a folder, which opens through the Project that has it. */
+/**
+ * Project rows resolve registered checkouts. A named folder opens through the Project that has it; beside a Project,
+ * it takes over once that Project is gone.
+ */
 export function WorkflowRepositoryAddressRoute(props: Props & Readonly<{
     projectSourceId?: string;
     machineId?: string;
     rootPath?: string;
 }>): React.ReactElement {
-    if (props.projectSourceId !== undefined) {
-        return <RegisteredRepositoryCheckout {...props} projectSourceId={props.projectSourceId} />;
-    }
     const project = WorkflowProjectTargetV1Schema.safeParse({ machineId: props.machineId, directory: props.rootPath });
-    return project.success ? <FolderRepositoryCheckout {...props} machineId={project.data.machineId} directory={project.data.directory} />
+    const withoutProject = project.success
+        ? <FolderRepositoryCheckout {...props} machineId={project.data.machineId} directory={project.data.directory} />
         : <WorkflowMissingDefinitionState testID="workflow-detail-unavailable" onOpenCollection={props.onOpenCollection} />;
+    return props.projectSourceId === undefined ? withoutProject
+        : <RegisteredRepositoryCheckout {...props} projectSourceId={props.projectSourceId} withoutProject={withoutProject} />;
 }
 
 const selectMachineName = (machine: Machine | null): string | null => machine ? getMachineDisplayName(machine) : null;
@@ -54,7 +57,7 @@ function FolderRepositoryCheckout(props: Props & Readonly<{ machineId: string; d
     return props.children(checkout);
 }
 
-function RegisteredRepositoryCheckout(props: Props & Readonly<{ projectSourceId: string }>): React.ReactElement {
+function RegisteredRepositoryCheckout(props: Props & Readonly<{ projectSourceId: string; withoutProject: React.ReactElement }>): React.ReactElement {
     const { projectSourceId, lifetime } = props;
     const rows = useProjectAccountRows();
     const refs = rows && areServerAccountScopesEqual(rows.scope, lifetime.scope)
@@ -64,8 +67,6 @@ function RegisteredRepositoryCheckout(props: Props & Readonly<{ projectSourceId:
     }
     const checkout = resolveWorkspaceRefById(refs ?? [], projectSourceId, lifetime.scope.serverId);
     const placement = checkout.kind === 'resolved' ? workflowProjectTargetFromCheckout(checkout.ref) : null;
-    if (placement?.kind !== 'machine') {
-        return <WorkflowMissingDefinitionState testID="workflow-detail-unavailable" onOpenCollection={props.onOpenCollection} />;
-    }
+    if (placement?.kind !== 'machine') return props.withoutProject;
     return props.children(placement.target);
 }

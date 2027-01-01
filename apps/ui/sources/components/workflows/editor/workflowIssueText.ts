@@ -2,7 +2,7 @@ import type { WorkflowValidationIssue } from '@happier-dev/protocol/workflows/wo
 
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isWorkflowConversationAgentIssueV1 } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
-import { WorkflowValueReferenceSchema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { collectWorkflowConditionValueReferences, WorkflowConditionSchema, WorkflowValueReferenceSchema, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { findWorkflowBlock, findWorkflowBlockListRef, workflowListOwnerId } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { resolveWorkflowIssueBlockId, workflowDefaultsChooseAgent } from '@/sync/domains/workflows/workflowAuthoring';
 import { workflowBlockCardName } from '@/sync/domains/workflows/workflowBlockLabel';
@@ -61,6 +61,8 @@ export function formatWorkflowIssueText(
         const block = draft === undefined || blockId == null ? null : findWorkflowBlock(draft, blockId);
         return t('workflows.issue.conversationAgentDiffers', { step: block === null ? blockId ?? '' : workflowBlockCardName(block) });
     }
+    const goneInput = draft === undefined ? null : readGoneInput(draft, issue);
+    if (goneInput !== null) return t('workflows.issue.inputGone', { input: goneInput });
     // The whole list is refused only while it is empty: a workflow has at least one step.
     if (issue.code === 'invalid_input' && segments.length === 1 && last === 'blocks') return t('workflows.editor.stepsRequired');
     if (issue.code === 'invalid_input' || issue.code === 'missing_required_input') {
@@ -85,8 +87,6 @@ export function formatWorkflowIssueText(
                 : t('workflows.issue.fieldInvalid', { field: label });
         }
     }
-    const goneInput = draft !== undefined && issue.code === 'missing_reference' ? readGoneInput(draft, issue.path) : null;
-    if (goneInput !== null) return t('workflows.issue.inputGone', { input: goneInput });
     const gone = draft !== undefined && issue.code === 'missing_reference' ? readGoneResultField(draft, issue.path) : null;
     if (gone !== null) return t('workflows.issue.fieldGone', gone);
     if (draft !== undefined && (issue.code === 'invalid_reference_scope' || issue.code === 'missing_reference')) {
@@ -122,25 +122,35 @@ function readActionFieldTitle(draft: WorkflowEditorDraft | undefined, issue: Par
     return title === undefined ? undefined : localizeBuiltinInputFieldTitle(title);
 }
 
-function readDraftReference(draft: WorkflowEditorDraft, path: string) {
+/** The values read where an issue's path points: the one value there, or every value its condition compares. */
+function readDraftReferences(draft: WorkflowEditorDraft, path: string): readonly WorkflowValueReference[] {
     let value: unknown = draft;
     for (const segment of path.split('/').slice(1)) {
         value = Object(value)[segment.replace(/~1/gu, '/').replace(/~0/gu, '~')];
+        // A step takes what it doesn't choose itself from Defaults.
+        if (segment === 'execution') value = { ...draft.defaults, ...Object(value) };
     }
-    return WorkflowValueReferenceSchema.safeParse(value).data;
+    const reference = WorkflowValueReferenceSchema.safeParse(value).data;
+    if (reference !== undefined) return [reference];
+    const condition = WorkflowConditionSchema.safeParse(value).data;
+    return condition === undefined ? [] : collectWorkflowConditionValueReferences(condition);
 }
 
-/** The workflow input a value still reads after its declaration was removed: the issue's path ends at its name. */
-function readGoneInput(draft: WorkflowEditorDraft, path: string): string | null {
-    const reference = path.endsWith('/name') ? readDraftReference(draft, path.slice(0, -'/name'.length)) : undefined;
-    return reference?.kind === 'input' ? formatWorkflowFieldLabel(reference.name) : null;
+/** The workflow input still read where the issue points, after its declaration was removed. */
+function readGoneInput(draft: WorkflowEditorDraft, issue: Pick<WorkflowValidationIssue, 'code' | 'path'>): string | null {
+    // A Repeat's own limits report a removed input as an invalid value.
+    if (issue.code !== 'missing_reference' && issue.code !== 'invalid_input') return null;
+    for (const reference of readDraftReferences(draft, issue.path.replace(/\/name$/u, ''))) {
+        if (reference.kind === 'input' && !draft.inputs.some(({ name }) => name === reference.name)) return formatWorkflowFieldLabel(reference.name);
+    }
+    return null;
 }
 
 /** The field a value reads from a step that still exists but no longer returns it: the issue's path ends at that field. */
 function readGoneResultField(draft: WorkflowEditorDraft, path: string): Readonly<{ field: string; step: string }> | null {
     const [, at, index] = /^(.*)\/path\/(\d+)$/u.exec(path) ?? [];
     if (at === undefined || index === undefined) return null;
-    const reference = readDraftReference(draft, at);
+    const [reference] = readDraftReferences(draft, at);
     if (reference?.kind !== 'result') return null;
     const source = findWorkflowBlock(draft, reference.producer.blockId);
     const field = reference.path[Number(index)];

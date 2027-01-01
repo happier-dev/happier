@@ -1291,11 +1291,17 @@ describe('editor workflow composer', () => {
         }
     });
 
-    it('offers to add a folder that is not a Project yet, then opens its file', async () => {
+    it.each(['a folder link', 'Debug of a Run whose Project was removed'])('offers to add a folder that is not a Project, then opens its file, from %s', async (from) => {
+        const { createRepositoryWorkflowEditorRoute } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
         const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
         const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
         const { openAddress, checkout, addProject, lifetime, address } = await serveSuiteRepository(new Map([[repositorySignIn, repositoryTest('Sign in')]]), null, false);
-        const folder = { pathname: '/workflows/new', params: { serverId: lifetime.scope.serverId, machineId: checkout.machineId, rootPath: checkout.rootPath, workflow: repositorySignIn } };
+        const folder = from === 'a folder link'
+            ? { pathname: '/workflows/new', params: { serverId: lifetime.scope.serverId, machineId: checkout.machineId, rootPath: checkout.rootPath, workflow: repositorySignIn } }
+            : createRepositoryWorkflowEditorRoute({
+                project: { machineId: checkout.machineId, directory: checkout.rootPath, workspaceRefId: 'removed-checkout' }, workflow: repositorySignIn,
+                debugRun: { runId: 'run', sourceAttemptId: 'attempt', fromOccurrencePath: { blockId: 'step', scope: [] } },
+            }, lifetime);
         const screen = await openAddress(folder);
         const needsProject = 'workflow-repository-editor:needs-project';
         try {

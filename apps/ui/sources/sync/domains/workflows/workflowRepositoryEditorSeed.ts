@@ -22,12 +22,15 @@ type RepositoryEditorContext = Pick<RepositoryEditorSeed, 'newSuite' | 'newTest'
     sessionPlacement?: WorkflowProjectTargetV1['sessionPlacement'];
 }>;
 
-/** Internal navigation. An unregistered checkout uses the same machine and root fields as captured file links. */
-export function createRepositoryWorkflowEditorRoute({ project, workflow, newSuite, newTest, debugRun }: RepositoryEditorSeed, lifetime: ServerAccountScopeLifetime) {
+/**
+ * Internal navigation. An unregistered checkout uses the same machine and root fields as captured file links. A Run
+ * outlives its Project, so an address from a Run also names the folder the Run used.
+ */
+export function createRepositoryWorkflowEditorRoute({ project, workflow, newSuite, newTest, debugRun }: RepositoryEditorSeed,
+    lifetime: ServerAccountScopeLifetime, fromRun = debugRun !== undefined) {
     const params: Record<string, string> = { serverId: lifetime.scope.serverId };
-    if (project.workspaceRefId) {
-        params.projectSourceId = project.workspaceRefId;
-    } else {
+    if (project.workspaceRefId) params.projectSourceId = project.workspaceRefId;
+    if (!project.workspaceRefId || fromRun) {
         params.machineId = project.machineId;
         params.rootPath = project.directory;
     }

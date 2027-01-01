@@ -3765,7 +3765,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                                             const lifetime = debugRunSeedState.lifetime;
                                             if (!lifetime?.isCurrent()) return;
                                             const href = parseWorkflowDefinitionRefV1(debugChildSource)?.kind === 'repo'
-                                                ? createRepositoryWorkflowEditorRoute({ project: debugRunSeed.project, workflow: debugChildSource }, lifetime)
+                                                ? createRepositoryWorkflowEditorRoute({ project: debugRunSeed.project, workflow: debugChildSource }, lifetime, true)
                                                 : createWorkflowDefinitionRoute(debugChildSource, lifetime.scope.serverId);
                                             router.push(href as never);
                                         }} />

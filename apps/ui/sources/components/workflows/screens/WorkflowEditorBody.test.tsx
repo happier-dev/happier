@@ -2373,6 +2373,29 @@ describe('workflow editor body', () => {
         expect(screen.findByTestId('workflow-editor-flow-node-fetch-issue')).toBeNull();
     });
 
+    it('names a removed Workflow input on the If that still reads it, on the Canvas and in the import review', async () => {
+        const harness = await loadHarness();
+        const valid = buildDraft(harness);
+        const draft = { ...valid, inputs: [], blocks: [...valid.blocks, {
+            kind: 'if' as const, id: 'check-child', name: 'Check the child value',
+            when: { kind: 'compare' as const, operator: 'eq' as const,
+                left: { kind: 'input' as const, name: 'childText' }, right: { kind: 'literal' as const, value: 'blue' } },
+            then: [{ kind: 'finish' as const, id: 'done' }], otherwise: [],
+        }] } as unknown as typeof valid;
+        const inputGone = 'workflows.issue.inputGone:{"input":"Child Text"}';
+        const screen = await renderBody(harness, { view: 'flow', draft, onRunNow: vi.fn() });
+        await screen.pressByTestIdAsync('workflow-editor-run-now');
+        expect(screen.findByTestId('workflow-editor-flow-node-check-child-issue')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(inputGone);
+        expect(screen.getTextContent()).not.toContain('workflows.issue.missing_reference');
+
+        const { WorkflowImportReview } = await import('../editor/WorkflowImportReview');
+        const { validateWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowAuthoring');
+        const review = await renderScreen(<WorkflowImportReview issues={validateWorkflowEditorDraft(draft).issues} repairDraft={draft}
+            onOpenRepair={() => {}} onClose={() => {}} />);
+        expect(review.getTextContent()).toContain(inputGone);
+    });
+
     it('R67B1 locates an unavailable failure-handler target when starting from the Canvas', async () => {
         const harness = await loadHarness();
         const valid = buildDraft(harness);
