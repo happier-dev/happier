@@ -889,8 +889,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       const reconnect = streamRequests[1]!;
       expect(reconnect.cursor).toBe('cur-gap');
       expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(['cur-before-gap', 'cur-admitted', 'cur-gap']);
-      expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
-      const observedAt = statuses.at(-1)?.observedAt;
+      const observedAt = statuses.findLast(status => status.code === 'historyGap')?.observedAt;
       const secondMeta = subscribeMeta(reconnect.requestId);
       await pair.server.notification({
         method: 'notifications/events/active',
@@ -903,7 +902,8 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       }, { relatedRequestId: reconnect.requestId });
       await vi.waitFor(() => expect(checkpointStore.cursors.get(subscriptionId)).toBe('cur-retained'));
       expect(admitted).toEqual(['evt-before-gap', 'evt-retained']);
-      expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap', observedAt });
+      expect(statuses.filter(status => status.code === 'historyGap').map(status => status.observedAt))
+        .toEqual([observedAt]);
       expect(observedAt).toEqual(expect.any(Number));
       const checkpointWrites = [...checkpointStore.saveCalls];
       const reportBaseline = vi.fn(async () => {});
@@ -1206,6 +1206,76 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       releaseGapReport.resolve();
       await manager.dispose();
       await Promise.all([pair.close(), replacement?.close()]);
+    }
+  });
+
+  it.each([
+    { mode: 'stream', failure: 'lost reply' },
+    { mode: 'poll', failure: 'lost reply' },
+    { mode: 'stream', failure: 'cancelled request' },
+    { mode: 'poll', failure: 'cancelled request' },
+  ] as const)('reports a later $mode history gap after Catch up stored its baseline and had a $failure', async ({ mode, failure }) => {
+    const subscriptionId = 'trig-gap-baseline-reply';
+    const name = 'alert.fired';
+    const checkpointStore = createInMemoryCheckpointStore();
+    let streamRequestId: string | number | undefined;
+    let secondGapAvailable = false;
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name, delivery: [mode === 'stream' ? 'push' : 'poll'] }],
+      onStreamRequest: (_request, id) => { streamRequestId = id; },
+      pollEvents({ cursor }) {
+        if (cursor === null) return { events: [], cursor: 'cur-first-gap', truncated: true, hasMore: false, nextPollMs: 15 };
+        if (secondGapAvailable && cursor === 'cur-first-gap') {
+          return { events: [], cursor: 'cur-second-gap', truncated: true, hasMore: false, nextPollMs: 15 };
+        }
+        return { events: [], cursor: cursor ?? null, hasMore: false, nextPollMs: 15 };
+      },
+    });
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const home: { warning?: Sep3415ObserverStatusEvent } = {};
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      admitOccurrence: async () => ({ kind: 'checkpointSafe' }),
+      onStatus: status => {
+        if (status.code === 'historyGap') home.warning = status;
+      },
+    });
+    const sendStreamGap = (cursor: string) => pair.server.notification({
+      method: 'notifications/events/active',
+      params: { truncated: true, cursor, _meta: { 'io.modelcontextprotocol/subscriptionId': String(streamRequestId) } },
+    });
+
+    try {
+      await manager.reconcileSubscriptions([{ subscriptionId, serverId: 'pager-mcp', eventName: name, mode }]);
+      if (mode === 'stream') {
+        await vi.waitFor(() => expect(streamRequestId).toBeDefined());
+        await sendStreamGap('cur-first-gap');
+      }
+      await vi.waitFor(() => expect(checkpointStore.cursors.get(subscriptionId)).toBe('cur-first-gap'));
+      expect(home.warning).toMatchObject({ state: 'attention', code: 'historyGap' });
+
+      const invocation = new AbortController();
+      const lostReply = new Error('Home stored the baseline but its reply was lost');
+      const acknowledgement = manager.acknowledgeHistoryGap(subscriptionId, invocation.signal, async () => {
+        delete home.warning;
+        if (failure === 'lost reply') throw lostReply;
+        invocation.abort();
+      });
+      if (failure === 'lost reply') {
+        await expect(acknowledgement).rejects.toBe(lostReply);
+      } else {
+        await expect(acknowledgement).rejects.toMatchObject({ name: 'AbortError' });
+      }
+      expect(home.warning).toBeUndefined();
+
+      secondGapAvailable = true;
+      if (mode === 'stream') await sendStreamGap('cur-second-gap');
+      await vi.waitFor(() => expect(checkpointStore.cursors.get(subscriptionId)).toBe('cur-second-gap'));
+      expect(home.warning).toMatchObject({ state: 'attention', code: 'historyGap', cursor: 'cur-first-gap' });
+    } finally {
+      await manager.dispose();
+      await pair.close();
     }
   });
 
@@ -3235,7 +3305,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     const pair = await createStubSep3415McpPair(peerHandlers);
     let restartedPair: typeof pair | undefined;
     const admitted: Array<ReturnType<typeof AutomationEventAdmitHttpRequestV1Schema.parse>['input']> = [];
-    const statuses: Array<ReturnType<typeof AutomationEventSourceStatusReportV1Schema.parse>> = [];
+    const statuses: Array<Extract<ReturnType<typeof AutomationEventSourceStatusReportV1Schema.parse>, { kind: 'source' }>> = [];
     const response = <T>(data: T) => ({ data, status: 200, statusText: 'OK', headers: new AxiosHeaders(),
       config: { headers: new AxiosHeaders() } });
     // The real Machine adoption and Action owners call this Home HTTP boundary.
@@ -3302,7 +3372,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
             await finishReplayGapReport.promise;
           }
         }
-        statuses.push(status);
+        if (status.kind === 'source') statuses.push(status);
         return response({});
       }
       throw new Error(`Unexpected POST ${url}`);
@@ -3371,8 +3441,9 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       } else {
         expect(statuses.filter(status => status.observedDelta === 1)).toEqual([
           expect.objectContaining({
-            state: delivery === 'poll' ? 'observing' : 'attention',
-            code: delivery === 'poll' ? 'none' : 'historyGap',
+            state: 'observing',
+            code: 'none',
+            lastObservedAt: admitted[0]?.observationReceivedAt,
             admittedDelta: 1,
             skippedDelta: 0,
           }),

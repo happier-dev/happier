@@ -908,8 +908,8 @@ export function createSep3415EventObserverManager(
       }
       const source = { subscriptionId: spec.subscriptionId, sourceIdentity };
       const gap = historyGap;
-      if (gap === null || (!openEventStream && gap.delivered)) {
-        // Home retains the delivered pull warning while admissions report newer observations.
+      if (gap === null || gap.delivered) {
+        // Home retains the delivered warning while admissions report newer observations.
         if (gap && status.code === 'historyGap') return undefined;
         const reported = options.onStatus?.({ ...source, ...status });
         return status.admissionStatus || awaitDelivery ? Promise.resolve(reported) : undefined;
@@ -1470,8 +1470,14 @@ export function createSep3415EventObserverManager(
         acknowledgement = (async () => {
           if (pendingGapStatus) await raceWithAbort(pendingGapStatus, recoverySignal);
           recoverySignal.throwIfAborted();
-          await reportBaseline(recoverySignal);
-          recoverySignal.throwIfAborted();
+          try {
+            await reportBaseline(recoverySignal);
+            recoverySignal.throwIfAborted();
+          } catch (error) {
+            // Home may have cleared the warning before the reply was lost.
+            if (historyGap) historyGap.delivered = false;
+            throw error;
+          }
           historyGap = null;
         })();
         try {
