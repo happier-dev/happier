@@ -733,6 +733,7 @@ describe('foreground Agent runtime admission', () => {
               retainedAgent: retained,
               runner,
               capabilityDigest: 'v2-capability-digest',
+              publish: async () => {},
               transferCleanupOwnership,
             },
           })),

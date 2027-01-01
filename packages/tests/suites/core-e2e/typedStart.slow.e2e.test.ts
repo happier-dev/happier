@@ -11,6 +11,7 @@ import { isRecord } from '@happier-dev/protocol/common/records';
 import { normalizeMcpServerWireKeyV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/actionSchemasV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { pluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
@@ -110,7 +111,7 @@ describe.runIf(process.platform === 'linux')('text typed after the Agent\'s name
     }), 'open Project'));
     if (project.kind !== 'opened' || !project.facts?.projectKey) throw new Error('Opened Project omitted its key');
     const target = { serverId: fixture.serverId, projectKey: project.facts.projectKey };
-    const saveKeywords = formatQualifiedPluginActionId({ pluginId: 'happier.seo', localId: 'keywords/save' });
+    const saveKeywords = formatQualifiedPluginActionId({ pluginId: 'happier.seo', localId: 'keywords/save' }) as ActionId;
     const saved = succeeded(await person.executeReviewed(saveKeywords, {
       name: keywordListName, terms: [{ id: 'terminal-launch-term', keyword: expectedKeyword, priority: 1, source: 'manual' }],
     }, { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId } }), 'save SEO Keyword List');

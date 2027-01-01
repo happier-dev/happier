@@ -35,7 +35,7 @@ beforeAll(async () => {
   happyHomeDir = await createTempDir('foreground-invocation-placement-');
   const credentials = { token: 'test-token', encryption: null };
   setActiveAccountSettingsSnapshot({
-    source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
+    source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, settingsSecretsReadKeys: [],
     loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKey(credentials),
   });
   facts = {
