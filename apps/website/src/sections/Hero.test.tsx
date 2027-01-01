@@ -8,7 +8,7 @@ import { ISLAND_ATTR } from '../islands/props';
 import { Hero } from './Hero';
 
 describe('<Hero>', () => {
-    it('hydrates the download counter so it can replace the prerendered fallback', () => {
+    it('loads the download counter component for the prerendered island', async () => {
         const html = renderToString(
             <LocaleProvider locale="en" path="/">
                 <Hero />
@@ -16,6 +16,8 @@ describe('<Hero>', () => {
         );
 
         expect(html).toContain(`${ISLAND_ATTR}="download-stats"`);
-        expect(ISLANDS['download-stats']).toBe(DownloadStats);
+        const entry = ISLANDS['download-stats'];
+        if (!entry || !('load' in entry)) throw new Error('Missing download counter island loader');
+        expect(await entry.load()).toBe(DownloadStats);
     });
 });

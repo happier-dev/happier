@@ -121,7 +121,7 @@ describe('agent-count claims track the shipped registry', () => {
     it('counts agents from the named roster', () => {
         expect(CODEX_SCOPE_LIMIT.body).toContain(`${NAMED_AGENTS.length} coding agents`);
         expect(CODEX_COMPARISON_ROWS.find((row) => row.id === 'agents')!.happier).toContain(
-            `${NAMED_AGENTS.length} agents`,
+            `${NAMED_AGENTS.length} built in`,
         );
         expect(CODEX_SECTION.turn).toContain(`${NAMED_AGENTS.length - 1} other agents`);
     });
