@@ -97,7 +97,8 @@ describe('createExternalMcpServer with an API token', () => {
     const recipient = await createApiTokenEmbedSessionRecipientV1(wrappingSecret);
     const recipientPublicKey = encodeBase64(recipient.publicKey, 'base64url');
     const grant = { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [sessionId], machines: [] },
-      actions: { families: [], ids: ['session.status.get'] } };
+      // Only a token that may read the conversation fetches the Session key for a status read.
+      actions: { families: [], ids: refusedAt === 'action' ? ['session.status.get'] : ['session.status.get', 'session.transcript.get'] } };
     const installation = await createXWingDraft11Recipient(new Uint8Array(32).fill(9));
     const binding = await signEmbedSessionRecipientBindingV2({ contentRoot, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)), payload: {
       v: 2, homeId, accountId, tokenId, recipientPublicKey, grant, expiresAt: null,
