@@ -39,7 +39,7 @@ const directoryHomePath = buildAccountDirectoryHomeHttpPathV1(homeServerIdentity
 const access = `fixture.${Buffer.from(JSON.stringify({ sub: 'account-fixture', exp: 1 })).toString('base64url')}.fixture`;
 
 async function withCertificateGateway(
-  options: { replacementService?: boolean; action?: 'login' | 'provision'; failure?: 'missing' | 'expired' | 'unreadable' | 'untrusted'; removeAfter?: string; resetBootstrap?: boolean; refuse?: (path: string) => { status: number; body?: string } | undefined; admitHomeRequest?: (header: string | string[] | undefined) => boolean },
+  options: { mount?: string; replacementService?: boolean; action?: 'login' | 'provision'; failure?: 'missing' | 'expired' | 'unreadable' | 'untrusted'; removeAfter?: string; resetBootstrap?: boolean; refuse?: (path: string) => { status: number; body?: string } | undefined; admitHomeRequest?: (header: string | string[] | undefined) => boolean },
   run: (input: { origin: string; homeDir: string; otherOrigin: string; replacementOrigin: string; replacementCalls: string[]; otherRequests: boolean[]; homeLinks: unknown[]; calls: { path: string; body: unknown }[]; tlsFailures: () => number }) => Promise<void>,
 ) {
   const [server, client, unrelatedClient] = await Promise.all([
@@ -87,7 +87,10 @@ async function withCertificateGateway(
     return response.writeHead(204).end();
   });
   const serveAccountService = async (request: IncomingMessage, response: ServerResponse, replacement: boolean) => {
-    const path = request.url ?? '';
+    const requestPath = request.url ?? '';
+    const mount = replacement ? '' : (options.mount ?? '');
+    if (!requestPath.startsWith(`${mount}/`)) return response.writeHead(404).end();
+    const path = requestPath.slice(mount.length);
     const serviceIdentity = replacement ? 'srv_directory_replacement' : serverIdentityId;
     const serviceEndpoint = replacement ? replacementOrigin : origin;
     const chunks: Buffer[] = [];
@@ -154,7 +157,7 @@ async function withCertificateGateway(
     }));
     if (replacementGateway) replacementOrigin = `https://127.0.0.1:${(replacementGateway.address() as AddressInfo).port}`;
     otherOrigin = `https://127.0.0.1:${(other.address() as AddressInfo).port}`;
-    origin = `https://127.0.0.1:${(gateway.address() as AddressInfo).port}`;
+    origin = `https://127.0.0.1:${(gateway.address() as AddressInfo).port}${options.mount ?? ''}`;
     setDefaultCACertificates([...trust, serverCA]);
     await withTempDir('happier-directory-certificate-files-', async homeDir => {
       env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
@@ -166,7 +169,7 @@ async function withCertificateGateway(
       savedKeyPath = join(homeDir, 'client-key.pem');
       await copyFile(client.privateKeyPath, savedKeyPath);
       await addServerProfile({ name: 'Certificate Home', serverUrl: origin, webappUrl: origin, use: true,
-        clientCertificate: { origin, certificatePath, keyPath: savedKeyPath } });
+        clientCertificate: { origin: new URL(origin).origin, certificatePath, keyPath: savedKeyPath } });
       if (replacementOrigin) {
         await addServerProfile({ name: 'Replacement Service', serverUrl: replacementOrigin, webappUrl: replacementOrigin, use: false,
           clientCertificate: { origin: replacementOrigin, certificatePath, keyPath: savedKeyPath } });
@@ -214,6 +217,24 @@ it('finds Homes through the retained sign-in service when the build has no defau
     } finally {
       build.restore();
     }
+  });
+}, 60_000);
+
+it('signs in at a mounted Account Service and uses it to find Homes on the next command', async () => {
+  await withCertificateGateway({ mount: '/mount' }, async ({ origin, homeDir, calls }) => {
+    await handleAuthServiceCommand(['use', origin], undefined, {
+      isInteractiveTerminal: () => true, promptInput: async () => '',
+    });
+    const owner = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
+    const service = await owner.readSelection();
+    expect(service).toMatchObject({ endpoint: origin, canonicalServerUrl: origin, serverIdentityId });
+    expect(service && await owner.readCredential(service)).toMatchObject({ token: access });
+
+    reloadConfiguration();
+    await expect(runCliAccountServiceSetupEntry({ promptInputFn: async () => 'x' }))
+      .resolves.toMatchObject({ kind: 'account_connected_no_homes' });
+    expect(calls.filter(call => call.path === '/v1/auth/mtls')).toHaveLength(1);
+    expect(calls.filter(call => call.path === '/v1/account-directory/homes')).toHaveLength(1);
   });
 }, 60_000);
 

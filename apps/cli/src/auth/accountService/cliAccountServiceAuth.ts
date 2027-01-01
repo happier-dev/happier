@@ -156,6 +156,7 @@ function createContentKeyBinding(recoverySecret: Uint8Array, accountSigningSecre
 async function recoverDirectoryContentKeys(input: Readonly<{
   service: CliAccountServiceSelection;
   request: NonNullable<AuthDependencies['request']>;
+  canonicalOrigin: string;
   key: RotatedCliAccountServiceRecoveryKey;
   directoryToken: string;
   signal?: AbortSignal;
@@ -172,7 +173,7 @@ async function recoverDirectoryContentKeys(input: Readonly<{
   };
   const challenge = KeyChallengeV2IssueResponseSchema.parse(await post('/v1/auth/challenge', { expectedAccountId: accountId }));
   const homeId = service.serverIdentityId;
-  if (challenge.audience.origin !== service.canonicalServerUrl || challenge.audience.serverIdentityId !== homeId) return null;
+  if (challenge.audience.origin !== input.canonicalOrigin || challenge.audience.serverIdentityId !== homeId) return null;
   const signed = await signCliRecoveryChallenge({ key: key.bytes, locator: key.locator, proofSuite: 'ml-dsa-65', credentialKind: 'terminal',
     challenge: { ...challenge, expectedAccountId: accountId, requireExistingAccount: true } });
   const ordinary = await post('/v1/auth', { ...signed, credentialKind: 'terminal' });
@@ -218,8 +219,13 @@ export async function authenticateCliAccountService(
   deps: AuthDependencies = {},
 ): Promise<CliAccountServiceAuthOutcome> {
   const endpoint = normalizeAccountServiceEndpoint(input.service.endpoint);
-  const canonicalOrigin = canonicalizeKeyChallengeV2AudienceOrigin(input.service.canonicalServerUrl);
-  if (!endpoint || !canonicalOrigin || canonicalOrigin !== input.service.canonicalServerUrl) return { kind: 'destination_mismatch' };
+  const canonicalUrl = input.service.canonicalServerUrl;
+  const canonicalOrigin = canonicalizeKeyChallengeV2AudienceOrigin(canonicalUrl);
+  // A signed audience has only an origin; transport and callback binding keep the exact address.
+  if (!endpoint || !canonicalOrigin
+    || (canonicalUrl !== canonicalOrigin && canonicalUrl !== normalizeAccountServiceEndpoint(canonicalUrl))) {
+    return { kind: 'destination_mismatch' };
+  }
   if (input.signal?.aborted) return { kind: 'cancelled' };
   const transport = deps.request ?? defaultRequest(endpoint);
   const request: NonNullable<AuthDependencies['request']> = async (path, init) =>
@@ -433,7 +439,7 @@ export async function authenticateCliAccountService(
         : '';
       if (!token) return { kind: 'failed' };
       const credential = await keyedCredential(token, () => rotatedKey
-        ? recoverDirectoryContentKeys({ service: input.service, request, key: rotatedKey, directoryToken: token,
+        ? recoverDirectoryContentKeys({ service: input.service, request, canonicalOrigin, key: rotatedKey, directoryToken: token,
             signal: input.signal, takeRecoveryHistory: deps.takeRecoveryHistory })
         : deriveDirectoryContentKeys(key), generatedKey);
       if (!credential) return { kind: 'failed' };

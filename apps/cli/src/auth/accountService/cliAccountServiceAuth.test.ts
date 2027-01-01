@@ -120,14 +120,14 @@ describe('CLI Account Service authentication', () => {
     expect(bodies).toEqual(accepted ? [{ credentialKind: 'account_directory', provisionPlain: true }] : []);
   });
 
-  it('enrolls a new encrypted Directory Account with a Directory-bound claim', async () => {
+  it.each(['', '/mount'])('enrolls a new encrypted Directory Account with an origin-bound claim at %s', async (mount) => {
     const code = 'directory-only-enrollment-claim';
     const challenge = keyChallenge('directory_certificate_challenge');
     const continuation = createMtlsAccountEnrollmentContinuationV1(code);
     const paths: string[] = [];
     let acceptedProof = false;
     const result = await authenticateCliAccountService({
-      service: selection, method: { kind: 'certificate', action: 'provision', mode: 'keyed' },
+      service: { ...selection, endpoint: selection.endpoint + mount, canonicalServerUrl: selection.canonicalServerUrl + mount }, method: { kind: 'certificate', action: 'provision', mode: 'keyed' },
     }, {
       prompt: async () => 'yes',
       request: async (route, init) => {
@@ -872,6 +872,45 @@ describe('CLI Account Service authentication', () => {
 
     expect(result).toEqual({ kind: 'identity_mismatch' });
     expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['/other-mount', ':9443/mount'])('refuses a provider return to a different address (%s)', async (changedAddress) => {
+    const service = { ...selection, endpoint: selection.endpoint + '/mount', canonicalServerUrl: selection.endpoint + '/mount' };
+    const request = vi.fn(async () => Response.json({
+      url: 'https://github.example.test/authorize',
+      purpose: 'account_directory', credentialTarget: 'account_directory',
+      endpointUrl: service.endpoint, endpointServerIdentityId: service.serverIdentityId,
+      canonicalServerUrl: service.canonicalServerUrl,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    }));
+    const result = await authenticateCliAccountService({
+      service,
+      method: { kind: 'provider', providerId: 'github', action: 'login', mode: 'keyless' },
+    }, {
+      request,
+      runBrowserCallback: async ({ expected, resolveAuthorizationUrl }) => {
+        await resolveAuthorizationUrl('http://127.0.0.1:34567');
+        return {
+          pending: 'pending_123', purpose: 'account_directory', credentialTarget: 'account_directory',
+          endpointUrl: expected.endpointUrl,
+          endpointServerIdentityId: expected.endpointServerIdentityId,
+          canonicalServerUrl: selection.endpoint + changedAddress,
+        };
+      },
+    });
+    expect(result.kind).toBe('destination_mismatch');
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses to send certificate sign-in over HTTP on loopback', async () => {
+    const endpoint = 'http://127.0.0.1:8090/mount';
+    const request = vi.fn();
+    const result = await authenticateCliAccountService({
+      service: { ...selection, endpoint, canonicalServerUrl: endpoint },
+      method: { kind: 'certificate', action: 'login', mode: 'keyless' },
+    }, { request });
+    expect(result.kind).toBe('destination_mismatch');
+    expect(request).not.toHaveBeenCalled();
   });
 
   it('threads provider cancellation into the browser callback owner and never finalizes afterward', async () => {
