@@ -180,7 +180,9 @@ export const designRepoActions = {
                 };
                 if (input.bulk.output === 'per-row') return createDesignBulkRows(rows, input.title, create);
                 const { pin, frames } = await create(rows[0]!, input.title);
-                return { works: [{ ...pin, title: input.title, frames }], outcomes: [] };
+                const outcomes = input.bulk.destination === 'copy' && input.bulk.rows.length === 1
+                    ? [{ ...pin, title: input.title, rowIndex: 0, status: 'created' as const }] : [];
+                return { works: [{ ...pin, title: input.title, frames }], outcomes };
             }
             if ('source' in input) {
                 const opened = await openDesignWorkContent(context, input.source.artifactId, undefined, input.source.serverId, input.revision);

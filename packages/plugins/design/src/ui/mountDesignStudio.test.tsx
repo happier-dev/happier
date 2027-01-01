@@ -4793,7 +4793,7 @@ function repoBulkWork() {
   return work;
 }
 
-async function prepareRepoBulk(root: HTMLElement, perRow = true, format?: string) {
+async function prepareRepoBulk(root: HTMLElement, perRow = true, format?: string, csv = 'headline\nFirst offer\nSecond offer') {
   await act(async () => button(root, 'Fill').click());
   await act(async () => button(root, 'Bulk').click());
   if (format) {
@@ -4808,7 +4808,7 @@ async function prepareRepoBulk(root: HTMLElement, perRow = true, format?: string
   await act(async () => button(root, 'Paste rows').click());
   const paste = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Rows to paste"]')!;
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(paste, 'headline\nFirst offer\nSecond offer');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(paste, csv);
     paste.dispatchEvent(new Event('input', { bubbles: true }));
   });
   await act(async () => button(root, 'Use rows').click());
@@ -4909,6 +4909,45 @@ it('creates slides beside a linked repository design and reopens both', async ()
   await reopened.unmount();
   const source = await fixture.mount();
   expect(await playNext(source.root)).toBe('checkout');
+});
+
+it.each(['one input row', 'one usable row of two'] as const)('fills grouped Bulk with %s', async scenario => {
+  const multiple = scenario === 'one usable row of two';
+  const fixture = await mountCheckoutFill();
+  const original = await fixture.sourceBytes();
+  const studio = await fixture.mount();
+  const csv = 'headline,other\nFirst offer,one' + (multiple ? '\n,two' : '');
+  await prepareRepoBulk(studio.root, false, 'Hero · Desktop', csv);
+  await act(async () => button(studio.root, 'Create 1 slide').click());
+  await vi.waitFor(() => expect(studio.executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.templateApply)).toBe(true));
+  const index = studio.executeAction.mock.calls.findIndex(([id]) => id === DESIGN_ACTION_IDS.templateApply);
+  const result = await studio.executeAction.mock.results[index]!.value;
+  if (!multiple) {
+    expect(result).toMatchObject({ works: [{ ref: REPO }] });
+    expect(filledHeadline((await fixture.open()).work)).toBe('First offer');
+    expect(studio.replacePageLocation).not.toHaveBeenCalled();
+    return;
+  }
+  expect(await fixture.sourceBytes(), 'Grouped Bulk must leave its source intact').toEqual(original);
+  const folders = (await readdir(join(fixture.directory, '.happier/designs'))).filter(folder => folder !== 'pricing');
+  expect(folders).toHaveLength(1);
+  const path = `.happier/designs/${folders[0]}/work.json`;
+  const ref = { ...REPO, path };
+  expect(result).toMatchObject({
+    works: [{ ref, title: 'Source design copy', frames: [{ rowIndex: 0 }] }],
+    outcomes: [{ rowIndex: 0, status: 'created', ref, title: 'Source design copy' }],
+  });
+  await act(async () => vi.waitFor(() => expect(studio.replacePageLocation)
+    .toHaveBeenCalledWith(`repo-work/ws/desktop/${path}`, expect.anything())));
+  await studio.unmount();
+  const output = await fixture.open(path);
+  expect(output.title).toBe('Source design copy');
+  expect(Object.values(output.work.frames)).toHaveLength(1);
+  const reopened = await fixture.mount(path);
+  await vi.waitFor(() => {
+    const placement = reopened.root.querySelector('[data-dce-placement]');
+    expect(placement?.shadowRoot?.querySelector('h1')?.textContent).toBe('First offer');
+  });
 });
 
 it.each(['resize', 'Escape', 'Enter', 'blur'] as const)('submits the bulk cell after %s through the checkout Action', async finish => {

@@ -2967,6 +2967,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         const result = await input.executeAction(DESIGN_ACTION_IDS.templateApply, {
           ...source, title: request.title, rows: request.rows as unknown as JsonValue,
           ...(request.output ? { output: request.output } : {}),
+          ...(request.destination ? { destination: request.destination } : {}),
           ...(request.frameIds ? { frameIds: [...request.frameIds] } : {}),
           ...(request.viewportId ? { viewportId: request.viewportId } : {}),
           ...(sourceProjectKey ? { projectKey: sourceProjectKey } : {}),

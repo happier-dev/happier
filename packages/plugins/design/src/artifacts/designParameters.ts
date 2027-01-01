@@ -33,14 +33,16 @@ export const DesignParameterBatchInputSchema = z.strictObject({
     frameIds: z.array(designId).min(1).optional(),
     viewportId: z.optional(designId),
     output: z.enum(['single-work', 'per-row']).optional(),
+    destination: z.literal('copy').optional(),
 });
 
 export type DesignParameterBatchInput = z.input<typeof DesignParameterBatchInputSchema>;
 export function designParameterBatchUpdatesWork(batch: {
     rows: readonly unknown[];
     output?: DesignParameterBatchInput['output'];
+    destination?: DesignParameterBatchInput['destination'];
 }) {
-    return batch.rows.length === 1 && batch.output !== 'per-row';
+    return batch.rows.length === 1 && batch.output !== 'per-row' && batch.destination !== 'copy';
 }
 
 type ParameterRow = z.infer<typeof parameterRow>;

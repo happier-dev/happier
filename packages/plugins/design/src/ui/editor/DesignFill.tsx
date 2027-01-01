@@ -27,6 +27,7 @@ import {
   fillDesignFrames,
   designParameterIsShown,
   designParameterDefaultValue as defaultOf,
+  type DesignParameterBatchInput,
   type DesignParameterMedia,
 } from '../../artifacts/designParameters.js';
 import { isDesignColorValue, isDesignParameterRangeValue } from '../../artifacts/designParameterSchema.js';
@@ -70,6 +71,7 @@ export type DesignFillCreateRequest = Readonly<{
   frameIds?: readonly string[];
   viewportId?: string;
   output?: 'per-row';
+  destination?: DesignParameterBatchInput['destination'];
 }>;
 export type DesignFilledFormat = Readonly<{
   target: Readonly<{ frameId: string; frameRevision: number; viewportId: string; modeId?: string }>;
@@ -1687,7 +1689,7 @@ export function DesignFill(props: {
       rows: sent.map(index => rows[index]!),
       frameIds: [formatFrameId],
       viewportId: bulkFormat.viewport.id,
-      ...(perRow ? { output: 'per-row' } : {}),
+      ...(perRow ? { output: 'per-row' } : rows.length > 1 ? { destination: 'copy' } : {}),
     };
     draft.cancelBulkFileRead();
     draft.set({ creating: true });
