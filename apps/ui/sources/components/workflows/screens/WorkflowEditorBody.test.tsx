@@ -1583,6 +1583,12 @@ function renderedOrder(
     return seen;
 }
 
+async function openWorkflowSettings(screen: Awaited<ReturnType<typeof renderBody>>): Promise<void> {
+    const menu = screen.findAll((node) => node.props?.testID === 'workflow-editor-menu' && Array.isArray(node.props?.actions))[0]!;
+    const action = (menu.props.actions as ReadonlyArray<{ id: string; onSelect: () => void }>).find((entry) => entry.id === 'workflow-settings')!;
+    await act(async () => { action.onSelect(); });
+}
+
 describe('workflow editor body', () => {
     it('keeps an unsubmitted trigger or input edit in its card across a viewport breakpoint (E09; owner 2026-11-15 first cards)', async () => {
         const harness = await loadHarness();
@@ -3353,6 +3359,44 @@ describe('workflow editor body', () => {
         expect(onBack).toHaveBeenCalledOnce();
         expect(back).not.toHaveBeenCalled();
         expect(replace).not.toHaveBeenCalled();
+    });
+
+    it.each([1440, 390])('opens this Workflow\'s own Runs from its head and its settings (%s px)', async width => {
+        viewport.window = { width, height: 900 };
+        paneState.detailsAvailable = width > 390;
+        const harness = await loadHarness();
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const push = vi.fn();
+        const wrapper = ({ children }: React.PropsWithChildren) => <DestinationInstanceHost
+            tabId="workflow-tab" ref={{ kind: 'workflows', params: { id: 'saved' } }} pathname="/workflows/saved"
+            focused visible navigation={{ push, back: vi.fn(), replace: vi.fn() }}>
+            {children}
+        </DestinationInstanceHost>;
+        const screen = await renderBody(harness, { onRunNow: vi.fn(), onSave: () => {}, currentWorkflowRef: 'saved',
+            projectTarget: { machineId: 'machine-1', directory: '/work/ledger' } }, { wrapper });
+        await act(async () => screen.findHostByTestId('workflow-editor-header')?.props.onLayout?.({ nativeEvent: { layout: { width, height: 100, x: 0, y: 0 } } }));
+        const runs = { pathname: '/workflows/runs', params: { workflow: 'saved' } };
+        if (width === 390) {
+            const menu = screen.findAll((node) => node.props?.testID === 'workflow-editor-menu' && Array.isArray(node.props?.actions))[0]!;
+            await act(async () => { menu.props.actions.find((entry: { id: string }) => entry.id === 'runs').onSelect(); });
+            // The phone says under the name where it runs, as the wide band does.
+            const header = screen.findAll((node) => node.props?.testID === 'workflow-editor-header' && Array.isArray(node.props?.meta))[0]!;
+            expect(header.props.meta.map((fact: { text: string }) => fact.text)).toEqual(['ledger', 'Mac Studio']);
+        } else {
+            await screen.pressByTestIdAsync('workflow-editor-runs');
+        }
+        expect(push).toHaveBeenLastCalledWith(runs);
+        push.mockClear();
+        await openWorkflowSettings(screen);
+        await screen.pressByTestIdAsync('workflow-editor-settings-drawer-tabs:details');
+        await screen.pressByTestIdAsync('workflow-editor-settings-drawer-details-runs');
+        expect(push).toHaveBeenLastCalledWith(runs);
+    });
+
+    it('offers no Runs for a Workflow that is not saved yet', async () => {
+        const harness = await loadHarness();
+        const screen = await renderBody(harness, { onRunNow: vi.fn(), onSave: () => {} });
+        expect(screen.findByTestId('workflow-editor-runs')).toBeNull();
     });
 
     it('has no duplicate workflow Back when the navigation column already supplies its destination', async () => {
@@ -6028,12 +6072,6 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         await screen.pressByTestIdAsync('workflow-editor-flow-starts-defaults');
         expect(revealed).toHaveLength(before + 1);
     });
-
-    async function openWorkflowSettings(screen: Awaited<ReturnType<typeof renderBody>>): Promise<void> {
-        const menu = screen.findAll((node) => node.props?.testID === 'workflow-editor-menu' && Array.isArray(node.props?.actions))[0]!;
-        const action = (menu.props.actions as ReadonlyArray<{ id: string; onSelect: () => void }>).find((entry) => entry.id === 'workflow-settings')!;
-        await act(async () => { action.onSelect(); });
-    }
 
     it('gives Workflow settings four tabs, each input a card of its own, and keeps what is half typed on a look at another tab', async () => {
         const harness = await loadHarness();

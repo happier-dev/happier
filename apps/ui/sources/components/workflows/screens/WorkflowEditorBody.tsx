@@ -76,6 +76,7 @@ import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1, type W
 import type { WorkflowDebugOccurrence } from '@/sync/domains/workflows/workflowDebugRunSeed';
 import type { WorkflowDebugRerun } from '../editor/stepIo/WorkflowDebugRunBar';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowRunsRoute } from '../workflowsRoutes';
 import { WorkflowTestRunBar } from '../editor/stepIo/WorkflowTestRunBar';
 import { workflowUnreachedStepLabel } from '../presentation/workflowUnreachedStepLabel';
 import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
@@ -851,6 +852,8 @@ function WorkflowEditorInspector(props: WorkflowEditorInspectorProps) {
         ? validation
         : { ...validation, issues: validation.issues.filter(issue => issue.severity === 'warning') }} />;
 }
+
+const readHeaderMeta = <Fact,>(facts: readonly Fact[]): readonly Fact[] | undefined => facts.length === 0 ? undefined : facts;
 
 /** The page's identity: the editable name and the header around it. Only it reads the name. */
 function WorkflowEditorIdentity(props: Readonly<{
@@ -2124,11 +2127,18 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // A phone's bar holds one primary: Undo and Redo lead "…", so an edit never pushes Run now out of it (FINAL-1211).
     const phoneHistory = phoneNavigation && hasPageCommands ? props.history : undefined;
     const { canUndo, canRedo } = useWorkflowEditorHistoryAvailability(phoneHistory);
+    // This Workflow's own Runs, in the Runs list narrowed to it. A draft and a repository's file have no saved id to ask by.
+    const runsOf = props.currentWorkflowRef ?? null;
+    const openRuns = React.useCallback(() => {
+        if (runsOf !== null) router.push(createWorkflowRunsRoute(runsOf) as never);
+    }, [router, runsOf]);
     const pageMenuActions: readonly PageHeaderMenuAction[] = [
         ...(phoneHistory === undefined ? [] : [
             { id: 'undo', title: t('workflows.editor.undo'), testID: `${testIDPrefix}-undo`, category: 'history', disabled: !canUndo, onSelect: phoneHistory.undo },
             { id: 'redo', title: t('workflows.editor.redo'), testID: `${testIDPrefix}-redo`, category: 'history', disabled: !canRedo, onSelect: phoneHistory.redo },
         ]),
+        // The wide band has Runs beside Edit with an agent; elsewhere `⋯` opens them.
+        ...(runsOf === null || toolBand ? [] : [{ id: 'runs', title: t('workflows.tabs.runs'), testID: `${testIDPrefix}-runs`, onSelect: openRuns }]),
         // On a phone Test run is an occasional check in `⋯`, its launcher anchored to that menu. The wide band
         // draws it as the bordered secondary beside Run now (lab `wc-eh`).
         ...(props.onTestRun !== undefined && !testRunBeside ? [{ id: 'test-run', title: t('workflows.testRun.title'),
@@ -2210,8 +2220,14 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         && hasPageCommands && phonePageControls === null && props.onBackToRun === undefined
         && nameRequiredReason === null;
     const place = useWorkflowPlace({ target: props.projectTarget, machineName: props.machineName });
+    const placeProject = place.code === null ? null : place.code.kind === 'directory' ? inferProjectTitleFromPath(place.code.value) : place.code.label;
+    // A phone says the same place under the name that the wide band does.
+    const phonePlaceFacts = !phoneNavigation || !hasPageCommands || suitePage ? [] : [
+        ...(placeProject === null ? [] : [{ key: 'project', text: placeProject, testID: `${testIDPrefix}-place-project` }]),
+        ...(place.machineName === null ? [] : [{ key: 'machine', text: place.machineName, testID: `${testIDPrefix}-place-machine` }]),
+    ];
     const bandFacts: readonly PaneHeaderLineSegment[] = !toolBand ? [] : [
-        ...(place.code === null ? [] : [place.code.kind === 'directory' ? inferProjectTitleFromPath(place.code.value) : place.code.label]),
+        ...(placeProject === null ? [] : [placeProject]),
         ...(place.machineName === null ? [] : [{ text: place.machineName, shrink: true as const }]),
         // The band names the computer itself, so a host's own fact doesn't say it again.
         ...(props.headerMeta ?? []).filter((fact) => fact.text !== place.machineName).map((fact): PaneHeaderLineSegment => fact.pending
@@ -2260,6 +2276,13 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                         selected={props.agentChatOpen === true} style={props.agentChatOpen === true ? { backgroundColor: theme.colors.surface.selected } : undefined}
                         onPress={props.onEditWithAgent} />
                 )}
+                {runsOf === null ? null : headerCompact ? (
+                    <IconButton testID={`${testIDPrefix}-runs`} accessibilityLabel={t('workflows.tabs.runs')}
+                        tooltip={t('workflows.tabs.runs')} iconName="clock-counter-clockwise" variant="plain" onPress={openRuns} />
+                ) : (
+                    <RoundButton testID={`${testIDPrefix}-runs`} display="ghost" title={t('workflows.tabs.runs')}
+                        leading={<Icon name="clock-counter-clockwise" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />} onPress={openRuns} />
+                )}
                 {menu}
                 {duplicateButton}
                 {testRunBeside ? testRunButton : null}
@@ -2297,7 +2320,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 // Beside a companion the header is measured against the main column it shares (F5):
                 // the name keeps one line, as the chips keep one row.
                 ...(headerCompact ? { titleLines: 1 as const } : {}),
-                meta: documentEditable ? props.headerMeta : readOnlyLinks?.length ? readOnlyLinks : undefined,
+                meta: readHeaderMeta([...phonePlaceFacts, ...(documentEditable ? (props.headerMeta ?? []).filter(fact => phonePlaceFacts.every(own => own.text !== fact.text)) : readOnlyLinks ?? [])]),
                 // A phone's page gives its width to the editable name (lab `editor-P1`: no mark); wide
                 // pages lead with the workflow's mark, its steps' ordinals hanging under it.
                 ...(phoneNavigation ? {} : { leading: <PageHeaderMarkIcon name={suitePage ? 'stack' : 'tree-structure'} /> }),
@@ -2388,6 +2411,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             } : {})}
             onRename={renameWorkflow}
             {...(props.onCommitChange === undefined ? {} : { onCommitName: props.onCommitChange })}
+            {...(runsOf === null ? {} : { onOpenRuns: openRuns })}
             onClose={closeSettings}
             stackedLabels={phoneNavigation}
             topInsetPx={stepLayerTopInsetPx}

@@ -576,6 +576,41 @@ describe('workflow library page anatomy', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('narrows Runs to the Workflow its link names, once', async () => {
+        const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { WORKFLOW_RUN_VIEW_ACTION_IDS } = await import('@happier-dev/protocol/actions/scopeActionIdsV1');
+        const { invokeScopeAction } = await import('@/sync/ops/actions/scopeActionFamily');
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { WorkflowRunsHome } = await import('./WorkflowRunsHome');
+        const [own, other] = ['saved-a', 'saved-b'].map(sourceArtifactId => createWorkflowRunSummaryFixture({
+            id: `run-${sourceArtifactId}`, sourceArtifactId, state: 'succeeded', ownerAccountId: 'account-a', origin: { kind: 'direct' } }));
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [own, other], metadataByRunId: {} } };
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        let address: Record<string, string> = {};
+        function Page() {
+            const [params, setParams] = React.useState<Record<string, string>>({ workflow: 'saved-a' });
+            address = params;
+            return <DestinationInstanceHost tabId="runs-tab" ref={{ kind: 'workflows', params }} pathname="/workflows/runs" focused visible
+                navigation={{ push: vi.fn(), back: vi.fn(), replace: vi.fn(), setParams: (values) => setParams((current) => Object.fromEntries(
+                    Object.entries({ ...current, ...values }).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))) }}>
+                <WorkflowRunsHome />
+            </DestinationInstanceHost>;
+        }
+        const screen = await renderScreen(<Page />, { wrapper: Wrapper });
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId(`workflow-runs:row:${own!.id}`)).not.toBeNull());
+            expect(screen.findHostByTestId(`workflow-runs:row:${other!.id}`)).toBeNull();
+            expect(address).toEqual({});
+            // From then on the filter is the person's: cleared, every Run is back.
+            await act(async () => { expect(await invokeScopeAction(WORKFLOW_RUN_VIEW_ACTION_IDS.reset, {})).toMatchObject({ ok: true }); });
+            expect(screen.findHostByTestId(`workflow-runs:row:${other!.id}`)).not.toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
     it.each(['page', 'column'] as const)('keeps Run date groups current across the Amsterdam DST weekend (%s)', async surface => {
         const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
         const { WorkflowRunsHome } = await import('./WorkflowRunsHome');

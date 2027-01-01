@@ -12,6 +12,7 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import {
   useIsFocused,
+  useLocalSearchParams,
   useRouter,
 } from '@/components/appShell/workspace/destinationRoute';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/destinationInstanceContext';
@@ -111,6 +112,19 @@ export const WorkflowRunsHome = React.memo(function WorkflowRunsHome(props: Read
   const focused = useIsFocused();
   const presented = useLayoutPresentationActive();
   const model = useWorkflowRunCollection(presented && active, focused && active);
+  // A link to one Workflow's Runs narrows the list once; from then on the filter is the person's to change.
+  const { workflow } = useLocalSearchParams<{ workflow?: string }>();
+  const router = useRouter();
+  const { selectNavigation } = model;
+  const filterReady = model.binding.bound;
+  const narrowedTo = React.useRef<string | undefined>(undefined);
+  React.useEffect(() => {
+    if (!workflow) narrowedTo.current = undefined;
+    if (!workflow || narrowedTo.current === workflow || !filterReady || !active || !presented) return;
+    narrowedTo.current = workflow;
+    selectNavigation({ facet: 'workflows', key: workflow });
+    router.setParams({ workflow: undefined });
+  }, [active, filterReady, presented, router, selectNavigation, workflow]);
   const phone = onChrome !== undefined;
   const header = useWorkflowRunCollectionHeader(
     model,

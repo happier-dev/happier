@@ -5,6 +5,7 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
 import { DefaultBackButton } from '@/components/navigation/Header';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { FieldValueText } from '@/components/ui/forms/FieldValueText';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -44,6 +45,8 @@ export function WorkflowSettingsPanel(props: Readonly<{
   defaultsNotice?: React.ReactNode;
   onRename: (name: string) => void;
   onCommitName?: () => void;
+  /** This saved workflow's own Runs. */
+  onOpenRuns?: () => void;
   onClose: () => void;
   /** On a phone each row's label stands above its value. */
   stackedLabels: boolean;
@@ -108,6 +111,8 @@ export function WorkflowSettingsPanel(props: Readonly<{
             <WorkflowResultFoot draftStore={settings.draftStore} onChange={settings.onChange} editable={editable}
               presentation="settings" reveal={reveal} testIDPrefix={id} />
             {renderWorkflowLastRunRow({ ...settings, testIDPrefix: `${id}-details` })}
+            {props.onOpenRuns === undefined ? null
+              : <TextLinkButton label={t('workflows.destination.allRuns')} onPress={props.onOpenRuns} testID={`${id}-details-runs`} />}
           </WorkflowKindCard>
         );
     }
