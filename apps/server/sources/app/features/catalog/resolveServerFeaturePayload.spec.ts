@@ -16,6 +16,7 @@ import { serverFeatureRegistry, type ServerFeatureResolver } from "./serverFeatu
 import { HOME_CHANNEL_APP_PLUGIN_IDS_V1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
 import type { FeaturesPayloadDelta } from "../types";
 import { evaluateFeatureBuildPolicy, readServerEnabledBit } from "@happier-dev/protocol";
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { FeatureGatesSchema } from "@happier-dev/protocol/features/payload/featureGatesSchema";
 import { accountUsageRoutePaths } from "@/app/api/routes/account/accountUsageRoutePaths";
 import {
@@ -660,13 +661,14 @@ describe("resolveServerFeaturePayload", () => {
     it("advertises peer mediation signing capability derived from the server secret", () => {
         const payload = resolveServerFeaturePayload(peerMediationGrantSigningEnv(), [resolveSessionHandoffFeature, resolveMachineTransferFeature, resolvePeerMediationFeature]);
 
-        expect(payload.capabilities.machines.peerMediation.grantSigningKeys).toEqual([
-            {
-                keyId: expect.stringMatching(/^[0-9a-f]{64}$/u),
-                publicKey: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/u),
-                expiresAt: null,
-            },
-        ]);
+        const signingKeys = payload.capabilities.machines.peerMediation.grantSigningKeys;
+        expect(signingKeys).toHaveLength(1);
+        const [{ keyId, publicKey, expiresAt }] = signingKeys;
+        const decoded = Buffer.from(publicKey, "base64url");
+        expect(/^[0-9a-f]{64}$/u.test(keyId)).toBe(true);
+        expect(decoded.byteLength).toBe(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+        expect(decoded.toString("base64url") === publicKey).toBe(true);
+        expect(expiresAt).toBeNull();
         expect(payload.capabilities.machines.peerMediation).not.toHaveProperty('directRouteGrantProofMintVersions');
         expect(payload.capabilities.machines.peerMediation.tcpTunnelRelayAuthorizationMintVersions).toEqual([2]);
     });

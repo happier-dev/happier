@@ -43,7 +43,8 @@ vi.mock("@/storage/inTx", () => ({
     inTx: async (fn: (tx: typeof mocks.tx) => Promise<unknown>) => await fn(mocks.tx),
     inReadSnapshot: async (fn: (tx: typeof mocks.tx) => Promise<unknown>) => await fn(mocks.tx),
 }));
-vi.mock("@/storage/prisma", () => ({
+vi.mock("@/storage/prisma", async (importOriginal) => ({
+    ...await importOriginal<typeof import("@/storage/prisma")>(),
     getActivePrismaRuntime: () => ({ DbNull: null }),
 }));
 vi.mock("@/app/encryption/accountEncryptionTransition", () => ({

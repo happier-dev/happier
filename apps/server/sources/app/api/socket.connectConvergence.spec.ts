@@ -81,6 +81,7 @@ describe("startSocket connect convergence", () => {
             on: events.on.bind(events),
             once: events.once.bind(events),
             off: events.off.bind(events),
+            onAnyOutgoing: vi.fn(),
             disconnect: vi.fn(() => {
                 socket.connected = false;
                 events.emit("disconnect", "server namespace disconnect");
