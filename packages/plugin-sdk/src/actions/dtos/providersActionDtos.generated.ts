@@ -75,8 +75,8 @@ export type ProvidersActionInputById = {
             endpointOverrides?: ActionDtoShape_62ef66ea8ab71b8d;
         };
         deployment?: ActionDtoShape_8a38464082810d9b;
-        roleModels?: Record<string, string> | null | undefined;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
+        roleModels?: Record<string, string> | null | undefined;
     };
     readonly "providers.connections.create_custom": {
         connectionId: string;
@@ -108,10 +108,10 @@ export type ProvidersActionInputById = {
         action: 'update';
         deployment?: ActionDtoShape_8a38464082810d9b;
         template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
-        modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
-        roleModels?: Record<string, string> | null | undefined;
-        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
         displayNameMode?: 'automatic' | 'custom' | undefined;
+        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
+        roleModels?: Record<string, string> | null | undefined;
+        modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.connections.endpoint.set": {
@@ -159,9 +159,9 @@ export type ProvidersActionInputById = {
     readonly "providers.models.projection": {
         mode?: 'management' | 'native_inventory' | 'picker' | undefined;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
-        application?: ActionDtoShape_60aff03e69a6ecab;
         agentTargetKey: string;
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
+        application?: ActionDtoShape_60aff03e69a6ecab;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
         refreshPolicy?: 'current_only' | undefined;
         includeDirectMaterialization?: true | undefined;
