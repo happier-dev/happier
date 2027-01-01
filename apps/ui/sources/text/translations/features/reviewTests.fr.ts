@@ -129,5 +129,6 @@ export const reviewTests = createReviewTestTranslations({
         leftover: ({ folder }) => `Le dossier utilisé est toujours là : ${folder}`,
         folderThere: ({ folder }) => `Le dossier ${folder} contient le texte précédent.`,
         uncommitted: ({ path }) => `Le fichier est resté sans commit : ${path}`,
+        afterCommit: 'Le commit est fait, mais Git n’a pas pu tout terminer ensuite. Vérifiez vos modifications en cours avant le prochain commit',
     },
 });

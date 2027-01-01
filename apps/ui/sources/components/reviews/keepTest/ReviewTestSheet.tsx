@@ -394,7 +394,13 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
       : { pathname: '/workflows/[id]', params: { id: saved.definitionId, serverId: lifetime.scope.serverId } });
   };
   const editDraft = (draft: TestDraft) => {
-    const route = draft.openEditor(draft.editorIndex, { name: draft.name.trim(), definition: definitionOf(draft) });
+    const title = draft.name.trim();
+    const definition = definitionOf(draft);
+    const path = WorkflowRepositoryPathV1Schema.safeParse(filePath(draft));
+    // The editor saves it where the sheet would have.
+    const route = place === 'repository' && project && path.success && lifetime.isCurrent()
+      ? createRepositoryWorkflowEditorRoute({ project, workflow: '', newTest: { path: path.data, document: { kind: 'happier.workflow', version: 1, ...(title ? { title } : {}), definition } } }, lifetime)
+      : draft.openEditor(draft.editorIndex, { name: title, definition });
     if (route) goTo(route);
   };
   const runner = useWorkflowComposerStart({ project: project ?? folder ?? undefined, accountLifetime: lifetime,

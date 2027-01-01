@@ -124,9 +124,9 @@ function AddressedRepositoryEditor(props: RepositoryEditorRouteProps & Repositor
             ...(context?.sessionPlacement === undefined ? {} : { sessionPlacement: context.sessionPlacement }),
         },
         workflow: workflow ?? '',
-        ...(workflow === undefined ? { newSuite: context?.newSuite ?? EMPTY_SUITE } : { debugRun: context?.debugRun }),
+        ...(workflow === undefined ? context?.newTest ? { newTest: context.newTest } : { newSuite: context?.newSuite ?? EMPTY_SUITE } : { debugRun: context?.debugRun }),
     }), [machineId, directory, workspaceRefId, workflow, context]);
-    if (workflow === undefined && contextId !== undefined && context?.newSuite === undefined) {
+    if (workflow === undefined && contextId !== undefined && context?.newSuite === undefined && context?.newTest === undefined) {
         return <WorkflowMissingDefinitionState testID="workflow-detail-unavailable" source="unsaved-copy"
             onOpenCollection={props.onOpenCollection} />;
     }
@@ -139,28 +139,29 @@ function WorkflowRepositoryEditorWithLifetime(props: RepositoryEditorRouteProps 
     </WorkflowAccountLifetimeProvider>;
 }
 
-/** What a new suite starts from: no file, and the tests it was opened with. */
-function newSuiteBaseline({ tests }: NonNullable<Seed['newSuite']>): Baseline {
-    return { workflow: '', path: '', digest: null, yaml: '', document: { kind: 'happier.workflow', version: 1,
-        definition: buildWorkflowDefinitionCandidate(createWorkflowSuiteDraft('', tests)) } };
+/** What a new file starts from: a suite with the tests it was opened with, or a test that isn't saved yet. */
+function newFileBaseline({ newSuite, newTest }: Seed): Baseline | null {
+    const document: WorkflowDocumentV1 | undefined = newTest?.document ?? (newSuite && { kind: 'happier.workflow', version: 1,
+        definition: buildWorkflowDefinitionCandidate(createWorkflowSuiteDraft('', newSuite.tests)) });
+    return document ? { workflow: '', path: '', digest: null, yaml: '', document } : null;
 }
 
 function WorkflowRepositoryEditor({ seed: opened, lifetime, onOpenCollection }: RepositoryEditorRouteProps & Readonly<{ seed: Seed }>) {
-    // A new suite has no file until its first Save names one; from then on this editor is that file's.
+    // A new suite or test has no file until its first Save writes one; from then on this editor is that file's.
     const [createdFile, setCreatedFile] = React.useState<string | null>(null);
     const seed = React.useMemo((): Seed => createdFile === null ? opened : { project: opened.project, workflow: createdFile }, [createdFile, opened]);
-    const creating = seed.newSuite !== undefined;
+    const creating = seed.newSuite !== undefined || seed.newTest !== undefined;
     const router = useRouter();
     const navigation = useNavigation();
     const file = useWorkspaceFileOpener();
     const mounted = useMountedRef();
     const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
     const [visualAdoption, advanceVisualAdoption] = React.useReducer((value: number) => value + 1, 0);
-    const [baseline, setBaseline] = React.useState<Baseline | null>(() => opened.newSuite === undefined ? null : newSuiteBaseline(opened.newSuite));
+    const [baseline, setBaseline] = React.useState<Baseline | null>(() => newFileBaseline(opened));
     const [yaml, setYaml] = React.useState('');
     const [mode, setMode] = React.useState<'visual' | 'yaml'>('visual');
     const [visualSeed, setVisualSeed] = React.useState<WorkflowDocumentV1>();
-    const [visualDirty, setVisualDirty] = React.useState((opened.newSuite?.tests.length ?? 0) > 0);
+    const [visualDirty, setVisualDirty] = React.useState((opened.newSuite?.tests.length ?? 0) > 0 || opened.newTest !== undefined);
     const [failure, setFailure] = React.useState<ReturnType<typeof resolveRepositoryWorkflowProblem> | null>(null);
     const [saved, setSaved] = React.useState(false);
     /** The start is open; `tests` when it was opened to choose a suite's tests. */
@@ -267,8 +268,9 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime, onOpenCollection }: 
             if (creating) {
                 const { rows } = await listRepositoryWorkflows({ project: seed.project, accountLifetime: lifetime });
                 const taken = new Set(rows.map(row => row.path.slice(row.path.lastIndexOf('/') + 1)));
-                workflow = formatWorkflowDefinitionRefV1({ kind: 'repo', path: WorkflowRepositoryPathV1Schema.parse(
-                    `${WORKFLOW_REPOSITORY_DIRECTORY_V1}/${workflowRepositoryFileName(authoredDocument?.title ?? '', taken)}`) });
+                const chosen = seed.newTest?.path;
+                workflow = formatWorkflowDefinitionRefV1({ kind: 'repo', path: WorkflowRepositoryPathV1Schema.parse(chosen && rows.every(row => row.path !== chosen) ? chosen
+                    : `${WORKFLOW_REPOSITORY_DIRECTORY_V1}/${workflowRepositoryFileName(authoredDocument?.title ?? '', taken)}`) });
                 if (!isCurrent()) return null;
             }
             const result = await saveRepositoryWorkflowEditorDefinition({ project: seed.project, workflow, accountLifetime: lifetime,
@@ -615,7 +617,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     const [authored, setAuthored] = React.useState(openingSnapshot.authored);
     const editable = props.authorized && props.baseline.editability === undefined && !props.pending;
     const { triggers } = props;
-    const creating = props.seed.newSuite !== undefined;
+    const creating = props.seed.newSuite !== undefined || props.seed.newTest !== undefined;
     const restore = useEventCallback((snapshot: RepositoryDraftSnapshot) => {
         draftStore.set(snapshot.draft);
         setAuthored(snapshot.authored);

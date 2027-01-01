@@ -101,13 +101,14 @@ export async function readReviewBeforeAfterRunV1(
     let reason: ReviewBeforeAfterUnavailableV1['reason'] | undefined;
     let protectedCheck = step.actions.some(action => action.actionId === BROWSER_AUTOMATION_CHECK_ACTION_ID_V1
       && action.withheldOperand?.protection === 'protected');
-    let deciding: { check: BrowserCheckOutcomeV1; withheld: boolean } | undefined;
+    let deciding: { check: BrowserCheckOutcomeV1; withheld: boolean; requestId?: string } | undefined;
     for (const { id, setupId, action } of blocks) {
       if (setupId && isWorkflowNotSetUpCodeV1(invocations.get(setupId)?.progress.reason?.code)) {
         reason = WORKFLOW_NOT_SET_UP;
       }
       const progress = invocations.get(id)?.progress;
-      if (progress?.execution?.kind === 'action') requestIds.push(progress.execution.actionRequestId);
+      const requestId = progress?.execution?.kind === 'action' ? progress.execution.actionRequestId : undefined;
+      if (requestId !== undefined) requestIds.push(requestId);
       const attemptReason = BrowserAutomationErrorCodeV1Schema.safeParse(progress?.reason?.code);
       if (attemptReason.success) reason = attemptReason.data;
       if (action.actionId !== BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 || progress?.result === undefined) continue;
@@ -117,8 +118,11 @@ export async function readReviewBeforeAfterRunV1(
       protectedCheck ||= check.reason === 'protected element'
         || containsTranscriptSecretMask(check.expected) || containsTranscriptSecretMask(check.observed);
       // The first unmet check decides. While all checks are met, keep the latest one.
-      if (deciding?.check.met !== false) deciding = { check, withheld: action.withheldOperand !== undefined };
+      if (deciding?.check.met !== false) deciding = { check, withheld: action.withheldOperand !== undefined, requestId };
     }
+    // The picture is the last request's: the one the deciding check looked at.
+    const decidedBy = deciding?.requestId;
+    if (decidedBy !== undefined) requestIds.push(...requestIds.splice(requestIds.indexOf(decidedBy), 1));
     if (!deciding || protectedCheck || deciding.withheld) return [{ address, requestIds, reason }];
     const { met, observed } = deciding.check;
     return [{ address, requestIds, reason, beforeCheck: { met, observed } }];

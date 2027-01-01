@@ -129,5 +129,6 @@ export const reviewTests = createReviewTestTranslations({
         leftover: ({ folder }) => `作業に使ったフォルダーが残っています: ${folder}`,
         folderThere: ({ folder }) => `フォルダー ${folder} には以前のテキストが入っています。`,
         uncommitted: ({ path }) => `次のファイルはコミットされていません: ${path}`,
+        afterCommit: 'コミットは作成されましたが、その後の処理を Git が完了できませんでした。次のコミットの前に未コミットの変更を確認してください',
     },
 });

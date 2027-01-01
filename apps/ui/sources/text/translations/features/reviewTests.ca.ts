@@ -129,5 +129,6 @@ export const reviewTests = createReviewTestTranslations({
         leftover: ({ folder }) => `La carpeta on s’ha fet encara hi és: ${folder}`,
         folderThere: ({ folder }) => `La carpeta ${folder} conté el text anterior.`,
         uncommitted: ({ path }) => `El fitxer s’ha quedat sense confirmar: ${path}`,
+        afterCommit: 'El commit està fet, però després el Git no ha pogut acabar. Revisa els canvis oberts abans del proper commit',
     },
 });

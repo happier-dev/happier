@@ -393,6 +393,25 @@ describe('Try it report', () => {
     expect(evidence.get('named')).toMatchObject({ scenarioId: 'filter', stepId: 'reload', targetId: 'desktop' });
   });
 
+  it.each([
+    { met: [false, true], shown: 'first-check' },
+    { met: [true, true], shown: 'second-check' },
+  ])('shows each occurrence at the check that decided it, not at what the tester did afterwards ($shown)', ({ met, shown }) => {
+    const done = (requestId: string, kind: string, check?: boolean) => ({ requestId, actionId: `browser.automation.${kind}`, status: 'succeeded' as const,
+      timelineEntryId: requestId, ...(check === undefined ? {} : { check: { met: check, expected: 'Saved', observed: check ? 'Saved' : 'Not saved' } }) });
+    const ids = ['first-check', 'second-check', 'tap'];
+    const named = (occurrence: number) => ids.map(id => `${id}-${occurrence}`);
+    const { tryIt } = joinReviewTryItReport({ round: { reviewId: 'r', roundOrdinal: 1 }, reviewerId: 'qa',
+      tryIt: { app: { url: 'https://ledger.example.test' }, targets: [{ targetId: 'desktop', kind: 'browser' }] },
+      answer: { tryIt: { scenarios: [{ scenarioId: 'save', title: 'Save', steps: [1, 2].map(occurrence => ({ stepId: 'save', targetId: 'desktop', occurrence,
+        title: 'Save', verdict: met.includes(false) ? 'failed' : 'passed', requestIds: named(occurrence) })) }], notCovered: [] }, findings: [] },
+      views: new Map<string, ReviewTryItViewFacts>([['desktop', {
+        actions: [1, 2].flatMap(occurrence => named(occurrence).map((id, index) => done(id, index === 2 ? 'tap' : 'check', met[index]))),
+        recordings: [{ recordingId: 'film', coverage: 'complete', chapters: [1, 2].flatMap(named).map((chapterId, index) => ({ v: 1, chapterId,
+          startOffsetMs: index * 10, endOffsetMs: index * 10 + 5, status: 'succeeded', requesterClass: 'agent', actionKind: 'check', diagnosticsRefs: [] })) }] }]]) });
+    expect(tryIt.steps.map(step => [step.occurrence, step.moments.at(-1)?.chapterId, step.moments.length])).toEqual([[1, `${shown}-1`, 3], [2, `${shown}-2`, 3]]);
+  });
+
   it('joins only the step’s view, keeps recorder moments, and uses the host check', () => {
     const round = { reviewId: 'ledger-review', roundOrdinal: 2 };
     const address = { scenarioId: 'saved-filters', stepId: 'reload', targetId: 'phone', row: 'open', occurrence: 2, attempt: 3 };

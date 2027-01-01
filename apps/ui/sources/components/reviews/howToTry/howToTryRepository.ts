@@ -1,4 +1,4 @@
-import type { ScmOperationErrorCode } from '@happier-dev/protocol/scm';
+import { ScmOperationErrorCodeSchema, type ScmOperationErrorCode } from '@happier-dev/protocol/scm/operationError';
 import { SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ScmRepositoryFilesCurrentBranchResultV1Schema, ScmRepositoryFilesPullRequestActionResultV1Schema, type ScmRepositoryFilesPullRequestPartialV1 } from '@happier-dev/protocol/scm/repositoryFilesPullRequest';
 
@@ -19,7 +19,7 @@ import { howToTryFolder, howToTryPath, howToTryRepository, howToTryTitle } from 
 
 export type HowToTryCheckout = Readonly<{ machineId: string; directory: string }>;
 export type HowToTryPlaceKind = 'commit' | 'pullRequest';
-export type HowToTrySaved = Readonly<{ kind: 'commit'; branch: string }>
+export type HowToTrySaved = Readonly<{ kind: 'commit'; branch: string; commitSha: string; /** The commit is there, and something after it went wrong. */ warning: string | null }>
   | Readonly<{ kind: 'pullRequest'; url: string; number: number | null; /** Its host only offered the page that opens one. */ toFinish: boolean; /** The folder it was made in, when that couldn't be removed. */ leftover: string | null }>;
 
 /** One way to keep the file: what is there now, and the press that adds the new text. */
@@ -61,7 +61,7 @@ export async function openHowToTryFile(checkout: HowToTryCheckout, lifetime: Ser
   /** Writes and commits only this file on the branch and commit it was read at. `expected`: the bytes that were read, or null for no file. */
   const committer = (branch: string, baseCommit: string, before: Readonly<{ text: string | null; expected: string | null }>) => {
     let { expected } = before;
-    return async (text: string, current: AbortSignal) => {
+    return async (text: string, current: AbortSignal): Promise<Extract<HowToTrySaved, { kind: 'commit' }>> => {
       const last: { refusal?: ScmRepositoryFilesPullRequestPartialV1 } = {};
       const scope = { serverId, machineId, rootPath };
       const result = await runWorkspaceScmMutation({ state: storage.getState(), scope, cwd: rootPath, operation: 'commit', fallbackError: t('common.error'),
@@ -77,17 +77,25 @@ export async function openHowToTryFile(checkout: HowToTryCheckout, lifetime: Ser
             onDispatched: call.onDispatched,
           });
           if ('success' in saved) return saved;
-          if (saved.kind === 'commit' || saved.headCommit) return { success: true, commitSha: saved.headCommit };
+          if (saved.kind === 'commit') return { success: true, commitSha: saved.headCommit };
+          // The commit is made, so it is never written again: what failed after it is told beside it.
+          if (saved.headCommit) {
+            const errorCode = ScmOperationErrorCodeSchema.safeParse(saved.errorCode).data ?? 'COMMAND_FAILED';
+            return { success: false, errorCode, commitSha: saved.headCommit,
+              outcome: { v: 1, kind: 'effect_applied_with_warning', effect: { kind: 'commit', commitSha: saved.headCommit }, errorCode, nextActions: [{ kind: 'refresh' }] } };
+          }
           last.refusal = saved;
           if (saved.writtenPaths?.includes(path)) expected = encodeHex(await digest('SHA-256', new TextEncoder().encode(text))).toLowerCase();
           return { success: false, errorCode: saved.errorCode, error: saved.errorCode };
         } });
       if (!result.started) throw new HowToTryError('failed', result.message);
       if (result.response === 'cancelled') throw new HowToTryError('notRun');
-      if (result.response.success) return;
+      const { response } = result;
+      if (response.success || 'commitSha' in response && response.commitSha) return { kind: 'commit', branch, commitSha: response.commitSha,
+        warning: response.success ? null : getScmUserFacingError({ errorCode: response.errorCode as ScmOperationErrorCode, fallback: t('reviewTests.howToTry.afterCommit') }) };
       const written = last.refusal?.writtenPaths?.includes(path);
       if (!written && CHANGED_CODES.has(last.refusal?.errorCode ?? '')) throw new HowToTryError('changed');
-      const failure = scmError(result.response);
+      const failure = scmError(response);
       throw written ? new HowToTryError(failure.reason, `${failure.message} ${t('reviewTests.howToTry.uncommitted', { path })}`) : failure;
     };
   };
@@ -111,7 +119,7 @@ export async function openHowToTryFile(checkout: HowToTryCheckout, lifetime: Ser
       } else problem = file.error;
     }
     const commit = committer(head, headOid, { text, expected });
-    places.push({ kind: 'commit', branch: head, text, problem, save: async (next, current) => { await commit(next, current); return { kind: 'commit', branch: head }; } });
+    places.push({ kind: 'commit', branch: head, text, problem, save: commit });
   }
 
   const pullRequestTarget = reviewRepositoryPullRequestTarget(snapshot);

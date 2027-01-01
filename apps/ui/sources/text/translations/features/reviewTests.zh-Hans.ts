@@ -129,5 +129,6 @@ export const reviewTests = createReviewTestTranslations({
         leftover: ({ folder }) => `制作时使用的文件夹仍在：${folder}`,
         folderThere: ({ folder }) => `文件夹 ${folder} 中保留着之前的文本。`,
         uncommitted: ({ path }) => `文件尚未提交：${path}`,
+        afterCommit: '提交已创建，但 Git 未能完成后续处理。下次提交前请检查未提交的更改',
     },
 });

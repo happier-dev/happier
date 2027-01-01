@@ -268,6 +268,24 @@ it('keeps the draft when the file name is taken, and saves it under another name
   await screen.unmount();
 });
 
+it('opens the editor with the test and the file chosen for it, or with an ordinary draft for the Home', async () => {
+  const { readRepositoryWorkflowEditorContext } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+  const { screen } = await open([TESTER], CHECKOUT, 'rename');
+  await typeInto(screen, 'review-test:name', 'My renaming test');
+  await typeInto(screen, 'review-test:file:rename', 'renaming-again.yaml');
+  await screen.pressByTestIdAsync('review-test:edit:rename');
+  const { params } = actions.pushed.at(-1) as { params: Record<string, string> };
+  expect(params).toMatchObject({ purpose: 'test', projectSourceId: 'ledger-project' });
+  expect(readRepositoryWorkflowEditorContext(params.repositoryEditorContextId!, lifetime.scope)?.newTest).toMatchObject({
+    path: '.happier/workflows/renaming-again.yaml', document: { title: 'My renaming test', definition: { purpose: 'test' } } });
+  await screen.unmount();
+
+  const { screen: atHome } = await open([TESTER], null, 'rename');
+  await atHome.pressByTestIdAsync('review-test:edit:rename');
+  expect(actions.pushed.at(-1)).toMatchObject({ pathname: '/workflows/[id]', params: { id: 'new' } });
+  await atHome.unmount();
+});
+
 it('does not save while a step is undecided, says so, and then saves what the person decided', async () => {
   const { screen } = await open([TESTER], CHECKOUT, 'sign-in');
   expect(screen.getTextContent()).toContain('1 step needs your decision');

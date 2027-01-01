@@ -132,5 +132,6 @@ export const reviewTests = createReviewTestTranslations({
         leftover: ({ folder }) => `Папка, в которой это сделано, осталась: ${folder}`,
         folderThere: ({ folder }) => `В папке ${folder} остался предыдущий текст.`,
         uncommitted: ({ path }) => `Файл остался без коммита: ${path}`,
+        afterCommit: 'Коммит создан, но после него Git не смог всё завершить. Проверьте незакоммиченные изменения перед следующим коммитом',
     },
 });

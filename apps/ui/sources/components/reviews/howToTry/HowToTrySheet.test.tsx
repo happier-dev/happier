@@ -64,6 +64,8 @@ let branch: { head: string | null; headOid?: string; detached: boolean };
 let refuse: Record<string, unknown>;
 /** The Git refusal after the Machine wrote the file. */
 let commitRefusal: string | null;
+/** The commit was made, and the Machine couldn't finish what comes after it. */
+let afterCommit: string | null;
 let lifetime: ServerAccountScopeLifetime;
 const folderOf = (path: unknown) => Object.keys(folders).sort((a, b) => b.length - a.length).find(folder => String(path).startsWith(`${folder}/`))!;
 
@@ -86,7 +88,7 @@ beforeEach(async () => {
   const scope = getActiveServerAccountScope();
   if (!scope) throw new Error('Expected the requester Account to be restored');
   storage.getState().applySettingsForScope(scope, { ...storage.getState().settings, scmGitIdentity: repositoryFilesPullRequestGitIdentity }, 1);
-  folders = { [ROOT]: null }; onMain = null; refuse = {}; commitRefusal = null; machine.calls = [];
+  folders = { [ROOT]: null }; onMain = null; refuse = {}; commitRefusal = null; afterCommit = null; machine.calls = [];
   branch = { head: 'feat/saved-filters', headOid: OID.branch, detached: false };
   lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) };
   seedMachine();
@@ -116,6 +118,7 @@ beforeEach(async () => {
         const there = folders[request.cwd];
         if (file.expectedHash !== (there === null ? null : sha(there!))) return refused('write', file.expectedHash === null ? 'expected_file_absent' : 'hash_mismatch');
         folders[request.cwd] = String(file.content);
+        if (afterCommit) return { ...refused('commit', afterCommit, [file.path]), headCommit: OID.made };
         return commitRefusal ? refused('commit', commitRefusal, [file.path]) : { kind: 'commit', headCommit: OID.made, branchName: branch.head };
       }
       case 'scm.pullRequest.openForFiles': return { kind: 'pullRequest', headCommit: OID.made, branchName: 'try-ledger',
@@ -243,6 +246,18 @@ it('commits the file it already wrote when the commit was refused', async () => 
   await screen.pressByTestIdAsync('how-to-try:save');
   await vi.waitFor(() => expect(screen.findHostByTestId('how-to-try:saved')).not.toBeNull());
   expect(fileOf(1).expectedHash).toBe(sha(folders[ROOT]!));
+});
+
+it('keeps the commit it made and says what went wrong after it, without writing again', async () => {
+  afterCommit = 'COMMAND_FAILED';
+  const screen = await open();
+  await screen.pressByTestIdAsync('how-to-try:save');
+  await vi.waitFor(() => expect(screen.findHostByTestId('how-to-try:saved')).not.toBeNull());
+  expect(screen.getTextContent()).toContain('ccccccc');
+  expect(screen.findHostByTestId('how-to-try:warning')).not.toBeNull();
+  expect(screen.getTextContent()).toContain(t('reviewTests.howToTry.afterCommit'));
+  expect(screen.findHostByTestId('how-to-try:save')).toBeNull();
+  expect(acted()).toEqual([RPC_METHODS.SCM_COMMIT_CREATE_FOR_FILES]);
 });
 
 it('leaves a later edit alone when retrying a refused commit', async () => {

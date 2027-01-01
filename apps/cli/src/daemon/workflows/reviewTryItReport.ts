@@ -99,7 +99,7 @@ export function joinReviewTryItReport(input: Readonly<{
     const timelineEntryIds: string[] = [];
     const missing: string[] = [];
     let ambiguous = false;
-    const checks: Array<Readonly<{ check: BrowserAutomationReviewCheck; action: ReviewTryItActionV1; pageUrl?: string }>> = [];
+    const checks: Array<Readonly<{ check: BrowserAutomationReviewCheck; action: ReviewTryItActionV1; pageUrl?: string; timelineEntryId?: string }>> = [];
     for (const id of requestIds) {
       const fact = visibleActions?.get(id);
       // A look at the page does nothing to it, so several steps may cite the same one.
@@ -118,7 +118,7 @@ export function joinReviewTryItReport(input: Readonly<{
       if (timelineEntryId) timelineEntryIds.push(timelineEntryId);
       if (refusedBeforeExecution) continue;
       actions.push(action);
-      if (observedCheck) checks.push({ check: observedCheck, action, ...(checkedPageUrl ? { pageUrl: checkedPageUrl } : {}) });
+      if (observedCheck) checks.push({ check: observedCheck, action, ...(checkedPageUrl ? { pageUrl: checkedPageUrl } : {}), ...(timelineEntryId ? { timelineEntryId } : {}) });
     }
     // Several checks can stand for one step. A failed one decides; it never turns into a pass because another one was met.
     const unmet = checks.find(({ check }) => !check.met);
@@ -137,8 +137,11 @@ export function joinReviewTryItReport(input: Readonly<{
     const stepActions = unmet ? actions.filter(action => !met.some(entry => entry.action === action)) : actions;
     const reason = [step.reason, check?.kind ? check.reason : undefined, ...(missing.length ? [`Browser evidence unavailable for request IDs: ${missing.join(', ')}.`] : [])]
       .filter(Boolean).join(' ');
+    // The step is shown by its last moment: the one in which the deciding check looked at the page.
+    const decidedAt = deciding?.timelineEntryId;
+    const shownIds = decidedAt === undefined ? timelineEntryIds : [...timelineEntryIds.filter(id => id !== decidedAt), decidedAt];
     const moments = (recordingsByTarget.get(address.targetId) ?? []).flatMap(({ recordingId, chapters }) =>
-      timelineEntryIds.flatMap(chapterId => {
+      shownIds.flatMap(chapterId => {
         if (!chapters.get(chapterId)) return [];
         const linked = linkedChapters.get(recordingId) ?? new Set<string>();
         linked.add(chapterId);

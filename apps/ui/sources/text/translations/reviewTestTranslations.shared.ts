@@ -142,6 +142,7 @@ export type ReviewTestCopy = Readonly<{
         leftover: (params: Readonly<{ folder: string }>) => string;
         folderThere: (params: Readonly<{ folder: string }>) => string;
         uncommitted: (params: Readonly<{ path: string }>) => string;
+        afterCommit: string;
     }>;
 }>;
 

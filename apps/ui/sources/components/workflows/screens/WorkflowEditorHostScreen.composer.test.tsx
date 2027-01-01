@@ -1229,6 +1229,29 @@ describe('editor workflow composer', () => {
         }
     });
 
+    it.each([{ free: true, file: 'kept' }, { free: false, file: 'renaming-keeps-the-results' }])('opens a test that isn’t saved yet and writes the file chosen for it, or the next free one ($file)', async ({ free, file }) => {
+        const { createRepositoryWorkflowEditorRoute } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const files = new Map<string, WorkflowDocumentV1>([[free ? repositorySignIn : 'repo:.happier/workflows/kept.yaml', repositoryTest('Sign in')]]);
+        const { writes, address, openAddress, checkout, lifetime } = await serveSuiteRepository(files);
+        const prefix = 'workflow-repository-editor';
+        const screen = await openAddress(createRepositoryWorkflowEditorRoute({ workflow: '',
+            project: { workspaceRefId: checkout.id, machineId: checkout.machineId, directory: checkout.rootPath },
+            newTest: { path: '.happier/workflows/kept.yaml', document: repositoryTest('Renaming keeps the results') } }, lifetime));
+        try {
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)).toHaveLength(1));
+            expect(screen.root.findByType(WorkflowEditorBody).props.draftStore.get()).toMatchObject({ name: 'Renaming keeps the results', purpose: 'test' });
+            expect(writes).toEqual([]);
+            await screen.pressByTestIdAsync(`${prefix}-save`);
+            const kept = `repo:.happier/workflows/${file}.yaml`;
+            await waitForHomeGovernance(() => expect(address().params).toMatchObject({ projectSourceId: 'shop-checkout', workflow: kept }));
+            expect(writes).toEqual([{ workflow: kept, expectedHash: null }]);
+            expect(files.get(kept)).toMatchObject({ title: 'Renaming keeps the results', definition: { purpose: 'test', inputs: [appAddress] } });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('adds a test file to a suite of the same Project, then to a new one', async () => {
         const { WorkflowDefinitionV1Schema } = await import('@happier-dev/protocol/workflows/workflowV1');
         const { WorkflowEditorBody } = await import('./WorkflowEditorBody');

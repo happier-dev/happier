@@ -48,7 +48,7 @@ export function WorkflowEditorRoute(): React.ReactElement {
             const workflow = typeof params.workflow === 'string' ? params.workflow : undefined;
             const contextId = typeof params.repositoryEditorContextId === 'string' ? params.repositoryEditorContextId : undefined;
             const validSource = workflow !== undefined ? parseWorkflowDefinitionRefV1(workflow)?.kind === 'repo'
-                : params.workflow === undefined && params.purpose === 'suite';
+                : params.workflow === undefined && (params.purpose === 'suite' || params.purpose === 'test' && contextId !== undefined);
             const onOpenCollection = () => openSection('/workflows', true);
             return <WorkflowsGate>{displayBinding && validSource
                 ? <WorkflowRepositoryAddressRoute projectSourceId={projectSourceId} machineId={machineId}

@@ -127,7 +127,8 @@ export function HowToTrySheet(props: SheetProps) {
       <View style={styles.words}>
         <Text variant="body" emphasis="semiBold" style={styles.primary}>{saved.kind === 'commit' ? t('reviewTests.howToTry.committed', { branch: saved.branch })
           : saved.toFinish ? t('reviewTests.howToTry.toFinish') : t('reviewTests.howToTry.opened', { number: saved.number })}</Text>
-        <Text variant="meta" selectable style={styles.path}>{file?.path}</Text>
+        <Text variant="meta" selectable style={styles.path}>{saved.kind === 'commit' ? `${saved.commitSha.slice(0, 7)} · ${file?.path}` : file?.path}</Text>
+        {saved.kind === 'commit' && saved.warning ? <Text variant="meta" testID="how-to-try:warning" style={styles.quiet}>{saved.warning}</Text> : null}
         {saved.kind === 'pullRequest' && saved.leftover ? <Text variant="meta" testID="how-to-try:leftover" style={styles.quiet}>{t('reviewTests.howToTry.leftover', { folder: saved.leftover })}</Text> : null}
       </View>
     </View>;
