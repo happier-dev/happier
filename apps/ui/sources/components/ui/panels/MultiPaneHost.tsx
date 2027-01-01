@@ -798,7 +798,9 @@ function PaneColumn(props: Readonly<{
                 // fixed (it enters by a clip-path) and the sheet clips its own content, so the column leaves
                 // the seam open: the resize handle's target reaches past the pane edge, over the page beside it.
                 overflow: webDocked ? 'visible' : 'hidden',
-                flexShrink: 0,
+                // That width comes from a host measured after paint: right after a window narrows it is still the wide
+                // window's, and the column gives way to the row it stands in instead of running past its edge.
+                flexShrink: webDocked ? 1 : 0,
                 alignSelf: 'stretch',
                 height: '100%',
                 // On the canvas the panel's sheet stands above the page's seam, which casts only onto the canvas.
@@ -849,6 +851,7 @@ function PaneColumn(props: Readonly<{
             >
                 <ResizableDockedPane
                     viewRef={contentColumnRef}
+                    fill={webDocked}
                     testID={`multi-pane-${props.name}-${inMain ? 'main' : docked ? 'docked' : 'overlay'}`}
                     widthPx={props.widthPx}
                     minWidthPx={props.minWidthPx}
