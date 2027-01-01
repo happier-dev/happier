@@ -1104,13 +1104,15 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
 /** A committed Cloud edit retires old due work under the definition publication lock. */
 export async function invalidateCloudAutomationRunsInTx(tx: Tx, input: {
     accountId: string; automationId: string; now: Date;
+    /** The change doesn't end work that has started; its worker settles it. */
+    keepRunning?: boolean;
 }): Promise<void> {
     const rows = await tx.automationRun.findMany({
         where: {
             accountId: input.accountId,
             automationId: input.automationId,
             cloudJobKind: { not: null },
-            state: { in: ['queued', 'claimed', 'running'] },
+            state: { in: input.keepRunning ? ['queued', 'claimed'] : ['queued', 'claimed', 'running'] },
         },
         select: {
             ...automationRunItemSelect,

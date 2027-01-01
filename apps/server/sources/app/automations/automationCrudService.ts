@@ -7923,6 +7923,7 @@ export async function deleteAutomationTx(tx: Tx, params: {
         if (hasSavedCloudExecutionTarget(existing)) {
             await invalidateCloudAutomationRunsInTx(tx, {
                 accountId: params.accountId, automationId: existing.id, now: deletedAt,
+                keepRunning: params.hostedDataViewIds !== undefined,
             });
         }
 

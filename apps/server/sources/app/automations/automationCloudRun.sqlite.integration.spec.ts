@@ -1038,7 +1038,7 @@ describe('Cloud Automation occurrence', () => {
         } })).toEqual({ dataViewResultCiphertext: null, dataViewResultRowCount: null });
         expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: deleted.run.id },
-            select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'data_view_revision_invalidated' });
+            select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'cloud_occurrence_superseded' });
 
         const withdrawn = await createRun();
         const stranger = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
