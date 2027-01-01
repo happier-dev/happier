@@ -178,7 +178,9 @@ describe('widget definition semantic Actions', () => {
         const context = { surface: 'voice' as const, serverId: 'home', actionCaller: { kind: 'host' as const }, actionRequestId: 'definition-update' };
         const input = { account, artifactId: 'a685e92b-ed95-4899-85dc-7b2162f004e0', definition: { name: 'Original', ...descriptor,
             body: { kind: 'installed', surface: { pluginId: 'com.acme.test', localId: 'signups' } } } };
-        expect(await executor.execute('widgets.definition.create', input, context)).toMatchObject({ ok: true });
+        expect(await executor.execute('widgets.definition.create', input, {
+            ...context, surface: 'ui', authority: 'present_user', actionRequestId: 'definition-create',
+        })).toMatchObject({ ok: true, result: { definition: { name: 'Original' } } });
         const update = { account, artifactId: input.artifactId, patch: { name: 'Changed' } };
         const approval = await executor.execute('widgets.definition.update', update, { ...context,
             actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'widgets.definition.update': { approvalRequiredSurfaces: ['voice'] } } }),

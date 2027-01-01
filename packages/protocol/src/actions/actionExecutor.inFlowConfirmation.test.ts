@@ -175,7 +175,7 @@ describe('one in-flow confirmation for the requested operation', () => {
     expect(approvals).toBe(0);
   });
 
-  it('projects the core contextual danger for an HTML widget review rather than its safe declaration default', async () => {
+  it('projects the danger of creating an HTML widget in the prepared review', async () => {
     const actionId = 'widgets.definition.create';
     const input = { account: { serverId: 'home', accountId: 'owner' }, artifactId: '9616c69f-d1b1-4904-8b3c-fccf7918cb7c',
       definition: { name: 'Spoken HTML',
@@ -183,7 +183,7 @@ describe('one in-flow confirmation for the requested operation', () => {
       inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false },
       sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
     } };
-    expect(getActionSpec(actionId).safety).toBe('safe');
+    expect(getActionSpec(actionId).safety).toBe('danger');
     getActionSpec(actionId).inputSchema.parse(input);
     const executor = createActionExecutorWithEmptyAutomationPort({ widgetAccountScope: () => ({ serverId: 'home', accountId: 'owner' }) });
     const prepared = await executor.prepare(actionId, input, { ...context, surface: 'voice',

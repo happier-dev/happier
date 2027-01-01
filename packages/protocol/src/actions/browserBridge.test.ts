@@ -102,7 +102,8 @@ describe('browser.bridge.* Action specs and 6-surface parity', () => {
       spec,
       context: {
         surface: 'agent',
-        approvalProfile: { id: allowProfile.id, profile: allowProfile, access: 'owner' },
+        approvalProfileId: allowProfile.id,
+        approvalProfile: { profile: allowProfile, resolution: { status: 'available', requestedId: allowProfile.id } },
       },
     });
     expect(overriddenAgentDecision.required).toBe(false);
