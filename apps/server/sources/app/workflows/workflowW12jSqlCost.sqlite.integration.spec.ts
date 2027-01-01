@@ -497,6 +497,8 @@ describe("W12-J server Workflow SQL portable-bind and cost contracts (sqlite)", 
         for (let seq = 0; seq < 10; seq += 1) {
             const id = randomUUID();
             recordIds.push(id);
+            const parentRecordId = seq === 0 ? null : recordIds[0]!;
+            const memberOrdinal = seq === 0 ? 0 : seq - 1;
             const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
                 mode: "plain",
                 binding: {
@@ -506,8 +508,8 @@ describe("W12-J server Workflow SQL portable-bind and cost contracts (sqlite)", 
                     runId,
                     recordId: id,
                     sequence: String(seq),
-                    parentRecordId: null,
-                    memberOrdinal: String(seq),
+                    parentRecordId,
+                    memberOrdinal: String(memberOrdinal),
                     attempt: "0",
                 },
                 progress: {
@@ -523,8 +525,8 @@ describe("W12-J server Workflow SQL portable-bind and cost contracts (sqlite)", 
                     id,
                     runId,
                     sequence: BigInt(seq),
-                    parentRecordId: null,
-                    memberOrdinal: BigInt(seq),
+                    parentRecordId,
+                    memberOrdinal: BigInt(memberOrdinal),
                     attempt: 0n,
                     contentRevision: 0n,
                     lifecycle: "completed",
