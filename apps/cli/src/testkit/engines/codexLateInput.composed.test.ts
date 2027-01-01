@@ -1,8 +1,13 @@
+import { randomUUID } from 'node:crypto';
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol';
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { expect, it, vi } from 'vitest';
 
 import { OTHER_DEVICE_HEADER, withAdmittedSessionRun } from '@/agent/runtime/bridges/executionRun/testkit/admittedSessionRun.composed';
 import { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protectedFirstInputHome.composed.testkit';
+
+import { auth } from '../../../../server/sources/app/auth/auth';
+import { preparePlainAccountApiTokenLabel } from '../../../../server/sources/testkit/privateLabelFixture';
 
 import { withCodexEngine } from './codex';
 import { openSession } from './host';
@@ -68,13 +73,105 @@ it('sends an unread addition in its own Session turn', () => withCodexEngine(asy
   }
 }), 30_000);
 
-it.each(['background Run', 'kept Run'] as const)('sends an unread addition in its own turn in a %s', kind => withCodexEngine(async engine => {
+const addToAnswer = { v: 1, kind: 'steer_if_active' } as const;
+
+function expectYoloStart(vendor: Vendor) {
+  expect(vendor.permissionRequests('turn/start')).toEqual([
+    expect.objectContaining({ approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' } }),
+  ]);
+}
+
+async function expectWaitingAddition(vendor: Vendor, readWaiting: () => Promise<boolean>) {
+  await vi.waitFor(async () => {
+    expect(vendor.steers.length > 0 || await readWaiting()).toBe(true);
+  }, { timeout: 5_000 });
+  expect(vendor.permissionRequests('turn/steer')).toEqual([]);
+  expect(await readWaiting()).toBe(true);
+  expectYoloStart(vendor);
+}
+
+async function expectReadOnlyTurn(vendor: Vendor) {
+  await vi.waitFor(() => {
+    expect(vendor.prompts.map(prompt => [prompt.text, prompt.readOnlyWorkspace])).toEqual([
+      [expect.stringContaining(firstInput), false], [expect.stringContaining(nextInput), true],
+    ]);
+  }, { timeout: 5_000 });
+  expect(vendor.steers).toEqual([]);
+  expect(vendor.stops).toBe(0);
+}
+
+it.each(['limited sender', 'present owner'] as const)('delivers an addition from a %s after the Session mode changes', sender =>
+  withCodexEngine(async engine => {
+    const { vendor } = engine;
+    const home = await createProtectedFirstInputHomeHarness();
+    try {
+      const stored = await home.createSession(firstInput, { enqueueViaAccountHttp: true, metadata: {
+        path: engine.cwd, flavor: 'codex', permissionMode: 'yolo', permissionModeUpdatedAt: 1,
+      } });
+      try {
+        const session = await openSession({ ...engine, nativePendingPresentOwner: true }, null,
+          undefined, undefined, stored, 'yolo');
+        try {
+          await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+          expectYoloStart(vendor);
+          await session.choosePermission('read-only');
+          await vi.waitFor(() => expect(session.readMetadata()?.permissionMode).toBe('read-only'));
+          if (sender === 'present owner') {
+            await stored.enqueueOwnerInput(nextInput, undefined, undefined, addToAnswer);
+            await vi.waitFor(() => expect(vendor.steers).toEqual([expect.stringContaining(nextInput)]), { timeout: 5_000 });
+          } else {
+            const { token } = await auth.createApiToken({
+              accountId: stored.accountId,
+              tokenId: randomUUID(),
+              label: await preparePlainAccountApiTokenLabel(stored.accountId, 'Pending input'),
+              grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['read-only'] }),
+            });
+            expect(await stored.enqueueApiTokenInput(nextInput, token, addToAnswer)).toMatchObject({
+              actorAccountId: stored.accountId, callerInputConstraints: { permissionModes: ['read-only'] },
+            });
+            await expectWaitingAddition(vendor, async () => (await stored.readPending()).some(row =>
+              row.requestedAction !== null && typeof row.requestedAction === 'object'
+                && 'kind' in row.requestedAction && row.requestedAction.kind === 'enqueue'));
+          }
+          await vendor.say(firstAnswer);
+          await vendor.finishTurn();
+          if (sender === 'limited sender') {
+            await expectReadOnlyTurn(vendor);
+            await vendor.say(nextAnswer);
+            await vendor.finishTurn();
+          }
+          await vi.waitFor(async () => {
+            expect(await stored.readPending()).toEqual([]);
+            const projection = await stored.client.readSessionTurnsProjection();
+            expect(projection?.turns.map(turn => turn.status)).toEqual(
+              sender === 'limited sender' ? ['completed', 'completed'] : ['completed']);
+          }, { timeout: 5_000 });
+        } finally {
+          await session.dispose();
+        }
+      } finally {
+        await stored.close();
+      }
+    } finally {
+      await home.close();
+    }
+  }), 30_000);
+
+it.each([
+  { kind: 'background Run', input: 'an unread addition' },
+  { kind: 'kept Run', input: 'an unread addition' },
+  { kind: 'background Run', input: 'a read-only addition' },
+  { kind: 'kept Run', input: 'a read-only addition' },
+] as const)('sends $input in its own turn in a $kind', ({ kind, input }) => withCodexEngine(async engine => {
   const { vendor } = engine;
   const kept = kind === 'kept Run';
+  const narrower = input === 'a read-only addition';
   const transcript: unknown[] = [];
   await withAdmittedSessionRun({
     parentRuntime: true, directOwner: true, steer: true, resume: kept,
     verifiedRunPendingSender: 'authenticatedAccount',
+    parentPermissionMode: 'yolo',
+    parentMetadata: { permissionMode: 'yolo', permissionModeUpdatedAt: 1 },
     observeTranscriptObservation: row => transcript.push(row),
     observeLiveTranscript: () => {},
     async run({ bridge, credentials, nativeOpen, requesterWorkAttributionV1, serverHttpBaseUrl, session, start }) {
@@ -85,7 +182,7 @@ it.each(['background Run', 'kept Run'] as const)('sends an unread addition in it
 
       const unsubscribe = session.subscribeExecutionRunPendingTarget(target => bridge.reconcilePendingExecutionRunTarget(target));
       const { runId } = await start({
-        instructions: kept ? '' : firstInput, intent: 'delegate', ioMode: 'streaming', permissionMode: 'workspace_write',
+        instructions: kept ? '' : firstInput, intent: 'delegate', ioMode: 'streaming', permissionMode: 'full_access',
         ...(kept ? { runClass: 'long_lived', retentionPolicy: 'resumable' } : {
           runClass: 'bounded', retentionPolicy: 'ephemeral',
           actionRequestAttributionV1: {
@@ -96,11 +193,11 @@ it.each(['background Run', 'kept Run'] as const)('sends an unread addition in it
       });
       const url = `${serverHttpBaseUrl}/v2/sessions/${session.sessionId}/execution-runs/${runId}/pending`;
       const headers = { authorization: `Bearer ${credentials.token}`, 'content-type': 'application/json', [OTHER_DEVICE_HEADER]: '1' };
-      async function send(text: string, kind: 'enqueue' | 'steer_if_active') {
+      async function send(text: string, kind: 'enqueue' | 'steer_if_active', requestedPermissionCeiling?: 'read-only' | 'yolo') {
         const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({
           v: 1, localId: text, targetMachineId: requesterWorkAttributionV1.machineId, requestedAction: { v: 1, kind },
           content: { t: 'plain', v: { role: 'user', content: { type: 'text', text },
-            meta: withSessionInputRequestV1({}, { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {} }),
+            meta: withSessionInputRequestV1({}, { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: { requestedPermissionCeiling } }),
           } },
         }) });
         expect(response.status).toBe(200);
@@ -112,8 +209,24 @@ it.each(['background Run', 'kept Run'] as const)('sends an unread addition in it
           expect(vendor.prompts).toHaveLength(1);
           expect(bridge.getPublic(runId)?.turnInFlight).toBe(true);
         }, { timeout: 5_000 });
-        await finishWhileSteerWaits(vendor, () => send(nextInput, 'steer_if_active'), answer(firstAnswer));
-        await expectNextTurn(vendor);
+        expectYoloStart(vendor);
+        if (narrower) {
+          await send(nextInput, 'steer_if_active', 'read-only');
+          await expectWaitingAddition(vendor, async () => {
+            const response = await fetch(url, { headers });
+            const { pending } = await response.json() as { pending: Array<{
+              localId: string; requestedAction: { kind: string }; deliveryStatus: { status: string };
+            }> };
+            return pending.some(row => row.localId === nextInput && row.requestedAction.kind === 'enqueue'
+              && row.deliveryStatus.status === 'queued');
+          });
+          await vendor.say(answer(firstAnswer));
+          await vendor.finishTurn();
+          await expectReadOnlyTurn(vendor);
+        } else {
+          await finishWhileSteerWaits(vendor, () => send(nextInput, 'steer_if_active', 'yolo'), answer(firstAnswer));
+          await expectNextTurn(vendor);
+        }
         await vendor.say(answer(nextAnswer));
         await vendor.finishTurn();
         await vi.waitFor(() => {

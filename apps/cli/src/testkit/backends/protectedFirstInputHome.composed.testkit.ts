@@ -744,10 +744,10 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     await setRequestedAction(inputId, 'send_now');
                     await publishPendingChanged();
                 },
-                async enqueueApiTokenInput(inputText: string, apiToken: string) {
+                async enqueueApiTokenInput(inputText: string, apiToken: string, requestedAction?: PendingRequestedActionV1) {
                     if (!enqueueViaAccountHttp) throw new Error('API token input requires HTTP authentication');
                     const inputId = randomUUID();
-                    await enqueue(inputId, inputText, { apiToken });
+                    await enqueue(inputId, inputText, { apiToken, requestedAction });
                     const row = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId: inputId } } });
                     await publishPendingChanged();
                     return row.inputAdmissionReceipt;

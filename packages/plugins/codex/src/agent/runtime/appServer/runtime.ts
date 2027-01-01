@@ -35,6 +35,7 @@ import {
   canPublishSessionResumeIdentity,
   buildAgentAccountUsageRecordId,
   resolvePromptCacheLastUseAtMs,
+  resolvePermissionPrivilegeOrdinal,
   STEER_REQUIRES_OWN_TURN,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isPluginError, PluginError, redactBugReportSensitiveText, type JsonValue } from '@happier-dev/plugin-sdk';
@@ -4411,7 +4412,10 @@ export function createCodexAppServerRuntime(
       assertActiveTurnSteerable();
     }
     if (!options?.followsSessionPolicy) {
-      if (activeTurn.ownerDefaultApproval || activeTurn.approvalsReviewer === 'live_auto_review') {
+      const ceiling = resolvePermissionPrivilegeOrdinal(options?.admittedPermissionCeiling);
+      const running = resolvePermissionPrivilegeOrdinal(activeTurn.nativeRunningPermissionMode);
+      if (activeTurn.ownerDefaultApproval || activeTurn.approvalsReviewer === 'live_auto_review'
+        || (ceiling !== null && (running === null || ceiling < running))) {
         throw new CodexSteerRequiresOwnTurnError();
       }
       activeTurn.blocksLiveAutoReview = true;

@@ -485,6 +485,7 @@ export { createAgentSessionPreAdmissionOutput } from '../../agentRuntime/project
 export { createFiniteExecutionRunHostRuntime } from '../../agentRuntime/projections.js';
 export { isRuntimeConfigUpdateOutcomeApplied, isRuntimeConfigUpdateOutcomeDeferred } from '../../agentRuntime/projections.js';
 export { normalizeAcpPermissionIntent } from '../../agentRuntime/projections.js';
+export { resolvePermissionPrivilegeOrdinal } from '../../agentRuntime/projections.js';
 export { parsePermissionIntentAlias } from '../../agentRuntime/projections.js';
 export { describeCloudInputCustodyUnknown, publishAgentSessionInputCustody } from '../../agentRuntime/projections.js';
 export { resolveAcpToolPermissionPolicy } from '../../agentRuntime/projections.js';

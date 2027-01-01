@@ -9,7 +9,7 @@ import type {
   AgentSessionRuntimeEvent,
   AgentSessionRuntime,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { SessionRuntimeIssueV1 } from '@happier-dev/plugin-sdk/sessions';
+import type { AgentPermissionIntentV1, SessionRuntimeIssueV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { ProviderErrorV1 } from '@happier-dev/plugin-sdk/providers';
 import type { JsonRpcApplicationRejectionDetails } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { sanitizeCodexAppServerRuntimeAuthClassification } from './turns/failure.js';
@@ -182,6 +182,7 @@ export type CodexAppServerSendOptions = Readonly<{
   turnId?: string;
   deliverAs?: 'steer' | 'followUp';
   followsSessionPolicy?: true;
+  admittedPermissionCeiling?: AgentPermissionIntentV1;
   modelId?: string;
   userMessageSeq?: number | null;
   userMessageSeqs?: readonly number[];

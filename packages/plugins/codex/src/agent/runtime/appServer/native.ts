@@ -822,6 +822,7 @@ function createCodexNativeAppServerConversationRuntime(
         result = await appServer.send(appServerInput, {
           signal: options?.signal,
           followsSessionPolicy: options?.followsSessionPolicy,
+          admittedPermissionCeiling: request.causalPermissionAuthority?.admittedPermissionCeiling,
           turnId: request.delivery.turnId,
           localInputIds: request.inputIds,
           ...(request.delivery.kind === 'newTurn' ? {} : { deliverAs: request.delivery.kind }),
