@@ -73,7 +73,7 @@ import { useBundledCrewRows, useBundledWorkflowRows } from './storeFromHappierRo
 import { isInvitedStoreKind, StoreKindInvitation } from './StoreKindInvitation';
 import { kindCopy } from './catalog/storeKindCopy';
 export { kindCopy } from './catalog/storeKindCopy';
-import { projectStoreThemeCard, storeThemeSummary, themeSummaryMatchesMode, type StoreThemeItem } from './catalog/storeThemes';
+import { projectStoreThemeCard, storeThemeSummary, themeMatchesMode, type StoreThemeItem } from './catalog/storeThemes';
 import { STORE_THEME_CARD_MIN_WIDTH, useStoreThemeCardAnatomy } from './storeThemeCardAnatomy';
 import { getThemeRegistryLifecycle } from '@/theme/profiles/themeTryOnRuntime';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -522,9 +522,13 @@ const EMPTY_CURATED: readonly RegistryCatalogItemSummary[] = [];
 
 type ThemeDirectoryRow = DirectoryRow & Readonly<{ card: StoreThemeCardView }>;
 
-/** Both Store entry points compose registry rows with the joined library's plugin references. */
+/**
+ * Both Store entry points compose registry rows with the joined library's plugin references. What a card's own
+ * near-viewport acquisition settles (no theme at all, or none of the chosen mode) withdraws its row; it starts no read.
+ */
 export function useStoreThemeRows(list: Readonly<{ items: readonly StoreThemeItem[]; curation: RegistryList['curation'] }>,
-  openRegistry: (item: RegistryCatalogItemSummary) => void, sourceTitle: (sourceId: string) => string) {
+  openRegistry: (item: RegistryCatalogItemSummary) => void, sourceTitle: (sourceId: string) => string,
+  mode: ThemeProfileMode | null = null) {
   const open = useOpenStoreListing();
   const scope = useAccountSettingsScope();
   const presented = useLayoutPresentationActive();
@@ -538,19 +542,20 @@ export function useStoreThemeRows(list: Readonly<{ items: readonly StoreThemeIte
       ? [lifecycle.subscribePreview({ sourceId: item.sourceId, itemId: item.itemId, version: item.version }, scope, notify)] : []) : [];
     return () => { for (const dispose of stop) dispose(); };
   }, [candidates, lifecycle, scope, presented]);
-  const read = React.useCallback(() => JSON.stringify(candidates.filter(item => item.version
-    && lifecycle.isPreviewExcluded({ sourceId: item.sourceId, itemId: item.itemId, version: item.version }, scope)).map(item => item.itemId)),
-  [candidates, lifecycle, scope]);
+  const isExcluded = React.useCallback((item: RegistryCatalogItemSummary) => {
+    const listing = item.version ? { sourceId: item.sourceId, itemId: item.itemId, version: item.version } : null;
+    return listing !== null && lifecycle.isPreviewExcluded(listing, scope)
+      || !themeMatchesMode(item, mode, listing ? lifecycle.readPreview(listing, scope)?.item.payload.themes : undefined);
+  }, [lifecycle, scope, mode]);
+  const read = React.useCallback(() => JSON.stringify(candidates.filter(isExcluded).map(item => item.itemId)), [candidates, isExcluded]);
   const exclusions = React.useSyncExternalStore(subscribe, read, read);
-  const registryItems = React.useMemo(() => candidates.filter(item => !item.version
-    || !lifecycle.isPreviewExcluded({ sourceId: item.sourceId, itemId: item.itemId, version: item.version }, scope)),
-  [candidates, lifecycle, scope, exclusions]);
+  const registryItems = React.useMemo(() => candidates.filter(item => !isExcluded(item)), [candidates, isExcluded, exclusions]);
   const registry = useRegistryRows({ items: registryItems, curation: list.curation }, openRegistry, sourceTitle);
   return React.useMemo(() => {
     const before = held.current;
     const previousRows = new Map(before?.rows.map(row => [row.key, row]));
     const plugins = list.items.flatMap((item): ThemeDirectoryRow[] => {
-      if (item.kind !== 'pluginTheme') return [];
+      if (item.kind !== 'pluginTheme' || !themeMatchesMode(item, mode)) return [];
       const summary = storeThemeSummary(item);
       return [{ key: summary.key, title: summary.title, description: item.pluginName, mark: null,
         group: `plugin:${item.pluginId}`, card: projectStoreThemeCard(item, item.pluginName),
@@ -565,7 +570,7 @@ export function useStoreThemeRows(list: Readonly<{ items: readonly StoreThemeIte
     if (before?.rows === retainedRows && before.groups === retainedGroups) return before;
     held.current = { rows: retainedRows, groups: retainedGroups };
     return held.current;
-  }, [list.items, registryItems, registry.rows, registry.groups, sourceTitle, open]);
+  }, [list.items, registryItems, registry.rows, registry.groups, sourceTitle, open, mode]);
 }
 
 /** The shared directory owns selection, source failures and pagination; UI-B supplies the card anatomy. */
@@ -575,8 +580,7 @@ function ThemeDirectory(props: Readonly<{ mostUsed: boolean; list: StoreKindList
   const phone = useDeviceType() === 'phone';
   const open = useOpenRegistryItem();
   const { sourceTitle } = props;
-  const items = React.useMemo(() => props.list.items.filter(item => themeSummaryMatchesMode(item, mode)), [props.list.items, mode]);
-  const registry = useStoreThemeRows({ items, curation: props.list.curation }, open, sourceTitle);
+  const registry = useStoreThemeRows(props.list, open, sourceTitle, mode);
   const rows = registry.rows;
   const cardAnatomy = useStoreThemeCardAnatomy();
   const anatomy = React.useMemo<CollectionAnatomy<ThemeDirectoryRow>>(() => ({
@@ -1313,6 +1317,7 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
   const catalogTitle = props.sourceTitle ?? ownCatalog.sourceTitle;
   const empty = !props.list.loading && rows.length === 0;
   const section = props.emptyState !== undefined;
+  const filtered = Object.keys(directoryState.state?.filters ?? {}).length > 0;
   // Nothing else stands on this page: the outage is its state, and "everything else is here" would be untrue.
   const outageIsPage = empty && !section && props.showEmptyState !== false;
   return (
@@ -1345,8 +1350,18 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
           title={t('capabilities.store.noMatch', { query: props.query })}
           primaryAction={{ label: t('capabilities.store.clear'), onPress: onClear }}
         />
-      ) : empty && section ? props.emptyState : empty && isInvitedStoreKind(props.kind) && Object.keys(directoryState.state?.filters ?? {}).length === 0 ? (
+      ) : empty && section ? props.emptyState : empty && isInvitedStoreKind(props.kind) && !filtered ? (
         <StoreKindInvitation kind={props.kind} />
+      ) : empty && filtered ? (
+        // A chosen catalog with nothing of this kind (Happier Community on a Home without one answers so) is not a Store
+        // without catalogs: the conditions found nothing, in the words Installed uses.
+        <EmptyState
+          testID={`store.kind.${props.kind}.empty`}
+          layout="inline"
+          iconName="magnifying-glass"
+          title={t('storeInstalled.noMatchFilters')}
+          primaryAction={{ testID: `store.kind.${props.kind}.empty.clear`, label: t('storeInstalled.clear'), onPress: () => directoryState.setFilters({}) }}
+        />
       ) : empty ? (
         <EmptyState
           testID={`store.kind.${props.kind}.empty`}

@@ -89,10 +89,10 @@ it('browses an admitted plugin theme and keeps its reference from the shared Sto
     await fixture.settleInventory();
     expect(fixture.pages).toEqual([]);
     const item = browse.getCurrent().items[0]!;
-    const { themeSummaryMatchesMode } = await import('./catalog/storeThemes');
+    const { themeMatchesMode } = await import('./catalog/storeThemes');
     const { storeRowFacts } = await import('./catalog/storeColumnAdapter');
-    expect(themeSummaryMatchesMode(item, 'dark')).toBe(true);
-    expect(themeSummaryMatchesMode(item, 'light')).toBe(false);
+    expect(themeMatchesMode(item, 'dark')).toBe(true);
+    expect(themeMatchesMode(item, 'light')).toBe(false);
     expect(storeRowFacts([{ key: 'night', kind: 'theme', summary: storeKinds.theme.summary(item) }], [], true)[0]?.fields.source).toEqual([reference.pluginId]);
     const { StoreSearch, useStoreDirectorySources } = await import('./StoreSearch');
     const { useStoreFilterFields } = await import('./catalog/useStoreFilterFields');

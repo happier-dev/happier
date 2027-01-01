@@ -21,9 +21,17 @@ export function storeThemeSummary(item: StoreThemeItem) {
             title: item.title, description: item.description, mark: item.brandMark };
 }
 
-/** Mode filtering consumes only facts already present in the browse summary. */
-export function themeSummaryMatchesMode(item: StoreThemeItem, mode: ThemeProfileMode | null): boolean {
-    return mode === null || (item.kind === 'pluginTheme' ? item.entry.mode === mode : item.themeMetadata?.includes.some(face => face.mode === mode) === true);
+/**
+ * Whether the mode filter keeps a listing: only modes that are known and don't fit hide it. They come from the browse
+ * summary, else from `acquired`, the faces its own card already read (Open VSX names them nowhere earlier), as on the card.
+ */
+export function themeMatchesMode(item: StoreThemeItem, mode: ThemeProfileMode | null,
+    acquired: readonly Readonly<{ mode: ThemeProfileMode }>[] = []): boolean {
+    if (mode === null) return true;
+    if (item.kind === 'pluginTheme') return item.entry.mode === mode;
+    const stated = item.themeMetadata?.includes.filter(face => face.mode) ?? [];
+    const known = stated.length > 0 ? stated : acquired;
+    return known.length === 0 || known.some(face => face.mode === mode);
 }
 
 /** Which modes a listing covers, said once (lab C1/C2 "Light and dark"), for its card and its listing kicker. */
