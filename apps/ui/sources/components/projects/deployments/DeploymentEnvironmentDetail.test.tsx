@@ -7575,9 +7575,9 @@ const PUSH_REFUSALS = {
   offered: null,
   'another owner': 'ownEnvironment',
   'another platform': 'vercel',
-  'a repository outside GitHub': 'github',
+  'a repository on GitLab': null,
   'an unconnected Vercel project': 'vercelGit',
-  'a Home without a GitHub App': 'homeGithubApp',
+  'a Home without a GitHub App': null,
   'a viewer who only deploys': null,
 } as const;
 
@@ -7624,7 +7624,8 @@ it.each(Object.keys(PUSH_REFUSALS) as (keyof typeof PUSH_REFUSALS)[])(
         target: { kind: 'hosted', hostedCredential: { resourceId: 'push-token', resourceRevision: 7 } } },
       providerIdentity: { providerAccountId: 'vercel-account', providerResourceId: 'app', providerEnvironment: 'production' },
       providerEnvironment: { kind: 'native', selection: { kind: 'production' } }, sourceMethod: 'gitIntegration',
-      preparedNative: { projectName: 'app', ...(situation === 'an unconnected Vercel project' ? {} : { gitSource: { type: 'github', repoId: '123' } }) },
+      preparedNative: { projectName: 'app', ...(situation === 'an unconnected Vercel project' ? {} : { gitSource: situation === 'a repository on GitLab'
+        ? { type: 'gitlab', projectId: '123' } : { type: 'github', repoId: '123' } }) },
     });
     const detail = environmentDetailForHome({ environment, targetLinks: [{ targetLink, content }],
       content: { ...base.content, definition: { kind: 'repository', ref: 'main' } } });
@@ -7636,7 +7637,7 @@ it.each(Object.keys(PUSH_REFUSALS) as (keyof typeof PUSH_REFUSALS)[])(
           source: 'shared_resource', relationship: 'owner', name: 'Vercel', kind: 'token', revision: 7, materialStatus: 'preparing_encrypted_access',
           capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }),
     } });
-    const forge = situation === 'a repository outside GitHub' ? 'gitlab' as const : 'github' as const;
+    const forge = situation === 'a repository on GitLab' ? 'gitlab' as const : 'github' as const;
     const sourceId = environment.projectSourceId;
     homes.answer(scope.serverId, `GET /v1/projects/sources/${encodeURIComponent(sourceId)}`, {
       body: ProjectSourcesReadOutputV1Schema.parse({ ok: true, canManage: true, source: { id: sourceId, revision: 1, name: 'My app',
