@@ -77,40 +77,43 @@ export async function runGitWorktreeAdd(input: Readonly<{
     const worktreePath = paths && isAbsolute(input.worktreePath)
         ? paths.toCommandPath(input.worktreePath)
         : input.worktreePath;
-    const result = await withGitWorktreeMutation(input.repoRoot, () => runScmCommand({
-        bin: 'git',
-        cwd: input.repoRoot,
-        args: buildGitWorktreeAddArgs({
-            branchName: input.branchName,
-            worktreePath,
-            branchMode: input.branchMode,
-            baseRef: input.baseRef ?? null,
-            force: input.force,
-            noCheckout: input.noCheckout,
-        }),
-        timeoutMs: GIT_WORKTREE_ADD_TIMEOUT_MS,
-        env: buildScmNonInteractiveEnv(),
-    }));
-    if (!result.success) return result;
-    await hideManagedWorktreesFromChanges(input.repoRoot, input.worktreePath);
-    if (input.noCheckout) return result;
-    const resolvedWorktreePath = isAbsolute(input.worktreePath)
-        ? input.worktreePath
-        : resolve(input.repoRoot, input.worktreePath);
-    let worktreeInclude: WorktreeIncludeCopySummary | undefined;
-    try {
-        worktreeInclude = await copyWorktreeIncludeFiles({
-            repoRoot: input.includeSourceRoot ?? input.repoRoot,
-            worktreePath: resolvedWorktreePath,
+    // Git lists the worktree as soon as the add returns, so a removal must wait for the files that follow.
+    return withGitWorktreeMutation(input.repoRoot, async () => {
+        const result = await runScmCommand({
+            bin: 'git',
+            cwd: input.repoRoot,
+            args: buildGitWorktreeAddArgs({
+                branchName: input.branchName,
+                worktreePath,
+                branchMode: input.branchMode,
+                baseRef: input.baseRef ?? null,
+                force: input.force,
+                noCheckout: input.noCheckout,
+            }),
+            timeoutMs: GIT_WORKTREE_ADD_TIMEOUT_MS,
+            env: buildScmNonInteractiveEnv(),
         });
-    } catch {
-        worktreeInclude = {
-            copiedPaths: [],
-            skippedPaths: [],
-            refusedPaths: [{ path: '.worktreeinclude', reason: 'copy_failed' }],
-        };
-    }
-    return worktreeInclude ? { ...result, worktreeInclude } : result;
+        if (!result.success) return result;
+        await hideManagedWorktreesFromChanges(input.repoRoot, input.worktreePath);
+        if (input.noCheckout) return result;
+        const resolvedWorktreePath = isAbsolute(input.worktreePath)
+            ? input.worktreePath
+            : resolve(input.repoRoot, input.worktreePath);
+        let worktreeInclude: WorktreeIncludeCopySummary | undefined;
+        try {
+            worktreeInclude = await copyWorktreeIncludeFiles({
+                repoRoot: input.includeSourceRoot ?? input.repoRoot,
+                worktreePath: resolvedWorktreePath,
+            });
+        } catch {
+            worktreeInclude = {
+                copiedPaths: [],
+                skippedPaths: [],
+                refusedPaths: [{ path: '.worktreeinclude', reason: 'copy_failed' }],
+            };
+        }
+        return worktreeInclude ? { ...result, worktreeInclude } : result;
+    });
 }
 
 /**
