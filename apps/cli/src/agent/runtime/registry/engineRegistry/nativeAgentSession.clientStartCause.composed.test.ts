@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Duplex } from 'node:stream';
 import { RequestError } from '@agentclientprotocol/sdk';
@@ -33,17 +33,23 @@ import { createExternalContributionFixtures, createLease, createNativeAgentRunti
 const holderExecutable = resolveSessionHolderExecutablePath();
 
 describe.skipIf(process.platform === 'win32')('placed client-start failure cause', () => {
-    it.each(['ENOENT', 'EACCES', 'exit', 'refusal', 'acp-exit', 'held-acp-exit'] as const)('retains a real holder %s through native open, observation and retirement', async errno => {
+    it.each(['ENOENT', 'EACCES', 'exit', 'refusal', 'acp-exit', 'held-acp-exit', 'held-acp-exit-with-inherited-stderr'] as const)('retains a real holder %s through native open, observation and retirement', async errno => {
         // A missing artifact must fail this fixture, rather than silently skip its proof.
         expect(holderExecutable).toBeTruthy();
         const directory = await mkdtemp('/tmp/mach04-');
         const binary = join(directory, 'mach04-agent');
         if (errno === 'EACCES') await writeFile(binary, '#!/bin/sh\nexit 0\n', { mode: 0o600 });
         const acpStderr = 'AFTERNOON-2 fixture exited deliberately';
-        const acpExit = errno === 'acp-exit' || errno === 'held-acp-exit';
+        const inheritedStderr = errno === 'held-acp-exit-with-inherited-stderr';
+        const heldAcp = errno === 'held-acp-exit' || inheritedStderr;
+        const acpExit = errno === 'acp-exit' || heldAcp;
+        const descendantPidPath = join(directory, 'stderr-holder.pid');
+        const holdStderr = inheritedStderr
+            ? `sleep 60 </dev/null >/dev/null &\nprintf '%s\\n' "$!" > "$PWD/stderr-holder.pid"\n`
+            : '';
         const environment = createEnvKeyScope(['HAPPIER_SUBPROCESS_ARTIFACTS_ENABLED', 'HAPPIER_DEBUG_ARTIFACTS_DIR']);
         if (acpExit) {
-            await writeFile(binary, `#!/bin/sh\nprintf '%s\\n' '${acpStderr}' >&2\nexit 23\n`, { mode: 0o700 });
+            await writeFile(binary, `#!/bin/sh\nprintf '%s\\n' '${acpStderr}' >&2\n${holdStderr}exit 23\n`, { mode: 0o700 });
             environment.patch({ HAPPIER_SUBPROCESS_ARTIFACTS_ENABLED: '1',
                 HAPPIER_DEBUG_ARTIFACTS_DIR: join(directory, 'artifacts') });
         }
@@ -88,7 +94,7 @@ describe.skipIf(process.platform === 'win32')('placed client-start failure cause
                 if (acpExit) {
                     const backend = new AcpBackend({ agentName: 'mach04-fixture', cwd: directory,
                         command: binary, transportHandler: createAcpTestTransportHandler(),
-                        ...(errno === 'held-acp-exit' ? { hostFinalizedLaunch: true, sessionHolderRole: 'primary',
+                        ...(heldAcp ? { hostFinalizedLaunch: true, sessionHolderRole: 'primary',
                             sessionHolderTranscriptCredit: true } : {}),
                     });
                     try {
@@ -175,7 +181,28 @@ describe.skipIf(process.platform === 'win32')('placed client-start failure cause
                     getTrackedSessions: () => sessions, subscribeChanges: () => () => {} }),
                 stopSession: async () => { retired = true; sessions = []; return true; },
             });
-            const result = await start({ directory, existingSessionId: sessionId });
+            const startup = start({ directory, existingSessionId: sessionId });
+            if (inheritedStderr) {
+                let settled = false;
+                void startup.then(() => { settled = true; }, () => { settled = true; });
+                let descendantPid: number | undefined;
+                try {
+                    await expect.poll(async () => {
+                        descendantPid = Number(await readFile(descendantPidPath, 'utf8'));
+                        return descendantPid;
+                    }).toBeGreaterThan(0);
+                    await expect.poll(() => settled, { timeout: 3_000 }).toBe(true);
+                } finally {
+                    if (descendantPid) {
+                        try { process.kill(descendantPid, 'SIGKILL'); }
+                        catch (error) {
+                            if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH')) throw error;
+                        }
+                    }
+                    await startup;
+                }
+            }
+            const result = await startup;
             if (acpExit) {
                 expect(result.type).toBe('error');
                 if (result.type !== 'error') throw new Error('Expected a failed Session startup');

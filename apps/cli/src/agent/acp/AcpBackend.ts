@@ -235,6 +235,7 @@ class AcpStartupTimeoutError extends Error {
 
 const MAX_RECENT_STDERR_DIAGNOSTICS = 3;
 const MAX_STARTUP_DIAGNOSTIC_CHARS = 1_200;
+const STARTUP_FAILURE_DRAIN_GRACE_MS = 250;
 
 type NewSessionStart = Readonly<{ modelId: string | null; modeId: string | null }>;
 
@@ -1015,7 +1016,7 @@ export class AcpBackend implements CatalogAcpBackend {
   }
 
   private async finishFailedStartup(error: unknown): Promise<unknown> {
-    const graceMs = 250;
+    const graceMs = STARTUP_FAILURE_DRAIN_GRACE_MS;
     const child = this.process;
     const diagnostics = this.processDiagnostics;
     // The holder records the native status before publishing transcript-credit completion.
@@ -1202,6 +1203,7 @@ export class AcpBackend implements CatalogAcpBackend {
       const rawIoCapture = resolveAcpRawIoCapture(this.options.disableRawIoCapture);
       let stream: Stream;
       let settleHeldProcessExit: (() => void) | undefined;
+      let closeOnHeldStartupExit: (() => void) | undefined;
       const pendingHolderDispatch = new Set<Promise<void>>();
       const journalOwnedNotifications = new WeakSet<object>();
       let waitForHolderOutput = false;
@@ -1297,8 +1299,12 @@ export class AcpBackend implements CatalogAcpBackend {
           if (!this.disposed) this.options.onProcessExit?.({ code, signal });
         };
         this.process.on('exit', (code, signal) => {
-          if (waitForHolderOutput) settleHeldProcessExit = () => publishProcessExit(code, signal);
-          else publishProcessExit(code, signal);
+          if (waitForHolderOutput) {
+            settleHeldProcessExit = () => publishProcessExit(code, signal);
+            closeOnHeldStartupExit?.();
+          } else {
+            publishProcessExit(code, signal);
+          }
         });
         this.observeProcessStderr(spawnedProcess, openStderrArtifact, diagnostics);
         // A PID proves OS spawn admission. Otherwise await the native spawn/error
@@ -1703,7 +1709,21 @@ export class AcpBackend implements CatalogAcpBackend {
       });
     }
     if (waitForHolderOutput) {
-      void this.connection.closed.then(async () => {
+      const connection = this.connection;
+      if (!this.adoptingHeldAgent) {
+        closeOnHeldStartupExit = () => {
+          if (this.acpSessionId !== null) return;
+          // Give a queued ACP refusal time to arrive. A descendant holding a pipe
+          // must not keep an exited Agent's startup requests open until timeout.
+          void withGracefulTeardownBound(connection.closed, STARTUP_FAILURE_DRAIN_GRACE_MS).then(outcome => {
+            if (outcome === 'timed_out' && this.connection === connection && this.acpSessionId === null && !this.disposed) {
+              connection.close(undefined, { timeoutMs: STARTUP_FAILURE_DRAIN_GRACE_MS });
+            }
+          });
+        };
+        if (settleHeldProcessExit) closeOnHeldStartupExit();
+      }
+      void connection.closed.then(async () => {
         await Promise.allSettled(pendingHolderDispatch);
         waitForHolderOutput = false;
         settleHeldProcessExit?.();
