@@ -46,6 +46,7 @@ export {
 } from './artifacts.js';
 export type {
     ArtifactBodyV1,
+    ArtifactRevisionProvenanceV1,
     ArtifactRevisionV1,
     CanvasEditOperationV1,
     CanvasNodeRefV1,

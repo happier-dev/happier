@@ -1,4 +1,3 @@
-import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { z } from 'zod/v4';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
@@ -8,6 +7,7 @@ import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/plugin-sdk/resources';
 import { ArtifactActionInputSchemasV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, RegistryCopyLineageV1Schema, RegistryItemPointerV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { decodeBase64, FileUploadSourceV1ProtocolSchema, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { designActionJsonSchema } from './designActionJsonSchema.js';
