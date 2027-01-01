@@ -5954,6 +5954,26 @@ export type ActionDtoShape_15576dc5462d0ebe = [
         diagnostic?: unknown;
     }
 ][0];
+export type ActionDtoShape_156e4efbe7177d8d = [
+    {
+        mode: 'e2ee' | 'plain';
+        version: number;
+        signingKeyFingerprint: null | string;
+        contentKeyFingerprint: null | string;
+        updatedAt: number;
+        settingsVersion?: number | undefined;
+        pqEnrollmentAvailable?: true | undefined;
+        signingKeyEnrollmentRequired?: true | undefined;
+        accountScopedWriteV2At?: null | number | undefined;
+        accountScopedResealComplete?: true | undefined;
+        rotatedContentKeyFingerprint?: string | undefined;
+        recipientEnvelopeReadiness?: ActionDtoShape_43225738bcbdbae7;
+        encryptionOffStatement?: string | undefined;
+        brokerSignerChangeUndelivered?: true | undefined;
+        signedXWingRecipient?: ActionDtoShape_e2d4a6392ff1b9b2;
+        recipientEd25519Pk?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_15754466010623f1 = [
     null | ActionDtoShape_ed8fa219d1933a6c
 ][0];
@@ -34638,9 +34658,6 @@ export type ActionDtoShape_7eeff709a6def6b6 = [
         proposal: ActionDtoShape_f03b196e49eb389c;
     }
 ][0];
-export type ActionDtoShape_7ef07d1900ca2933 = [
-    undefined | ActionDtoShape_b9bdc23093c3bc27
-][0];
 export type ActionDtoShape_7ef0a48c40fc1903 = [
     undefined | ActionDtoShape_324d01ec27b461a6
 ][0];
@@ -38023,6 +38040,12 @@ export type ActionDtoShape_8a85e1957324d4c5 = [
         ownerAccountId: string;
         grants: ActionDtoShape_4dddab874a8118f1[];
         accountActors?: ActionDtoShape_c8f2fa13f4e266b2;
+    }
+][0];
+export type ActionDtoShape_8a8aa6d384f31e93 = [
+    {
+        entryMaterial: ActionDtoShape_024f3b3c48c8623d;
+        accountCurrentness: ActionDtoShape_156e4efbe7177d8d;
     }
 ][0];
 export type ActionDtoShape_8a8b852ac79e814b = [
@@ -50639,12 +50662,6 @@ export type ActionDtoShape_b9b1e0fb8db825f7 = [
 export type ActionDtoShape_b9bd05c38aca9545 = [
     (ActionDtoShape_50fb0206da120214)[] | undefined
 ][0];
-export type ActionDtoShape_b9bdc23093c3bc27 = [
-    {
-        entryMaterial: ActionDtoShape_024f3b3c48c8623d;
-        accountCurrentness: ActionDtoShape_de74cb062f829980;
-    }
-][0];
 export type ActionDtoShape_b9c5424434f4284b = [
     undefined | {
         code: 'agent_html_network_off';
@@ -59315,6 +59332,9 @@ export type ActionDtoShape_dac14af349921b42 = [
 export type ActionDtoShape_dac7b76af3d55c5d = [
     undefined | ActionDtoShape_3cf74d16cde172cd | ActionDtoShape_36769e0474619d6e
 ][0];
+export type ActionDtoShape_dac9787817013b68 = [
+    undefined | ActionDtoShape_8a8aa6d384f31e93
+][0];
 export type ActionDtoShape_dadbb27c9f4767f7 = [
     {
         kind: 'folder';
@@ -60355,25 +60375,6 @@ export type ActionDtoShape_de6a80e9ba4a2364 = [
     {
         [x: string]: unknown;
         complete: boolean;
-    }
-][0];
-export type ActionDtoShape_de74cb062f829980 = [
-    {
-        mode: 'e2ee' | 'plain';
-        version: number;
-        signingKeyFingerprint: null | string;
-        contentKeyFingerprint: null | string;
-        updatedAt: number;
-        settingsVersion?: number | undefined;
-        pqEnrollmentAvailable?: true | undefined;
-        signingKeyEnrollmentRequired?: true | undefined;
-        accountScopedWriteV2At?: null | number | undefined;
-        accountScopedResealComplete?: true | undefined;
-        rotatedContentKeyFingerprint?: string | undefined;
-        recipientEnvelopeReadiness?: ActionDtoShape_43225738bcbdbae7;
-        encryptionOffStatement?: string | undefined;
-        signedXWingRecipient?: ActionDtoShape_e2d4a6392ff1b9b2;
-        recipientEd25519Pk?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_de7cb01118d44c26 = [

@@ -2986,6 +2986,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.savedQuery.deprecate'
     | 'plugins.database.savedQuery.deprecated'
     | 'plugins.database.savedQuery.draft'
+    | 'plugins.database.savedQuery.earlierRevisions'
     | 'plugins.database.savedQuery.editDefaults'
     | 'plugins.database.savedQuery.editViewChart'
     | 'plugins.database.savedQuery.edited'
@@ -10120,6 +10121,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.when.now'
     | 'plugins.social.compose.when.schedule'
     | 'plugins.social.description'
+    | 'plugins.social.detail.failed.accessReplaced'
     | 'plugins.social.detail.failed.reason'
     | 'plugins.social.detail.partial'
     | 'plugins.social.detail.partial.description'
@@ -15889,6 +15891,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.savedQuery.deprecate",
   "plugins.database.savedQuery.deprecated",
   "plugins.database.savedQuery.draft",
+  "plugins.database.savedQuery.earlierRevisions",
   "plugins.database.savedQuery.editDefaults",
   "plugins.database.savedQuery.editViewChart",
   "plugins.database.savedQuery.edited",
@@ -23023,6 +23026,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.when.now",
   "plugins.social.compose.when.schedule",
   "plugins.social.description",
+  "plugins.social.detail.failed.accessReplaced",
   "plugins.social.detail.failed.reason",
   "plugins.social.detail.partial",
   "plugins.social.detail.partial.description",
