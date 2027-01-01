@@ -446,7 +446,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       connection.supportsConfidentialText = connection.supportsCdpAutomation
         && isRecord(message.capabilities) && message.capabilities.confidentialText === true;
       connection.tabGroups = connection.supportsCdpAutomation ? parseTabGroups(message.tabGroups) : [];
-      if (beside && !connection.supportsCdpAutomation) {
+      if (beside && activeConnection && !connection.supportsCdpAutomation) {
         connection.write({ kind: 'bridge_ready', machineLabel: readMachineLabel() });
         return;
       }

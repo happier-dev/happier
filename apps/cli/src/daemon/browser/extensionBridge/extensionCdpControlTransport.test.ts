@@ -357,6 +357,25 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     expect(mock.nativePort.disconnect).not.toHaveBeenCalled();
   });
 
+  it('publishes Firefox readiness when its greeting arrives after Chromium leaves', async () => {
+    const bridge = createExtensionCdpControlTransport();
+    const changes: boolean[] = [];
+    cleanups.push(() => bridge.dispose(), bridge.subscribeConnection(event => {
+      if ('connected' in event) changes.push(event.connected);
+    }));
+    const chromium = bridge.attachBridgeWriter(() => {}, { id: 'chromium', close: () => {} });
+    bridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true } }, 'chromium');
+    const frames: unknown[] = [];
+    cleanups.push(bridge.attachBridgeWriter(frame => frames.push(frame), { id: 'firefox', close: () => {} }));
+    chromium();
+    bridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'firefox', capabilities: { cdpAutomation: false } }, 'firefox');
+
+    expect(frames).toContainEqual(expect.objectContaining({ kind: 'bridge_ready' }));
+    expect(changes).toEqual([true, false, true]);
+    expect(bridge.readBrowserName()).toBe('Firefox');
+    expect(bridge.supportsCdpAutomation()).toBe(false);
+  });
+
   it.each([false, true])('takes a Firefox capture alongside Chromium (Firefox connected first: %s)', async (firefoxFirst) => {
     const server = await startControlServer();
     const { bridge } = server;
