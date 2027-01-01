@@ -4,8 +4,6 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { installSessionActionFixture } from '@/dev/testkit/harness/sessionActionRpcBoundary';
-import { storage } from '@/sync/domains/state/storage';
 
 type WorkspaceFileDetailsModuleFactory = () => unknown | Promise<unknown>;
 
@@ -74,11 +72,17 @@ export async function answerWorkspaceFileDetailsAccountActions(
 
 export function workspaceFileDetailsApprovalHome(serverId: string) {
     return {
-        installRequester: (id: string, machineId: string) => installSessionActionFixture({
-            homes: workspaceFileDetailsHomes, storage, serverId, session: {
-                id, metadata: { path: '/repo', host: 'tester.local', homeDir: '/Users/tester', machineId },
-            },
-        }),
+        installRequester: async (id: string, machineId: string) => {
+            // Imported at the top, the store would load '@/modal' before a test chooses the real one.
+            const [{ installSessionActionFixture }, { storage }] = await Promise.all([
+                import('@/dev/testkit/harness/sessionActionRpcBoundary'), import('@/sync/domains/state/storage'),
+            ]);
+            return installSessionActionFixture({
+                homes: workspaceFileDetailsHomes, storage, serverId, session: {
+                    id, metadata: { path: '/repo', host: 'tester.local', homeDir: '/Users/tester', machineId },
+                },
+            });
+        },
         artifacts: workspaceFileDetailsHomes.artifacts(serverId),
         require: (actionId: string, surface: 'agent' | 'ui') =>
             workspaceFileDetailsHomes.requireActionApproval(serverId, actionId, surface),

@@ -248,7 +248,7 @@ describe('mounted file editor commands through the real editor, keyboard and Act
         const serverIdentityId = 'srv_workspace_file_details';
         const draft = 'The draft reviewed by the person';
         const home = workspaceFileDetailsApprovalHome(serverId);
-        home.installRequester(agentSessionId, scope.machineId);
+        await home.installRequester(agentSessionId, scope.machineId);
         await home.require(actionId, 'agent');
         await home.require('daemon.filesystem.writeFile', 'ui');
         const mounted = scenario === 'no editor' ? null : await renderScreen(<RetainedEditors focused="a" />);
