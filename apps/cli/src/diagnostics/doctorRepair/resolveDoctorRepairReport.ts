@@ -110,7 +110,12 @@ export async function resolveDoctorRepairReport(params: Readonly<{
     : null;
 
   const { activeServerUrl, authSignals, hasAnyServerProfile, targetProfileExists } =
-    await resolveDoctorRepairAuthContext({ targetServerId });
+    await resolveDoctorRepairAuthContext({
+      targetServerId,
+      homeRoute: inventory?.daemonStatus?.server.activeServerId === (targetServerId ?? configuration.activeServerId)
+        ? inventory.daemonStatus.daemon.homeRoute
+        : undefined,
+    });
 
   // When `--server <id>` is set, the diagnostic operates against that
   // profile. `currentServerId` controls finding generation for things like

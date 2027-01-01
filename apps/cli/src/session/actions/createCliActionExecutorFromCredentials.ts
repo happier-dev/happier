@@ -452,8 +452,9 @@ function createApprovalRoutingContext(
   const enrichApprovalRoutingContext = async (
     context: ActionExecutorContext | undefined,
     credentials: StoredCredentials,
+    requireCompatibleHome?: boolean,
   ): Promise<ActionExecutorContext> => enrichCliActionApprovalContext({
-    context,
+    context, requireCompatibleHome,
     serverIdentityId: params.serverIdentityId,
     machineId: params.machineId,
     fixedServerId,
@@ -473,7 +474,8 @@ function createApprovalRoutingContext(
     const runtimeContext = deferHomeIdentity
       ? await enrichCliActionApprovalContext({ context: routingScope, serverIdentityId: params.serverIdentityId,
           machineId: params.machineId, fixedServerId, resolveServerFeaturesSnapshot: async () => undefined })
-      : await enrichApprovalRoutingContext(routingScope, credentials);
+      : await enrichApprovalRoutingContext(routingScope, credentials,
+          context?.surface === 'cli' && isOriginalCliActionContext(context));
     return {
       serverIdentityId: runtimeContext.serverIdentityId,
       ...(deferHomeIdentity || !runtimeContext.serverIdentityId ? { prepareApprovalExecutionOriginContext: async () => ({

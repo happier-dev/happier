@@ -11,6 +11,7 @@
 import chalk from 'chalk';
 
 import { cleanRelayRuntimeVersion } from '@/ui/format/styles';
+import { OLDER_HOME_MESSAGE } from '@/features/serverFeaturesClient';
 
 import type {
   AuthExpiredForActiveProfile,
@@ -65,7 +66,7 @@ export function findingHeadline(finding: RepairFinding): string {
     case 'auth_expired_for_active_profile':
       return `Your session on \u201C${finding.serverName}\u201D has expired`;
     case 'machine_not_registered_for_profile':
-      return `This machine isn\u2019t registered with \u201C${finding.serverName}\u201D yet`;
+      return finding.registrationBlocker ? OLDER_HOME_MESSAGE : `This machine isn\u2019t registered with \u201C${finding.serverName}\u201D yet`;
     case 'dev_on_hosted_cloud_informational':
       return 'Dev CLI + hosted cloud — dev features may not be available';
     case 'multi_stack_detected_informational':

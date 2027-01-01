@@ -3,6 +3,8 @@ import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, resolveStoredProf
 import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { readSettings, readStoredCredentialCustodyForServerId, readStoredCredentials, readStoredCredentialsForServerId } from '@/persistence';
 import { validateStoredAuthTokenAgainstServer } from '@/auth/validateStoredAuthTokenAgainstActiveServer';
+import type { DaemonHomeRouteObservation } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
+import { readUnregisteredHomeCompatibility } from '@/daemon/homeRouteStatus';
 import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 
 import type { AuthSignalsForProfile } from './classifyAuth';
@@ -25,6 +27,8 @@ export async function resolveDoctorRepairAuthContext(params: Readonly<{
    * `targetProfileExists` is `false`.
    */
   targetServerId: string | null;
+  /** A published observation for the selected Home only. */
+  homeRoute?: DaemonHomeRouteObservation;
 } > = { targetServerId: null }): Promise<Readonly<{
   activeServerUrl: string | null;
   authSignals: readonly AuthSignalsForProfile[];
@@ -70,14 +74,13 @@ export async function resolveDoctorRepairAuthContext(params: Readonly<{
   // don't see a misleading "signed in" when we couldn't verify.
   const activeToken = String(credentials?.token ?? '').trim();
   let activeCredentialState: AuthSignalsForProfile['credentialState'] = 'missing';
+  let activeApiUrl: string | undefined;
   if ((params.targetServerId === null || activeProfile) && activeToken) {
     const profileOrigin = params.targetServerId === null ? null : resolveServerProfileApiUrl(activeProfile!);
-    const result = await validateStoredAuthTokenAgainstServer({
-      baseUrl: profileOrigin === null
-        ? resolveServerHttpBaseUrl()
-        : resolveStoredProfileHttpBaseUrl(effectiveActiveServerId, profileOrigin) ?? normalizeServerHttpBaseUrl(profileOrigin),
-      token: activeToken,
-    });
+    activeApiUrl = profileOrigin === null
+      ? resolveServerHttpBaseUrl()
+      : resolveStoredProfileHttpBaseUrl(effectiveActiveServerId, profileOrigin) ?? normalizeServerHttpBaseUrl(profileOrigin);
+    const result = await validateStoredAuthTokenAgainstServer({ baseUrl: activeApiUrl, token: activeToken });
     activeCredentialState = result.state;
   }
 
@@ -91,6 +94,13 @@ export async function resolveDoctorRepairAuthContext(params: Readonly<{
   const signals: AuthSignalsForProfile[] = await Promise.all(signalProfiles.map(async profile => {
     const registration = await readMachineRegistration(profile.id);
     const isActive = profile.id === effectiveActiveServerId;
+    const machineRegistered = resolveRegisteredMachineId(registration) !== null && registration.confirmedByServer === true;
+    const registrationBlocker = isActive && activeApiUrl && !machineRegistered
+      ? await readUnregisteredHomeCompatibility({
+        serverUrl: activeApiUrl, authenticated: activeCredentialState === 'valid',
+        homeRoute: params.homeRoute, signInRefusal: registration.signInRefusal,
+      })
+      : undefined;
     return {
       serverId: profile.id,
       serverName: profile.name || profile.id,
@@ -99,7 +109,8 @@ export async function resolveDoctorRepairAuthContext(params: Readonly<{
       credentialState: isActive
         ? activeCredentialState
         : inactiveCredentialStateByServerId.get(profile.id) ?? 'missing',
-      machineRegistered: resolveRegisteredMachineId(registration) !== null && registration.confirmedByServer === true,
+      machineRegistered,
+      ...(registrationBlocker ? { registrationBlocker } : {}),
       isActive,
     };
   }));

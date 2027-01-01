@@ -7,6 +7,8 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 
 import { resolveDoctorRepairAuthContext } from './resolveDoctorRepairAuthContext';
 import { buildDoctorRepairReport } from './buildDoctorRepairReport';
+import { OLDER_HOME_MESSAGE, resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
+import { findingHeadline } from '@/cli/commands/service/repair/prompts/_copy';
 import { renderAuthentication } from '@/cli/commands/service/repair/sections/renderAuthentication';
 
 describe('doctor repair auth context', () => {
@@ -15,6 +17,7 @@ describe('doctor repair auth context', () => {
     envScope.restore();
     reloadConfiguration();
     vi.unstubAllGlobals();
+    resetServerFeaturesClientForTests();
   });
 
   it.each([null, 'home-b'])('probes the selected profile %s without changing the terminal selection', async (targetServerId) => {
@@ -42,12 +45,14 @@ describe('doctor repair auth context', () => {
       ]));
       expect(result.activeServerUrl).toBe('https://home-b.test');
       expect(fetchBoundary).toHaveBeenCalledWith(`http://127.0.0.1:${targetServerId ? 43123 : 43999}/v1/account/profile?projection=self`, expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer token-home-b' }) }));
-      expect(fetchBoundary).toHaveBeenCalledTimes(1);
+      expect(fetchBoundary).toHaveBeenCalledWith(`http://127.0.0.1:${targetServerId ? 43123 : 43999}/v1/features`, expect.anything());
+      expect(fetchBoundary).toHaveBeenCalledTimes(2);
       expect((await readSettings()).activeServerId).toBe('home-a');
     });
   });
 
-  it.each(['missing', 'invalid', 'valid'] as const)('offers executable repair guidance for a %s runtime-only Home without persisting a profile', async (credentialState) => {
+  it.each(['missing', 'invalid', 'valid', 'older-home'] as const)('offers executable repair guidance for a %s runtime-only Home without persisting a profile', async (scenario) => {
+    const credentialState = scenario === 'older-home' ? 'valid' : scenario;
     await withTempDir('doctor-runtime-only-home-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: 'https://runtime-only.test', HAPPIER_LOCAL_SERVER_URL: 'http://localhost:43998', HAPPIER_WEBAPP_URL: undefined });
       reloadConfiguration();
@@ -56,7 +61,14 @@ describe('doctor repair auth context', () => {
       } } }));
       if (credentialState !== 'missing') await writeCredentialsTokenOnly({ token: 'runtime-only-token' });
       const before = await readSettings();
-      const fetchBoundary = vi.fn(async () => new Response(JSON.stringify({ id: 'runtime-account' }), { status: credentialState === 'invalid' ? 401 : 200 }));
+      const fetchBoundary = vi.fn(async (url: string) => {
+        if (url.endsWith('/v1/features')) {
+          return scenario === 'older-home'
+            ? Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_older_home' } } })
+            : new Response(null, { status: 404 });
+        }
+        return Response.json({ id: 'runtime-account' }, { status: credentialState === 'invalid' ? 401 : 200 });
+      });
       vi.stubGlobal('fetch', fetchBoundary);
       const result = await resolveDoctorRepairAuthContext();
       expect(result.authSignals).toEqual(expect.arrayContaining([
@@ -76,7 +88,15 @@ describe('doctor repair auth context', () => {
           : credentialState === 'invalid' ? 'auth_expired_for_active_profile' : 'auth_missing_for_profile',
         serverId: configuration.activeServerId, isRuntimeOnly: true,
       })]));
-      expect(text).toContain(credentialState === 'valid' ? 'happier daemon start' : 'happier auth login');
+      if (scenario === 'older-home') {
+        const headlines = report.findings.map(findingHeadline).join('\n');
+        expect.soft(headlines).toContain(OLDER_HOME_MESSAGE);
+        expect.soft(text).toContain(OLDER_HOME_MESSAGE);
+        expect.soft(headlines).not.toContain('register');
+        expect(text).not.toContain('happier daemon start');
+      } else {
+        expect(text).toContain(credentialState === 'valid' ? 'happier daemon start' : 'happier auth login');
+      }
       expect(text).not.toContain(`--server ${configuration.activeServerId}`);
       expect(text).toContain('happier auth login --server saved');
       if (credentialState !== 'missing') expect(fetchBoundary).toHaveBeenCalledWith('http://127.0.0.1:43998/v1/account/profile?projection=self', expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer runtime-only-token' }) }));

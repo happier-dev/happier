@@ -1,6 +1,7 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
-import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isOlderHome, OLDER_HOME_CODE, OLDER_HOME_MESSAGE, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 
 function readNonEmptyString(value: unknown): string | null {
@@ -13,6 +14,7 @@ export async function enrichCliActionApprovalContext(input: Readonly<{
   serverIdentityId?: string;
   machineId?: string | null;
   fixedServerId: string | null;
+  requireCompatibleHome?: boolean;
   resolveServerFeaturesSnapshot(): Promise<CliServerFeaturesSnapshot | undefined>;
 }>): Promise<ActionExecutorContext> {
   let serverIdentityId = readNonEmptyString(input.context?.serverIdentityId)
@@ -25,6 +27,9 @@ export async function enrichCliActionApprovalContext(input: Readonly<{
     serverIdentityId ? undefined : input.resolveServerFeaturesSnapshot().catch(() => undefined),
     knownMachineId || attachedCli || input.fixedServerId !== null ? knownMachineId : readActiveMachineId().catch(() => null),
   ]);
+  if (input.requireCompatibleHome && snapshot && isOlderHome(snapshot)) {
+    throw createActionExecuteFailureError({ ok: false, errorCode: OLDER_HOME_CODE, error: OLDER_HOME_MESSAGE });
+  }
   if (snapshot?.status === 'ready' && snapshot.provenance === 'authenticated') {
     serverIdentityId = normalizeServerIdentityIdCapability(
       snapshot.features.capabilities.serverIdentity?.serverIdentityId,
