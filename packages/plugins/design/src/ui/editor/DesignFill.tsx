@@ -805,6 +805,20 @@ function bulkCellText(value: DesignBulkRecord[string]) {
   return typeof value === 'string' ? value : JSON.stringify(value);
 }
 
+/** An imported table may omit a column that the submitted format needs to finish a row. */
+function submittedBulkMapping(mapping: DesignBulkMapping, parameters: readonly DesignParameterV1[]): DesignBulkMapping {
+  const mapped = new Set(Object.values(mapping));
+  const missing = parameters.filter(parameter => 'required' in parameter && parameter.required && !mapped.has(parameter.key));
+  if (!missing.length) return mapping;
+  const columns = { ...mapping };
+  for (const { key } of missing) {
+    let column = key;
+    for (let suffix = 2; Object.hasOwn(columns, column); suffix++) column = `${key} (${suffix})`;
+    columns[column] = key;
+  }
+  return columns;
+}
+
 function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, draft: DesignFillDraft, bulk: FillDraft['bulk'], frameId: string, submitted: SubmittedBulk | undefined) {
   const parameters = useMemo(() => work.parameters ?? [], [work]);
   const [overrides, setOverrides] = useState<BulkOverrides | null>(null);
@@ -1729,9 +1743,9 @@ export function DesignFill(props: {
         const rowIndex = sent[outcome.rowIndex];
         if (rowIndex !== undefined) outcomes[rowIndex] = { ...outcome, rowIndex };
       }
-      draft.set({ submitted: {
-        ...settled, request: { ...request, rows }, outcomes, mapping: inputRows.mapping,
-      } });
+      const mapping = sent.length === rows.length ? inputRows.mapping
+        : submittedBulkMapping(inputRows.mapping, designFillParameters(settled.work, request.frameIds));
+      draft.set({ submitted: { ...settled, request: { ...request, rows }, outcomes, mapping } });
     }).finally(() => draft.set({ creating: false }));
   };
   const retryBulk = () => {

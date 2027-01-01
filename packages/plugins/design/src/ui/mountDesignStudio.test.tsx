@@ -5319,14 +5319,15 @@ it.each(['parameter label', 'unrelated frame'] as const)('reopens grouped pictur
   let beforeRead: (() => Promise<void>) | undefined;
   let undoWrites = 0;
   let watchingUndo = false;
-  let peerSaved = false;
+  let reopenedUndo = false;
   const studio = await fixture.mount(REPO.path, async (id, value) => {
-    if (id === DESIGN_ACTION_IDS.read && beforeRead && undoWrites > 0) {
-      const peerSave = beforeRead;
+    const peerSave = id === DESIGN_ACTION_IDS.read && undoWrites > 0 ? beforeRead : undefined;
+    if (peerSave) {
       beforeRead = undefined;
       await peerSave();
     }
     const result = await fixture.invoke(id, value);
+    if (peerSave) reopenedUndo = true;
     if (id === DESIGN_ACTION_IDS.edit && watchingUndo) undoWrites++;
     return result;
   });
@@ -5368,11 +5369,10 @@ it.each(['parameter label', 'unrelated frame'] as const)('reopens grouped pictur
       expect(html).toContain('Initial greeting');
       await writeFile(frame, html.replace('Initial greeting', 'Peer greeting'));
     }
-    peerSaved = true;
   };
   watchingUndo = true;
   await press('Undo');
-  await act(async () => vi.waitFor(() => expect(peerSaved, studio.root.textContent ?? '').toBe(true), { timeout: 5000 }));
+  await act(async () => vi.waitFor(() => expect(reopenedUndo, studio.root.textContent ?? '').toBe(true), { timeout: 5000 }));
   watchingUndo = false;
   expect(undoWrites).toBe(1);
   expect(beforeRead).toBeUndefined();
@@ -5382,7 +5382,7 @@ it.each(['parameter label', 'unrelated frame'] as const)('reopens grouped pictur
     pictureState((await fixture.open()).work, original.assetId, 'Peer photo');
     expect(button(studio.root, 'Redo').disabled).toBe(true);
   } else {
-    expect(button(studio.root, 'Redo').disabled).toBe(false);
+    await vi.waitFor(() => expect(button(studio.root, 'Redo').disabled, studio.root.querySelector('#status')?.textContent ?? '').toBe(false));
     await openMore(studio.root);
     await press('Redo');
     await act(async () => vi.waitFor(async () => {

@@ -1890,8 +1890,9 @@ describe('Design Fill', () => {
     ]);
   });
 
-  it('does not retry an omitted Bulk row against a revision that still requires a deleted field', async () => {
+  it('lets the person finish an omitted Bulk row against the submitted revision after a peer deletes its required field', async () => {
     const next = { ...revision, bodyVersion: revision.bodyVersion + 1 };
+    let attempts = 0;
     let notify: ((value: typeof revision) => void) | undefined;
     let latest = createFillTemplate();
     const kit = await mountKit('studio', work => {
@@ -1919,7 +1920,7 @@ describe('Design Fill', () => {
       async dispatch(id) {
         expect(id).toBe(DESIGN_ACTION_IDS.templateApply);
         return { outcomes: [{
-          rowIndex: 0, status: 'created', ref: { serverId: 'home', artifactId: 'created' }, revision, title: 'Ready',
+          rowIndex: 0, status: 'created', ref: { serverId: 'home', artifactId: 'created' }, revision, title: ++attempts === 1 ? 'Ready' : 'Needs badge',
         }] };
       },
     });
@@ -1936,7 +1937,19 @@ describe('Design Fill', () => {
       title: 'Ready', values: { headline: 'Ready', showBadge: false },
     }] })]);
     await act(async () => notify!(next));
+    expect(kit.host.querySelector('[role=alert]')?.textContent).toContain('Row 2 · Badge');
+    expect(kit.host.textContent).not.toContain('Retry 1 failed row');
+
+    await kit.press('Row 2 badge');
+    const badge = kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 2 badge"]')!;
+    await kit.type(badge, 'In stock');
+    await act(async () => badge.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
     expect(kit.host.querySelector('[role=alert]')).toBeNull();
+    await kit.press('Retry 1 failed row');
+    expect(kit.applied[1]).toEqual(expect.objectContaining({ revision, rows: [{
+      title: 'Needs badge', values: { headline: 'Needs badge', showBadge: true, badge: 'In stock' },
+    }] }));
+    expect(kit.host.textContent).toContain('2 designs created');
     expect(kit.host.textContent).not.toContain('Retry 1 failed row');
   });
 
