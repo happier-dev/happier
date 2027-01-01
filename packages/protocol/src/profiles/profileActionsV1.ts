@@ -293,11 +293,14 @@ export async function savesOtherLaunchProfileApprovalV1(input: z.output<(typeof 
   const involvementOf = (profile: AiLaunchProfileSaveV1) =>
     isLaunchProfileV2(profile) ? readApprovalInvolvementChoiceV1(profile.settings) : undefined;
   const level = involvementOf(input.profile);
+  const usesRestrictedDefault = chosen === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID && level === undefined;
+  // A fresh inline Preset cannot change an existing approval choice. The Home write still checks absence.
+  if (input.expectedRevision === 'absent' && !input.profile.artifactId && usesRestrictedDefault) return false;
   const current = await execute?.({ actionId: 'launch_profiles.read', input: { id: input.id } }, { ...context, onTransportIssued: undefined });
   const opened = current?.ok ? ProfileOwnerReadResultV1Schema.safeParse(current.result) : undefined;
-  if (!opened?.success || opened.data.status !== 'present') return chosen !== EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID || level !== undefined;
+  if (!opened?.success || opened.data.status !== 'present') return !usesRestrictedDefault;
   const previous = opened.data.profile;
-  if (chosen === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID && level === undefined && involvementOf(previous) === undefined) return false;
+  if (usesRestrictedDefault && involvementOf(previous) === undefined) return false;
   return approvalOf(previous) !== chosen || involvementOf(previous) !== level
     || level !== undefined && isLaunchProfileV2(previous) && isLaunchProfileV2(input.profile)
       && !sameStrictJsonValue(previous.defaultPermissionModeByTargetKey ?? {}, input.profile.defaultPermissionModeByTargetKey ?? {});
