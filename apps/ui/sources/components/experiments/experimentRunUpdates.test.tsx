@@ -1,12 +1,14 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SCM_REMOTE_PUSH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, type WorkflowRunEditorV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1 } from '@happier-dev/protocol/workflows/builtins/improveThroughExperiments';
 import { executeWorkflowExperimentV1, workflowExperimentCandidateBlocks, WorkflowExperimentInputV1Schema } from '@happier-dev/protocol/workflows/workflowExperimentV1';
 import { WorkflowProgressEnvelopeV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { projectWorkflowInvocationRecovery } from '@/components/workflows/run/workflowRunDetailPresentation';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createFallenExperimentRows } from '@/dev/testkit/fixtures/experimentRunFixture';
 import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -98,7 +100,7 @@ async function createRows(asked?: Asked | Together) {
 
 type Unavailable = Extract<WorkflowRunEditorV1, { kind: 'unavailable' }>['reason'];
 /** The Home's Run: its accepted revision is what every device reads. */
-function serve(options: Readonly<{ unavailable?: Unavailable; withoutLiteral?: true; anotherStarter?: true; asked?: 'waiting' | Together; rows?: ReturnType<typeof createFallenExperimentRows> }> = {}) {
+function serve(options: Readonly<{ unavailable?: Unavailable; withoutLiteral?: true; anotherStarter?: true; asked?: 'waiting' | Together; runId?: string; rows?: ReturnType<typeof createFallenExperimentRows> }> = {}) {
     const accepted = options.withoutLiteral ? { ...IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1, blocks: IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1.blocks.map((block) => block.id !== 'trials' || block.kind !== 'loop' ? block : {
         ...block, body: block.body.map((step) => {
             if (step.id !== 'what-counts-now' || step.kind !== 'action') return step;
@@ -121,7 +123,7 @@ function serve(options: Readonly<{ unavailable?: Unavailable; withoutLiteral?: t
                 return { ok: true, result: WorkflowInvocationListResultV1Schema.parse({ invocations: invocationDetails.map(({ index }) => index), parentRevision: 4, invocationDetails }) };
             }
             case 'workflow.run.get': {
-                const { editor, ...detail } = createWorkflowRunStepsFixture({ runId: RUN, title: 'Product page', revision: home.revision, definition: home.definition, unavailable: home.unavailable, remaining: { trials: null, 'what-counts-now': null } });
+                const { editor, ...detail } = createWorkflowRunStepsFixture({ runId: options.runId ?? RUN, title: 'Product page', revision: home.revision, definition: home.definition, unavailable: home.unavailable, remaining: { trials: null, 'what-counts-now': null } });
                 return { ok: true, result: WorkflowRunGetResultV1Schema.parse({ ...detail, definition: accepted, authoredDefinition: accepted, editor: editor?.kind !== 'available' ? editor
                     : { ...editor, steps: editor.steps.map((step) => step.blockId === 'trials' ? { ...step, fields: ['maxIterations', 'maxElapsedMs'], loopLimits: limits() } : ({ ...step, fields: options.anotherStarter ? ['timeLimit'] : ['literalInputs'], ...(options.anotherStarter ? {} : { literalInputNames: ['updates'] }) })) } }) };
             }
@@ -178,6 +180,80 @@ afterEach(async () => {
     await standardCleanup();
     // Held for as long as the App is open, and every case here has the same question.
     dropHeldExperimentEdits(`${RUN}:ask-me-7:0`);
+});
+
+describe('why a visitor round ended early', () => {
+    it('uses the saved push refusal on the Experiment page', async () => {
+        const runId = '4cc454eb-512d-4a64-a480-433052cbbfa8';
+        // Projection of the retained failed rows in round one, at their saved content revisions.
+        const loopId = '37ce49af-4e77-4c37-bb1c-96703e28dff5';
+        const roundId = '8aedbdb1-26e1-4267-ae27-951f3e0b136a';
+        const scope = [{ kind: 'iteration', blockId: 'visitor-rounds', index: 0 }] as const;
+        const code = 'REMOTE_NON_FAST_FORWARD';
+        const message = [
+            'To https://example.com/shop/letters.git',
+            ' ! [rejected]        letter-refused -> letter-refused (non-fast-forward)',
+            "error: failed to push some refs to 'https://example.com/shop/letters.git'",
+            'hint: Updates were rejected because the tip of your current branch is behind',
+            'hint: its remote counterpart. If you want to integrate the remote changes,',
+            "hint: use 'git pull' before pushing again.",
+            "hint: See the 'Note about fast-forwards' in 'git push --help' for details.",
+            '',
+        ].join('\n');
+        const rows = [
+            { id: loopId, parentRecordId: '827ee06c-3556-469d-85b7-7503d3e2bb5b', sequence: '4', memberOrdinal: '0', contentRevision: '1', created: 1798838593915, updated: 1798838606651, blockKind: 'loop', blockId: 'visitor-rounds', reason: { code } },
+            { id: roundId, parentRecordId: loopId, sequence: '5', memberOrdinal: '0', contentRevision: '2', created: 1798838593940, updated: 1798838606629, blockKind: 'group', blockId: 'visitor-round', reason: { code } },
+            { id: '776819e7-900f-4cc2-bf14-c182c8827728', parentRecordId: roundId, sequence: '20', memberOrdinal: '14', contentRevision: '4', created: 1798838602057, updated: 1798838606530, blockKind: 'action', blockId: 'visitor-push', reason: { code, message } },
+        ].map(({ blockKind, blockId, reason, created, updated, ...index }) => ({
+            index: createWorkflowInvocationIndexFixture({
+                ...index, runId, attempt: '0', lifecycle: 'failed',
+                createdAt: new Date(created).toISOString(), updatedAt: new Date(updated).toISOString(),
+            }),
+            parentRevision: 4,
+            progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind, attempt: '0', logicalInvocationRecordId: index.id,
+                invocationPath: { blockId, scope }, reason,
+                ...(blockId === 'visitor-rounds' ? {
+                    container: { kind: 'body', nextBlockOrdinal: '0' },
+                    frame: { ownerBlockId: 'visitor-rounds', source: { kind: 'iteration', index: '0' } },
+                } : {}),
+                ...(blockId === 'visitor-push' ? { execution: {
+                    kind: 'action', actionId: SCM_REMOTE_PUSH_ACTION_ID_V1,
+                    localInputId: 'workflow:cbd0c8743846a78e2d14f52faf779f92f2b0c219fed54350c91f4b2e46a1512e:action',
+                    actionRequestId: `${runId}/${index.id}/0`,
+                    input: { cwd: `/work/shop/.dev/worktree/workflow-${runId}-4ced861b-40a9-4935-9a01-e16c5e5ba9b6`, branch: 'letter-refused' },
+                } } : {}),
+            }),
+        }));
+        serve({ rows: Promise.resolve(rows), runId });
+        const failed = { id: runId, state: 'failed' as const };
+        const push = rows[2]!;
+        const steps = projectWorkflowInvocationRecovery({
+            run: createWorkflowRunSummaryFixture(failed), invocation: push.index, progress: push.progress, machineHomeDirectory: null,
+        });
+        expect(steps.failureCause).toMatchObject({ headline: 'Push rejected because remote has newer commits. Fetch/pull first, then push again.' });
+        const again = vi.fn();
+        const screen = await open(undefined, failed, { onRunAgain: again });
+        await shows(screen, 'Push rejected because remote has newer commits. Fetch/pull first, then push again.');
+        await screen.pressByTestIdAsync('experiment-run-again');
+        expect(again).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+        { blockId: 'visitor-pr', code: 'REMOTE_AUTH_REQUIRED', message: 'Resource not accessible by personal access token',
+            sentence: t('workflows.problem.repositoryAccountUnavailable') },
+        { blockId: 'visitor-deploy', code: 'native_build_failed', message: 'native_build_failed',
+            sentence: 'The image build failed. Read its build output to fix the reported command or executable before deploying again.' },
+    ])('keeps the existing sentence for a refused $blockId', async ({ blockId, code, message, sentence }) => {
+        const scope = [{ kind: 'iteration', blockId: 'visitor-rounds', index: 0 }];
+        const index = createWorkflowInvocationIndexFixture({ id: blockId, runId: RUN, lifecycle: 'failed' });
+        serve({ rows: Promise.resolve([{ index, parentRevision: 4, progress: WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'action', attempt: '0', logicalInvocationRecordId: index.id,
+            invocationPath: { blockId, scope }, reason: { code, message },
+        }) }]) });
+        const screen = await open(undefined, { state: 'failed' });
+        await shows(screen, sentence);
+    });
 });
 
 describe('what a person says to a running experiment', () => {

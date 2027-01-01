@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
@@ -55,7 +56,13 @@ export function useExperimentRunView(input: Readonly<{
         tryName: (count) => t('experiments.tryNumber', { count }), versionName: (count, revision) => [t('experiments.versionNumber', { count }), revision?.slice(0, 7)].filter(Boolean).join(' · '),
         unanswered: t('experiments.endNotKnown'), endedUnmeasured: t('experiments.endedUnmeasured'), endedUnjudged: t('experiments.endedUnjudged'), brokeName: (name) => t('experiments.brokeName', { name }), notGoodEnough: (target) => t('experiments.notGoodEnough', { target }), unresolvedName: (name) => t('experiments.rounds.unresolvedName', { name }), target: (comparator, value) => `${t(`experiments.comparators.${comparator}`)} ${value}`,
         measurementChanged: describeExperimentMeasurementChanged(),
-        describeUsage, describeUnmeasured: ({ reason }, blockId) => reason === undefined ? undefined : describeWorkflowStepStop(reason, definition && blockId !== undefined ? workflowProducerReferenceLabel(definition, blockId) : null), describeReadingProblem: describeExperimentReadingProblem, nothingToCompare: t('experiments.nothingToCompare'),
+        describeUsage, describeUnmeasured: ({ reason }, blockId) => {
+            if (reason === undefined) return undefined;
+            if (!definition || blockId === undefined) return describeWorkflowStepStop(reason, null);
+            const block = findWorkflowBlock(definition, blockId);
+            return describeWorkflowStepStop(reason, workflowProducerReferenceLabel(definition, blockId), block?.kind === 'action' ? block.actionId : undefined);
+        },
+        describeReadingProblem: describeExperimentReadingProblem, nothingToCompare: t('experiments.nothingToCompare'),
     }, originalCommittedRevision), [definition, experiment, maxTries, originalCommittedRevision, paused, spending, title]);
     const recorded = experiment?.visitors;
     const { name: place } = useEnvironmentName(accountLifetime.scope.serverId, recorded?.unnamedPlaceId ?? null);

@@ -24,7 +24,7 @@ import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { formatAutomationRunCauseLabel, type AutomationRunCauseLabelContext } from '@/components/automations/list/automationListFormatting';
-import { nameMissingAgentProblem, describeKnownWorkflowRunFailure, describeUnavailableWorkflowArtifactReference, describeWorkflowActionInputFailure, describeWorkflowEnvironmentOwnerChange, describeWorkflowOperationProblem, describeWorkflowSavedContentAuthorshipProblem, describeWorkflowStepEnding, describeWorkflowResultContractFailure, describeWorkflowAccessRefusal, describeWorkflowStepSignInRefusal, describeWorkflowTargetUnavailableProblem, describeWorkflowWorkspaceProblem, formatWorkflowReasonDetails, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { nameMissingAgentProblem, describeKnownWorkflowRunFailure, describeUnavailableWorkflowArtifactReference, describeWorkflowActionInputFailure, describeWorkflowEnvironmentOwnerChange, describeWorkflowOperationProblem, describeWorkflowSavedContentAuthorshipProblem, describeWorkflowScmFailure, describeWorkflowStepEnding, describeWorkflowResultContractFailure, describeWorkflowAccessRefusal, describeWorkflowStepSignInRefusal, describeWorkflowTargetUnavailableProblem, describeWorkflowWorkspaceProblem, formatWorkflowReasonDetails, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { readWorkflowInvocationActionApprovalV1, readWorkflowOperationProblemCopyV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_MACHINE_HOURS_USED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED, WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readOtherPersonRefusalForViewV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -39,9 +39,7 @@ import { hasSessionUsageLimitResetElapsed, presentPoolWithoutAccount, presentSes
 import { isMachineAgentStartRefusalCode } from '@/components/machines/agents/machineAgentStartRefusalCode';
 import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/restartBlockedCopy';
 import { describeActionAccountSettingsRefusal, describeDeploymentMoveStorageFailure, isMachineUnreachableFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
-import { ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm';
-import { EXECUTION_RUN_START_ACTION_ID_V1, isScmActionIdV1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { WorkflowFlowProjection } from '../flow/workflowFlowProjection';
@@ -458,9 +456,7 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
             ?? (params.progress.reason.code === 'credential_scope_denied'
                 ? /\s/.test(reportedMessage ?? '') ? reportedMessage : describeKnownWorkflowRunFailure(params.progress.reason.code)?.message : null)
             // Source control's codes are broad; what the remote or the forge answered is the reason.
-            ?? (reportedMessage && execution?.kind === 'action' && isScmActionIdV1(execution.actionId)
-                ? getScmUserFacingError({ errorCode: ScmOperationErrorCodeSchema.safeParse(params.progress.reason.code).data,
-                    error: reportedMessage, fallback: reportedMessage }) : null)
+            ?? describeWorkflowScmFailure(params.progress.reason.code, reportedMessage, execution?.kind === 'action' ? execution.actionId : undefined)
             ?? (params.progress.reason.code === 'held_by_person'
                 && execution?.kind === 'action' && execution.actionId === EXECUTION_RUN_START_ACTION_ID_V1
                 ? reportedMessage : null)

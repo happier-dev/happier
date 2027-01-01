@@ -65,10 +65,12 @@ export function readExperimentVisitorRows(run: WorkflowRunSummaryV1, rows: reado
     const last = rounds.at(-1);
     const failedRun = run.state === 'failed' || run.state === 'outcome_uncertain'
         || run.state === 'interrupted' && !run.availability.resumeBoundary;
-    // The step that broke the round says why it ended; the Run around it only knows that a step failed.
-    const failed = failedRun ? [...last?.steps.values() ?? []].filter(({ index, progress }) =>
+    const failures = failedRun ? [...last?.steps.values() ?? []].filter(({ index, progress }) =>
         (index.lifecycle === 'failed' || index.lifecycle === 'outcome_uncertain') && progress.invocationPath.blockId !== 'visitor-keep')
-        .sort((left, right) => compareInvocationOrder(left.index, right.index))[0]?.progress : undefined;
+        .sort((left, right) => compareInvocationOrder(left.index, right.index)) : [];
+    // A failed child keeps its reason. Its enclosing steps may only keep the code.
+    const parents = new Set(failures.map(({ index }) => index.parentRecordId));
+    const failed = failures.find(({ index }) => !parents.has(index.id))?.progress;
     const ended = ENDED.has(run.state) || run.state === 'outcome_uncertain' || failed !== undefined;
     const recorded = recordWorkflowVisitorRoundsV1(rounds.flatMap(({ round, steps }) => readRound(round, steps) ?? []));
 

@@ -1,3 +1,6 @@
+import { isScmActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm';
+
 import { isTeamAuthenticationFailureCode, presentTeamAuthenticationFailure, presentTeamEntryUnavailableReason } from '@/components/teams/entry/teamAuthenticationFailure';
 import type { WorkflowReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { describeRecordedReadingCode } from '@/components/experiments/experimentReadingProblem';
@@ -44,6 +47,7 @@ import type { RoleEngineUnavailableDisplayV1 } from '@happier-dev/protocol/promp
 
 import type { PluginUiActionFailurePresentationV1, PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { TranslationKeyNoParams } from '@/text/i18n';
+import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
 import { isAutomationApiErrorCode } from '@/sync/api/automations/automationApiError';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
@@ -1110,10 +1114,18 @@ export function describeKnownWorkflowRunFailure(
     return cause ? { ...present(null, GENERIC_RUN_FAILURE), message: cause } : null;
 }
 
+export function describeWorkflowScmFailure(code: string, message: string | null, actionId: string | undefined): string | null {
+    if (!message || actionId === undefined || !isScmActionIdV1(actionId)) return null;
+    return getScmUserFacingError({ errorCode: ScmOperationErrorCodeSchema.safeParse(code).data, error: message, fallback: message });
+}
+
 /** Why a step stopped, for a surface that has room for one sentence: its known cause, its own words, or that this step didn't finish. Never its code. */
-export function describeWorkflowStepStop(reason: NonNullable<WorkflowProgressEnvelopeV1['reason']>, stepName: string | null): string | undefined {
+export function describeWorkflowStepStop(
+    reason: NonNullable<WorkflowProgressEnvelopeV1['reason']>, stepName: string | null, actionId?: string,
+): string | undefined {
     const text = describeWorkflowStepEnding({ reason })
-        ?? describeKnownWorkflowRunFailure(reason.code, reason.message)?.message;
+        ?? describeKnownWorkflowRunFailure(reason.code, reason.message)?.message
+        ?? describeWorkflowScmFailure(reason.code, reason.message === reason.code ? null : reason.message ?? null, actionId);
     if (text) return text;
     return resolveActionExecutionFailureMessage({
         ok: false, errorCode: reason.code, error: reason.message ?? reason.code, failureCause: reason.failureCause,
