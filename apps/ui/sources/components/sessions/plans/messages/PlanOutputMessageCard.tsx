@@ -240,7 +240,7 @@ export function PlanOutputMessageCard(props: PlanOutputMessageCardProps) {
     const mayReadRetainedSource = Boolean(retained && props.canSendMessages && !isSharedTranscript
         && !startedPlan && !declined && !changed && !queued && !observedTurnId);
     const [openedSource, setOpenedSource] = React.useState<{
-        plan: PlanOutputV1; sessionId: string; binding: typeof binding; kind: 'checked' | 'run_gone' | 'plan_gone';
+        plan: PlanOutputV1; sessionId: string; binding: typeof binding; kind: 'checked' | 'gone';
     }>();
     const sourceChecked = openedSource && openedSource.plan === retained
         && openedSource.sessionId === sessionId && openedSource.binding === binding ? openedSource.kind : undefined;
@@ -254,12 +254,12 @@ export function PlanOutputMessageCard(props: PlanOutputMessageCardProps) {
             if (!reading.signal.aborted && (!binding || binding.isCurrent())) recordSource(kind);
         };
         void readNewestRunPlan(sessionId, retained.runRef.runId, { serverId, scope: binding?.scope, signal: reading.signal }).then(
-            result => tellCard(result.kind === 'run_gone' || result.kind === 'plan_gone' ? result.kind : 'checked'),
+            result => tellCard(result.kind === 'gone' ? 'gone' : 'checked'),
             () => tellCard('checked'),
         );
         return () => reading.abort();
     }, [binding, mayReadRetainedSource, presented, recordSource, retained, serverId, sessionId, sourceChecked]);
-    const archived = sourceChecked === 'run_gone';
+    const archived = sourceChecked === 'gone';
     const payload = startedPlan ?? (archived ? retained : draft) ?? original;
     const runs = {
         offerKey, observedTurnId, started: Boolean(startedPlan), declined, changed, queued, queuedRefusal, summary: original.summary,
@@ -290,8 +290,8 @@ type RunPlanPresentation = Readonly<{
 type PlanOutputBodyProps = PlanOutputMessageCardProps & Readonly<{
     runs: RunPlanPresentation;
     isSharedTranscript: boolean;
-    sourceChecked?: 'checked' | 'run_gone' | 'plan_gone';
-    recordSource: (kind: 'run_gone' | 'plan_gone') => void;
+    sourceChecked?: 'checked' | 'gone';
+    recordSource: (kind: 'gone') => void;
     recordAnswer: (text: string) => void;
     taskSave?: ReturnType<typeof usePlanTaskSave>;
     stepAgents?: ReturnType<typeof usePlanStepAgentDraft>;
@@ -323,7 +323,7 @@ function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
     const runId = props.payload.runRef?.runId;
     const { offerKey, observedTurnId } = runs;
     const { start, state } = usePlanStart(offerKey, observedTurnId);
-    const archived = props.sourceChecked === 'run_gone';
+    const archived = props.sourceChecked === 'gone';
     const projectReplacement = Boolean(runId && props.canSendMessages && !isSharedTranscript
         && (archived || state.status === 'waiting' || state.status === 'not_sent' || state.status === 'overtaken')
         && runs.sameLocalHome);
@@ -345,10 +345,9 @@ function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
     const outsideEntry = useSharedSessionTaskItems(taskSave?.account?.scope, props.sessionId)?.outsideEntry;
     const canDecide = props.canSendMessages && !replacement && !runs.started && !runs.declined && !runs.queued && !observedTurnId
         && state.status !== 'declined_offer' && state.status !== 'overtaken';
-    const { sourceChecked } = props;
     const retainedTasks = archived && props.payload.summary.trim() && Boolean(props.payload.tasks?.length);
-    const changed = runs.changed || sourceChecked === 'plan_gone' || state.status === 'changed_offer';
-    const canStart = canDecide && !changed && !archived && (!props.retainedMessagePlan || sourceChecked === 'checked');
+    const changed = runs.changed || state.status === 'changed_offer';
+    const canStart = canDecide && !changed && !archived && (!props.retainedMessagePlan || props.sourceChecked === 'checked');
     const canSave = canStart || Boolean(canDecide && !runs.changed && retainedTasks);
     const currentDecision = React.useRef({ canStart, canSave });
     React.useLayoutEffect(() => {
@@ -369,10 +368,10 @@ function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
                 const newest = await readNewestRunPlan(props.sessionId, runId, { serverId, scope: account?.scope });
                 if (newest.kind === 'unreadable') throw new Error(t('session.planOutput.newestUnknown'));
                 if (newest.kind === 'read' && newest.plan.generatedAtMs > props.payload.generatedAtMs) return 'overtaken';
-                if (newest.kind === 'plan_gone' || newest.kind === 'run_gone') {
+                if (newest.kind === 'gone') {
                     if (account && !account.isCurrent()) return 'not_released';
                     props.recordSource(newest.kind);
-                    if (newest.kind !== 'run_gone' || operation !== 'save' || !retainedTasks) return 'changed_offer';
+                    if (operation !== 'save' || !retainedTasks) return 'changed_offer';
                 }
             }
             if (account && !account.isCurrent()) return 'not_released';
@@ -443,7 +442,7 @@ function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
         : runs.changed ? { kind: 'changed' }
         : runs.queued ? { kind: 'queued', ...(runs.queuedRefusal ? { note: t('session.pendingActivation.queued.title') } : {}) }
         : replacement && !observedTurnId ? overtaken
-        : (archived || changed) && state.status === 'waiting' ? { kind: 'changed' } : (() => {
+        : archived && (state.status === 'waiting' || state.status === 'changed_offer') ? { kind: 'changed', note: t('session.planOutput.closed') } : (() => {
         switch (state.status) {
             case 'observed_turn': return { kind: 'delivered' };
             case 'started': return { kind: 'started' };

@@ -59,15 +59,15 @@ function readTranscriptOffers(messages: readonly Message[]): NativeOffers {
 
 type RunPlanRead =
     | Readonly<{ kind: 'read'; plan: PlanOutputV1 }>
-    | Readonly<{ kind: 'run_gone' | 'plan_gone' | 'unreadable' }>;
+    | Readonly<{ kind: 'gone' | 'unreadable' }>;
 
-/** The Run's answer distinguishes a missing Run, a missing plan and a failed read. */
+/** A computer that lost a Run's record can still list the Run without its plan, so both mean that the plan is gone there. */
 export async function readNewestRunPlan(
     sessionId: string, runId: string, options: Parameters<typeof sessionExecutionRunGet>[2],
 ): Promise<RunPlanRead> {
     const result = await sessionExecutionRunGet(sessionId, { runId, includeStructured: true }, options);
-    if (!('run' in result)) return { kind: result.errorCode === 'execution_run_not_found' ? 'run_gone' : 'unreadable' };
-    if (!result.structuredMeta) return { kind: 'plan_gone' };
+    if (!('run' in result)) return { kind: result.errorCode === 'execution_run_not_found' ? 'gone' : 'unreadable' };
+    if (!result.structuredMeta) return { kind: 'gone' };
     const parsed = createStoredReadSchema(PlanOutputV1Schema).safeParse((result.structuredMeta as { payload?: unknown }).payload);
     return parsed.success && parsed.data.runRef.runId === runId ? { kind: 'read', plan: parsed.data } : { kind: 'unreadable' };
 }

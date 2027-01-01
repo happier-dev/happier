@@ -852,7 +852,7 @@ describe('PlanOutputMessageCard (selection)', () => {
   });
 
   it.each([
-    'transcript', 'run', 'archived', 'archived partial', 'archived replaced',
+    'transcript', 'run', 'archived', 'archived without its plan', 'archived partial', 'archived replaced',
     'archived declined', 'archived changed', 'archived unreadable', 'archived queued', 'archived while open',
   ] as const)('handles a plan from the %s on its original Home', async (surface) => {
     await import('fake-indexeddb/auto');
@@ -928,7 +928,8 @@ describe('PlanOutputMessageCard (selection)', () => {
     const archived = surface.startsWith('archived');
     if (surface === 'archived partial') meta.payload.tasks = [];
     const runGone = { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
-    readRun.mockReturnValue(archived && surface !== 'archived while open' ? runGone : newestPlan(123, 'run1'));
+    const { run } = newestPlan(123, 'run1');
+    readRun.mockReturnValue(surface === 'archived without its plan' ? { run } : archived && surface !== 'archived while open' ? runGone : newestPlan(123, 'run1'));
     const interaction = deriveTranscriptInteractionFromSession(session);
     const card = surface !== 'run'
       ? renderStructuredMessage({ sessionId, serverId, interaction, onJumpToAnchor: () => {},
@@ -957,10 +958,12 @@ describe('PlanOutputMessageCard (selection)', () => {
       expect(homes.requests.filter(request => request.method === 'POST' && request.path === '/v1/kv')).toHaveLength(0);
     }
     if (archived) {
-      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('session.planOutput.changed'));
+      // Nobody changed it: the computer only lost the Run.
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('session.planOutput.closed'));
+      expect(screen.getTextContent()).not.toContain('session.planOutput.changed');
       expect(screen.getTextContent()).toContain('Adopt the captured plan');
       expect(screen.findByTestId('plan-card-start')).toBeNull();
-      if (surface === 'archived' || surface === 'archived while open') {
+      if (surface === 'archived' || surface === 'archived without its plan' || surface === 'archived while open') {
         await waitForHomeGovernance(() => expect(screen.findByTestId('plan-card-save')).not.toBeNull());
         await screen.pressByTestIdAsync('plan-card-save');
         await waitForHomeGovernance(() => expect(homes.requests.some(request => request.method === 'POST' && request.path === '/v1/kv')).toBe(true));
