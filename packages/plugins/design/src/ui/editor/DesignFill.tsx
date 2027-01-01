@@ -279,7 +279,7 @@ function FilledExport({ work, media, values, frameId, viewportId, oneFrame, cont
   return placement ? (
     <DesignExport work={filled.work} placement={placement} modeForFrame={saved => saved ?? modeId ?? work.themeModes[0]?.id}
       readCode={exports.readCode} presentFailure={exports.presentFailure} renderExports={exports.renderExports}
-      sourceNote={say('plugins.design.ui.withYourFillValues', 'With your Fill values')}
+      filledPreview sourceNote={say('plugins.design.ui.withYourFillValues', 'With your Fill values')}
       {...(filled.media ? { rasterMedia: filled.media } : {})}
       {...(filledAsset ? { resolveAsset: filledAsset } : {})} {...(fonts ? { fonts } : {})} />
   ) : null;

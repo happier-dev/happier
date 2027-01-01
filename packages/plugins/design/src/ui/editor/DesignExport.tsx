@@ -385,7 +385,7 @@ export function DesignExportMenu({ disabled, children }: Pick<ComponentProps<typ
 }
 
 export function DesignExport({ work, placement, modeForFrame, revision, readCode, presentFailure, rasterMedia, repoTokenModes, resolveAsset, fonts,
-  renderExports, nodeId, implement, olderVersion, sourceNote, onIssue, canFixAlt, onFixAlt, onUndo }: {
+  renderExports, nodeId, implement, olderVersion, filledPreview, sourceNote, onIssue, canFixAlt, onFixAlt, onUndo }: {
   work: DesignWorkV1;
   placement: DesignFramePlacement;
   modeForFrame(savedModeId?: string): string | undefined;
@@ -401,6 +401,7 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
   implement?: ReactNode;
   /** Set while an older version is shown in History. */
   olderVersion?: number;
+  filledPreview?: true;
   /** What the export is made from, when that is no saved version. */
   sourceNote?: string;
   onIssue?(item: DesignExportIssue): void;
@@ -448,6 +449,8 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
     : JSON.stringify([pane, placement.key, modeId, imageFormat, scale, quality, transparent, imageScope, allPlacements.map(frame => modeOf(frame.frameId))]);
   const current = status?.work === work && status.key === key ? status : undefined;
   const displayedScene = { work, rasterMedia, repoTokenModes };
+  // Fill prepares a separate scene for the same preview. A saved export can adopt a new Work while it waits.
+  const feedbackWork = (scene: ExportScene) => filledPreview ? work : scene.work;
   async function run(label: string, operation: (scene: ExportScene, prepared?: DesignPreparedExports) =>
     Promise<readonly DesignExportIssue[] | void>, success: string, drawnHere = false) {
     let scene: ExportScene = displayedScene;
@@ -462,13 +465,13 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
       });
       scene = prepared ?? displayedScene;
       const result = await operation(scene, prepared);
-      setStatus({ work: scene.work, key, message: success, issues: result || undefined });
+      setStatus({ work: feedbackWork(scene), key, message: success, issues: result || undefined });
     } catch (error) {
       if (isPluginError(error) && error.code === PDF_NEEDS_MACHINE) {
-        setStatus({ work: scene.work, key, failed: true, needsMachine: true, message: '' });
+        setStatus({ work: feedbackWork(scene), key, failed: true, needsMachine: true, message: '' });
         return;
       }
-      setStatus({ work: scene.work, key, failed: true, message: await presentFailure?.(error)
+      setStatus({ work: feedbackWork(scene), key, failed: true, message: await presentFailure?.(error)
         ?? (error instanceof Error ? error.message : say('plugins.design.ui.theDesignActionCouldNot', 'The Design action could not be completed.')) });
     } finally {
       setChecking(false);
@@ -569,7 +572,7 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
     const results: Awaited<ReturnType<DesignPreparedExports['preflight']>>[] = [];
     for (const target of checkTargets) results.push(await prepared!.preflight(target, checkScale));
     const summary = summarizeChecks(results.map(result => result.checks));
-    if (summary) setPreflight({ work: scene.work, key: checkKey, checks: summary });
+    if (summary) setPreflight({ work: feedbackWork(scene), key: checkKey, checks: summary });
     return results.flatMap(result => result.issues);
   }, say('plugins.design.ui.checksComplete', 'Checks complete.')) : undefined;
 

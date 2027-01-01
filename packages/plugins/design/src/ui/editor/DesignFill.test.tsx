@@ -1428,6 +1428,82 @@ describe('Design Fill', () => {
     expect(kit.applied).toEqual([]);
   });
 
+  it.each(['checks', 'image saved', 'image refused', 'different options', 'different row'] as const)(
+    'reports filled Export results for the originating preview (%s)', async scenario => {
+      const source = createFillTemplate();
+      const runChecks = scenario === 'checks';
+      const refused = scenario === 'image refused';
+      const stale = scenario === 'different row' || scenario === 'different options';
+      const rendered = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      onTestFinished(finish.resolve);
+      const effects: DesignRenderEffects = {
+        requesterAccountId: 'designer', signal: new AbortController().signal,
+        reverse: async () => { throw new Error('Use the filled preview.'); },
+        open: async () => ({ artifact: { artifactId: 'kit', header: { kind: source.kind }, revision, body: JSON.stringify(source) } }),
+        openRepo: async () => { throw new Error('Use the exact Artifact revision.'); },
+        render: async ([frame]) => {
+          rendered.resolve();
+          await finish.promise;
+          if (frame?.operation.kind === 'lint/geometry') return { ok: true, observations: [{ kind: 'lint/geometry', nodes: [
+            { nodeId: 'picture', bounds: { x: 30, y: 30, width: 60, height: 60 }, missingAlt: true },
+          ] }] };
+          if (frame && 'rasterExpression' in frame) {
+            expect(frame.rasterExpression).toContain('First row');
+            return { ok: true, observations: [{ kind: 'screenshot', pngBase64: INLINE_HERO }] };
+          }
+          throw new Error('Use the PNG renderer.');
+        },
+        persist: async () => {
+          if (refused) throw new PluginError({ code: 'permission_denied', message: 'Image storage refused the capture.' });
+          return { artifactRef: { serverId: 'home', artifactId: 'capture', revision },
+            digest: 'c'.repeat(64), byteSize: 64, mime: 'image/png' };
+        },
+      };
+      const kit = await mountKit('studio', work => {
+        work.parameters = work.parameters?.filter(parameter => parameter.kind !== 'image');
+        work.assets = [];
+        work.frames.og!.layerTree = importDesignHtml(
+          '<h1 data-design-param="headline">Launch</h1><img data-node-id="picture">', { repo: { issue: () => {}, frameStyles: () => {} } },
+        );
+        Object.assign(source, work);
+      }, { dispatch: (id, value) => {
+        if (id === DESIGN_ACTION_IDS.lint || id === DESIGN_ACTION_IDS.screenshot) return runDesignRenderAction(id, value, effects);
+        throw new Error(id);
+      } });
+      await kit.press('Fill');
+      await kit.press('Bulk');
+      await kit.press('Paste rows');
+      await kit.type(kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!,
+        'headline,subhead\nFirst row,One\nSecond row,Two');
+      await kit.press('Use rows');
+      await kit.press('Export / Code');
+      await kit.press('Image');
+      await kit.press(runChecks ? 'Run checks' : 'Save as image');
+      await rendered.promise;
+      if (scenario === 'different row') await kit.press('Slide 2');
+      if (scenario === 'different options') {
+        const scale = kit.host.querySelector<HTMLButtonElement>('[aria-label="Image scale"] button[aria-checked="false"]')!;
+        await act(async () => scale.click());
+        expect(scale.getAttribute('aria-checked')).toBe('true');
+      }
+      await act(async () => finish.resolve());
+      const message = runChecks ? 'Checks complete.' : refused ? 'Image storage refused the capture.' : 'Image saved to Artifacts.';
+      if (stale) {
+        const save = [...kit.host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Save as image');
+        expect(save?.disabled).toBe(false);
+        expect(kit.host.textContent).not.toContain(message);
+      } else {
+        expect(kit.host.textContent).toContain(message);
+      }
+      if (runChecks) {
+        expect(kit.host.textContent).toContain('Check again');
+        expect(kit.host.textContent).toContain('Image needs non-empty alternative text.');
+      }
+      expect(kit.applied).toEqual([]);
+    },
+  );
+
   it('sends the filled formats in preview order to Social with matching ALT and no new Design Work', async () => {
     const source = createFillTemplate();
     const widthQueries = '@media (min-width: 1150px){.phone{display:none}} @media (max-width: 1149px){.wide{display:none}}';
