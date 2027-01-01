@@ -81,7 +81,7 @@ export async function cleanupPluginWebhooksForAccountDeletionTxV1(
 
     const sharedEndpointIds = sharedEndpoints.filter((endpoint) => endpoint.providerInstallationId !== null).map((endpoint) => endpoint.id);
     let sharedEndpointsScrubbed = 0;
-    for (const chunk of portableQueryChunks({ values: sharedEndpointIds, bindingsPerValue: 1, fixedBindings: 29 })) {
+    for (const chunk of portableQueryChunks({ values: sharedEndpointIds, bindingsPerValue: 1, fixedBindings: 30 })) {
         sharedEndpointsScrubbed += (await tx.pluginWebhookEndpoint.updateMany({
             where: {
                 id: { in: [...chunk] },
@@ -99,6 +99,7 @@ export async function cleanupPluginWebhooksForAccountDeletionTxV1(
                 ensureRequestFingerprint: null,
                 setupKind: null,
                 routingPolicy: getActivePrismaRuntime().DbNull,
+                brokerEventPermissions: getActivePrismaRuntime().DbNull,
                 enabled: false,
                 revision: { increment: 1 },
                 revokedAt: null,

@@ -235,7 +235,7 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
             const endpoint = installation && !installation.uninstall ? await dependencies.resolveEndpoint({
                 routeId: route.routeId, routingKind: route.routingKind, providerInstallationId: installation.installationId,
             }) : null;
-            const eventPermissions = endpoint ? await readEnabledSharedGitHubEndpointPermissionsV1(sharedGithub, endpoint) : undefined;
+            const eventPermissions = endpoint ? await readEnabledSharedGitHubEndpointPermissionsV1(endpoint) : undefined;
             const request = {
                 ...sharedGithub.reference, rawBodyBase64: encodeBase64(rawBody, "base64"),
                 headers: readPluginWebhookSignatureHeadersV1(signed, params.headers),

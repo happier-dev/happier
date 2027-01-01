@@ -5422,6 +5422,8 @@ model PluginWebhookEndpoint {
     ensureRequestFingerprint          String?
     setupKind                         String?
     telegramStatusNoticeBinding       Json?
+    /// Broker permissions this Account signed for the Home's shared GitHub App.
+    brokerEventPermissions            Json?
     routingPolicy                     Json?
     routeId                           String
     route                             PluginWebhookRoute @relation("PluginWebhookRouteEndpoints", fields: [routeId], references: [id], onDelete: Restrict)

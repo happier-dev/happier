@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto';
 
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
+import { getActivePrismaRuntime } from "@/storage/prisma";
 
 import { createInitialPluginWebhookCredentialTxV1, reconcilePluginWebhookCredentialTxV1 } from "./credentialStore";
 import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMaterial";
@@ -19,11 +20,10 @@ import {
     isPluginWebhookRoutingPolicyCompatibleV1,
     type PluginWebhookRoutingKindV1,
 } from "./routingKind";
-import { BrokerWebhookVerifierSettingsV1Schema, StoredPrivateWebhookBindingV1Schema, StoredSharedGitHubWebhookBindingV1Schema, type SharedGitHubWebhookVerifierReferenceV1,
+import { BrokerWebhookVerifierSettingsV1Schema, StoredEndpointEventPermissionsV1Schema, StoredPrivateWebhookBindingV1Schema, StoredSharedGitHubWebhookBindingV1Schema, type SharedGitHubWebhookVerifierReferenceV1,
     type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { isPluginWebhookRouteVerifierKindV1, isPluginWebhookSignedVerifierKindV1 } from "./verifiers/catalog";
 import { disableWebhookPermissionTriggersInTx } from "@/app/automations/automationEnabledTransition";
-import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { readEnabledAutomationTriggerRefsInTx } from "@/app/automations/automationRunAdmissionService";
 
 type StoredWebhookPermissionRefV1 = BrokerPermissionRefV1 & Readonly<{
@@ -40,10 +40,7 @@ export type ActivePluginWebhookRouteV1 = Readonly<{
     privateCredential?: StoredPrivateWebhookReferenceV1 | null;
     eventPermissions?: readonly BrokerPermissionRefV1[];
     homeToken?: Readonly<{ contribution: { pluginId: string; localId: string }; repositoryOrigin?: string }>;
-    sharedGithub?: Readonly<{
-        reference: SharedGitHubWebhookVerifierReferenceV1;
-        endpointPermissions: Readonly<Record<string, readonly StoredWebhookPermissionRefV1[]>>;
-    }>;
+    sharedGithub?: Readonly<{ reference: SharedGitHubWebhookVerifierReferenceV1 }>;
     hasHomeVerifier?: true;
 }>;
 
@@ -58,6 +55,7 @@ export type ActivePluginWebhookEndpointV1 = Readonly<{
     routingKind: PluginWebhookRoutingKindV1;
     providerInstallationId: string | null;
     routingPolicy?: PluginWebhookRoutingPolicyV1;
+    brokerEventPermissions?: readonly StoredWebhookPermissionRefV1[];
     targetMaterialization: PluginMachineMaterializationRefV1;
     targetMachineInstallationId: string;
     targetPluginVersion: string;
@@ -81,6 +79,7 @@ const ENDPOINT_ROUTE_SELECT_V1 = {
     routingKind: true,
     providerInstallationId: true,
     routingPolicy: true,
+    brokerEventPermissions: true,
     revision: true,
     enabled: true,
     revokedAt: true,
@@ -139,8 +138,7 @@ export async function findActivePluginWebhookRouteV1(opaqueRouteId: string): Pro
         && endpoint.id === active.reference.endpoint.endpointId
         ? await projectEnabledPermissions(active.eventPermissions, endpoint.accountId) : undefined;
     return {
-        ...(sharedGithub ? { sharedGithub: { reference: sharedGithub.reference,
-            endpointPermissions: sharedGithub.endpointPermissions ?? {} } } : {}),
+        ...(sharedGithub ? { sharedGithub } : {}),
         ...(eventPermissions?.length ? { eventPermissions } : {}),
         ...(homeToken ? { homeToken } : {}),
         routeId: route.id,
@@ -157,10 +155,9 @@ export async function findActivePluginWebhookRouteV1(opaqueRouteId: string): Pro
 }
 
 export async function readEnabledSharedGitHubEndpointPermissionsV1(
-    sharedGithub: Readonly<NonNullable<ActivePluginWebhookRouteV1['sharedGithub']>>,
-    endpoint: Pick<ActivePluginWebhookEndpointV1, 'endpointId' | 'accountId'>,
+    endpoint: Pick<ActivePluginWebhookEndpointV1, 'brokerEventPermissions' | 'accountId'>,
 ): Promise<readonly BrokerPermissionRefV1[] | undefined> {
-    return projectEnabledPermissions(sharedGithub.endpointPermissions[endpoint.endpointId], endpoint.accountId);
+    return projectEnabledPermissions(endpoint.brokerEventPermissions, endpoint.accountId);
 }
 
 async function projectEnabledPermissions(
@@ -185,23 +182,20 @@ function sameSharedGitHubReference(a: SharedGitHubWebhookVerifierReferenceV1, b:
     return a.homeId === b.homeId && a.brokerId === b.brokerId && a.entryDigest === b.entryDigest;
 }
 
-async function disableSharedGitHubPermissionTriggersInTx(tx: Tx, routeId: string,
-    permissions: NonNullable<ActivePluginWebhookRouteV1['sharedGithub']>['endpointPermissions'],
-): Promise<void> {
-    const endpointIds = Object.keys(permissions).filter(id => permissions[id]?.some(permission => permission.trigger));
+/** Permissions are signed for one verifier. A new one ends them all. */
+async function clearSharedGitHubPermissionsInTx(tx: Tx, routeId: string): Promise<void> {
+    const { DbNull } = getActivePrismaRuntime();
+    const where = { routeId, brokerEventPermissions: { not: DbNull } };
+    const endpoints = await tx.pluginWebhookEndpoint.findMany({ where, select: { id: true, accountId: true, brokerEventPermissions: true } });
     const bindings: Parameters<typeof disableWebhookPermissionTriggersInTx>[1][number][] = [];
-    for (const ids of portableQueryChunks({ values: endpointIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-        const endpoints = await tx.pluginWebhookEndpoint.findMany({
-            where: { routeId, id: { in: [...ids] } }, select: { id: true, accountId: true },
-        });
-        for (const { id, accountId } of endpoints) {
-            if (accountId === null) continue;
-            for (const { trigger } of permissions[id] ?? []) {
-                if (trigger) bindings.push({ accountId, endpointId: id, ...trigger });
-            }
+    for (const { id, accountId, brokerEventPermissions } of endpoints) {
+        if (accountId === null) continue;
+        for (const { trigger } of StoredEndpointEventPermissionsV1Schema.safeParse(brokerEventPermissions).data ?? []) {
+            if (trigger) bindings.push({ accountId, endpointId: id, ...trigger });
         }
     }
     await disableWebhookPermissionTriggersInTx(tx, bindings);
+    await tx.pluginWebhookEndpoint.updateMany({ where, data: { brokerEventPermissions: DbNull } });
 }
 
 export async function resolveSignedSharedWebhookRouteInTxV1(tx: Tx, input: Readonly<{
@@ -236,7 +230,7 @@ export async function resolveSignedSharedWebhookRouteInTxV1(tx: Tx, input: Reado
         if (input.replacesSharedGithub) {
             if (input.readOnly || !previous || !sameSharedGitHubReference(previous.reference, input.replacesSharedGithub)) return null;
             if (sameSharedGitHubReference(previous.reference, input.sharedGithub)) return { id: route.id };
-            await disableSharedGitHubPermissionTriggersInTx(tx, route.id, previous.endpointPermissions ?? {});
+            await clearSharedGitHubPermissionsInTx(tx, route.id);
         } else {
             if (previous && sameSharedGitHubReference(previous.reference, input.sharedGithub)) return { id: route.id };
             if (input.readOnly || route.privateBrokerCredential !== null) return null;
@@ -349,6 +343,7 @@ function projectActiveEndpointV1(
         : PluginWebhookRoutingPolicyV1Schema.safeParse(endpoint.routingPolicy);
     if (storedPolicy && !storedPolicy.success) return null;
     const routingPolicy = storedPolicy?.data;
+    const brokerEventPermissions = StoredEndpointEventPermissionsV1Schema.safeParse(endpoint.brokerEventPermissions).data;
     const sep3415SourceIdentity = subscription?.serverId && subscription.eventName ? buildSep3415EventSourceIdentityV1({
         serverId: subscription.serverId, eventName: subscription.eventName, input: subscription.inputArgs,
     }) : undefined;
@@ -369,6 +364,7 @@ function projectActiveEndpointV1(
         routingKind,
         providerInstallationId: endpoint.providerInstallationId,
         ...(routingPolicy ? { routingPolicy } : {}),
+        ...(brokerEventPermissions ? { brokerEventPermissions } : {}),
         ...(sep3415SourceIdentity ? { sep3415SourceIdentity } : {}),
         ...(subscription?.eventName ? { sep3415EventName: subscription.eventName } : {}),
         ...(isSep3415McpEndpoint && endpoint.account?.encryptionMode === 'e2ee' ? { sep3415EncryptedAccount: true as const } : {}),

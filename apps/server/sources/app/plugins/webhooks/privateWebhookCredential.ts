@@ -18,6 +18,7 @@ import {
     PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1,
     PrivateWebhookBrokerReferenceV1Schema,
     PrivateWebhookCredentialResultV1Schema,
+    StoredEndpointEventPermissionsV1Schema,
     StoredPrivateWebhookBindingV1Schema,
     StoredSharedGitHubWebhookBindingV1Schema,
     type SignedPrivateWebhookCredentialV1Schema,
@@ -96,11 +97,11 @@ export async function writePrivateWebhookCredential(accountId: string, signed: z
 export function projectBrokerWebhookVerifier(route: Readonly<{
     opaqueRouteId?: string;
     id: string; verifierKind: string; privateBrokerCredential: unknown;
-}>, providerRepositoryHookId: string | null, sharedEndpoint?: Readonly<{ endpointId: string; installationId: string | null }>) {
+}>, providerRepositoryHookId: string | null, sharedEndpoint?: Readonly<{ installationId: string | null; brokerEventPermissions: unknown }>) {
     if (sharedEndpoint) {
         const stored = StoredSharedGitHubWebhookBindingV1Schema.safeParse(route.privateBrokerCredential).data;
         if (!stored || !sharedEndpoint.installationId || route.verifierKind !== 'github_hmac_sha256_v1') return;
-        const eventPermissions = stored.endpointPermissions?.[sharedEndpoint.endpointId];
+        const eventPermissions = StoredEndpointEventPermissionsV1Schema.safeParse(sharedEndpoint.brokerEventPermissions).data;
         return { routeId: route.id, kind: 'github_hmac_sha256_v1' as const, githubInstallationId: sharedEndpoint.installationId,
             current: { entryDigest: stored.reference.entryDigest, ...(eventPermissions ? { eventPermissions } : {}) } };
     }
@@ -227,7 +228,8 @@ export async function completeHomeWebhookEventEnrollment(
             where: { id: endpoint.routeId, enabled: true, revokedAt: null,
                 ...(githubInstallationId === undefined ? { accountEndpoint: target }
                     : { endpoints: { some: { ...target, providerInstallationId: githubInstallationId } } }) },
-            select: { privateBrokerCredential: true },
+            select: { privateBrokerCredential: true,
+                endpoints: { where: { id: endpoint.endpointId }, select: { brokerEventPermissions: true } } },
         });
         const stored = githubInstallationId === undefined ? StoredPrivateWebhookBindingV1Schema.safeParse(route?.privateBrokerCredential).data : undefined;
         const shared = githubInstallationId === undefined ? undefined : StoredSharedGitHubWebhookBindingV1Schema.safeParse(route?.privateBrokerCredential).data;
@@ -237,7 +239,8 @@ export async function completeHomeWebhookEventEnrollment(
         } else if (!stored?.active || !('endpoint' in stored.reference) || stored.reference.verifierEntryDigest !== verifierEntryDigest
             || stored.reference.homeId !== homeId || stored.reference.accountId !== ownerAccountId || stored.reference.brokerId !== brokerId
             || stored.reference.endpoint.endpointId !== endpoint.endpointId || stored.reference.endpoint.routeId !== endpoint.routeId) return false;
-        const refs = (shared ? shared.endpointPermissions?.[endpoint.endpointId] : stored?.eventPermissions) ?? [];
+        const refs = (shared ? StoredEndpointEventPermissionsV1Schema.safeParse(route?.endpoints[0]?.brokerEventPermissions).data
+            : stored?.eventPermissions) ?? [];
         if (refs.some(ref => ref.permissionId === permissionId && ref.permissionDigest === permissionDigest)) return true;
         if (replaces && !refs.some(ref => ref.permissionId === replaces.permissionId && ref.permissionDigest === replaces.permissionDigest)) {
             return false;
@@ -245,9 +248,8 @@ export async function completeHomeWebhookEventEnrollment(
         const eventPermissions = [...refs.filter(ref => ref.permissionId !== replaces?.permissionId),
             { permissionId, permissionDigest, ...(permission.subject.trigger
                 ? { trigger: permission.subject.trigger, receiptPublicKey: permission.receiptPublicKey } : {}) }];
-        await tx.pluginWebhookRoute.update({ where: { id: endpoint.routeId }, data: { privateBrokerCredential: shared
-            ? { ...shared, endpointPermissions: { ...shared.endpointPermissions, [endpoint.endpointId]: eventPermissions } }
-            : { ...stored!, eventPermissions } } });
+        if (shared) await tx.pluginWebhookEndpoint.update({ where: { id: endpoint.endpointId }, data: { brokerEventPermissions: eventPermissions } });
+        else await tx.pluginWebhookRoute.update({ where: { id: endpoint.routeId }, data: { privateBrokerCredential: { ...stored!, eventPermissions } } });
         return true;
     }, { isolationLevel: 'Serializable' }).catch(() => {
         log({ module: 'webhooks' }, 'Home could not publish the accepted Broker event permission');
@@ -298,21 +300,19 @@ export async function completeHomeWebhookEventWithdrawal(
         const route = await tx.pluginWebhookRoute.findFirst({
             where: { OR: [{ accountEndpoint: { id: endpointId, accountId: ownerAccountId } },
                 { endpoints: { some: { id: endpointId, accountId: ownerAccountId } } }] },
-            select: { id: true, privateBrokerCredential: true },
+            select: { id: true, privateBrokerCredential: true,
+                endpoints: { where: { id: endpointId }, select: { brokerEventPermissions: true } } },
         });
         if (!route) return;
         const stored = StoredPrivateWebhookBindingV1Schema.safeParse(route.privateBrokerCredential).data;
         const shared = StoredSharedGitHubWebhookBindingV1Schema.safeParse(route.privateBrokerCredential).data;
         const reference = shared?.reference ?? stored?.reference;
-        const refs = shared ? shared.endpointPermissions?.[endpointId] : stored?.eventPermissions;
+        const refs = shared ? StoredEndpointEventPermissionsV1Schema.safeParse(route.endpoints[0]?.brokerEventPermissions).data : stored?.eventPermissions;
         if (!refs || reference?.homeId !== homeId || reference.brokerId !== brokerId) return;
         const remaining = refs.filter(ref => ref.permissionId !== permissionId || ref.permissionDigest !== permissionDigest);
         if (remaining.length === refs.length) return;
-        await tx.pluginWebhookRoute.update({ where: { id: route.id }, data: {
-            privateBrokerCredential: shared
-                ? { ...shared, endpointPermissions: { ...shared.endpointPermissions, [endpointId]: remaining } }
-                : { ...stored!, eventPermissions: remaining },
-        } });
+        if (shared) await tx.pluginWebhookEndpoint.update({ where: { id: endpointId }, data: { brokerEventPermissions: remaining } });
+        else await tx.pluginWebhookRoute.update({ where: { id: route.id }, data: { privateBrokerCredential: { ...stored!, eventPermissions: remaining } } });
     }, { isolationLevel: 'Serializable' });
     return response;
 }

@@ -352,11 +352,11 @@ export async function readBrokerGithubPushWebhookEndpointInTx(tx: Tx, input: Rea
             route: { ...active.route, operatorPluginId: contribution.pluginId,
                 operatorWebhookContributionId: contribution.localId, routingKind: 'providerInstallation' },
         },
-        select: { id: true, providerInstallationId: true, providerRepositoryHookId: true,
+        select: { providerInstallationId: true, providerRepositoryHookId: true, brokerEventPermissions: true,
             route: { select: { id: true, verifierKind: true, privateBrokerCredential: true } } },
     });
     return endpoint && projectBrokerWebhookVerifier(endpoint.route, endpoint.providerRepositoryHookId,
-        { endpointId: endpoint.id, installationId: endpoint.providerInstallationId });
+        { installationId: endpoint.providerInstallationId, brokerEventPermissions: endpoint.brokerEventPermissions });
 }
 
 async function readEnsureDeterministicConflictV1(params: Readonly<{
@@ -722,6 +722,7 @@ export async function readPluginWebhookEndpointV1(params: Readonly<{
             providerConfirmedAt: true,
             handlerActionId: true,
             routingPolicy: true,
+            brokerEventPermissions: true,
             providerRepositoryHookId: true,
             createdAt: true,
             targetMachineId: true,
@@ -768,7 +769,8 @@ export async function readPluginWebhookEndpointV1(params: Readonly<{
     const routingPolicy = readPublicWebhookRoutingPolicyV1(endpoint.pluginId, endpoint.webhookContributionId, endpoint.routingPolicy);
     const brokerVerifier = params.includeBrokerVerifier
         ? projectBrokerWebhookVerifier(endpoint.route, endpoint.providerRepositoryHookId,
-            endpoint.routingKind === 'providerInstallation' ? { endpointId: endpoint.id, installationId: endpoint.providerInstallationId } : undefined)
+            endpoint.routingKind === 'providerInstallation' ? { installationId: endpoint.providerInstallationId,
+                brokerEventPermissions: endpoint.brokerEventPermissions } : undefined)
         : undefined;
     return PluginWebhookEndpointReadResultV1Schema.parse({
         ...(brokerVerifier ? { brokerVerifier } : {}),

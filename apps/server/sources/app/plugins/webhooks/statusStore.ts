@@ -170,6 +170,7 @@ export async function readPluginWebhookAccountStatusV1(
                 revokedAt: true,
                 releasedAt: true,
                 providerRepositoryHookId: true,
+                brokerEventPermissions: true,
                 providerConfirmedAt: true,
                 handlerActionId: true,
                 createdAt: true,
@@ -334,7 +335,8 @@ export async function readPluginWebhookAccountStatusV1(
             const legacyPrivate = installed?.active && 'resourceRevision' in installed.reference ? installed.reference : null;
             const brokerVerifier = input.includeBrokerVerifier
                 ? projectBrokerWebhookVerifier(row.route, row.providerRepositoryHookId,
-                    row.routingKind === 'providerInstallation' ? { endpointId: row.id, installationId: row.providerInstallationId } : undefined)
+                    row.routingKind === 'providerInstallation' ? { installationId: row.providerInstallationId,
+                        brokerEventPermissions: row.brokerEventPermissions } : undefined)
                 : undefined;
             const privateCredential = ordinaryPrivate || row.routingKind !== 'accountEndpoint' ? undefined : legacyPrivate
                 ? { status: 'enrolled' as const, resourceRevision: legacyPrivate.resourceRevision }

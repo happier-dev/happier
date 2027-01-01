@@ -78,8 +78,9 @@ export const SharedGitHubWebhookVerificationV1Schema = lazyZodSchema(() => z.ext
 }));
 export const StoredSharedGitHubWebhookBindingV1Schema = lazyZodSchema(() => z.strictObject({
     reference: SharedGitHubWebhookVerifierReferenceV1Schema,
-    endpointPermissions: z.optional(z.record(DeploymentIdentifierV1Schema, z.array(StoredWebhookEventPermissionV1Schema))),
 }));
+/** One Account's permissions for the shared App, kept on that Account's endpoint. */
+export const StoredEndpointEventPermissionsV1Schema = lazyZodSchema(() => z.array(StoredWebhookEventPermissionV1Schema));
 export const BrokerWebhookVerificationResultV1Schema = z.strictObject({
     ok: z.literal(true), occurrenceId: z.string().check(z.regex(/^[A-Za-z0-9._:-]{1,128}$/u)),
     signedAt: z.optional(DeploymentTimestampV1Schema),
