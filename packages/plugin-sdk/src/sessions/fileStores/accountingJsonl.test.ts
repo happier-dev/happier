@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createReadStream as fsCreateReadStream, rmSync } from 'node:fs';
 import { appendFile, lstat, mkdir, mkdtemp, opendir, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -23,7 +24,7 @@ afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root,
 const line = (id: string, total: number) => `${JSON.stringify({ id, total })}\n`;
 // This filesystem-only fixture has no admitted process or managed API service.
 const unavailableService = async () => { throw new Error('External service unavailable in JSONL fixture'); };
-async function setup(failProjection?: () => boolean) {
+async function setup(failProjection?: () => boolean, updateState?: (id: string, state: Record<string, string>) => Record<string, string>) {
   const root = await mkdtemp(join(tmpdir(), 'happier-accounting-frontier-')); roots.push(root);
   const file = join(root, 'native.jsonl');
   await writeFile(file, line('first', 10));
@@ -51,7 +52,7 @@ async function setup(failProjection?: () => boolean) {
       if (!record || typeof record !== 'object' || !('id' in record) || typeof record.id !== 'string'
         || !('total' in record) || typeof record.total !== 'number') return { state, observations: [], incomplete: true };
       // This fixture grammar is the helper's real caller-supplied projection seam.
-      return { state, observations: [{ nativeSessionId: 'native-session', observedAt: 1000,
+      return { state: updateState?.(record.id, state) ?? state, observations: [{ nativeSessionId: 'native-session', observedAt: 1000,
         inferenceId: record.id, observation: { provider: 'fixture', source: 'native-jsonl', scope: 'turn_delta' as const,
           key: record.id, modelId: null,
           tokens: { input: record.total, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: record.total }, cost: null,
@@ -643,4 +644,86 @@ it('pages complete observations when the changed file ends in an incomplete appe
   expect(last.value.coverage).toEqual(unbounded.value.coverage);
   expect([...first.value.observations, ...last.value.observations]).toEqual(unbounded.value.observations);
   expect(await read(last.value.nextCursor, [file], budget)).toEqual({ ok: true, value: { outcome: 'unchanged' } });
+});
+
+it.each([undefined, 1024 * 1024])('limits paid record work to changed keys (combined budget %s)', async budget => {
+  let walks = 0;
+  const seed = Object.fromEntries(Array.from({ length: 4_000 }, (_, i) => [`historic:${i}`, 'parent']));
+  const { file, read } = await setup(undefined, (id, state) => {
+    if (id === 'first') return new Proxy(seed, {
+      ownKeys(target) { walks++; return Reflect.ownKeys(target); },
+    });
+    state[id] = 'child';
+    return state;
+  });
+  const ids = Array.from({ length: 80 }, (_, i) => `paid:${i}`);
+  await appendFile(file, ids.map(id => line(id, 20)).join(''));
+  const stringify = JSON.stringify;
+  let serializedBytes = 0;
+  const spy = vi.spyOn(JSON, 'stringify').mockImplementation(value => {
+    const serialized = stringify(value);
+    if (serialized !== undefined) serializedBytes += Buffer.byteLength(serialized);
+    return serialized;
+  });
+  const result = await read(undefined, undefined, budget).finally(() => spy.mockRestore());
+  if (!result.ok || result.value.outcome !== 'advanced') throw new Error('Expected accounting page');
+  expect(result.value.observations.map(row => row.inferenceId)).toEqual(['first', ...ids]);
+  expect(walks).toBeLessThan(8);
+  expect(serializedBytes).toBeLessThan(5 * Buffer.byteLength(stringify(result)));
+});
+
+it('matches a full frontier measurement and rolls back state at the exact page boundary', async () => {
+  const values = ['a"\\\n漢😀', 'u\u0000\ud800', '', '漢'.repeat(48)];
+  const ids = ['replace', 'overwrite', 'delete', 'clear', 'regrow'];
+  const { file, read } = await setup(undefined, (id, state) => {
+    switch (id) {
+      case 'first': return state;
+      case 'replace': return { '2': values[0]!, 'escaped"\\': values[1]!, ['__proto__']: values[1]!, last: '' };
+      case 'overwrite': state.last = values[2]!; state['2'] = values[3]!; return state;
+      case 'delete': delete state['escaped"\\']; delete state['__proto__']; return state;
+      case 'clear': delete state['2']; delete state.last; return state;
+      case 'regrow': state['new😀'] = values[0]!; return state;
+      default: throw new Error(id);
+    }
+  });
+  await appendFile(file, ids.map(id => line(id, 20)).join(''));
+  const all = await read();
+  if (!all.ok || all.value.outcome !== 'advanced') throw new Error('Expected unbounded accounting');
+  const decoded = JSON.parse(Buffer.from(all.value.nextCursor, 'base64url').toString('utf8'));
+  const key = Object.keys(decoded.files)[0]!;
+  const expectedStates = [{}, { '2': values[0], 'escaped"\\': values[1], ['__proto__']: values[1], last: '' },
+    { '2': values[3], 'escaped"\\': values[1], ['__proto__']: values[1], last: '' }, { '2': values[3], last: '' }, {}, { 'new😀': values[0] }];
+  const info = await stat(file);
+  let offset = 0;
+  const records = [line('first', 10), ...ids.map(id => line(id, 20))];
+  for (const [i, record] of records.entries()) {
+    const start = offset;
+    offset += Buffer.byteLength(record);
+    const frontier = { ...decoded.files[key], mtime: info.mtimeMs, offset, state: expectedStates[i],
+      lastRecord: { start, end: offset, hash: createHash('sha256').update(record).digest('base64url') } };
+    const exact = { ok: true, value: { ...all.value, coverage: { complete: false, reason: 'reading' },
+      nextCursor: Buffer.from(JSON.stringify({ ...decoded, files: { [key]: frontier } })).toString('base64url'),
+      observations: all.value.observations.slice(0, i + 1) } };
+    const budget = Buffer.byteLength(JSON.stringify(exact));
+    const page = await read(undefined, undefined, budget);
+    if (i === ids.length) {
+      expect(page).toEqual(all);
+      continue;
+    }
+    const pausedCursor = Buffer.from(JSON.stringify({ ...decoded, files: { [key]: { ...frontier, mtime: 0 } } })).toString('base64url');
+    if (ids[i] === 'delete') {
+      // Restoring an erased key may place it later in the serialized state.
+      if (!page.ok || page.value.outcome !== 'advanced') throw new Error('Expected accounting page');
+      expect({ ...page.value, nextCursor: JSON.parse(Buffer.from(page.value.nextCursor, 'base64url').toString('utf8')) })
+        .toEqual({ ...exact.value, nextCursor: JSON.parse(Buffer.from(pausedCursor, 'base64url').toString('utf8')) });
+    } else {
+      expect(page).toEqual({ ok: true, value: { ...exact.value, nextCursor: pausedCursor } });
+    }
+    // Another read displaces the process-local pause. The saved cursor must now reopen via its durable witness.
+    expect(await read(all.value.nextCursor)).toMatchObject({ ok: true, value: { outcome: 'unchanged' } });
+    expect(await read(pausedCursor)).toEqual({ ok: true, value: { ...all.value,
+      observations: all.value.observations.slice(i + 1) } });
+    const under = await read(undefined, undefined, budget - 1);
+    expect(under.ok && under.value.outcome === 'advanced' ? under.value.observations.length : 0).toBe(i);
+  }
 });
