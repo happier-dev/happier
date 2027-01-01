@@ -4458,7 +4458,8 @@ export class ApiSessionClient extends EventEmitter {
         // A stopped Run hands its marker to the journal before Home assigns a transcript sequence.
         if (scope && await this.durableMutationOutbox.hasPendingTranscriptMessage(message =>
             message.sidechainId === scope.sidechainId && message.messageRole === 'event'
-            && isPersonStopTranscriptEvent(openSessionMessageContent({ ...query, content: message.content }))
+            && isPersonStopTranscriptEvent(openSessionMessageContent({ ...query,
+                content: typeof message.content === 'string' ? { t: 'encrypted', c: message.content } : message.content }))
         )) return true;
         return await this.runSessionRequest(() => readWhetherPersonStoppedSinceInput(query, scope));
     }

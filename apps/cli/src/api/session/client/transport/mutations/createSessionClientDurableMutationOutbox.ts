@@ -106,6 +106,9 @@ type TranscriptMessageBatchCommittedObserver = (rows: readonly Readonly<{
     createdAt: number;
 }>[]) => void | Promise<void>;
 
+/** What a journaled message is recognised by. */
+type PendingTranscriptMessageFields = Readonly<Pick<PersistedTranscriptMessageAppendMutationV1, 'content' | 'sidechainId' | 'messageRole'>>;
+
 export type AcceptedPendingSettlementAttempt =
     | Readonly<{ status: 'finished' }>
     | Readonly<{ status: 'retry'; afterMs: number }>
@@ -141,7 +144,7 @@ function isRequiredTurnBegin(mutation: OutboxMutation, turnId: string | undefine
 type GenericSessionClientDurableMutationOutbox = Readonly<{
     enqueueStopHold(mutation: DaemonSessionStopHoldMutation): Promise<void>;
     hasPendingStopHold(): boolean;
-    hasPendingTranscriptMessage(matches: (message: TranscriptMessageAppendMutationV1) => boolean): Promise<boolean>;
+    hasPendingTranscriptMessage(matches: (message: PendingTranscriptMessageFields) => boolean): Promise<boolean>;
     enqueueAcceptedPendingSettlement(operation: AcceptedPendingSettlement): Promise<void>;
     enqueueAgentStateRequestSettlement(mutation: AgentStateRequestSettlementMutationV1, onPersisted?: () => void): Promise<Readonly<{ persisted: boolean; delivered: boolean }>>;
     enqueueSessionTurnMutation(mutation: SessionTurnMutationV1, options?: Readonly<{
@@ -1176,7 +1179,7 @@ function createGenericSessionClientDurableMutationOutbox(
 export type { RuntimeSessionTurnMutationV1 } from '@happier-dev/agent-session-host/sessionTurnPublication';
 
 export type RuntimeSessionClientDurableMutationOutbox = Readonly<{
-    hasPendingTranscriptMessage(matches: (message: TranscriptMessageAppendMutationV1) => boolean): Promise<boolean>;
+    hasPendingTranscriptMessage(matches: (message: PendingTranscriptMessageFields) => boolean): Promise<boolean>;
     enqueueAcceptedPendingSettlement(operation: AcceptedPendingSettlement): Promise<void>;
     enqueueAgentStateRequestSettlement(mutation: AgentStateRequestSettlementMutationV1, onPersisted?: () => void): Promise<Readonly<{ persisted: boolean; delivered: boolean }>>;
     enqueueSessionTurnMutation(mutation: RuntimeSessionTurnMutationV1, options?: Readonly<{ awaitDelivery?: boolean; onPersisted?: () => void }>): Promise<void>;

@@ -9,7 +9,7 @@ import { createAccountEncryptionCurrentnessFixture, createPlainSessionFixture } 
 import type { Session } from '@/api/types';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
-import { openSessionMessageContent } from '@/session/transport/encryption/sessionEncryptionContext';
+import { encryptSessionPayload, openSessionMessageContent } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import {
   type ApiSessionSocketStub,
@@ -992,6 +992,33 @@ describe('ApiSessionClient durable mutation outbox', () => {
     ]);
     await expect.poll(() => readPersistedOutboxMutationCount('s1')).toBe(0);
     await outbox.close();
+  });
+
+  it.each(['string', 'envelope'] as const)('finds a stopped Run marker still waiting for its Home, kept as %s', async (form) => {
+    const axiosPost = await getAxiosPostMock();
+    axiosPost.mockRejectedValue(new Error('server offline'));
+    const axiosGet = await getAxiosGetMock();
+    axiosGet.mockRejectedValue(new Error('server offline'));
+    sessionSocketStub = createApiSessionSocketStub({ connected: false });
+    userSocketStub = createApiSessionSocketStub({ connected: false });
+    const encryptionKey = new Uint8Array(32).fill(7);
+    const session: Session = { ...createPlainSessionFixture({ id: 's1' }), encryptionMode: 'e2ee',
+      encryptionKey, encryptionVariant: 'dataKey' };
+    const marker = encryptSessionPayload({ ctx: { encryptionKey, encryptionVariant: 'dataKey' }, payload: {
+      role: 'agent', content: { type: 'acp', provider: 'claude', data: { type: 'turn_cancelled', id: 'turn-1', cause: 'user' } },
+      meta: { runtimeEventKind: 'turn-cancelled', source: 'runtime' },
+    } });
+    const client = createTestApiSessionClient(ApiSessionClient, 'tok', session);
+    try {
+      await client['durableMutationOutbox'].enqueueTranscriptMessage({
+        ...createTranscriptAppendMutation({ localId: 'stop-1', text: '' }),
+        sidechainId: 'run-1', messageRole: 'event', content: form === 'string' ? marker : { t: 'encrypted', c: marker },
+      });
+      await expect(client.readWhetherPersonStoppedSinceInput(new AbortController().signal, { sidechainId: 'run-1' }))
+        .resolves.toBe(true);
+    } finally {
+      await client.close();
+    }
   });
 
   it('coalesces repeated transcript snapshots by session and local id', async () => {
