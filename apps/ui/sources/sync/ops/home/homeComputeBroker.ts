@@ -51,7 +51,7 @@ async function bindAccount(scope: ServerAccountScope) {
     }
 }
 
-async function readFormerTerms(authority: InstalledBrokerJobAuthority, brokerId: string,
+async function readFormerTerms(authority: Readonly<{ homeId: string; accountId: string }>, brokerId: string,
     row: Readonly<{ id: string; provider: Provider; service: Provider; teamId?: string; broker: BrokerEntry }>) {
     const { homeId, accountId } = authority;
     const entry = (await verifySelectedBrokerEntry(row.broker, { brokerId, homeId, accountId }))?.entry;

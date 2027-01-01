@@ -12,6 +12,7 @@ import {
     BROKER_ENTRIES_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { CONNECTED_SERVICES_ACCOUNTS_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_PERMISSIONS_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -686,6 +687,7 @@ async function withAccountLeftBehind(run: (left: Readonly<{
     person: Awaited<ReturnType<typeof createPerson>>;
     account: Awaited<ReturnType<typeof captureLazyActionAccountContext>>;
     persistence: ReturnType<typeof createUiConnectedAccountCredentialPersistence>;
+    ref: QualifiedConnectedAccountRef;
     row: Awaited<ReturnType<ReturnType<typeof createUiConnectedAccountCredentialPersistence>['writeBrokerCredential']>>;
 }>) => Promise<void>) {
     await withPerson(async person => {
@@ -696,15 +698,16 @@ async function withAccountLeftBehind(run: (left: Readonly<{
         try {
             const persistence = createUiConnectedAccountCredentialPersistence(account);
             const { entryDigest, signedEntry } = person.connected;
-            await run({ person, account, persistence, row: await persistence.writeBrokerCredential({ ref: signedEntry.entry.ref,
+            const { ref } = signedEntry.entry;
+            if (!('service' in ref)) throw new Error('Expected the connected account');
+            await run({ person, account, persistence, ref, row: await persistence.writeBrokerCredential({ ref,
                 expectedCredentialRevision: null, expectedConfigurationRevision: null, kept: { v: 1, entryDigest, signedEntry } }) });
         } finally { account.dispose(); }
     });
 }
 
 it('connects an account again although the service still holds it under another key', async () => {
-    await withAccountLeftBehind(async ({ person, account, persistence, row }) => {
-        const { ref } = person.connected.signedEntry.entry;
+    await withAccountLeftBehind(async ({ person, account, persistence, ref, row }) => {
         expect(await person.use()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
         expect(await createUiConnectedAccountBroker(account)?.saveTyped({ intent: 'reconnect', ...ref, authenticationModeId: 'token',
             expectedCredentialRevision: row.credentialRevision, expectedCredentialConfigurationRevision: row.configurationRevision,
@@ -717,8 +720,7 @@ it('connects an account again although the service still holds it under another 
 });
 
 it('says that the access may still exist at the provider when the service kept what the person removed', async () => {
-    await withAccountLeftBehind(async ({ person, account, persistence, row }) => {
-        const { ref } = person.connected.signedEntry.entry;
+    await withAccountLeftBehind(async ({ person, account, persistence, ref, row }) => {
         const notices = () => readPresentationNotices().map(({ message }) => message);
         const remain = t('standingPermissions.accessMayRemain');
         expect(notices()).not.toContain(remain);

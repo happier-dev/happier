@@ -11,6 +11,7 @@ import {
     evaluateAutomationEventFilterV1, isAutomationEventObservationFreshV1,
 } from '@happier-dev/protocol/automations/event';
 import { AutomationRunPluginEventTriggerEvidenceV1Schema } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import type { BrokerMachineRepairRestartV1 } from '@happier-dev/protocol/broker/brokerMachineRepairV1';
 import { brokerRentalOperandContext, BrokerRentalStartV1Schema } from '@happier-dev/protocol/broker/brokerRentalStartV1';
 import type { McpEventEnvelopeV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -175,7 +176,8 @@ function matchesPermission(row: PermissionRow | undefined, ref: BrokerPermission
 }
 
 export async function recordPrivateBrokerRepairTarget(
-    store: Store, press: import('@happier-dev/protocol/broker/brokerMachineRepairV1').BrokerMachineRepairRestartV1,
+    store: Store,
+    press: Pick<BrokerMachineRepairRestartV1, 'brokerId' | 'homeId' | 'accountId' | 'machineId' | 'installationId' | 'target'>,
 ) {
     const { brokerId, homeId, accountId, machineId, installationId, target } = press;
     return admitBrokerAccount(store.pool, press, async client => {

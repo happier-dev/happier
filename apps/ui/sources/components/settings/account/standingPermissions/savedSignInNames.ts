@@ -27,7 +27,9 @@ export async function readSavedSignIns(account: LazyActionAccountContext, signal
             const entry = await persistence.openBrokerCredential(row);
             const target = readConnectedAccountTargetName(account.accountLifetime.scope,
                 { service: buildQualifiedPluginContributionKey(ref.service), id: ref.accountId });
-            return target ? [[entry.entryDigest, { name: formatConnectedAccountNameInline(target),
+            return target ? [[entry.entryDigest, { name: formatConnectedAccountNameInline({
+                    primaryLabel: target.primaryLabel, identityLabel: target.identityLabel ?? null,
+                }),
                 route: buildConnectedAccountSettingsRoute(ref.service, { kind: 'account', accountId: ref.accountId }),
                 apiKeyNames: new Map(entry.apiKeyPermissions?.map(({ tokenId, name }) => [tokenId, name])) }] as const] : [];
         } catch { return []; }

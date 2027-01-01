@@ -193,7 +193,7 @@ it.each([
         }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
         const requests = homes.requests.slice(before);
         expect(result).toEqual({ ...page, nativePreviews: [ordinary, ...refused, ...completed] });
-        const post = requests.findLast(request => request.method === 'POST' && request.path === actionPath);
+        const post = requests.filter(request => request.method === 'POST' && request.path === actionPath).at(-1);
         const posted = ExternalActionRequestEnvelopeV1Schema.parse(post?.input);
         const repeat = DeploymentEnvironmentListInputV1Schema.parse(posted.input);
         expect(repeat).toMatchObject({ serverId: homeId, findPreview: selector, includeNativePreviewCandidates: true });

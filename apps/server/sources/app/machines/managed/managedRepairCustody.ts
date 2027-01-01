@@ -238,7 +238,9 @@ export async function runAdmittedManagedRepairSsh(input: Readonly<{
     return projectManagedRepairTrust(credential, result);
 }
 
-export async function projectManagedRepairTrust(credential: AdmittedManagedRepairCredential, result: ManagedRepairSshResult) {
+export async function projectManagedRepairTrust(
+    credential: AdmittedManagedRepairCredential, result: ManagedRepairSshResult,
+): Promise<ManagedRepairSshResult> {
     const trustFailure = result.outcome;
     if (isManagedRepairTrustFailure(trustFailure)) {
         try {

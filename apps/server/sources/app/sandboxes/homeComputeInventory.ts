@@ -143,7 +143,7 @@ function openInventoryClient(
 }
 
 async function readBrokerInventory(
-    { entry, teamId }: Connection, scope: { homeId: string }, previous: Inventory | undefined,
+    { entry, teamId }: Connection, scope: { homeId: string }, previous: Inventory | null,
     env: NodeJS.ProcessEnv, signal: AbortSignal,
 ) {
     const pending = new Map<string, Item>();

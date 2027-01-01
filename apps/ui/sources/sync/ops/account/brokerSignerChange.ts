@@ -12,7 +12,7 @@ import {
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
-import { withAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { withAccountE2eeCustody, type AccountE2eeAuthCredentials } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import type { ServerFetch } from '@/sync/http/client';
 import { sealInstalledBrokerOperand, withInstalledBrokerJobSigningSeed, type InstalledBrokerJobAuthority } from '@/sync/ops/actions/actionAccountAutomationArming';
@@ -100,7 +100,7 @@ export async function prepareBrokerSignerChange(broker: Broker, { accountId, see
  * would bring its earlier signatures with it.
  */
 export async function prepareModeSwitchBrokerSignerChange(broker: Broker, from: InstalledBrokerJobAuthority,
-    targetCredentials: AuthCredentials | undefined, choose?: ChooseContinuedBrokerPermissions,
+    targetCredentials: AccountE2eeAuthCredentials | undefined, choose?: ChooseContinuedBrokerPermissions,
 ): Promise<SignedBrokerSignerChangeV1 | null | undefined | 'formerKeyElsewhere'> {
     const { accountId } = from;
     const prepare = async (nextSeed: Uint8Array) => {
