@@ -5666,6 +5666,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.officePage.moreRows'
     | 'plugins.documentPreviews.officePage.newText'
     | 'plugins.documentPreviews.officePage.newWords'
+    | 'plugins.documentPreviews.officePage.newerNotShown'
     | 'plugins.documentPreviews.officePage.next'
     | 'plugins.documentPreviews.officePage.noAnswer'
     | 'plugins.documentPreviews.officePage.noMessage'
@@ -12449,6 +12450,29 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.tasksStay'
     | 'plugins.triage.tasks.job.then'
     | 'plugins.triage.tasks.job.thenNothing'
+    | 'plugins.triage.tasks.job.tracker.elsewhere'
+    | 'plugins.triage.tasks.job.tracker.elsewhereDetail'
+    | 'plugins.triage.tasks.job.tracker.elsewhereParts'
+    | 'plugins.triage.tasks.job.tracker.making'
+    | 'plugins.triage.tasks.job.tracker.makingParts'
+    | 'plugins.triage.tasks.job.tracker.missing'
+    | 'plugins.triage.tasks.job.tracker.missingParts'
+    | 'plugins.triage.tasks.job.tracker.noAnswer'
+    | 'plugins.triage.tasks.job.tracker.noIssue'
+    | 'plugins.triage.tasks.job.tracker.open'
+    | 'plugins.triage.tasks.job.tracker.others.one'
+    | 'plugins.triage.tasks.job.tracker.others.other'
+    | 'plugins.triage.tasks.job.tracker.refused'
+    | 'plugins.triage.tasks.job.tracker.refusedWhy'
+    | 'plugins.triage.tasks.job.tracker.send'
+    | 'plugins.triage.tasks.job.tracker.sentDetail'
+    | 'plugins.triage.tasks.job.tracker.sentPartsTo'
+    | 'plugins.triage.tasks.job.tracker.sentTo'
+    | 'plugins.triage.tasks.job.tracker.unsure'
+    | 'plugins.triage.tasks.job.tracker.unsureDetail'
+    | 'plugins.triage.tasks.job.tracker.unsureParts'
+    | 'plugins.triage.tasks.job.tracker.waiting'
+    | 'plugins.triage.tasks.job.tracker.waitingDetail'
     | 'plugins.triage.tasks.job.tryAgain'
     | 'plugins.triage.tasks.job.undo'
     | 'plugins.triage.tasks.job.view'
@@ -18624,6 +18648,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.officePage.moreRows",
   "plugins.documentPreviews.officePage.newText",
   "plugins.documentPreviews.officePage.newWords",
+  "plugins.documentPreviews.officePage.newerNotShown",
   "plugins.documentPreviews.officePage.next",
   "plugins.documentPreviews.officePage.noAnswer",
   "plugins.documentPreviews.officePage.noMessage",
@@ -25407,6 +25432,29 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.tasksStay",
   "plugins.triage.tasks.job.then",
   "plugins.triage.tasks.job.thenNothing",
+  "plugins.triage.tasks.job.tracker.elsewhere",
+  "plugins.triage.tasks.job.tracker.elsewhereDetail",
+  "plugins.triage.tasks.job.tracker.elsewhereParts",
+  "plugins.triage.tasks.job.tracker.making",
+  "plugins.triage.tasks.job.tracker.makingParts",
+  "plugins.triage.tasks.job.tracker.missing",
+  "plugins.triage.tasks.job.tracker.missingParts",
+  "plugins.triage.tasks.job.tracker.noAnswer",
+  "plugins.triage.tasks.job.tracker.noIssue",
+  "plugins.triage.tasks.job.tracker.open",
+  "plugins.triage.tasks.job.tracker.others.one",
+  "plugins.triage.tasks.job.tracker.others.other",
+  "plugins.triage.tasks.job.tracker.refused",
+  "plugins.triage.tasks.job.tracker.refusedWhy",
+  "plugins.triage.tasks.job.tracker.send",
+  "plugins.triage.tasks.job.tracker.sentDetail",
+  "plugins.triage.tasks.job.tracker.sentPartsTo",
+  "plugins.triage.tasks.job.tracker.sentTo",
+  "plugins.triage.tasks.job.tracker.unsure",
+  "plugins.triage.tasks.job.tracker.unsureDetail",
+  "plugins.triage.tasks.job.tracker.unsureParts",
+  "plugins.triage.tasks.job.tracker.waiting",
+  "plugins.triage.tasks.job.tracker.waitingDetail",
   "plugins.triage.tasks.job.tryAgain",
   "plugins.triage.tasks.job.undo",
   "plugins.triage.tasks.job.view",

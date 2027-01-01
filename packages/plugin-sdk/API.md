@@ -3272,6 +3272,7 @@
 | `./protocol` | `MAX_CONVERSATION_PROVIDER_MESSAGE_ID_UTF8_BYTES` | value | any |
 | `./protocol` | `MAX_TRIAGE_COLLISION_SCOPE_UTF8_BYTES_V1` | value | any |
 | `./protocol` | `MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1` | value | any |
+| `./protocol` | `MAX_TRIAGE_SOURCE_INSTANCE_FIELD_UTF8_BYTES_V1` | value | any |
 | `./protocol` | `OpenedDeploymentArtifactV1` | type | any |
 | `./protocol` | `PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1` | value | any |
 | `./protocol` | `PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1` | value | any |
@@ -3432,6 +3433,8 @@
 | `./protocol` | `TriageIdentifierV1ProtocolSchema` | value | any |
 | `./protocol` | `TriageSourceInstanceIdV1` | type | any |
 | `./protocol` | `TriageSourceInstanceIdV1Schema` | value | any |
+| `./protocol` | `TriageSourceScopeUnitIdV1Schema` | value | any |
+| `./protocol` | `TriageTaskCreationDestinationV1Fields` | value | any |
 | `./protocol` | `UNATTENDED_FIX_DEFAULT_CHECKOUT_V1` | value | any |
 | `./protocol` | `WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1` | value | any |
 | `./protocol` | `WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1` | value | any |
