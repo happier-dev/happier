@@ -171,8 +171,10 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
         const base = resolveDesignRenderScene(work, { frameId, frameRevision });
         if (!base.ok) failure(base.code, 'The requested Design frame, viewport, or mode is unavailable.');
         content = { ...content, work: operation.draftScene };
-    } else if (effects.readBreakpoints && (!work.viewports.some(viewport => viewport.id === requested.viewportId)
-        || pages?.some(page => !work.viewports.some(viewport => viewport.id === page.viewportId)))) {
+    }
+    const { viewports } = content.work;
+    if (effects.readBreakpoints && (!viewports.some(viewport => viewport.id === requested.viewportId)
+        || pages?.some(page => !viewports.some(viewport => viewport.id === page.viewportId)))) {
         content = { ...content, breakpoints: await effects.readBreakpoints({ artifact: { provenance }, work }) };
     }
     effects.signal.throwIfAborted();

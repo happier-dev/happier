@@ -140,6 +140,11 @@ it.each([
     };
     const capture = { ...artifactTarget, viewportId: `bp-${width}` };
     await expect(runDesignRenderAction(ids.screenshot, capture, effects)).resolves.toMatchObject({ placement: 'daemon', width });
+    const draftScene = { ...responsive, frames: { story: {
+        ...linked, layerTree: importDesignHtml('<h1>Responsive draft</h1>'),
+    } } };
+    await expect(runDesignRenderAction(ids.screenshot, { ...capture, draftScene }, effects))
+        .resolves.toMatchObject({ placement: 'daemon', width });
     await expect(runDesignRenderAction(ids.screenshot, { ...capture, viewportId: `bp-${foreignWidth}` }, effects))
         .rejects.toMatchObject({ code: 'design_viewport_unavailable' });
 });
