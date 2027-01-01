@@ -35,12 +35,12 @@ import { createAttachmentActionChip } from '@/components/sessions/agentInput/ses
 import { planComposerAttachmentReferenceRemoval } from '@/components/sessions/composer/composerAttachmentReferences';
 import { projectComposerAttachmentRowItems } from '@/components/sessions/composer/composerAttachmentProjection';
 import { insertComposerAttachmentReferences } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
-import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
+import { readComposerAttachmentReferenceIds, type AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
 import { composerAttachmentDraftToView, composerReferencesFromStructuredMentions } from '@/components/sessions/composer/composerScopeAdapters';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { PortableComposerAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
-import { useDiscussionAttachmentDrafts, type DiscussionAttachmentSendSubmission } from './useDiscussionAttachmentDrafts';
+import { ATTACHMENT_NOT_ON_THIS_DEVICE, useDiscussionAttachmentDrafts, type DiscussionAttachmentSendSubmission } from './useDiscussionAttachmentDrafts';
 import type { DiscussionDraftAddress } from './useDiscussionDraft';
 import {
     structuredInputMentionSurvivesText,
@@ -52,8 +52,7 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { reportDiscussionTypingEdit, stopDiscussionTyping } from '@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { INLINE_REFERENCE_ATTACHMENT_SCHEME_V1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
-import { parseMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { presentAttachmentNotAvailableHereAlert } from '@/components/sessions/composer/presentComposerSubmissionBlockedAlert';
 import { DISCUSSION_MODEL_SUGGESTION_KEY_PREFIX, orderDiscussionMentionSuggestions } from './discussionMentionOrder';
 import type { DiscussionHomeAddress } from './discussionDetailsTarget';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
@@ -481,14 +480,17 @@ export function DiscussionComposer(props: Readonly<{
         const latest = latestRef.current;
         const inputText = options?.inputTextOverride ?? latest.text;
         const active = sending.current;
-        // Until this device's stored files are read, the tray is empty although the text names one.
-        const hasFiles = getDraftsSnapshot().length > 0 || (draftsLoading && (latest.mentions ?? []).some(mention =>
-            'ref' in mention && mention.ref !== undefined && parseMentionRefV1(mention.ref)?.scheme === INLINE_REFERENCE_ATTACHMENT_SCHEME_V1));
+        // The text can name a file this tray doesn't hold: its stored files are still being read, or the draft came from
+        // another device. Nothing is sent without it. Stickers and the like travel in the document itself.
+        const pickedIds = new Set(latest.attachments?.map(attachment => attachment.instanceId));
+        const namedFileIds = [...readComposerAttachmentReferenceIds(latest.mentions ?? [])].filter(id => !pickedIds.has(id));
+        const hasFiles = getDraftsSnapshot().length > 0 || namedFileIds.length > 0;
         if (disabled || (active?.accountLifetime === accountLifetime && active.discussionId === props.discussionId)
             || !accountLifetime.isCurrent()) return;
         if (externalComment) {
             // A source receives only the person's plain comment: a mention goes as its name (the line under the
             // composer says it notifies no one there). Files stay in the draft.
+            if (namedFileIds.length > 0 && getDraftsSnapshot().length === 0 && !draftsLoading) presentAttachmentNotAvailableHereAlert();
             if (externalComment.disabled || externalComment.pending || !inputText.trim() || hasFiles
                 || (latest.attachments?.length ?? 0) > 0) return;
             const revision = revisionRef.current;
@@ -536,7 +538,11 @@ export function DiscussionComposer(props: Readonly<{
             }
             // The tray shows these files uploading until the page settles them from its mutation status.
             // A file that cannot be read stays in the tray marked failed (the shared owner settles it), and nothing is sent.
-            const submission = await prepareSubmission({ isCurrent }).catch((error: unknown) => {
+            const submission = await prepareSubmission({ isCurrent, namedFileIds }).catch((error: unknown) => {
+                if (error instanceof Error && 'code' in error && error.code === ATTACHMENT_NOT_ON_THIS_DEVICE) {
+                    if (isCurrent()) presentAttachmentNotAvailableHereAlert();
+                    return null;
+                }
                 // Files that could not be read back have no tray row to say why.
                 if (isCurrent() && getDraftsSnapshot().length === 0 && error instanceof Error) Modal.alert(t('common.error'), error.message);
                 return null;

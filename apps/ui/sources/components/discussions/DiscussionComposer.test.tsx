@@ -634,6 +634,33 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
         read.mockRestore();
     });
 
+    it('keeps a draft whose file is only on the other device, and says so', async () => {
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.alert).mockClear();
+        const onSend = vi.fn();
+        const token = formatInlineReferenceTokenV1({ label: 'price-list.txt', ref: 'attachment:file-elsewhere' });
+        const value = { text: `${token} here it is`, mentions: [{ start: 0, end: token.length, token, kind: 'attachment',
+            ref: 'attachment:file-elsewhere', label: 'price-list.txt' }] } as unknown as DiscussionComposerValue;
+        const onChange = vi.fn();
+        const props = { scope: accountLifetime.scope, accountLifetime, address: { serverId: 'server-b' }, discussionId: 'file-elsewhere',
+            draftAddress: { kind: 'discussion' as const, discussionId: 'file-elsewhere' }, availability: 'available' as const,
+            onChange, disabled: false, onSend };
+        const screen = await render(<DiscussionComposer {...props} value={value} />);
+        // This device has read its stored files: none of them is the one the text names.
+        await settle();
+        await act(async () => { composer().onSend?.(); });
+        await settle();
+        expect(onSend).not.toHaveBeenCalled();
+        expect(composer().value).toBe(value.text);
+        expect(Modal.alert).toHaveBeenCalledWith(t('composerReferences.attachmentNotAvailableHere'),
+            t('composerReferences.attachmentNotAvailableHereDetail'));
+
+        await screen.update(<DiscussionComposer {...props} value={{ text: 'here it is', mentions: [] }} />);
+        await act(async () => { composer().onSend?.(); });
+        await settle();
+        expect(onSend).toHaveBeenCalledTimes(1);
+    });
+
     it.each(['', '\n \n'])('posts the selected participant after an opening prefix of %j', async (prefix) => {
         const onSend = vi.fn();
         const screen = await render(<Harness onSend={onSend} />);

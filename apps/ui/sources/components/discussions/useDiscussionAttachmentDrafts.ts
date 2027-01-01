@@ -22,6 +22,9 @@ export type DiscussionAttachmentDraftOptions = Readonly<{
     onRemoveDraft?: Parameters<typeof useAttachmentDraftManager>[0]['onRemoveDraft'];
 }>;
 
+/** The draft came from another device, which still holds the file. */
+export const ATTACHMENT_NOT_ON_THIS_DEVICE = 'attachment_not_on_this_device';
+
 /** The mounted Discussion document binds the existing shared intake owner. */
 export function useDiscussionAttachmentDrafts(options: DiscussionAttachmentDraftOptions) {
     const key = serverAccountScopedResourceKey(options.scope, canonicalSessionDraftAddressV2(options.address));
@@ -53,13 +56,19 @@ export function useDiscussionAttachmentDrafts(options: DiscussionAttachmentDraft
             uploadProgress: undefined,
         }, draft.source);
     }, [applyDraftPatch, removeSubmittedDrafts, sendHold]);
-    const prepareSubmission = React.useCallback(async (input: PreparationOptions = {}): Promise<DiscussionAttachmentSubmission> => {
+    const prepareSubmission = React.useCallback(async ({ namedFileIds, ...input }: PreparationOptions & Readonly<{
+        /** The files the text names; each of them has to be on this device. */
+        namedFileIds?: readonly string[];
+    }> = {}): Promise<DiscussionAttachmentSubmission> => {
         const isCurrent = () => mounted.current && mountedKey.current === key && input.isCurrent?.() !== false;
         if (!isCurrent() || input.signal?.aborted) throw Object.assign(new Error('Attachment preparation canceled'), { code: 'canceled' });
         if (!options.enabled) throw Object.assign(new Error('Attachment intake is unavailable'), { code: 'unsupported_action' });
         // The text already names files this device is still reading; if it can't read them, nothing is sent without them.
         if (!areAttachmentDraftsLoadedForKey(key)) await loadAttachmentDraftsForKey(key);
         const drafts = getDraftsSnapshot();
+        if (namedFileIds?.some(id => !drafts.some(draft => draft.id === id))) {
+            throw Object.assign(new Error('A named file is not on this device'), { code: ATTACHMENT_NOT_ON_THIS_DEVICE });
+        }
         // The row already asks to attach a missing file again; sending would turn it into an empty one.
         assertAttachmentDraftSourcesAvailable(drafts);
         sendHold.release ??= retainDraftsForSubmit();
