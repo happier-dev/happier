@@ -382,7 +382,9 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         void act(async () => {
             const result = await client.react(comment.id, change);
             if (!result.ok) { await failWrite(result.failure, comment.id); return false; }
+            const previouslyVisible = comments;
             comments = comments.map(entry => entry.id === comment.id ? { ...entry, reactions: result.value } : entry);
+            reconcileReactorList(previouslyVisible);
             return true;
         });
     }

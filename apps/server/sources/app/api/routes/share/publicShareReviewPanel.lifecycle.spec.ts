@@ -705,7 +705,7 @@ it("keeps retained replies visible after deleting their parent", async () => {
   }
 });
 
-it("lists who reacted by the names people signed with, and lets only the guest's own reaction go", async () => {
+it.each(["dialog", "pill"] as const)("lists signed reactor names and removes the guest's own reaction from the %s", async path => {
   // jsdom draws no top layer; the platform dialog is the only piece stood in for here.
   HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) { this.setAttribute("open", ""); };
   HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) { this.dispatchEvent(new Event("close")); };
@@ -717,7 +717,9 @@ it("lists who reacted by the names people signed with, and lets only the guest's
   const comment = (id: string, name: string, extra: Partial<PublicShareGuestComment>): PublicShareGuestComment => ({
     id, replyTo: null, mine: false, createdAt: 1, opened: { name, text: name, pins: [] }, reactions: [], ...extra,
   });
-  const react = vi.fn<PublicShareReviewClient["react"]>(async () => ({ ok: true, value: [] }));
+  const removeReaction = Promise.withResolvers<Awaited<ReturnType<PublicShareReviewClient["react"]>>>();
+  const react = vi.fn<PublicShareReviewClient["react"]>(async (_id, change) =>
+    change.operation === "remove" ? removeReaction.promise : { ok: true, value: [] });
   let signedName: string | null = "Ben Li";
   const client: PublicShareReviewClient = {
     readable: true, canAddReaction: true, react, discardPostDraft() {},
@@ -775,8 +777,17 @@ it("lists who reacted by the names people signed with, and lets only the guest's
     expect(names()).toEqual(["You", "Guest"]);
     const removable = panel.querySelectorAll<HTMLElement>("[data-reactor-glyphs] button");
     expect(removable).toHaveLength(1);
-    removable[0]!.click();
+    if (path === "pill") {
+      panel.querySelector<HTMLElement>('[data-reactor-list]')!.click();
+      panel.querySelector<HTMLButtonElement>('[data-reaction-pill="u:🎉"]')!.click();
+      people()!.click();
+      expect(names()).toContain("You");
+    } else {
+      removable[0]!.click();
+    }
     expect(react).toHaveBeenCalledWith("root", { operation: "remove", equalityToken: "my-token" });
+    removeReaction.resolve({ ok: true, value: [] });
+    await vi.waitFor(() => expect(panel.querySelector('[data-reaction-pill="u:🎉"]')).toBeNull());
     expect(panel.querySelector("dialog")).toBeNull();
 
     // Quick reactions stay behind React until the guest asks for them.
