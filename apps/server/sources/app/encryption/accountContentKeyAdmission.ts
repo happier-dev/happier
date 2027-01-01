@@ -426,6 +426,7 @@ export async function readCurrentAccountResourceRecipientsInTx(
 export async function readAccountResourceRecipientAdmissionsInTx(
     tx: Tx, accountIds: readonly string[],
     installationScope?: Pick<MachineInstallationRecipientV1, "accountId" | "machineId" | "installationId">,
+    options?: Readonly<{ includePlainAccount: boolean }>,
 ): Promise<ReadonlyMap<string, AccountResourceRecipientAdmission>> {
     const recipients = new Map<string, AccountResourceRecipientAdmission>();
     if (!accountIds.length) return recipients;
@@ -439,7 +440,11 @@ export async function readAccountResourceRecipientAdmissionsInTx(
         for (const id of ids) recipients.set(id, { status: "unavailable", reason: "encryption_inconsistent" });
         for (const account of accounts) {
             if (account.encryptionMode !== "e2ee") {
-                recipients.delete(account.id);
+                if (options?.includePlainAccount && account.encryptionMode === "plain") {
+                    recipients.set(account.id, { status: "unavailable", reason: "plain_account" });
+                } else {
+                    recipients.delete(account.id);
+                }
                 continue;
             }
             const state = await readAccountPqEnrollmentState({ account, homeId, accountId: account.id });

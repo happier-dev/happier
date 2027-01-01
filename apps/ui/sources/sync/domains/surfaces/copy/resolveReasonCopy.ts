@@ -1168,6 +1168,7 @@ export function resolveMachineShareRefusalCopy(
 export function resolveRequesterAccountMaterialCauseCopy(
     code: unknown, cause: ActionFailureCauseV1 | null | undefined, machine?: string | null,
 ): string | null {
+    if (code === 'computer_owner_encryption_disabled') return t('errors.computerOwnerEncryptionDisabled');
     if (code === PQ_ACCOUNT_FOREIGN_MACHINE || cause?.errorCode === PQ_ACCOUNT_FOREIGN_MACHINE) {
         if (cause && 'nativeErrorReason' in cause && cause.nativeErrorReason === ACCOUNT_UPGRADE_REQUIRED_REASON) return t('errors.accountUpgradeRequired');
         if (cause && 'nativeErrorReason' in cause && cause.nativeErrorReason === TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON) return t('errors.teamPresetEncryptedAccount');

@@ -7860,6 +7860,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         machineNotReady: '那台機器尚未準備好執行此操作。請稍後再試。如果一直這樣，請在那台機器上更新 Happier。',
         machineNotReadyNamed: ({ machine }: { machine: string }) => `${machine} 尚未準備好執行此操作。請稍後再試。如果一直這樣，請在那台機器上更新 Happier。`,
         requesterCredentialDisclosureRequired: "尚不支援設定同步到他人的機器，或將服務移到他人的機器。未傳送任何內容。",
+        computerOwnerEncryptionDisabled: "這台電腦的擁有者未使用加密，因此 Happier 無法確保你的加密內容只會傳送到這台電腦。請擁有者開啟加密，或選擇另一台電腦。",
         requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `你儲存在帳戶中的內容無法在 ${machine} 上開啟。請試著在自己的電腦上執行。`,
         requesterReadmissionRequired: "請從您的裝置重新請求核准，以更新帳戶憑證。",
         dataViewQueryFailed: "資料庫拒絕了查詢。請檢查已儲存的查詢、其欄位以及已儲存的登入可以讀取的內容。",

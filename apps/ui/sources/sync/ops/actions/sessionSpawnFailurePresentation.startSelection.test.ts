@@ -1,5 +1,5 @@
 import { beforeAll, expect, it, vi } from 'vitest';
-import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { ExternalActionHttpErrorSchema, projectExternalActionHttpError, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { preloadTranslations, t } from '@/text';
 import { describeCrewRowStartRefusal, resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
@@ -9,6 +9,13 @@ vi.mock('react-native', async () => {
 });
 
 beforeAll(async () => { await preloadTranslations('en'); });
+
+it('explains why this computer cannot receive an encrypted start', () => {
+    const refusal = projectExternalActionHttpError('computer_owner_encryption_disabled', 'guest-start');
+    const failure = projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse(refusal.payload));
+    expect(resolveSessionSpawnNewActionFailureMessage(failure, 'details'))
+        .toBe(t('errors.computerOwnerEncryptionDisabled'));
+});
 
 it('names the offline computer from a Home Session start refusal that carries its ID', () => {
   const machine = 'Office Linux';

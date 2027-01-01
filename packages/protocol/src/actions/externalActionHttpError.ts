@@ -1,5 +1,5 @@
 import { ExternalActionAuthorizationRefusalPhaseSchema } from './externalActionAuthorizationRefusalPhase.js';
-import { ACCOUNT_UPGRADE_REQUIRED_MESSAGE, ACCOUNT_UPGRADE_REQUIRED_REASON, PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE,
+import { ACCOUNT_UPGRADE_REQUIRED_MESSAGE, ACCOUNT_UPGRADE_REQUIRED_REASON, COMPUTER_OWNER_ENCRYPTION_DISABLED_MESSAGE, PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE,
   PRESET_NEEDS_MANAGING_COMPUTER_MESSAGE, PRESET_NEEDS_MANAGING_COMPUTER_REASON, TEAM_PRESET_ENCRYPTED_ACCOUNT_MESSAGE, TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -52,6 +52,7 @@ const EXTERNAL_ACTION_HTTP_PLACEMENT_ERROR_CODES = [
   ...EXTERNAL_ACTION_TARGET_REFUSAL_CODES,
   'target_unavailable',
   'requester_account_material_unavailable',
+  'computer_owner_encryption_disabled',
   'client_required',
   'workflow_requester_confirmation_required',
   'approval_stale',
@@ -220,11 +221,12 @@ export function projectExternalActionHttpFailureV1(refusal: ExternalActionHttpEr
   const failure: ActionExecuteFailure = code === 'action_not_admitted' || code === 'action_outcome_unknown'
     ? projectUnexpectedActionFailureV1(code === 'action_not_admitted' ? false : null, requestId)
     : { ok: false, errorCode: code, error: code === MACHINE_MANAGE_REQUIRED ? MACHINE_MANAGE_REQUIRED_MESSAGE
+          : code === 'computer_owner_encryption_disabled' ? COMPUTER_OWNER_ENCRYPTION_DISABLED_MESSAGE
           : nativeErrorReason === PRESET_NEEDS_MANAGING_COMPUTER_REASON ? PRESET_NEEDS_MANAGING_COMPUTER_MESSAGE : code !== PQ_ACCOUNT_FOREIGN_MACHINE ? code
           : nativeErrorReason === ACCOUNT_UPGRADE_REQUIRED_REASON ? ACCOUNT_UPGRADE_REQUIRED_MESSAGE
             : nativeErrorReason === TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON ? TEAM_PRESET_ENCRYPTED_ACCOUNT_MESSAGE
               : PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE,
-        ...(code === 'requester_account_material_unavailable' || code === 'workflow_requester_confirmation_required'
+        ...(code === 'requester_account_material_unavailable' || code === 'computer_owner_encryption_disabled' || code === 'workflow_requester_confirmation_required'
             || code === 'provider_authorization_changed'
             || code === 'approval_stale' || code === PQ_ACCOUNT_FOREIGN_MACHINE || code === MACHINE_SHARE_SYNC_PENDING
             || code === MACHINE_OWNER_SHARE_REQUIRED || code === MACHINE_MANAGE_REQUIRED
@@ -319,6 +321,7 @@ function externalActionHttpErrorStatus(code: ExternalActionHttpErrorCode): 400 |
     || ExternalActionTargetRefusalCodeSchema.safeParse(code).success
     || code === 'target_unavailable'
     || code === 'requester_account_material_unavailable'
+    || code === 'computer_owner_encryption_disabled'
     || code === 'client_required'
     || code === 'workflow_requester_confirmation_required'
     || code === 'approval_stale'

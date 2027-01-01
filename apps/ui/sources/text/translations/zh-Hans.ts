@@ -8724,6 +8724,7 @@ export const zhHans: TranslationStructure = {
     machineNotReady: '那台机器尚未准备好执行此操作。请稍后重试。如果一直这样，请在那台机器上更新 Happier。',
     machineNotReadyNamed: ({ machine }: { machine: string }) => `${machine} 尚未准备好执行此操作。请稍后重试。如果一直这样，请在那台机器上更新 Happier。`,
     requesterCredentialDisclosureRequired: "尚不支持设置同步到他人的机器，或将服务移到他人的机器。未发送任何内容。",
+    computerOwnerEncryptionDisabled: "这台电脑的所有者未使用加密，因此 Happier 无法确保你的加密内容只会发送到这台电脑。请让所有者开启加密，或选择另一台电脑。",
     requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `你保存在账户中的内容无法在 ${machine} 上打开。请尝试在自己的电脑上运行。`,
     requesterReadmissionRequired: "请从您的设备重新请求批准，以刷新账户凭据。",
     dataViewQueryFailed: "数据库拒绝了查询。请检查已保存的查询、其列以及已保存的登录可以读取的内容。",

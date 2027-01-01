@@ -210,6 +210,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     custody_pending: { repair: 'refresh', accessibilitySemantics: 'status' },
     requester_custody_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     requester_account_material_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
+    computer_owner_encryption_disabled: { repair: 'none', accessibilitySemantics: 'alert' },
     installation_key_unbound: { repair: 'none', accessibilitySemantics: 'alert' },
     installation_key_mismatch: { repair: 'none', accessibilitySemantics: 'alert' },
     recipient_key_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },

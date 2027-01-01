@@ -76,7 +76,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'placement_cannot_install_setup_apps',
   // This Home has no capacity set for scheduled database queries.
   'hosted_sql_concurrency_unavailable',
-  'custody_pending', 'requester_custody_unavailable',
+  'custody_pending', 'requester_custody_unavailable', 'computer_owner_encryption_disabled',
   'access_denied',
   PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE,
   'github_webhook_home_unreachable',

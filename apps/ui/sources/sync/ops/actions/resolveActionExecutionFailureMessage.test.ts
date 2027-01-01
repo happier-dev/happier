@@ -133,6 +133,17 @@ describe('Action failure presentation', () => {
         expect(presentActionExecutionFailure(failure, t('common.requestFailed'), { closedCodesOnly: true }).reason).toBe(message);
     });
 
+    it('explains the Home refusal in the person’s language', () => {
+        const errorCode = 'computer_owner_encryption_disabled';
+        const failure = projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse({
+            error: 'invalid_request', code: errorCode,
+        }));
+        expect(presentActionExecutionFailure(failure, 'Fallback', { closedCodesOnly: true })).toMatchObject({
+            reason: t('errors.computerOwnerEncryptionDisabled'),
+            technicalDetails: expect.arrayContaining([expect.objectContaining({ key: 'code', value: errorCode })]),
+        });
+    });
+
     it('explains how to send a Board digest when its test cannot open the requester’s settings', () => {
         const errorCode = 'requester_account_material_unavailable';
         const failure = { ok: false, errorCode, error: errorCode, effectAttempted: false,

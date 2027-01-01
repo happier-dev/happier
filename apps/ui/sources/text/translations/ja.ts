@@ -9316,6 +9316,7 @@ localTailscale: {
     machineNotReady: 'そのマシンはまだこの操作の準備ができていません。少し待ってからもう一度お試しください。変わらない場合は、そのマシンの Happier を更新してください。',
     machineNotReadyNamed: ({ machine }: { machine: string }) => `${machine} はまだこの操作の準備ができていません。少し待ってからもう一度お試しください。変わらない場合は、そのマシンの Happier を更新してください。`,
     requesterCredentialDisclosureRequired: "別の人のマシンへの同期の設定や、そこへのサービスの移動はまだ利用できません。何も送信されていません。",
+    computerOwnerEncryptionDisabled: "このコンピューターの所有者は暗号化を使用していないため、暗号化されたコンテンツがこのコンピューターだけに届くことを Happier は保証できません。所有者に暗号化を有効にしてもらうか、別のコンピューターを選んでください。",
     requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `アカウントに保存した内容は${machine}では開けません。自分のコンピューターで実行してみてください。`,
     requesterReadmissionRequired: "アカウントの認証情報を更新するには、ご自身のデバイスから承認をもう一度リクエストしてください。",
     dataViewQueryFailed: "データベースがクエリを拒否しました。保存済みクエリとその列、保存済みログインの読み取り権限を確認してください。",

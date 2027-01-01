@@ -53,6 +53,18 @@ function actionError(rawCode: string | null, message = 'server-internal reason')
  * never reach a person as prose the server chose or as the identifier itself.
  */
 describe('workflowProblemPresentation', () => {
+    it('presents the same admission refusal after a Workflow start is rejected', () => {
+        const errorCode = 'computer_owner_encryption_disabled';
+        const refusal = projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse({
+            error: 'invalid_request', code: errorCode,
+        }));
+        const normalized = normalizeWorkflowActionThrownError(createActionExecuteFailureError(refusal), undefined, true, 'workflow.run.start');
+        const failure = WorkflowActionFailureV1Schema.parse(normalized);
+        expect(resolveWorkflowProblemPresentation(new WorkflowActionError({
+            message: failure.error, rawCode: failure.errorCode, failure,
+        }))).toMatchObject({ code: errorCode, message: 'errors.computerOwnerEncryptionDisabled', repair: 'none' });
+    });
+
     it('names the shared pool that stopped a new step', () => {
         const poolName = 'Night shift';
         const startRefusal = createSharedPoolRunSignInRefusalV1(poolName);

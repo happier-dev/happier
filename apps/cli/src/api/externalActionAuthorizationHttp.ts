@@ -141,7 +141,7 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
     // applies when Home did not return a recognized refusal.
     return { ok: false, code,
       ...(code === MACHINE_MANAGE_REQUIRED ? { error: MACHINE_MANAGE_REQUIRED_MESSAGE }
-        : code === PQ_ACCOUNT_FOREIGN_MACHINE ? { error: failure.error } : {}),
+        : code === PQ_ACCOUNT_FOREIGN_MACHINE || code === 'computer_owner_encryption_disabled' ? { error: failure.error } : {}),
       ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
       ...(failure.details === undefined ? {} : { details: failure.details }),
       ...(failureCause === undefined ? {} : { failureCause }),

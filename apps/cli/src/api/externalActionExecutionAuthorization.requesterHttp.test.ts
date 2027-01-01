@@ -2427,6 +2427,24 @@ it('retains HTTP refusal cause and outer-only execution IDs through the shared C
 });
 
 
+it('retains the Home refusal and explanation through original Account execution', async () => {
+  const actionId = 'machines.vitals.get';
+  const requestId = 'owner-encryption-disabled';
+  const code = 'computer_owner_encryption_disabled';
+  const machine = { id: target.machineId, managedMachineRef: null, kind: 'persistent', active: true,
+    installationId: 'installation', revokedAt: null, replacedByMachineId: null,
+    access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
+  vi.spyOn(axios, 'get').mockImplementation(async url => url.endsWith('/v1/account/encryption')
+    ? { status: 200, data: { mode: 'plain', updatedAt: 1 } } : { status: 200, data: { machine } });
+  const projected = projectExternalActionHttpError(code, requestId);
+  vi.spyOn(axios, 'post').mockResolvedValue({ status: projected.statusCode, data: projected.payload });
+  const result = await executionAuthorizationOwner.dispatchOriginalAccountAction({ actionId,
+    input: { machineId: target.machineId }, requestId, target,
+    credentials: { token: accountToken, encryption: null, credentialProvenance: 'stored_session' },
+    serverHttpBaseUrl: 'https://home.example', serverIdentityId: 'srv_bob_home' });
+  expect(result).toMatchObject({ ok: false, errorCode: code, requestId, error: "This computer's owner doesn't use encryption, so Happier can't make sure your encrypted content reaches only that computer. Ask them to turn on encryption, or choose another computer." });
+});
+
 it.each(['target_not_local', 'credential_scope_denied'] as const)('retains HTTP refusal cause and correlation from %s mint through original Account execution', async code => {
   const actionId = 'machines.vitals.get';
   const requestId = 'typed-mint-refusal';

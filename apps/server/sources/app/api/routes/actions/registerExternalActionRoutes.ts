@@ -126,7 +126,7 @@ import { readCurrentSessionActionRpcSourceBinding } from '@/app/api/socket/sessi
 import { narrowCredentialAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { inReadSnapshot } from '@/storage/inTx';
-import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { readAccountResourceRecipientAdmissionsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readCurrentManagedFiniteWakeCustodyInTx } from '@/app/machines/managed/managedWake';
 import { verifyCurrentExternalActionPrincipal, verifyCurrentExternalActionPrincipalInTx,
@@ -1630,12 +1630,14 @@ export function registerExternalActionRoutes(
                         sessionId: target.sessionId, accountId: principal.accountId,
                         machineId: receivingMachineId, installationId: installationRecipient.installationId,
                     }));
-                const custodianRecipient = sealsStartKey || plainScopedBackgroundStart || sessionDirectTeamModelNeedsGrant
-                    ? (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [admission.custodianAccountId])))
-                        .get(admission.custodianAccountId)
+                const custodianAdmission = sealsStartKey || plainScopedBackgroundStart || sessionDirectTeamModelNeedsGrant
+                    ? (await inReadSnapshot(tx => readAccountResourceRecipientAdmissionsInTx(
+                        tx, [admission.custodianAccountId], undefined, { includePlainAccount: true }))).get(admission.custodianAccountId)
                     : undefined;
+                const custodianRecipient = custodianAdmission?.status === 'available' ? custodianAdmission.value : undefined;
+                const scopedStartNotAdmitted = scopedStartCodec && !scopedPersonStart && !enrolledWorkflowRunStep;
                 // The sender checks the same recipient the same way before it seals anything.
-                if (sealsStartKey && (scopedStartCodec && !scopedPersonStart && !enrolledWorkflowRunStep || !installationRecipient
+                if (sealsStartKey && (scopedStartNotAdmitted || !installationRecipient
                     || !await verifyRestrictedSpawnSessionRecipientV1({
                         binding: { actionId: actionId.data, accountEncryptionMode: 'e2ee', accountId: principal.accountId,
                             custodianAccountId: admission.custodianAccountId, serverIdentityId: homeId,
@@ -1653,6 +1655,12 @@ export function registerExternalActionRoutes(
                         return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId,
                             undefined, undefined, undefined, undefined,
                             projectExternalActionMachineAdmissionRefusalCause({ kind: 'denied', code: 'machine_key_changed' }));
+                    }
+                    if (!scopedStartNotAdmitted && installationRecipient && principal.accountId !== admission.custodianAccountId
+                        && !fullRequesterStart && (restrictedWorkflowStart || scopedDetachedRun
+                            || readRestrictedTargetForAccountCustody(effectiveAccessClass, machine?.accessClass))
+                        && custodianAdmission?.status === 'unavailable' && custodianAdmission.reason === 'plain_account') {
+                        return sendExternalActionHttpError(reply, 'computer_owner_encryption_disabled', body.data.envelope.requestId);
                     }
                     return sendExternalActionHttpError(reply, 'requester_account_material_unavailable', body.data.envelope.requestId);
                 }

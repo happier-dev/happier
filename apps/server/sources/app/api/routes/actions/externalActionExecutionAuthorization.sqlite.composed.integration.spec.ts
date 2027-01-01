@@ -7751,6 +7751,39 @@ describe("external Action execution authorization", () => {
             } finally { await app.close(); }
         });
 
+        it.each(['plain', 'classic E2EE'] as const)('reports why an encrypted guest cannot start a Workflow on a Restricted computer with a %s owner', async custodianMode => {
+            const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
+            const { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } = await import('@happier-dev/protocol/actions/externalActionHttpError');
+            const shared = await sharedFullMachine(custodianMode);
+            const { app, fixture, requester, machineId } = shared;
+            try {
+                await shared.registerInstallationKey();
+                await db.machineGrant.updateMany({ where: { machineId, accountId: requester.accountId }, data: { accessClass: 'restricted' } });
+                const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+                const runId = crypto.randomUUID();
+                const input = getActionSpec(actionId).inputSchema.parse({ runId, source: { kind: 'inline', definition: {
+                    version: 1, defaults: {}, inputs: [], blocks: [{ kind: 'action', id: 'list', actionId: 'session.list', input: {} }] } } });
+                const workflowRequesterConfirmation = { runId, inputDigest: computeActionInputApprovalDigestV1(actionId, input),
+                    stepActionIds: [], requesterDisclosure: { custodianAccountId: fixture.account.id, effectiveAccessClass: 'restricted' } };
+                const expected = custodianMode === 'plain' ? 'computer_owner_encryption_disabled' : 'requester_account_material_unavailable';
+                for (const signIn of ['app', 'own CLI'] as const) {
+                    const { response } = await shared.mint(actionId, input, { signIn, workflowRequesterConfirmation });
+                    expect(response.statusCode, response.body).toBe(409);
+                    const failure = projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse(response.json()));
+                    expect(failure).toMatchObject({ ok: false, errorCode: expected, effectAttempted: false });
+                    if (custodianMode === 'plain') {
+                        expect(failure.error).toBe("This computer's owner doesn't use encryption, so Happier can't make sure your encrypted content reaches only that computer. Ask them to turn on encryption, or choose another computer.");
+                    }
+                }
+                expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: fixture.account.id, machineId,
+                    principal: { kind: 'account', accountId: requester.accountId } }))).toMatchObject({ kind: 'removed' });
+                for (const signIn of ['app', 'own CLI'] as const) {
+                    const { response } = await shared.mint(actionId, input, { signIn, workflowRequesterConfirmation });
+                    expect(response.json(), response.body).toMatchObject({ code: 'target_unavailable' });
+                }
+            } finally { await app.close(); }
+        });
+
         it.each(['plain', 'classic E2EE'] as const)('names the installation of a %s custodian that an encrypted guest seals a background Run to', async custodianMode => {
             const shared = await sharedFullMachine(custodianMode);
             const { app, fixture, requester, installationId, machineId } = shared;
@@ -7758,6 +7791,7 @@ describe("external Action execution authorization", () => {
                 instructions: 'Plan the change' };
             const start = async (options: Parameters<typeof shared.mint>[2] = {}) => (await shared.mint('execution.run.start', input, options)).response;
             const ensureOrStart = async () => (await shared.mint('execution.run.ensure_or_start', { start: input })).response;
+            const restrictedRefusal = { code: custodianMode === 'plain' ? 'computer_owner_encryption_disabled' : 'requester_account_material_unavailable' };
             const refused = { code: 'pq_account_foreign_machine' };
             try {
                 const outdated = await start();
@@ -7784,10 +7818,10 @@ describe("external Action execution authorization", () => {
                 const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
                 expect((await start({ accountId: outsider.id })).json()).toMatchObject({ code: 'target_unavailable' });
                 await db.machine.update({ where: { id: machineId }, data: { accessClass: 'restricted' } });
-                expect((await start()).json()).toMatchObject({ code: 'requester_account_material_unavailable' });
+                expect((await start()).json()).toMatchObject(restrictedRefusal);
                 await db.machine.update({ where: { id: machineId }, data: { accessClass: 'full' } });
                 await db.machineGrant.updateMany({ where: { machineId, accountId: requester.accountId }, data: { accessClass: 'restricted' } });
-                expect((await start()).json()).toMatchObject({ code: 'requester_account_material_unavailable' });
+                expect((await start()).json()).toMatchObject(restrictedRefusal);
             } finally { await app.close(); }
         });
 

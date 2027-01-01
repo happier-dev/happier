@@ -7,7 +7,7 @@ import { InternalTaskStartAdmissionV1Schema } from '../todos/todoStartV1.js';
 import { BinaryBlobReferenceV1Schema } from '../storage/binaryBlobV1.js';
 import { WorkflowStarterOriginV1Schema } from './workflowStarterOriginV1.js';
 import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from './workflowDefinitionRefV1.js';
-import { installationKeyRefusedMessage, INSTALLATION_KEY_REFUSAL_CODES_V1 } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
+import { COMPUTER_OWNER_ENCRYPTION_DISABLED_MESSAGE, installationKeyRefusedMessage, INSTALLATION_KEY_REFUSAL_CODES_V1 } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE } from '../auth/hostedTermsAcceptance.js';
 import { reviewFixRequiresWorkspaceWritesMessageV1 } from '../reviews/reviewLaunchFailure.js';
 import { DiscussionWorkflowProducerV1Schema } from '../discussions/content.js';
@@ -1670,6 +1670,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   custody_pending: workflowProblemCopy.custodyPending,
   requester_custody_unavailable: workflowProblemCopy.requesterCustodyUnavailable,
   requester_account_material_unavailable: workflowProblemCopy.requesterCustodyUnavailable,
+  computer_owner_encryption_disabled: { key: 'errors.computerOwnerEncryptionDisabled', text: COMPUTER_OWNER_ENCRYPTION_DISABLED_MESSAGE },
   installation_key_unbound: workflowProblemCopy.installationKeyRefused,
   installation_key_mismatch: workflowProblemCopy.installationKeyRefused,
   recipient_key_unavailable: workflowProblemCopy.recipientKeyUnavailable,
