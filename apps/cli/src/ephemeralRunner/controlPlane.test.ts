@@ -1,3 +1,4 @@
+import { runnerActivationKeyFixture } from '../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { verifyRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
@@ -29,7 +30,7 @@ import { createEphemeralRunnerHttpControlConnection, EphemeralRunnerControlHttpE
 const installationXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(69));
 
 function fixture() {
-  const activation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+  const activation = runnerActivationKeyFixture(new Uint8Array(32).fill(13));
   const installation = installationKeyPairFixture(new Uint8Array(32).fill(19));
   const authoringCommitment = encodeBase64(new Uint8Array(32).fill(23), 'base64url');
   const artifactTarget = runnerArtifactTargetForPlatform({
@@ -206,7 +207,7 @@ describe('ephemeral Runner endpoint control plane', () => {
     h.settleTerminal({ status: 'completed' });
     await expect(controller.run()).resolves.toEqual({ status: 'completed' });
     // Every statement after the claim is signed by the installation alone.
-    expect(activationKeyBytesAtClaim).toEqual(new Array(64).fill(0));
+    expect(activationKeyBytesAtClaim).toEqual(new Array(32).fill(0));
     expect(projectionReads).toBe(2);
     expect(claims).toHaveLength(1);
     expect(h.ui.reviewAndRequestConsent).toHaveBeenCalledOnce();

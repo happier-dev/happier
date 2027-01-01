@@ -1,15 +1,14 @@
-import { signRunnerConsentV1, signRunnerReadinessV1, signRunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
+import { signRunnerConsentV1, signRunnerReadinessV1, signRunnerBrokerReadinessRequestV1, signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import tweetnacl from 'tweetnacl';
 import { AIBackendProfileSchema, type SavedSecret } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import type { RunnerActivationProgressPhaseV1 } from '@happier-dev/protocol/ephemeralRunner/progress';
 import type { RunnerActivationProjectionV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
 import type { RunnerActivationBindingV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
-import { signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { encodeBase64 } from '@/encryption/base64';
 
@@ -51,7 +50,7 @@ const ACTIVATION_ID = '00000000-0000-4000-8000-000000000001';
 const LAUNCH_MANIFEST_COMMITMENT = encodeBase64(new Uint8Array(32).fill(7), 'base64url');
 const AUTHORING_COMMITMENT = encodeBase64(new Uint8Array(32).fill(3), 'base64url');
 
-const activationKey = tweetnacl.sign.keyPair();
+const activationKey = runnerActivationKeyFixture();
 const installationKey = installationKeyPairFixture();
 
 const activationBinding: RunnerActivationBindingV1 = {

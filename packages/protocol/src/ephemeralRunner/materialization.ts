@@ -1,9 +1,8 @@
 import { z } from '../zodRuntimePolicy.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
-import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 
-import { RunnerResourceIdSchema, RunnerSha256CommitmentSchema } from './activation.js';
+import { RunnerActivationSignatureSchema, RunnerResourceIdSchema, RunnerSha256CommitmentSchema } from './activation.js';
 import { RunnerConsentV1Schema } from './consent.js';
 import { RunnerReadinessV1Schema } from './readiness.js';
 import { SessionOwnerMetadataEnvelopeV1Schema } from '../sessions/metadata/sessionMetadataSchemasV1.js';
@@ -47,7 +46,7 @@ export const RunnerMachineMaterializationInputV1Schema = z.strictObject({
 
 const RunnerAccountRecipientAdmissionV1Schema = z.strictObject({
     bindingFingerprint: ContentPublicKeyFingerprintSchema,
-    activationSignature: z.string().check(z.refine(value => decodeCanonicalBase64UrlFixedLength(value, 64) !== null)),
+    activationSignature: RunnerActivationSignatureSchema,
 });
 
 /** Bind the Account recipient and both exact owner envelopes to one activating creator. */

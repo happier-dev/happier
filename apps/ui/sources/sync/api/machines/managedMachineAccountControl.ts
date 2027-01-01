@@ -42,8 +42,8 @@ async function readPublishedDeleteTailnetWarning(account: LazyActionAccountConte
                 machineIds: [machineId], signal: ownedSignal });
             account.assertCurrent();
             const row = rows.get(machineId);
-            if (!row?.daemonState || resolvePublishedMachineDataEncryptionKeyV1({ machine: row, openedDataEncryptionKey: null,
-                expectedAccountMode, viewerAccountId: account.accountId }).status !== 'plain') return;
+            if (!row?.daemonState || (await resolvePublishedMachineDataEncryptionKeyV1({ machine: row, openedDataEncryptionKey: null,
+                expectedAccountMode, viewerAccountId: account.accountId })).status !== 'plain') return;
             admitMachineRowPlainMode({ access: row.access, viewerAccountId: account.accountId,
                 custody: readAccountE2eeCustody(account.credentials) });
             const opened = StoredMachinePublishedDaemonStateV1Schema.safeParse(decodePlainMachineStoredContent(row.daemonState));

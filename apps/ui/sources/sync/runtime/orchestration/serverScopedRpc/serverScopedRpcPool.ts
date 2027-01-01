@@ -287,13 +287,15 @@ export async function resolveScopedMachineTransport(params: HomeTransportFields 
     const expectedAccountMode = params.expectedAccountMode ?? (evidence.machine.access === undefined ? await params.readAccountMode?.() : undefined);
     throwIfAborted(params.signal);
     if (!isEvidenceCurrent() || !isLocalReadCurrent()) return null;
-    const resolution = resolvePublishedMachineDataEncryptionKeyV1({
+    const resolution = await resolvePublishedMachineDataEncryptionKeyV1({
         ...evidence,
         ...(params.accountId ? { viewerAccountId: params.accountId } : {}),
         ...(expectedAccountMode ? { expectedAccountMode } : {}),
         ...(params.expectedRunnerBinding ? { expectedRunnerBinding: params.expectedRunnerBinding } : {}),
         ...(params.trustedMachineKind ? { trustedMachineKind: params.trustedMachineKind } : {}),
     });
+    throwIfAborted(params.signal);
+    if (!isEvidenceCurrent() || !isLocalReadCurrent()) return null;
     if (resolution.status === 'unavailable') {
         return null;
     }

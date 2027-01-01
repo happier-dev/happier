@@ -1,5 +1,5 @@
+import { runnerActivationKeyFixture } from './runnerActivationKey.testkit.js';
 import { describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { DEFAULT_ACTIONS_SETTINGS_V1 } from '../account/settings/accountSettings.js';
 import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, normalizeActionsSettingsV1 } from '../actions/actionSettings.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
@@ -69,7 +69,7 @@ describe('Runner prepared authoring commitment', () => {
       workspace: { kind: 'choose_on_endpoint' as const },
       sessionId: 'session-a',
       machineId: 'machine-a',
-      activationSigningPublicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url'),
+      activationSigningPublicKey: encodeBase64(runnerActivationKeyFixture().publicKey, 'base64url'),
       authoringCommitment: computeRunnerAuthoringCommitmentV1(preparedAuthoring),
       artifact: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'a'.repeat(64) },
       endpointFactsRecipient: { mode: 'plain', creatorAccountId: 'creator' },
@@ -328,7 +328,7 @@ describe('Runner prepared authoring commitment', () => {
       workspace: { kind: 'choose_on_endpoint' as const },
       sessionId: 'session-a',
       machineId: 'machine-a',
-      activationSigningPublicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url'),
+      activationSigningPublicKey: encodeBase64(runnerActivationKeyFixture().publicKey, 'base64url'),
       authoringCommitment: computeRunnerAuthoringCommitmentV1(prepared),
       artifact: { product: 'happier-runner' as const, version: '0.3.0', target: 'linux-x64' as const, sha256: 'a'.repeat(64) },
       endpointFactsRecipient: { mode: 'plain' as const, creatorAccountId: 'creator' },

@@ -1,11 +1,11 @@
+import { signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import {
     computeRunnerMachineContentKeyFingerprintV1,
     sealRunnerMachineContentKeyVerifierFactV1,
-    signRunnerMachineContentKeyBindingV1,
 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
 import {
     resolvePublishedMachineDataEncryptionKeyV1} from '@happier-dev/protocol/machines/machineStoredContent';
@@ -117,7 +117,7 @@ async function retainCreatorTrust(activationSigningPublicKey: string): Promise<v
 
 describe('resolveRunnerMachineContentKeyTrustV1', () => {
     it('awaits retained creator custody on the first resolution after a remount', async () => {
-        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+        const signing = runnerActivationKeyFixture(new Uint8Array(32).fill(7));
         const publicKey = encodeBase64(signing.publicKey, 'base64url');
         await retainCreatorTrust(publicKey);
         resetRunnerCreatorMachineContentKeyTrustProjectionForTests();
@@ -127,7 +127,7 @@ describe('resolveRunnerMachineContentKeyTrustV1', () => {
         });
         expect(trust?.trustedMachineKind).toBe('ephemeral_session_runner');
         expect(trust?.expectedRunnerBinding.accountSigningPublicKeyBase64Url).toBe(publicKey);
-        expect(resolvePublishedMachineDataEncryptionKeyV1({
+        expect(await resolvePublishedMachineDataEncryptionKeyV1({
             machine: { id: 'machine-one', kind: 'persistent', dataEncryptionKey: 'home-chosen-envelope' },
             openedDataEncryptionKey: new Uint8Array(32).fill(22),
             ...trust,
@@ -135,7 +135,7 @@ describe('resolveRunnerMachineContentKeyTrustV1', () => {
     });
 
     it('shares a delayed durable read without accepting weaker trust while it is pending', async () => {
-        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+        const signing = runnerActivationKeyFixture(new Uint8Array(32).fill(7));
         await retainCreatorTrust(encodeBase64(signing.publicKey, 'base64url'));
         resetRunnerCreatorMachineContentKeyTrustProjectionForTests();
         let release!: () => void;
@@ -158,7 +158,7 @@ describe('resolveRunnerMachineContentKeyTrustV1', () => {
     });
 
     it('does not treat corrupt retained custody as confirmed absence', async () => {
-        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+        const signing = runnerActivationKeyFixture(new Uint8Array(32).fill(7));
         await retainCreatorTrust(encodeBase64(signing.publicKey, 'base64url'));
         resetRunnerCreatorMachineContentKeyTrustProjectionForTests();
         for (const key of values.keys()) values.set(key, '{broken');
@@ -168,7 +168,7 @@ describe('resolveRunnerMachineContentKeyTrustV1', () => {
     });
 
     it('does not turn failed creator storage into confirmed absence and retries after recovery', async () => {
-        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+        const signing = runnerActivationKeyFixture(new Uint8Array(32).fill(7));
         await retainCreatorTrust(encodeBase64(signing.publicKey, 'base64url'));
         resetRunnerCreatorMachineContentKeyTrustProjectionForTests();
         const getItem = vi.spyOn(window.localStorage, 'getItem').mockImplementation(() => { throw new Error('storage unavailable'); });
@@ -179,7 +179,7 @@ describe('resolveRunnerMachineContentKeyTrustV1', () => {
     });
 
     it('trusts the creator activation identity for a data-key credential with no Account signing key', async () => {
-        const activationSigning = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+        const activationSigning = runnerActivationKeyFixture(new Uint8Array(32).fill(7));
         const activationSigningPublicKey = encodeBase64(activationSigning.publicKey, 'base64url');
         await retainCreatorTrust(activationSigningPublicKey);
 
@@ -214,7 +214,7 @@ describe('resolveRunnerMachineContentKeyTrustV1', () => {
             },
             activationSigningSecretKey: activationSigning.secretKey,
         });
-        expect(resolvePublishedMachineDataEncryptionKeyV1({
+        expect(await resolvePublishedMachineDataEncryptionKeyV1({
             machine: {
                 id: 'machine-one',
                 kind: 'ephemeral_session_runner',
@@ -229,12 +229,12 @@ describe('resolveRunnerMachineContentKeyTrustV1', () => {
     });
 
     it('rejects joint substitution of verifier identity, binding and an Account-openable envelope', async () => {
-        const activationSigning = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+        const activationSigning = runnerActivationKeyFixture(new Uint8Array(32).fill(7));
         await retainCreatorTrust(encodeBase64(activationSigning.publicKey, 'base64url'));
 
         // Home and Runner together choose a key the Home can also open, re-sign a
         // fully consistent binding for it and publish their own verifier identity.
-        const colluding = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+        const colluding = runnerActivationKeyFixture(new Uint8Array(32).fill(23));
         const substitutedKey = new Uint8Array(32).fill(12);
         const substitutedBinding = signRunnerMachineContentKeyBindingV1({
             payload: {
@@ -259,7 +259,7 @@ describe('resolveRunnerMachineContentKeyTrustV1', () => {
         // one is never consulted and the substituted triple fails closed.
         expect(expected?.expectedRunnerBinding.accountSigningPublicKeyBase64Url)
             .not.toBe(encodeBase64(colluding.publicKey, 'base64url'));
-        expect(resolvePublishedMachineDataEncryptionKeyV1({
+        expect(await resolvePublishedMachineDataEncryptionKeyV1({
             machine: {
                 id: 'machine-one',
                 kind: 'ephemeral_session_runner',
@@ -300,7 +300,7 @@ describe('resolveRunnerMachineContentKeyTrustV1', () => {
     });
 
     it('opens the Runner Machine on a second device from the creator-sealed verifier fact alone', async () => {
-        const activationSigning = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+        const activationSigning = runnerActivationKeyFixture(new Uint8Array(32).fill(7));
         const dataKey = new Uint8Array(32).fill(11);
         const binding = signRunnerBinding({
             secretKey: activationSigning.secretKey,
@@ -315,7 +315,7 @@ describe('resolveRunnerMachineContentKeyTrustV1', () => {
             machineId: 'machine-one',
         });
 
-        expect(resolvePublishedMachineDataEncryptionKeyV1({
+        expect(await resolvePublishedMachineDataEncryptionKeyV1({
             machine: {
                 id: 'machine-one',
                 kind: 'ephemeral_session_runner',
@@ -332,7 +332,7 @@ describe('resolveRunnerMachineContentKeyTrustV1', () => {
     it('rejects a substituted verifier fact, binding and envelope on a second device', async () => {
         // The Home holds no Account material, so the best it can do is publish a
         // consistent triple whose verifier fact it cannot seal under the Account.
-        const colluding = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+        const colluding = runnerActivationKeyFixture(new Uint8Array(32).fill(23));
         const substitutedKey = new Uint8Array(32).fill(12);
         const expected = await resolveRunnerMachineContentKeyTrustV1({
             credentials: secondDeviceCredentials,
@@ -348,7 +348,7 @@ describe('resolveRunnerMachineContentKeyTrustV1', () => {
                 machineKey: OTHER_ACCOUNT_MACHINE_KEY,
             }),
         ]) {
-            expect(resolvePublishedMachineDataEncryptionKeyV1({
+            expect(await resolvePublishedMachineDataEncryptionKeyV1({
                 machine: {
                     id: 'machine-one',
                     kind: 'ephemeral_session_runner',
@@ -370,7 +370,7 @@ describe('resolveRunnerMachineContentKeyTrustV1', () => {
     it('rejects an authentic verifier fact replayed from another Runner', async () => {
         // A colluding Runner host signs for its own Machine, then the Home moves
         // the creator-sealed fact of a different Runner onto this Machine row.
-        const otherRunnerSigning = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+        const otherRunnerSigning = runnerActivationKeyFixture(new Uint8Array(32).fill(31));
         const dataKey = new Uint8Array(32).fill(13);
         const expected = await resolveRunnerMachineContentKeyTrustV1({
             credentials: secondDeviceCredentials,
@@ -378,7 +378,7 @@ describe('resolveRunnerMachineContentKeyTrustV1', () => {
             machineId: 'machine-one',
         });
 
-        expect(resolvePublishedMachineDataEncryptionKeyV1({
+        expect(await resolvePublishedMachineDataEncryptionKeyV1({
             machine: {
                 id: 'machine-one',
                 kind: 'ephemeral_session_runner',
@@ -401,7 +401,7 @@ describe('resolveRunnerMachineContentKeyTrustV1', () => {
     });
 
     it('serves the retained identity after a remount once the record is loaded', async () => {
-        const activationSigning = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+        const activationSigning = runnerActivationKeyFixture(new Uint8Array(32).fill(7));
         await retainCreatorTrust(encodeBase64(activationSigning.publicKey, 'base64url'));
         resetRunnerCreatorMachineContentKeyTrustProjectionForTests();
 
@@ -463,7 +463,7 @@ describe('resolveRunnerMachineContentKeyTrustV1', () => {
         expect(readSpy).toHaveBeenCalledTimes(1);
 
         // Retain creator custody for machine-7; cache must immediately reflect it without reset.
-        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const signing = runnerActivationKeyFixture(new Uint8Array(32).fill(9));
         const publicKey = encodeBase64(signing.publicKey, 'base64url');
         await retainRunnerCreatorMachineContentKeyTrust({
             scope: { homeServerIdentityId: scope.serverId, creatorAccountId: scope.accountId },
@@ -480,7 +480,7 @@ describe('resolveRunnerMachineContentKeyTrustV1', () => {
         expect(trustAfterRetain?.trustedMachineKind).toBe('ephemeral_session_runner');
         expect(trustAfterRetain?.expectedRunnerBinding.accountSigningPublicKeyBase64Url).toBe(publicKey);
         // Even if Home relabels machine-7 as persistent, creator custody fails closed.
-        expect(resolvePublishedMachineDataEncryptionKeyV1({
+        expect(await resolvePublishedMachineDataEncryptionKeyV1({
             machine: { id: 'machine-7', kind: 'persistent', dataEncryptionKey: 'home-chosen-envelope' },
             openedDataEncryptionKey: new Uint8Array(32).fill(22),
             ...trustAfterRetain,
@@ -536,7 +536,7 @@ describe('resolveRunnerMachineContentKeyTrustV1', () => {
         await vi.waitFor(() => expect(intercepted).toBe(true));
 
         // While the stale cold read is still in flight, retain creator trust and invalidate all caches.
-        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+        const signing = runnerActivationKeyFixture(new Uint8Array(32).fill(13));
         const publicKey = encodeBase64(signing.publicKey, 'base64url');
         await retainRunnerCreatorMachineContentKeyTrust({
             scope: { homeServerIdentityId: scope.serverId, creatorAccountId: scope.accountId },

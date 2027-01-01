@@ -1,4 +1,5 @@
-import { signRunnerEndpointFactsV1, signRunnerConsentV1, signRunnerReadinessV1, signRunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
+import { signRunnerEndpointFactsV1, signRunnerConsentV1, signRunnerReadinessV1, signRunnerBrokerReadinessRequestV1, signRunnerClaimV1, signRunnerMachineContentKeyBindingV1, signRunnerActivationStatementV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
@@ -11,10 +12,10 @@ import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/prot
 import tweetnacl from 'tweetnacl';
 import { expect } from 'vitest';
 import { runnerActivationProjectionBindingV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
-import { createRunnerEndpointFactsBoxContextV1, signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
+import { createRunnerEndpointFactsBoxContextV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import { claimEphemeralRunnerActivation } from './activationClaim';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodeBase64, encodePlainMachineStoredContent, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
-import { computeRunnerMachineContentKeyFingerprintV1, sealRunnerMachineContentKeyVerifierFactV1, signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
+import { computeRunnerMachineContentKeyFingerprintV1, sealRunnerMachineContentKeyVerifierFactV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
 import zipVector from '../../../../../packages/release-runtime/tests/fixtures/runnerZipMinisign.json';
 import { mutateSessionDraft as mutateSessionDraftWithAuthentication } from '@/app/account/sessionDrafts/sessionDraftService';
 import { db } from '@/storage/db';
@@ -207,7 +208,7 @@ export async function activationFixture(
             : await enrollActivationCreator(account.id, recoverySecret);
         const recipient = enrolledCreator && await readRunnerCreatorRecipient(account.id);
         if (recipient && recipient.status !== 'ready') throw new Error('Expected the enrolled creator recipient');
-        const activationKey = tweetnacl.sign.keyPair();
+        const activationKey = runnerActivationKeyFixture();
         const request = {
             v: 1, activationId: randomUUID(), draftId, homeServerIdentityId: 'srv_activation_service',
             activationSigningPublicKey: encodeBase64(activationKey.publicKey, 'base64url'),
@@ -590,8 +591,8 @@ export async function protectedMaterializationRequest(
         const payload = { domain: 'happier.ephemeral-runner.account-recipient-birth.v1', activationId,
             homeId: activation.homeServerIdentityId, accountId: fixture.account.id, sessionId: activation.sessionId, machineId: activation.machineId,
             bindingFingerprint, sessionDataKey: session.encryptedDataKey, machineDataKey: machine.encryptedDataKey };
-        return { bindingFingerprint, activationSignature: encodeBase64(tweetnacl.sign.detached(
-            new TextEncoder().encode(createCanonicalJsonSigningInput(payload)), fixture.activationKey.secretKey), 'base64url') };
+        return { bindingFingerprint, activationSignature: signRunnerActivationStatementV1(
+            new TextEncoder().encode(createCanonicalJsonSigningInput(payload)), fixture.activationKey.secretKey) };
     };
     const request = { ...base, session: { ...base.session, dataEncryptionKey: session.encryptedDataKey },
         machine: { ...base.machine, dataEncryptionKey: machine.encryptedDataKey },

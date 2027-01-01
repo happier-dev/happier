@@ -1,3 +1,5 @@
+import { signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -7,13 +9,11 @@ import {
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import tweetnacl from 'tweetnacl';
 import { Encryption } from '@/sync/encryption/encryption';
 import { createFakeCryptoWorker } from '@/sync/encryption/nativeCryptoWorker/fakeCryptoWorker';
 import { createDeferred } from '@/dev/testkit';
 import {
     computeRunnerMachineContentKeyFingerprintV1,
-    signRunnerMachineContentKeyBindingV1,
 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
 import {
     encodeBase64} from '@happier-dev/protocol/crypto/base64';
@@ -513,7 +513,7 @@ describe('resolveScopedMachineTransport', () => {
     });
 
     it('rejects a Runner transport whose creator proof does not match the exact installation', async () => {
-        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21));
+        const signing = runnerActivationKeyFixture(new Uint8Array(32).fill(21));
         const dataKey = new Uint8Array(32).fill(23);
         const binding = signRunnerMachineContentKeyBindingV1({
             payload: {

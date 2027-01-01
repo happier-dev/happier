@@ -1,3 +1,4 @@
+import { runnerActivationKeyFixture } from '../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { randomUUID } from 'node:crypto';
 
 import Fastify from 'fastify';
@@ -74,7 +75,7 @@ describe('ephemeral Runner activation (SQLite integration)', () => {
                 activationId: randomUUID(),
                 draftId,
                 homeServerIdentityId: 'srv_runner_activation_test',
-                activationSigningPublicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url'),
+                activationSigningPublicKey: encodeBase64(runnerActivationKeyFixture().publicKey, 'base64url'),
                 activationExpiresAt: null,
                 workspace: { kind: 'choose_on_endpoint' as const },
                 authoringCommitment: encodeBase64(tweetnacl.randomBytes(32), 'base64url'),

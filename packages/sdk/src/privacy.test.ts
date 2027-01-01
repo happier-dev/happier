@@ -1,3 +1,5 @@
+import { signRunnerClaimV1, signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { installationKeyPairFixture } from '../../protocol/src/machines/identity/installationRecipientV1.testkit';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -12,8 +14,6 @@ import {
   computeRunnerMachineContentKeyFingerprintV1,
   sealEncryptedDataKeyEnvelopeV1,
   sealRunnerMachineContentKeyVerifierFactV1,
-  signRunnerClaimV1,
-  signRunnerMachineContentKeyBindingV1,
   wrapApiTokenEncryptionAccessV1,
 } from '@happier-dev/protocol';
 import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
@@ -132,7 +132,7 @@ function buildRunnerBootstrapRow(overrides: Readonly<{
   const machineId = overrides.machineId ?? RUNNER_MACHINE_ID;
   const activationId = '11111111-2222-4333-8444-555555555555';
   const installationId = 'installation-1';
-  const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(overrides.activationSeed ?? 5));
+  const signing = runnerActivationKeyFixture(new Uint8Array(32).fill(overrides.activationSeed ?? 5));
   const binding = signRunnerMachineContentKeyBindingV1({
     payload: {
       v: 1,

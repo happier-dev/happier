@@ -24,12 +24,12 @@ describe("ephemeral Runner MySQL persistence", () => {
                 ) VALUES (
                     'activation','activation-account',7,'draft','reserved-session','reserved-machine','materialized',
                     'creating_session','choose_on_endpoint',
-                    'home','public-key','commitment',JSON_OBJECT('v',1),JSON_OBJECT('v',1),JSON_OBJECT('v',1),JSON_OBJECT('v',1),
+                    'home',REPEAT('k',2603),'commitment',JSON_OBJECT('v',1),JSON_OBJECT('v',1),JSON_OBJECT('v',1),JSON_OBJECT('v',1),
                     JSON_OBJECT('v',1),JSON_OBJECT('v',1),JSON_OBJECT('v',1),JSON_OBJECT('v',1),JSON_OBJECT('v',1),JSON_OBJECT('v',1),CURRENT_TIMESTAMP(3)
                 )
             `);
-            expect(await db.$queryRawUnsafe("SELECT `progressPhase` FROM `EphemeralRunnerActivation` WHERE `id`='activation'"))
-                .toEqual([{ progressPhase: "creating_session" }]);
+            expect(await db.$queryRawUnsafe("SELECT `progressPhase`, `activationSigningPublicKey` FROM `EphemeralRunnerActivation` WHERE `id`='activation'"))
+                .toEqual([{ progressPhase: "creating_session", activationSigningPublicKey: "k".repeat(2_603) }]);
 
             await expect(db.$executeRawUnsafe(`
                 INSERT INTO \`EphemeralRunnerActivation\` (

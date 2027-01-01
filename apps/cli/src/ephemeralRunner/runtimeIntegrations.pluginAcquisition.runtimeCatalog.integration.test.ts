@@ -2,6 +2,7 @@
 // from a creator-added marketplace source is acquired by a fresh endpoint whose
 // activation-local Home has never seen that source. Only the index fetch and the
 // npm registry transport — genuine network boundaries — are replaced.
+import { runnerActivationKeyFixture } from '../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { createHash } from 'node:crypto';
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -15,7 +16,6 @@ import { createPluginCompatibilityProjectionV1, PluginManifestV2Schema } from '@
 import { projectExpectedMarketplaceListing } from '@happier-dev/protocol/marketplace/internal';
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace/marketplaceSourceRegistryV1';
 import { createRegistryHostV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
-import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const boundary = vi.hoisted(() => ({
@@ -108,7 +108,7 @@ afterEach(async () => {
 });
 
 async function writeActivationFile(activationFilePath: string, seedByte: number): Promise<void> {
-  const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(seedByte));
+  const activationKey = runnerActivationKeyFixture(new Uint8Array(32).fill(seedByte));
   await writeFile(activationFilePath, JSON.stringify({
     v: 1,
     home: {

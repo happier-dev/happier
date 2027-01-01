@@ -1,3 +1,5 @@
+import { signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -15,7 +17,6 @@ import {
   SESSION_SYNC_PROTOCOL_VERSION_RUNTIME_ACTIVITY,
   sealEncryptedDataKeyEnvelopeV1,
   sealRunnerMachineContentKeyVerifierFactV1,
-  signRunnerMachineContentKeyBindingV1,
   wrapApiTokenEncryptionAccessV1,
 } from '@happier-dev/protocol';
 import {
@@ -37,7 +38,6 @@ import { resolveRunnerMcpMaterialV1 } from '@happier-dev/protocol/ephemeralRunne
 import { runnerArtifactTargetForPlatform } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import tweetnacl from 'tweetnacl';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -164,7 +164,7 @@ const apiTokenEncryptionAccess = {
  * activation identity, and that identity sealed for Account readers.
  */
 function buildRunnerBootstrapRow(contentKey: Uint8Array = RUNNER_MACHINE_CONTENT_KEY) {
-  const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+  const signing = runnerActivationKeyFixture(new Uint8Array(32).fill(13));
   const binding = signRunnerMachineContentKeyBindingV1({
     payload: {
       v: 1,
@@ -520,7 +520,7 @@ describe('production Ephemeral Runner composition under an e2ee bootstrap', () =
     const activationFilePath = join(root, 'happier-runner.activation.json');
     const pluginRoot = join(root, 'sample-plugin');
     await installProviderAwareSamplePlugin({ happyHomeDir: root, pluginRoot });
-    const activationSigningKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+    const activationSigningKey = runnerActivationKeyFixture(new Uint8Array(32).fill(13));
     const artifactTarget = runnerArtifactTargetForPlatform({
       os: process.platform === 'win32' ? 'windows' : process.platform,
       arch: process.arch,

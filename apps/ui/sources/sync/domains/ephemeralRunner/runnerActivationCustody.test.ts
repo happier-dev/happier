@@ -1,10 +1,10 @@
+import { signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import type { RunnerActivationBindingV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
 import type { RunnerActivationProjectionV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
-import { signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import {

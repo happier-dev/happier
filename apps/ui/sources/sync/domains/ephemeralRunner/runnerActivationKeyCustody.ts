@@ -1,6 +1,5 @@
-import tweetnacl from 'tweetnacl';
-import { HappierRunnerActivationFileV1Schema } from '@happier-dev/protocol/ephemeralRunner/activationFile';
-import { RunnerActivationCreateRequestV1Schema } from '@happier-dev/protocol/ephemeralRunner/activation';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { RunnerActivationCreateRequestV1Schema, RunnerActivationSigningPrivateKeySchema } from '@happier-dev/protocol/ephemeralRunner/activation';
 import { readDeviceLocalStorageString, writeDeviceLocalStorageString, removeDeviceLocalStorageString } from '@/auth/storage/deviceLocalStorage';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { digest } from '@/platform/digest';
@@ -34,6 +33,18 @@ async function keyHandleFor(scope: ServerAccountScope, activationId: string): Pr
     return `happier-runner-activation-v1.${encodeBase64(scopeDigest, 'base64url')}.${activationId}`;
 }
 
+/** The stored value is the key's 32-byte seed. The ML-DSA library loads on first use, never at the App's start. */
+async function readStoredKey(keyHandle: string): Promise<Readonly<{ privateKey: string; activationSigningPublicKey: string }>> {
+    const parsed = RunnerActivationSigningPrivateKeySchema.safeParse(await readDeviceLocalStorageString(keyHandle));
+    if (!parsed.success) throw new RunnerActivationKeyUnavailableError();
+    const seed = decodeBase64(parsed.data, 'base64url');
+    try {
+        return { privateKey: parsed.data, activationSigningPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url') };
+    } finally {
+        seed.fill(0);
+    }
+}
+
 async function verifyHandle(scope: ServerAccountScope, custody: RunnerActivationKeyCustody): Promise<void> {
     if (custody.keyHandle !== await keyHandleFor(scope, custody.activationId)) throw new RunnerActivationKeyUnavailableError();
 }
@@ -45,20 +56,19 @@ export async function createRunnerActivationKeyCustody(
 ): Promise<RunnerActivationKeyCustody> {
     const activationId = randomUUID();
     const keyHandle = await keyHandleFor(scope, activationId);
-    const seed = getRandomBytes(tweetnacl.sign.seedLength);
-    const pair = tweetnacl.sign.keyPair.fromSeed(seed);
+    const seed = getRandomBytes(32);
     try {
-        const privateKey = encodeBase64(pair.secretKey, 'base64url');
+        const privateKey = encodeBase64(seed, 'base64url');
         await writeDeviceLocalStorageString(keyHandle, privateKey);
-        if (await readDeviceLocalStorageString(keyHandle) !== privateKey) throw new RunnerActivationKeyUnavailableError();
+        const stored = await readStoredKey(keyHandle);
+        if (stored.privateKey !== privateKey) throw new RunnerActivationKeyUnavailableError();
         await registerRunnerCreatorCustodyActivation(scope, activationId, draftId);
-        return { activationId, keyHandle, activationSigningPublicKey: encodeBase64(pair.publicKey, 'base64url') };
+        return { activationId, keyHandle, activationSigningPublicKey: stored.activationSigningPublicKey };
     } catch {
         await removeDeviceLocalStorageString(keyHandle).catch(() => undefined);
         throw new RunnerActivationKeyUnavailableError();
     } finally {
         seed.fill(0);
-        pair.secretKey.fill(0);
     }
 }
 
@@ -69,17 +79,8 @@ export async function openRunnerActivationKeyCustody(
 ): Promise<RunnerActivationKeyCustody> {
     const keyHandle = await keyHandleFor(scope, activationId);
     try {
-        const encoded = await readDeviceLocalStorageString(keyHandle);
-        const parsed = HappierRunnerActivationFileV1Schema.shape.activation.shape.signingPrivateKeyBase64Url.safeParse(encoded);
-        if (!parsed.success) throw new RunnerActivationKeyUnavailableError();
-        const secretKey = decodeBase64(parsed.data, 'base64url');
-        const pair = tweetnacl.sign.keyPair.fromSecretKey(secretKey);
-        try {
-            return { activationId, keyHandle, activationSigningPublicKey: encodeBase64(pair.publicKey, 'base64url') };
-        } finally {
-            secretKey.fill(0);
-            pair.secretKey.fill(0);
-        }
+        const { activationSigningPublicKey } = await readStoredKey(keyHandle);
+        return { activationId, keyHandle, activationSigningPublicKey };
     } catch {
         throw new RunnerActivationKeyUnavailableError();
     }
@@ -89,18 +90,9 @@ export async function openRunnerActivationKeyCustody(
 export async function readRunnerActivationSigningKey(scope: ServerAccountScope, custody: RunnerActivationKeyCustody): Promise<string> {
     await verifyHandle(scope, custody);
     try {
-        const value = await readDeviceLocalStorageString(custody.keyHandle);
-        const parsed = HappierRunnerActivationFileV1Schema.shape.activation.shape.signingPrivateKeyBase64Url.safeParse(value);
-        if (!parsed.success) throw new RunnerActivationKeyUnavailableError();
-        const secretKey = decodeBase64(parsed.data, 'base64url');
-        const pair = tweetnacl.sign.keyPair.fromSecretKey(secretKey);
-        try {
-            if (encodeBase64(pair.publicKey, 'base64url') !== custody.activationSigningPublicKey) throw new RunnerActivationKeyUnavailableError();
-        } finally {
-            secretKey.fill(0);
-            pair.secretKey.fill(0);
-        }
-        return parsed.data;
+        const stored = await readStoredKey(custody.keyHandle);
+        if (stored.activationSigningPublicKey !== custody.activationSigningPublicKey) throw new RunnerActivationKeyUnavailableError();
+        return stored.privateKey;
     } catch {
         throw new RunnerActivationKeyUnavailableError();
     }

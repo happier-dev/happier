@@ -1,3 +1,5 @@
+import { signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -14,7 +16,6 @@ import {
   normalizeActionsSettingsV1,
   sealEncryptedDataKeyEnvelopeV1,
   sealRunnerMachineContentKeyVerifierFactV1,
-  signRunnerMachineContentKeyBindingV1,
 } from '@happier-dev/protocol';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
@@ -245,7 +246,7 @@ describe('credentialed CLI relation source-key preparation composition', () => {
                 sessionCreationCorrespondenceV1: creationCorrespondence })),
       }) };
     });
-    const signing = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const signing = runnerActivationKeyFixture(new Uint8Array(32).fill(19));
     const bindingPayload = {
       v: 1 as const,
       purpose: 'happier.ephemeral-runner.machine-content-key' as const,

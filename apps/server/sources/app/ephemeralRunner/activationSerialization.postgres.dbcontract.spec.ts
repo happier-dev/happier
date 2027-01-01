@@ -1,11 +1,11 @@
-import { signRunnerActivationProgressUpdateV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
+import { signRunnerActivationProgressUpdateV1, signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol';
-import { signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import { db, initDbPostgres } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
@@ -28,7 +28,7 @@ const homeServerIdentityId = 'srv_activation_serialization';
 
 async function fixture() {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-    const activationKey = tweetnacl.sign.keyPair();
+    const activationKey = runnerActivationKeyFixture();
     const row = await db.ephemeralRunnerActivation.create({ data: {
         id: randomUUID(), creatorAccountId: account.id, creatorTokenEpoch: account.tokenEpoch,
         draftId: randomUUID(), sessionId: randomUUID(), machineId: randomUUID(), state: 'pending',

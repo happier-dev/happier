@@ -1,4 +1,6 @@
-import tweetnacl from 'tweetnacl';
+import { runnerActivationKeyFixture } from '../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { computeRunnerAuthoringCommitmentV1, type RunnerPreparedAuthoringV1 } from '@happier-dev/protocol/ephemeralRunner/launchManifest';
 import type { RunnerEndpointFactsRecipientV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
 import { RunnerActivationProjectionV1Schema } from '@happier-dev/protocol/ephemeralRunner/projection';
@@ -17,9 +19,9 @@ export function createMaterializedRunnerProjectionFixture(input: Readonly<{
     preparedAuthoring: RunnerPreparedAuthoringV1;
     endpointFactsRecipient?: RunnerEndpointFactsRecipientV1;
 }>) {
-    const activationKey = tweetnacl.sign.keyPair();
-    const installationKey = tweetnacl.sign.keyPair();
-    const signature = encodeBase64(new Uint8Array(64), 'base64url');
+    const activationKey = runnerActivationKeyFixture();
+    const installationKey = installationKeyPairFixture();
+    const signature = encodeBase64(new Uint8Array(3_309), 'base64url');
     const launchManifestCommitment = encodeBase64(new Uint8Array(32).fill(7), 'base64url');
     const binding = {
         activationId: input.activationId, homeServerIdentityId: input.scope.serverId,
@@ -32,8 +34,10 @@ export function createMaterializedRunnerProjectionFixture(input: Readonly<{
     };
     const claimPayload = {
         v: 1 as const, purpose: 'happier.ephemeral-session-runner.claim' as const, binding,
-        installation: { installationId: 'runner-installation', publicKey: encodeBase64(installationKey.publicKey, 'base64url'), installationXWingPublicKey: runnerXWingPublicKey,
-            proof: { version: 1 as const, algorithm: 'ed25519' as const, signature } },
+        installation: { installationId: 'runner-installation', publicKey: encodeBase64(installationKey.ed25519PublicKey, 'base64url'),
+            mlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url'), installationXWingPublicKey: runnerXWingPublicKey,
+            proof: signMachineInstallationProof({ payload: { version: 1, installationXWingPublicKey: runnerXWingPublicKey,
+                installationId: 'runner-installation', machineId: binding.machineId, accountId: binding.creatorAccountId }, privateKey: installationKey.secretKey }) },
         protocolEpoch: 1 as const,
     };
     const credentialSelectionBinding = {

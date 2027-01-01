@@ -1221,7 +1221,7 @@ export class Encryption {
                 open: async row => {
                     const openedKey = row.dataEncryptionKey ? await this.decryptEncryptionKey(row.dataEncryptionKey,
                         { ...scope, dataKeyPurpose: 'machine', workClass: 'interactive' }) : null;
-                    const resolution = resolvePublishedMachineDataEncryptionKeyV1({ machine: row, openedDataEncryptionKey: openedKey,
+                    const resolution = await resolvePublishedMachineDataEncryptionKeyV1({ machine: row, openedDataEncryptionKey: openedKey,
                         expectedAccountMode: row.access?.resourceMode ?? row.storageMode ?? targetMode, viewerAccountId: params.custodianAccountId });
                     if (resolution.status === 'unavailable') throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
                     if (resolution.status === 'plain') {

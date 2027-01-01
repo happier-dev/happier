@@ -3,6 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 
 import { HomeConnectionDescriptorV1Schema } from '../auth/accountDirectory.js';
 import { isValidEd25519PublicKey } from '../crypto/ed25519.js';
+import { MachineInstallationMlDsa65PublicKeySchema, MachineInstallationStatementSignatureSchema } from '../machines/identity/installationKeySchemas.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import { ResourceCurrentAccountRecipientV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { RunnerArtifactIdentityV1Schema } from './runnerArtifact.js';
@@ -12,12 +13,17 @@ function encodedBytes(length: number) {
   return z.string().check(z.length(Math.ceil(length * 8 / 6)), z.refine((value) => decodeCanonicalBase64UrlFixedLength(value, length) !== null, 'Expected canonical unpadded base64url bytes'));
 }
 
+/** An Ed25519 key that only names an Account or a computer here; nothing is checked with it. */
 export const RunnerPublicKeySchema = encodedBytes(32).check(z.refine((value) => {
   const bytes = decodeCanonicalBase64UrlFixedLength(value, 32);
   return bytes !== null && isValidEd25519PublicKey(bytes);
 }, 'Invalid Ed25519 public key'));
 export const RunnerSha256CommitmentSchema = encodedBytes(32);
-export const RunnerSignatureSchema = encodedBytes(64);
+/** The activation key. It signs the claim and the creator's two statements; runnerStatements.ts signs and checks them. */
+export const RunnerActivationSigningPublicKeySchema = MachineInstallationMlDsa65PublicKeySchema;
+export const RunnerActivationSignatureSchema = MachineInstallationStatementSignatureSchema;
+/** What the package and the creator's device keep of that key: its 32-byte seed. */
+export const RunnerActivationSigningPrivateKeySchema = encodedBytes(32);
 
 // Activation bindings carry existing persisted Account/Session/Machine ids;
 // the supported MySQL string identity columns are bounded to 191 characters.
@@ -49,7 +55,7 @@ const RunnerActivationBindingFieldsV1Schema = lazyZodSchema(() => z.strictObject
   workspace: TemporaryComputerWorkspaceV1Schema,
   sessionId: RunnerResourceIdSchema,
   machineId: RunnerResourceIdSchema,
-  activationSigningPublicKey: RunnerPublicKeySchema,
+  activationSigningPublicKey: RunnerActivationSigningPublicKeySchema,
   authoringCommitment: RunnerSha256CommitmentSchema,
   artifact: RunnerArtifactIdentityV1Schema,
   endpointFactsRecipient: RunnerEndpointFactsRecipientV1Schema,
@@ -65,7 +71,7 @@ export const RunnerActivationCreateRequestV1Schema = lazyZodSchema(() => z.stric
   /** Explicit creator consent for this exact activation to retain current Team-authentication evidence. */
   authorizeUnattendedTeamAccess: z.optional(z.literal(true)),
   homeServerIdentityId: CanonicalHomeIdentitySchema,
-  activationSigningPublicKey: RunnerPublicKeySchema,
+  activationSigningPublicKey: RunnerActivationSigningPublicKeySchema,
   activationExpiresAt: z.nullable(z.number().check(z.int(), z.nonnegative(), z.int())),
   workspace: TemporaryComputerWorkspaceV1Schema,
   authoringCommitment: RunnerSha256CommitmentSchema,

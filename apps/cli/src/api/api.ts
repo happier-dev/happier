@@ -1680,8 +1680,8 @@ export class ApiClient {
         open: async raw => {
           const mode = raw.access?.resourceMode ?? raw.storageMode ?? accountMode;
           if (!canBorrowHistory || mode !== 'e2ee' || raw.metadata === null
-            || resolvePublishedMachineDataEncryptionKeyV1({ machine: raw, openedDataEncryptionKey: null,
-              expectedAccountMode: mode, viewerAccountId: custodianAccountId }).status !== 'legacy') {
+            || (await resolvePublishedMachineDataEncryptionKeyV1({ machine: raw, openedDataEncryptionKey: null,
+              expectedAccountMode: mode, viewerAccountId: custodianAccountId })).status !== 'legacy') {
             return await this.decodePublishedMachine(machineId, raw, accountMode, options?.request ? undefined : history);
           }
           await assertCurrent();

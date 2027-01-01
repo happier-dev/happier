@@ -1,5 +1,5 @@
+import { runnerActivationKeyFixture } from '../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import {
@@ -86,7 +86,7 @@ const manifest = RunnerLaunchManifestV1Schema.parse({
     workspace: { kind: 'choose_on_endpoint' as const },
     sessionId: 'session-review',
     machineId: 'machine-review',
-    activationSigningPublicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url'),
+    activationSigningPublicKey: encodeBase64(runnerActivationKeyFixture().publicKey, 'base64url'),
     authoringCommitment,
     artifact: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'b'.repeat(64) },
     endpointFactsRecipient: { mode: 'plain', creatorAccountId: 'alice-account' },

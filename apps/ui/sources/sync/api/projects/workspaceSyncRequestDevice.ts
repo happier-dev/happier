@@ -29,7 +29,7 @@ export async function readWorkspaceSyncTargetEndpointOnDevice(
         const scope = { accountId, signal: ownedSignal };
         const key = machine.dataEncryptionKey ? await encryption.decryptEncryptionKey(machine.dataEncryptionKey,
             { ...scope, dataKeyPurpose: 'machine', workClass: 'interactive' }) : null;
-        const opening = resolvePublishedMachineDataEncryptionKeyV1({ machine, openedDataEncryptionKey: key,
+        const opening = await resolvePublishedMachineDataEncryptionKeyV1({ machine, openedDataEncryptionKey: key,
             expectedAccountMode: accountMode, viewerAccountId: accountId });
         let value: unknown;
         if (opening.status === 'e2ee') {

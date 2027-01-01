@@ -1,3 +1,5 @@
+import { signRunnerClaimV1 } from "@happier-dev/protocol/ephemeralRunner/runnerStatements";
+import { runnerActivationKeyFixture } from "../../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit";
 import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -13,7 +15,6 @@ import {
     MACHINE_PLAIN_DATA_KEY_MARKER,
     encodePlainMachineStoredContent,
     sealEncryptedDataKeyEnvelopeV1,
-    signRunnerClaimV1,
 } from "@happier-dev/protocol";
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { encodeBase64 } from "@happier-dev/protocol/crypto/base64";
@@ -263,7 +264,7 @@ describe("machinesRoutes API-token admission (integration)", () => {
             installationId: "installation-1",
             machineContentKeyFingerprint:
                 `runner-machine-content-key-sha256:${"a".repeat(64)}`,
-            accountSignatureBase64Url: "A".repeat(86),
+            accountSignatureBase64Url: "A".repeat(4_412),
         };
         await db.machine.createMany({ data: [
             {
@@ -288,7 +289,7 @@ describe("machinesRoutes API-token admission (integration)", () => {
         // a Machine-targeted one does. The correspondence crosses this seam as
         // the activation's persisted, activation-signed claim, never as a bare
         // Session id the Home could author.
-        const activationSigning = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(1));
+        const activationSigning = runnerActivationKeyFixture(new Uint8Array(32).fill(1));
         const installationSigning = installationKeyPairFixture(new Uint8Array(32).fill(2));
         const activationSigningPublicKey = encodeBase64(activationSigning.publicKey, "base64url");
         const artifact = { product: "happier-runner", version: "0.3.0", target: "linux-x64", sha256: "c".repeat(64) } as const;

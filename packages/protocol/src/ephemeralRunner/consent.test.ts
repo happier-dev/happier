@@ -1,19 +1,19 @@
-import { verifyRunnerConsentV1 } from './runnerStatements.js';
+import { runnerActivationKeyFixture } from './runnerActivationKey.testkit.js';
+import { signRunnerActivationStatementV1, verifyRunnerConsentV1, signRunnerClaimV1 } from './runnerStatements.js';
 import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
 import { signMachineInstallationProof } from '../machines/identity/installationProof.js';
 import { signMachineInstallationMessage, signMachineInstallationStatement } from '../machines/identity/installationSignature.js';
 import { describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import { encodeBase64 } from '../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { signRunnerClaimV1, type RunnerClaimPayloadV1 } from './endpoint.js';
+import { type RunnerClaimPayloadV1 } from './endpoint.js';
 
 const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
 
 describe('Runner consent verification', () => {
   it('requires the claimed installation to consent to the same reviewed commitment and exact authenticated claim', () => {
-    const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+    const activationKey = runnerActivationKeyFixture(new Uint8Array(32).fill(11));
     const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(12));
     const claimPayload = {
       v: 1,
@@ -85,7 +85,8 @@ describe('Runner consent verification', () => {
         },
       })).toBeNull();
     }
-    expect(verifyRunnerConsentV1({ ...expected, consent: { ...consent, installationSignature: sign(payload, activationKey.secretKey) } })).toBeNull();
+    expect(verifyRunnerConsentV1({ ...expected, consent: { ...consent, installationSignature: signRunnerActivationStatementV1(
+      new TextEncoder().encode(createCanonicalJsonSigningInput(payload)), activationKey.secretKey) } })).toBeNull();
     expect(verifyRunnerConsentV1({ ...expected, consent: { ...consent, installationSignature: `${consent.installationSignature}=` } })).toBeNull();
   });
 });

@@ -1,10 +1,12 @@
+import { signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it } from 'vitest';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
-import { computeRunnerMachineContentKeyFingerprintV1, sealRunnerMachineContentKeyVerifierFactV1, signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol';
+import { computeRunnerMachineContentKeyFingerprintV1, sealRunnerMachineContentKeyVerifierFactV1 } from '@happier-dev/protocol';
 import { resolvePublishedMachineEncryptionContext } from './machineDataEncryptionKey';
 import { createMachineContentCodec } from './machineStoredContent';
 import { decodeBase64, encodeBase64 } from '../encryption';
@@ -32,7 +34,7 @@ describe('published Machine mode authority', async () => {
     const dataKey = new Uint8Array(32).fill(23);
     const randomBytes = (size: number) => new Uint8Array(size).fill(27);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
-    const signer = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const signer = runnerActivationKeyFixture(new Uint8Array(32).fill(31));
     const expectedRunnerMachineContentKeyBinding = { machineId: 'runner', creatorAccountId: 'creator', homeServerIdentityId: 'home' };
     const payload = {
       v: 1 as const, purpose: 'happier.ephemeral-runner.machine-content-key' as const,

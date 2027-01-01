@@ -11,14 +11,14 @@ import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import type { RunnerActivationBindingV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
-import { createRunnerEndpointFactsBoxContextV1, signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
-import { signRunnerConsentV1, signRunnerEndpointFactsV1, verifyRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { createRunnerEndpointFactsBoxContextV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
+import { signRunnerClaimV1, signRunnerConsentV1, signRunnerEndpointFactsV1, verifyRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import type { RunnerClaimV1, RunnerEndpointFactsContentV1, RunnerEndpointFactsV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import type { RunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
 import type { RunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/readiness';
 import type { RunnerEndpointDeclineResponseV1 } from '@happier-dev/protocol/ephemeralRunner/endpointProjection';
 import type { PluginInstallationReview } from '@happier-dev/protocol/marketplace/internal';
-import { deriveCliMachineInstallationMlDsa65PublicKey, signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { deriveCliMachineInstallationMlDsa65PublicKey, signCliMachineInstallationMessage, signCliMlDsa65Message } from '@/api/encryption/native25519';
 import type { PluginRegistryProfileRequirement, PluginResourceSelection } from '@/plugins/daemon/changeContract';
 import { logger } from '@/ui/logger';
 import type { RunnerActivationProgressPhaseV1 } from '@happier-dev/protocol/ephemeralRunner/progress';
@@ -613,7 +613,7 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
             protocolEpoch: 1,
           },
           activationSecretKey: input.activation.activationSecretKey,
-        });
+        }, signCliMlDsa65Message);
         // The activation key signs the claim only. Every later statement is signed
         // by the installation the claim names.
         input.activation.activationSecretKey.fill(0);

@@ -1,3 +1,5 @@
+import { signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { installationRecipientAnswerFixture, installationXWingSeedFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { MachineSessionFollowSourceGrantV1Schema } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
@@ -15,8 +17,7 @@ import { z } from 'zod/mini';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import {
   computeRunnerMachineContentKeyFingerprintV1, sealEncryptedDataKeyEnvelopeV1,
-  sealRunnerMachineContentKeyVerifierFactV1, signRunnerMachineContentKeyBindingV1,
-} from '@happier-dev/protocol';
+  sealRunnerMachineContentKeyVerifierFactV1, } from '@happier-dev/protocol';
 import {
   SessionFollowSourceKeyPrepareAuthorizationV1Schema, SessionFollowSourceKeyPrepareRequestV1Schema,
 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
@@ -132,7 +133,7 @@ it.each([
       randomBytes,
     }),
   } : { ...row(sourceSessionId, sourceKey), metadataLayoutVersion: 0 };
-  const signing = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(37));
+  const signing = runnerActivationKeyFixture(new Uint8Array(32).fill(37));
   const guestInstallation = installationKeyPairFixture(new Uint8Array(32).fill(37));
   const payload = { v: 1 as const, purpose: 'happier.ephemeral-runner.machine-content-key' as const,
     homeServerIdentityId: 'home-one', creatorAccountId: 'account-1', machineId,

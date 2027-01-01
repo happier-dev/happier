@@ -5,8 +5,9 @@ import type { XWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingBo
 import type { RunnerActivationBindingV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
 import { RunnerRuntimeBootstrapV1Schema } from '@happier-dev/protocol/ephemeralRunner/bootstrap';
 import type { RunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
-import { computeRunnerMachineContentKeyFingerprintV1, verifyRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
+import { computeRunnerMachineContentKeyFingerprintV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
 import type { RunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
+import { verifyRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import { openRunnerPacketV1 } from '@happier-dev/protocol/ephemeralRunner/sealedPacketV1';
 
 export type VerifiedRunnerRuntimeBootstrap =

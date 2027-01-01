@@ -1,3 +1,5 @@
+import { signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1, signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationRecipientFixture, machineRowKeysFixture, machineMetadataKeysFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -109,7 +111,6 @@ import {
   computeRunnerMachineContentKeyFingerprintV1,
   encodeBase64 as encodeProtocolBase64,
   sealRunnerMachineContentKeyVerifierFactV1,
-  signRunnerMachineContentKeyBindingV1,
 } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -2116,7 +2117,7 @@ describe('callMachineRpc', () => {
     it('requires the creator-signed exact Runner Machine tuple before emitting private RPC', async () => {
       const credentials = legacyCredentials(31);
       const scopedMachineKey = new Uint8Array(32).fill(37);
-      const signing = tweetnacl.sign.keyPair.fromSeed(credentials.encryption.secret);
+      const signing = runnerActivationKeyFixture(credentials.encryption.secret);
       const bindingPayload = {
         v: 1 as const,
         purpose: 'happier.ephemeral-runner.machine-content-key' as const,
@@ -2206,7 +2207,7 @@ describe('callMachineRpc', () => {
     it('does not accept a Home-supplied Runner signer for DataKey credentials', async () => {
       const credentials = accountDataKeyCredentials(31);
       const scopedMachineKey = new Uint8Array(32).fill(37);
-      const untrustedSigning = tweetnacl.sign.keyPair();
+      const untrustedSigning = runnerActivationKeyFixture();
       const bindingPayload = {
         v: 1 as const,
         purpose: 'happier.ephemeral-runner.machine-content-key' as const,

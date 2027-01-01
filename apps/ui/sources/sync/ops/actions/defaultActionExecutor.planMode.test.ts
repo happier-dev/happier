@@ -1,3 +1,4 @@
+import { runnerActivationKeyFixture } from '../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { SessionTeamCredentialBindingMetadataPatchV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
@@ -315,7 +316,7 @@ describe('default Action executor mode and catalog contracts', () => {
     if (unfocused) installHomeGovernanceBoundaries(httpBoundary);
     const target = { ...context(), serverId: targetServerId };
     const activationId = '00000000-0000-4000-8000-000000000007';
-    const signing = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const signing = runnerActivationKeyFixture(new Uint8Array(32).fill(17));
     const input = { v: 1 as const, activationId, draftId: 'runner-draft', homeServerIdentityId,
       activationSigningPublicKey: encodeBase64(signing.publicKey, 'base64url'), activationExpiresAt: null,
       workspace: { kind: 'choose_on_endpoint' as const }, authoringCommitment: 'A'.repeat(43),

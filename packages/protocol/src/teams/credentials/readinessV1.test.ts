@@ -1,11 +1,10 @@
-import { signRunnerBrokerReadinessRequestV1, verifyRunnerBrokerReadinessRequestV1 } from '../../ephemeralRunner/runnerStatements.js';
-import tweetnacl from 'tweetnacl';
+import { runnerActivationKeyFixture } from '../../ephemeralRunner/runnerActivationKey.testkit.js';
+import { signRunnerActivationStatementV1, signRunnerBrokerReadinessRequestV1, verifyRunnerBrokerReadinessRequestV1, signRunnerClaimV1 } from '../../ephemeralRunner/runnerStatements.js';
 import { installationKeyPairFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
 import { signMachineInstallationProof } from '../../machines/identity/installationProof.js';
 import { describe, expect, it } from 'vitest';
 
 import { encodeBase64 } from '../../crypto/base64.js';
-import { signRunnerClaimV1 } from '../../ephemeralRunner/endpoint.js';
 import { IrohMachineHandshakeV1Schema } from '../../connectivity/iroh/machineHandshakeV1.js';
 import {
   createRunnerBrokerReadinessSigningInputV1,
@@ -20,7 +19,7 @@ import { TeamCredentialUsageLimitMetricV1Schema } from './usageV1.js';
 const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
 
 function fixture() {
-  const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(1));
+  const activationKey = runnerActivationKeyFixture(new Uint8Array(32).fill(1));
   const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(2));
   const binding = {
     activationId: '00000000-0000-4000-8000-000000000001',
@@ -146,7 +145,8 @@ describe('Runner broker readiness protocol', () => {
       { initiator: { ...request.initiator, endpointId: 'c'.repeat(64) } },
       { target: { ...request.target, machineId: 'other-broker' } },
     ]) expect(verify({ ...request, ...patch })).toBeNull();
-    expect(verify(signRunnerBrokerReadinessRequestV1({ facts, claim, installationSecretKey: activationKey.secretKey }))).toBeNull();
+    expect(verify({ ...request, installationSignature: signRunnerActivationStatementV1(
+      new TextEncoder().encode(createRunnerBrokerReadinessSigningInputV1(facts)), activationKey.secretKey) })).toBeNull();
     expect(verify(request, { ...facts, target: { ...facts.target, endpointId: 'c'.repeat(64) } })).toBeNull();
     expect(verify(request, facts, { ...binding, creatorTokenEpoch: 4 })).toBeNull();
     expect(verify(request, facts, { ...binding, sessionId: 'other-reserved-session' })).toBeNull();

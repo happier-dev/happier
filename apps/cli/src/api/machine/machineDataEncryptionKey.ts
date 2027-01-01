@@ -100,7 +100,7 @@ export async function resolvePublishedMachineEncryptionContext(
       purpose: 'machine', history: params.history }) : null;
   const openedDataEncryptionKey = currentDataEncryptionKey ?? historicalDataEncryptionKey;
   const viewerAccountId = params.viewerAccountId ?? readAccountIdFromToken(params.credentials.token) ?? undefined;
-  const resolution = resolvePublishedMachineDataEncryptionKeyV1({
+  const resolution = await resolvePublishedMachineDataEncryptionKeyV1({
     machine: {
       id: params.machineId,
       kind: params.machineKind,

@@ -1,3 +1,4 @@
+import { runnerActivationKeyFixture } from '../../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol';
 import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
@@ -5645,13 +5646,13 @@ describe('multi-Home Session creation composition', () => {
             checksumsUrl: 'https://runner-publication.test/checksums.txt', checksumsSignatureUrl: 'https://runner-publication.test/checksums.txt.minisig',
             sizeBytes: 1, entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 1, mode: 0o755 }] }] });
         const closed = activationId ? await (async () => {
-            const [{ RunnerActivationProjectionV1Schema }, { default: tweetnacl }, { encodeBase64 }] = await Promise.all([
-                import('@happier-dev/protocol/ephemeralRunner/projection'), import('tweetnacl'), import('@/encryption/base64'),
+            const [{ RunnerActivationProjectionV1Schema }, { encodeBase64 }] = await Promise.all([
+                import('@happier-dev/protocol/ephemeralRunner/projection'), import('@/encryption/base64'),
             ]);
             return RunnerActivationProjectionV1Schema.parse({
                 activationId, draftId, homeServerIdentityId: homeA.serverIdentityId, creatorAccountId: 'account-a', creatorTokenEpoch: 0,
                 activationExpiresAt: null, workspace: { kind: 'choose_on_endpoint' }, sessionId: 'closed-session', machineId: 'closed-machine',
-                activationSigningPublicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url'), authoringCommitment: 'A'.repeat(43),
+                activationSigningPublicKey: encodeBase64(runnerActivationKeyFixture().publicKey, 'base64url'), authoringCommitment: 'A'.repeat(43),
                 artifact: publication.artifacts[0]!.identity,
                 endpointFactsRecipient: { mode: 'plain', creatorAccountId: 'account-a' },
                 state: 'closed', closeReason: 'revoked', claim: null, endpointFacts: null,

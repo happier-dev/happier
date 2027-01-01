@@ -2,8 +2,6 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { encodeBase64 } from '../crypto/base64.js';
-import { signEd25519Message, verifyEd25519Signature } from '../crypto/ed25519.js';
 import { BOX_BUNDLE_MIN_BYTES, BOX_BUNDLE_PUBLIC_KEY_BYTES } from '../crypto/boxBundleFormat.js';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { isValidBoxBundlePublicKey } from '../crypto/boxPublicKeyValidation.js';
@@ -18,10 +16,10 @@ import {
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import {
   RunnerActivationBindingV1Schema,
+  RunnerActivationSignatureSchema,
   type RunnerActivationBindingV1,
   RunnerPublicKeySchema,
   RunnerResourceIdSchema,
-  RunnerSignatureSchema,
 } from './activation.js';
 
 export const RunnerClaimPayloadV1Schema = lazyZodSchema(() => z.strictObject({
@@ -44,45 +42,10 @@ export type RunnerClaimPayloadV1 = z.infer<typeof RunnerClaimPayloadV1Schema>;
 
 export const RunnerClaimV1Schema = lazyZodSchema(() => z.strictObject({
   payload: RunnerClaimPayloadV1Schema,
-  signature: RunnerSignatureSchema,
+  /** By the activation key; `verifyRunnerClaimV1` in runnerStatements.ts checks it and the computer's own proof. */
+  signature: RunnerActivationSignatureSchema,
 }));
 export type RunnerClaimV1 = z.infer<typeof RunnerClaimV1Schema>;
-
-export function signRunnerClaimV1(params: Readonly<{
-  payload: RunnerClaimPayloadV1;
-  activationSecretKey: Uint8Array;
-}>): RunnerClaimV1 {
-  const payload = RunnerClaimPayloadV1Schema.parse(params.payload);
-  return {
-    payload,
-    signature: encodeBase64(signEd25519Message(
-      new TextEncoder().encode(createCanonicalJsonSigningInput(payload)), params.activationSecretKey,
-    ), 'base64url'),
-  };
-}
-
-/**
- * The activation key signed this claim for the expected binding. Whoever accepts a claim also checks the named
- * computer's own proof, with `verifyRunnerClaimV1` in runnerStatements.ts; the App loads this file at start and that one
- * only when it checks.
- */
-export function verifyRunnerClaimActivationSignatureV1(params: Readonly<{
-  claim: unknown;
-  expectedBinding: unknown;
-}>): RunnerClaimV1 | null {
-  const claim = RunnerClaimV1Schema.safeParse(params.claim);
-  const expected = RunnerActivationBindingV1Schema.safeParse(params.expectedBinding);
-  if (!claim.success || !expected.success) return null;
-  if (createCanonicalJsonSigningInput(claim.data.payload.binding) !== createCanonicalJsonSigningInput(expected.data)) return null;
-
-  const signature = decodeCanonicalBase64UrlFixedLength(claim.data.signature, 64);
-  const activationKey = decodeCanonicalBase64UrlFixedLength(expected.data.activationSigningPublicKey, 32);
-  if (!signature || !activationKey) return null;
-  if (!verifyEd25519Signature(
-    new TextEncoder().encode(createCanonicalJsonSigningInput(claim.data.payload)), signature, activationKey,
-  )) return null;
-  return claim.data;
-}
 
 // These are the exact runtime facts the endpoint can authoritatively observe.
 // The creator freezes them into the reviewed launch manifest and derives both

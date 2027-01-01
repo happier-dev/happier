@@ -1,7 +1,8 @@
-import { signRunnerEndpointProjectionProofV1, verifyRunnerEndpointProjectionProofV1 } from './runnerStatements.js';
+import { runnerActivationKeyFixture } from './runnerActivationKey.testkit.js';
+import { signRunnerEndpointProjectionProofV1, verifyRunnerEndpointProjectionProofV1, signRunnerMachineContentKeyBindingV1, verifyRunnerMachineContentKeyBindingV1 } from './runnerStatements.js';
 import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import { encodeBase64 } from '../crypto/base64.js';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
@@ -10,9 +11,8 @@ import { RunnerServerErrorV1Schema } from './errors.js';
 import {
   computeRunnerMachineContentKeyFingerprintV1,
   openRunnerMachineContentKeyVerifierFactV1,
+  RunnerMachineContentKeyBindingV1Schema,
   sealRunnerMachineContentKeyVerifierFactV1,
-  signRunnerMachineContentKeyBindingV1,
-  verifyRunnerMachineContentKeyBindingV1,
 } from './machineContentKeyBinding.js';
 import { VerifiedEphemeralSessionRunnerPrincipalSchema } from './principal.js';
 import { RunnerMachineMaterializationInputV1Schema } from './materialization.js';
@@ -24,7 +24,7 @@ import {
 describe('Runner authority contracts', () => {
   it('reads retained unsigned verifier facts while preserving their activation and Machine binding', () => {
     const payload = { v: 1, activationId: '00000000-0000-4000-8000-000000000001', machineId: 'machine',
-      activationSigningPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3)).publicKey, 'base64url'), retired: true };
+      activationSigningPublicKey: encodeBase64(runnerActivationKeyFixture(new Uint8Array(32).fill(3)).publicKey, 'base64url'), retired: true };
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
     const ciphertext = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'runner_machine_content_key_verifier', material, payload,
       randomBytes: length => new Uint8Array(length).fill(5) });
@@ -33,6 +33,16 @@ describe('Runner authority contracts', () => {
     expect(openRunnerMachineContentKeyVerifierFactV1({ ciphertext, material,
       expectedActivationId: payload.activationId, expectedMachineId: 'another-machine' })).toBeNull();
   });
+  it.each([null, 1])('fits a sealed activation key beside the longest Machine id into the stored binding (v2 writes since %s)', (accountScopedWriteV2At) => {
+    const fact = sealRunnerMachineContentKeyVerifierFactV1({
+      payload: { v: 1, activationId: '00000000-0000-4000-8000-000000000001', machineId: 'm'.repeat(191),
+        activationSigningPublicKey: encodeBase64(new Uint8Array(1_952).fill(3), 'base64url') },
+      material: accountScopedWriteV2At === null ? { type: 'legacy', secret: new Uint8Array(32).fill(7) }
+        : { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(7) },
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At }), randomBytes: length => new Uint8Array(length).fill(5),
+    });
+    expect(RunnerMachineContentKeyBindingV1Schema.shape.creatorVerifierFactCiphertext.safeParse(fact).success).toBe(true);
+  });
   it('admits the server error for a declared but invalid Runner publication', () => {
     expect(RunnerServerErrorV1Schema.safeParse({
       error: 'runner_artifact_publication_invalid',
@@ -40,7 +50,7 @@ describe('Runner authority contracts', () => {
   });
 
   it('requires the canonical Plain Machine marker or a bound encrypted envelope', () => {
-    const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const signing = runnerActivationKeyFixture(new Uint8Array(32).fill(3));
     const binding = signRunnerMachineContentKeyBindingV1({
       payload: {
         v: 1,
@@ -82,7 +92,7 @@ describe('Runner authority contracts', () => {
   });
 
   it('binds the scoped Machine key to exact Home, activation, Account, Machine, and installation facts', () => {
-    const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const signing = runnerActivationKeyFixture(new Uint8Array(32).fill(7));
     const payload = {
       v: 1 as const,
       purpose: 'happier.ephemeral-runner.machine-content-key' as const,
@@ -101,10 +111,7 @@ describe('Runner authority contracts', () => {
     expect(payload.machineContentKeyFingerprint).toBe(
       'runner-machine-content-key-sha256:8c0cc17a04942cc4f8e0fe0b302606d3108860c126428ba2ceeb5f9ed41c2b05',
     );
-    expect(expectedKey).toBe('6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw');
-    expect(binding.accountSignatureBase64Url).toBe(
-      'h8UtzqzPU81E_i4z4eJqYPwZGXo05FBieteOwMbBsjf8bNuTvIZHPW3e364u5nctPk_Veqo_KD10Hcc_jNlACQ',
-    );
+    expect(createHash('sha256').update(expectedKey).digest('hex')).toBe('759954a856c3795ffea58ecc876fa6d2397bae541ef28eba31a7cc16f4d5743d');
     expect(verifyRunnerMachineContentKeyBindingV1({ binding, expectedPayload: payload, expectedAccountSigningPublicKey: expectedKey })).toEqual(binding);
     for (const key of ['homeServerIdentityId', 'activationId', 'creatorAccountId', 'machineId', 'installationId', 'machineContentKeyFingerprint'] as const) {
       expect(verifyRunnerMachineContentKeyBindingV1({

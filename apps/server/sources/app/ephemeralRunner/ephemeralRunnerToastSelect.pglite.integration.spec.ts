@@ -1,4 +1,5 @@
-import { signRunnerConsentV1, signRunnerEndpointFactsV1, signRunnerEndpointProjectionProofV1, signRunnerReadinessV1, signRunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
+import { signRunnerConsentV1, signRunnerEndpointFactsV1, signRunnerEndpointProjectionProofV1, signRunnerReadinessV1, signRunnerBrokerReadinessRequestV1, signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { createHash, randomUUID } from 'node:crypto';
@@ -7,7 +8,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import type { Prisma } from '@prisma/client';
-import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import {
@@ -18,7 +18,6 @@ import {
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { RunnerActivationBindingV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
-import { signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 
 import { applyPostgresMigrations } from '../../../scripts/prismaMigrations';
 import { openPgliteMigrationSession, type PgliteMigrationSession } from '../../../scripts/pgliteMigrationSession';
@@ -199,7 +198,7 @@ describe('EphemeralRunnerActivation PostgreSQL TOAST detoast avoidance & envelop
         const sessionId = `runner-sess-${randomUUID()}`;
         const machineId = `runner-mach-${randomUUID()}`;
         const draftId = randomUUID();
-        const activationKey = tweetnacl.sign.keyPair();
+        const activationKey = runnerActivationKeyFixture();
         const installationKey = installationKeyPairFixture();
         const installationId = randomUUID();
         const authoringCommitment = encodeBase64(new Uint8Array(32).fill(51), 'base64url');

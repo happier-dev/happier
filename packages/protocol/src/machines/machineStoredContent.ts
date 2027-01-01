@@ -11,9 +11,8 @@ import {
   openRunnerMachineContentKeyVerifierFactV1,
   readRunnerMachineContentKeyBindingSignedPayloadV1,
   RunnerMachineContentKeyBindingV1Schema,
-  verifyRunnerMachineContentKeyBindingV1,
 } from '../ephemeralRunner/machineContentKeyBinding.js';
-import { RunnerClaimV1Schema, verifyRunnerClaimActivationSignatureV1 } from '../ephemeralRunner/endpoint.js';
+import { RunnerClaimV1Schema } from '../ephemeralRunner/endpoint.js';
 import { MachineKindFromLegacyProjectionSchema } from './machineKind.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { MachineFinitePolicyV1StoredSchema } from './machineFinitePolicyV1.js';
@@ -317,6 +316,7 @@ export type ExpectedRunnerMachineContentKeyBindingV1 = Readonly<{
  * nothing here: the Home and the creator check it when they accept the claim.
  */
 function runnerClaimCorrespondsV1(params: Readonly<{
+  verifyClaim: typeof import('../ephemeralRunner/runnerStatements.js').verifyRunnerClaimActivationSignatureV1;
   claim: unknown;
   sessionId: string;
   activationId: string;
@@ -336,7 +336,7 @@ function runnerClaimCorrespondsV1(params: Readonly<{
     || claimed.activationSigningPublicKey !== params.activationSigningPublicKey
     || parsed.data.payload.installation.installationId !== params.installationId
   ) return false;
-  return verifyRunnerClaimActivationSignatureV1({ claim: parsed.data, expectedBinding: claimed }) !== null;
+  return params.verifyClaim({ claim: parsed.data, expectedBinding: claimed }) !== null;
 }
 
 /**
@@ -357,8 +357,11 @@ function runnerClaimCorrespondsV1(params: Readonly<{
  * classifies the row by itself. Either fact makes the persistent fallback
  * unreachable, so relabelling a Runner `persistent` — or omitting the kind —
  * fails closed instead of disclosing a Home-chosen key.
+ *
+ * The App loads this file at start. The ML-DSA library loads only here, for the first Runner key that reaches its check;
+ * if it can't load, that Machine stays locked until the next read.
  */
-export function resolvePublishedMachineDataEncryptionKeyV1(params: Readonly<{
+export async function resolvePublishedMachineDataEncryptionKeyV1(params: Readonly<{
   machine: PublishedMachineDataEncryptionKeyV1;
   openedDataEncryptionKey: Uint8Array | null;
   expectedRunnerBinding?: ExpectedRunnerMachineContentKeyBindingV1;
@@ -372,7 +375,7 @@ export function resolvePublishedMachineDataEncryptionKeyV1(params: Readonly<{
    * Runner direction is assertable: nothing trusts "this is persistent".
    */
   trustedMachineKind?: 'ephemeral_session_runner';
-}>): PublishedMachineDataEncryptionKeyResolutionV1 {
+}>): Promise<PublishedMachineDataEncryptionKeyResolutionV1> {
   const machineKind = MachineKindFromLegacyProjectionSchema.safeParse(params.machine.kind);
   if (!machineKind.success) return { status: 'unavailable' };
 
@@ -457,13 +460,16 @@ export function resolvePublishedMachineDataEncryptionKeyV1(params: Readonly<{
       })
       : null);
   if (!authenticatedPayload || !expectedAccountSigningPublicKey) return { status: 'unavailable' };
-  const verified = verifyRunnerMachineContentKeyBindingV1({
+  const statements = await import('../ephemeralRunner/runnerStatements.js').catch(() => null);
+  if (!statements) return { status: 'unavailable' };
+  const verified = statements.verifyRunnerMachineContentKeyBindingV1({
     binding: binding.data,
     expectedPayload: authenticatedPayload,
     expectedAccountSigningPublicKey,
   });
   if (!verified) return { status: 'unavailable' };
   if (expected.sessionId !== undefined && !runnerClaimCorrespondsV1({
+    verifyClaim: statements.verifyRunnerClaimActivationSignatureV1,
     claim: params.machine.runnerClaim,
     sessionId: expected.sessionId,
     activationId: binding.data.activationId,

@@ -1,10 +1,10 @@
+import { runnerActivationKeyFixture } from '../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { IROH_DESCRIPTOR_MAX_RELAY_URLS } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
-import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { readVerifiedEphemeralRunnerActivationFile } from './activationFile';
@@ -12,7 +12,7 @@ import { readVerifiedEphemeralRunnerActivationFile } from './activationFile';
 const roots: string[] = [];
 
 function fixture() {
-  const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+  const signing = runnerActivationKeyFixture(new Uint8Array(32).fill(17));
   return {
     v: 1 as const,
     home: {
@@ -65,12 +65,12 @@ describe('readVerifiedEphemeralRunnerActivationFile', () => {
       machineId: value.activation.machineId,
       sessionId: value.activation.sessionId,
       activationSigningPublicKey: encodeBase64(
-        tweetnacl.sign.keyPair.fromSecretKey(verified.activationSecretKey).publicKey,
+        runnerActivationKeyFixture(verified.activationSecretKey).publicKey,
         'base64url',
       ),
     });
     verified.dispose();
-    expect([...verified.activationSecretKey]).toEqual(new Array(64).fill(0));
+    expect([...verified.activationSecretKey]).toEqual(new Array(32).fill(0));
   });
 
   it('rejects tampering and a substituted artifact while accepting a schema-valid large descriptor', async () => {

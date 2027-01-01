@@ -1,11 +1,10 @@
-import { signRunnerBrokerReadinessRequestV1 } from './runnerStatements.js';
+import { runnerActivationKeyFixture } from './runnerActivationKey.testkit.js';
+import { signRunnerBrokerReadinessRequestV1, signRunnerClaimV1 } from './runnerStatements.js';
 import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
 import { signMachineInstallationProof } from '../machines/identity/installationProof.js';
 import { describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import { encodeBase64 } from '../crypto/base64.js';
-import { signRunnerClaimV1 } from './endpoint.js';
 import { RunnerReadinessPayloadV1Schema } from './readiness.js';
 
 const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
@@ -13,7 +12,7 @@ const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64
 const commitment = encodeBase64(new Uint8Array(32).fill(4), 'base64url');
 
 function fixture() {
-  const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(1));
+  const activationKey = runnerActivationKeyFixture(new Uint8Array(32).fill(1));
   const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(2));
   const binding = {
     activationId: '00000000-0000-4000-8000-000000000013',

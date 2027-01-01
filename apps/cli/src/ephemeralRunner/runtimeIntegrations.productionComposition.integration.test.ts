@@ -1,3 +1,4 @@
+import { runnerActivationKeyFixture } from '../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -18,7 +19,6 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
-import tweetnacl from 'tweetnacl';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
@@ -355,7 +355,7 @@ describe('production Ephemeral Runner composition', () => {
     const activationFilePath = join(root, 'happier-runner.activation.json');
     const pluginRoot = join(root, 'sample-plugin');
     await installProviderAwareSamplePlugin({ happyHomeDir: root, pluginRoot });
-    const activationSigningKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+    const activationSigningKey = runnerActivationKeyFixture(new Uint8Array(32).fill(13));
     const artifactTarget = runnerArtifactTargetForPlatform({
       os: process.platform === 'win32' ? 'windows' : process.platform,
       arch: process.arch,

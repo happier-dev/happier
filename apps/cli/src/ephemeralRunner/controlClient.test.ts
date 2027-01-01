@@ -361,7 +361,7 @@ describe('ephemeral Runner HTTP control client', () => {
           machineId: 'machine-1',
           installationId: 'installation-1',
           machineContentKeyFingerprint: `runner-machine-content-key-sha256:${'a'.repeat(64)}`,
-          accountSignatureBase64Url: encodeBase64(new Uint8Array(64).fill(4), 'base64url'),
+          accountSignatureBase64Url: encodeBase64(new Uint8Array(3_309).fill(4), 'base64url'),
         } } },
       }),
       pollIntervalMs: 0,

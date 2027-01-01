@@ -1,5 +1,5 @@
+import { runnerActivationKeyFixture } from './runnerActivationKey.testkit.js';
 import { describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import { encodeBase64 } from '../crypto/base64.js';
 import { RunnerActivationCreateRequestV1Schema } from './activation.js';
@@ -11,7 +11,7 @@ function request() {
     draftId: 'draft-13',
     homeServerIdentityId: 'srv_activation_service',
     activationSigningPublicKey: encodeBase64(
-      tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13)).publicKey,
+      runnerActivationKeyFixture(new Uint8Array(32).fill(13)).publicKey,
       'base64url',
     ),
     activationExpiresAt: null,

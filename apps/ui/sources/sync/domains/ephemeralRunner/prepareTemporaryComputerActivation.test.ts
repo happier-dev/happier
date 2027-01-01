@@ -22,7 +22,7 @@ import { prepareTemporaryComputerActivation } from './prepareTemporaryComputerAc
 const custody = {
     activationId: '00000000-0000-4000-8000-000000000013',
     keyHandle: 'runner-key-handle',
-    activationSigningPublicKey: 'A'.repeat(43),
+    activationSigningPublicKey: 'A'.repeat(2_603),
 } as const;
 
 const preparedAuthoring: RunnerPreparedAuthoringV1 = {

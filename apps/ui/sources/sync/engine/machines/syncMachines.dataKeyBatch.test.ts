@@ -1,3 +1,5 @@
+import { signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { MachineDataKeyCacheEntry } from './syncMachines';
@@ -9,7 +11,6 @@ import { createFakeCryptoWorker } from '@/sync/encryption/nativeCryptoWorker/fak
 import { storage } from '@/sync/domains/state/storageStore';
 import {
     computeRunnerMachineContentKeyFingerprintV1,
-    signRunnerMachineContentKeyBindingV1,
 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
 import {
     encodePlainMachineStoredContent,
@@ -136,7 +137,7 @@ async function seedCreatorRunnerTrust(input: Readonly<{
 describe('fetchAndApplyMachines machine data-key unwrapping', () => {
     it('admits a Runner key only after its creator proof matches the exact row', async () => {
         const fetchAndApplyMachines = await loadFetchAndApplyMachines();
-        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const signing = runnerActivationKeyFixture(new Uint8Array(32).fill(17));
         const token = `e30.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'account-1' })), 'base64url')}.signature`;
         const dataKey = new Uint8Array(32).fill(19);
         const binding = signRunnerMachineContentKeyBindingV1({
@@ -196,7 +197,7 @@ describe('fetchAndApplyMachines machine data-key unwrapping', () => {
 
     it('keeps a Runner locked on a device without creator activation custody and without a creator-sealed verifier fact', async () => {
         const fetchAndApplyMachines = await loadFetchAndApplyMachines();
-        const signing = tweetnacl.sign.keyPair();
+        const signing = runnerActivationKeyFixture();
         const dataKey = new Uint8Array(32).fill(19);
         const token = `e30.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'account-1' })), 'base64url')}.signature`;
         const binding = signRunnerMachineContentKeyBindingV1({

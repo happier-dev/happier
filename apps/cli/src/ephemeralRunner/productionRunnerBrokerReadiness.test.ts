@@ -1,4 +1,5 @@
-import { verifyRunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
+import { verifyRunnerBrokerReadinessRequestV1, signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import fastify from 'fastify';
@@ -25,10 +26,8 @@ import {
   splitProviderSettingsV1,
 } from '@happier-dev/protocol';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import { TeamCredentialResourceSummaryV1Schema } from '@happier-dev/protocol/teams';
 import { admitTeamCredentialSourceModelRowsV1 } from '@happier-dev/protocol/rpc/providers';
-import tweetnacl from 'tweetnacl';
 import { describe, expect, it, vi } from 'vitest';
 
 import { bindPluginRuntimeSourceAuthority } from '@/plugins/runtime/sourceAuthority';
@@ -52,7 +51,7 @@ import { checkProductionRunnerBrokerReadiness } from './productionRunnerBrokerRe
 const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
 
 function createReadinessFacts() {
-    const activation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(71));
+    const activation = runnerActivationKeyFixture(new Uint8Array(32).fill(71));
     const installation = installationKeyPairFixture(new Uint8Array(32).fill(73));
     const binding = {
       activationId: '00000000-0000-4000-8000-000000000071',

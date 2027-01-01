@@ -1,4 +1,5 @@
-import { signRunnerEndpointFactsV1, verifyRunnerClaimV1, verifyRunnerEndpointFactsV1 } from './runnerStatements.js';
+import { runnerActivationKeyFixture } from './runnerActivationKey.testkit.js';
+import { signRunnerEndpointFactsV1, verifyRunnerClaimV1, verifyRunnerEndpointFactsV1, signRunnerActivationStatementV1, signRunnerClaimV1 } from './runnerStatements.js';
 import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
 import { signMachineInstallationProof } from '../machines/identity/installationProof.js';
 import { describe, expect, it } from 'vitest';
@@ -9,12 +10,12 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { openBoxBundleWithSecretKey, sealBoxBundle } from '../crypto/boxBundle.js';
 import { signAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
 import { buildMachineInstallationProofPayloadBytes, computeContentPublicKeyFingerprint } from '../machines/identity/installationIdentity.js';
-import { RunnerClaimPayloadV1Schema, RunnerEndpointFactsContentV1Schema, RunnerEndpointFactsStoredContentV1Schema } from './endpoint.js';
+import { RunnerClaimPayloadV1Schema, RunnerClaimV1Schema, RunnerEndpointFactsContentV1Schema, RunnerEndpointFactsStoredContentV1Schema } from './endpoint.js';
 
 const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
 
 function claimFixture() {
-  const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(1));
+  const activationKey = runnerActivationKeyFixture(new Uint8Array(32).fill(1));
   const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(2));
   const binding = {
     activationId: '00000000-0000-4000-8000-000000000001',
@@ -46,9 +47,7 @@ function claimFixture() {
     protocolEpoch: 1,
   };
   function sign(value: unknown) {
-    return encodeBase64(tweetnacl.sign.detached(
-      new TextEncoder().encode(createCanonicalJsonSigningInput(value)), activationKey.secretKey,
-    ), 'base64url');
+    return signRunnerActivationStatementV1(new TextEncoder().encode(createCanonicalJsonSigningInput(value)), activationKey.secretKey);
   }
   return { binding, payload, sign, activationKey, installationKey, claim: { payload, signature: sign(payload) } };
 }
@@ -95,7 +94,7 @@ describe('Runner claim verification', () => {
     expect(RunnerEndpointFactsContentV1Schema.safeParse({ v: 1, directory: '/work/project', machine: { ...machine, injected: true } }).success).toBe(false);
   });
   it('authenticates stored facts against the exact claim and rejects purpose, content and Home substitutions', () => {
-    const { binding, payload, sign, claim, activationKey, installationKey } = claimFixture();
+    const { binding, payload, sign, claim, installationKey } = claimFixture();
     const facts = signRunnerEndpointFactsV1({ payload: {
       v: 1, purpose: 'happier.ephemeral-session-runner.endpoint-facts',
       claim: RunnerClaimPayloadV1Schema.parse(payload),
@@ -117,7 +116,7 @@ describe('Runner claim verification', () => {
       { ...facts, installationSignature: `${facts.installationSignature}=` },
       { ...facts, installationSignature: sign(facts.payload) },
       // Another computer with the same package signs the same facts.
-      signRunnerEndpointFactsV1({ payload: facts.payload, installationSecretKey: activationKey.secretKey }),
+      signRunnerEndpointFactsV1({ payload: facts.payload, installationSecretKey: installationKeyPairFixture(new Uint8Array(32).fill(6)).secretKey }),
     ]) expect(verify(changed)).toBeNull();
   });
   it('accepts the signed exact creator binding and rejects substituted Home, keys and installation custody', () => {
@@ -224,17 +223,20 @@ describe('Runner claim verification', () => {
     expect(verify({ ...recipient, ...classical, accountRecipient })).toBeNull();
   });
 
-  it('rejects an identity-point activation key even when its forged signature verifies', () => {
-    const { binding, payload } = claimFixture();
-    const identityPoint = new Uint8Array(32);
-    identityPoint[0] = 1;
-    const forgedSignature = new Uint8Array(64);
-    forgedSignature[0] = 1;
-    const expectedBinding = { ...binding, activationSigningPublicKey: encodeBase64(identityPoint, 'base64url') };
-    const forgedPayload = { ...payload, binding: expectedBinding };
-    expect(verifyRunnerClaimV1({
-      claim: { payload: forgedPayload, signature: encodeBase64(forgedSignature, 'base64url') },
-      expectedBinding,
-    })).toBeNull();
+  it('refuses a claim signed by another key and one with an Ed25519 key and signature', () => {
+    const { binding, payload, claim } = claimFixture();
+    expect(verifyRunnerClaimV1({ claim, expectedBinding: binding })).toEqual(claim);
+    const foreign = signRunnerClaimV1({ payload: RunnerClaimPayloadV1Schema.parse(payload), activationSecretKey: new Uint8Array(32).fill(2) });
+    expect(RunnerClaimV1Schema.safeParse(foreign).success).toBe(true);
+    expect(verifyRunnerClaimV1({ claim: foreign, expectedBinding: binding })).toBeNull();
+
+    const ed25519 = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(1));
+    const ed25519Binding = { ...binding, activationSigningPublicKey: encodeBase64(ed25519.publicKey, 'base64url') };
+    const ed25519Payload = { ...payload, binding: ed25519Binding };
+    const ed25519Signature = (value: unknown) => encodeBase64(tweetnacl.sign.detached(
+      new TextEncoder().encode(createCanonicalJsonSigningInput(value)), ed25519.secretKey), 'base64url');
+    expect(verifyRunnerClaimV1({ claim: { payload: ed25519Payload, signature: ed25519Signature(ed25519Payload) },
+      expectedBinding: ed25519Binding })).toBeNull();
+    expect(verifyRunnerClaimV1({ claim: { payload, signature: ed25519Signature(payload) }, expectedBinding: binding })).toBeNull();
   });
 });

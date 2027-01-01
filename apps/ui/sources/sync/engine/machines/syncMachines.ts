@@ -715,7 +715,7 @@ export async function fetchAndApplyMachines(params: {
                 ? { status: 'unavailable' as const }
                 : !runnerTrust && encryption && result.kind !== 'plain'
                 ? { status: 'unavailable' as const }
-                : resolvePublishedMachineDataEncryptionKeyV1({
+                : await resolvePublishedMachineDataEncryptionKeyV1({
                 machine,
                 openedDataEncryptionKey: decryptedKey,
                 viewerAccountId: viewerAccountId ?? undefined,
@@ -723,6 +723,7 @@ export async function fetchAndApplyMachines(params: {
                 ...(runnerTrust ? { expectedRunnerBinding: runnerTrust.expectedRunnerBinding } : {}),
                 ...(runnerTrust?.trustedMachineKind ? { trustedMachineKind: runnerTrust.trustedMachineKind } : {}),
             });
+            if (!isMachineCurrent(result.machineId)) continue;
             const resolution = resolved.status === 'plain' && !admitsPlainMachineRow(machine) ? { status: 'unavailable' as const } : resolved;
             if (resolution.status !== 'e2ee') {
                 // A rotated envelope that fails to open — or a machine that moved to plain or

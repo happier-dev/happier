@@ -25,7 +25,6 @@ import {
 import {
     computeRunnerMachineContentKeyFingerprintV1,
     sealRunnerMachineContentKeyVerifierFactV1,
-    signRunnerMachineContentKeyBindingV1,
 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
 import {
     createRunnerAccountRecipientBirthSigningInputV1,
@@ -45,7 +44,6 @@ import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { parseMachinePublishedMetadataV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import { signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { sealRunnerPacketV1 } from '@happier-dev/protocol/ephemeralRunner/sealedPacketV1';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
@@ -173,6 +171,14 @@ async function openRunnerActivationSigningSecretKeyV1(
     }
 }
 
+/** Loads the signing library when the creator first signs, and signs with this App's own source of randomness. */
+async function loadRunnerActivationSigning() {
+    const [statements, { signMlDsa65 }] = await Promise.all([
+        import('@happier-dev/protocol/ephemeralRunner/runnerStatements'), import('@happier-dev/protocol/crypto/mlDsa65'),
+    ]);
+    return { statements, signMessage: (message: Uint8Array, seed: Uint8Array) => signMlDsa65(message, seed, getRandomBytes) };
+}
+
 async function openEndpointFacts(input: Readonly<{
     projection: ReturnType<typeof RunnerActivationProjectionV1Schema.parse>;
     credentials: AuthCredentials;
@@ -245,10 +251,11 @@ export async function prepareRunnerActivationReviewV1(input: Readonly<{
     if (expectedBinding.endpointFactsRecipient.mode === 'e2ee') {
         const accountOwnerContent = input.accountOwnerContent;
         if (!input.encryption || !accountOwnerContent?.material) throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
+        const { statements, signMessage } = await loadRunnerActivationSigning();
         const secretKey = await openRunnerActivationSigningSecretKeyV1(expectedBinding);
         try {
             machineContentKey = getRandomBytes(32);
-            machineContentKeyBinding = signRunnerMachineContentKeyBindingV1({
+            machineContentKeyBinding = statements.signRunnerMachineContentKeyBindingV1({
                 payload: {
                     v: 1,
                     purpose: 'happier.ephemeral-runner.machine-content-key',
@@ -260,7 +267,7 @@ export async function prepareRunnerActivationReviewV1(input: Readonly<{
                     machineContentKeyFingerprint: computeRunnerMachineContentKeyFingerprintV1(machineContentKey),
                 },
                 activationSigningSecretKey: secretKey,
-            });
+            }, signMessage);
             // The same non-secret verifier, kept twice for the two reader
             // classes: device-local for this creator, and Account-sealed for
             // every other authorized device or daemon of the same Account. The
@@ -455,16 +462,17 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
         ]);
         sessionDataEncryptionKey = session.encryptedDataKey;
         machineDataEncryptionKey = machine.encryptedDataKey;
+        const { statements, signMessage } = await loadRunnerActivationSigning();
         const activationKey = await openRunnerActivationSigningSecretKeyV1(binding);
         try {
             accountRecipientAdmission = {
                 bindingFingerprint: recipient.bindingFingerprint,
-                activationSignature: encodeBase64(signEd25519Message(createRunnerAccountRecipientBirthSigningInputV1({
+                activationSignature: statements.signRunnerActivationStatementV1(createRunnerAccountRecipientBirthSigningInputV1({
                     activationId: binding.activationId, homeId: binding.homeServerIdentityId,
                     accountId: binding.creatorAccountId, sessionId: binding.sessionId, machineId: binding.machineId,
                     bindingFingerprint: recipient.bindingFingerprint, sessionDataKey: sessionDataEncryptionKey,
                     machineDataKey: machineDataEncryptionKey,
-                }), activationKey), 'base64url'),
+                }), activationKey, signMessage),
             };
         } finally {
             activationKey.fill(0);

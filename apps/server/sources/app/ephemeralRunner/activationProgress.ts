@@ -1,10 +1,9 @@
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { RunnerConsentV1 } from "@happier-dev/protocol/ephemeralRunner/consent";
-import { verifyRunnerConsentV1, verifyRunnerActivationProgressUpdateV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { verifyRunnerActivationProgressUpdateV1, verifyRunnerConsentV1, verifyRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import { type RunnerReadinessV1 } from "@happier-dev/protocol/ephemeralRunner/readiness";
 import { RunnerActivationReviewV1Schema, type RunnerActivationReviewV1 } from "@happier-dev/protocol/ephemeralRunner/review";
 import { RunnerClaimV1Schema, RunnerEndpointFactsV1Schema } from "@happier-dev/protocol/ephemeralRunner/endpoint";
-import { verifyRunnerMachineContentKeyBindingV1 } from "@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding";
 import {
     RunnerActivationProgressPhaseV1Schema,
     type RunnerActivationProgressPhaseV1,

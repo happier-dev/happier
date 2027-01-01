@@ -122,10 +122,13 @@ it('starts with the shapes of a computer\'s proofs and without the ML-DSA librar
     });
     const loaded = Object.entries(metafile!.inputs).map(([file, { imports }]) => ({ file: resolve(process.cwd(), file), imports }));
     const files = new Set(loaded.map(({ file }) => file));
-    for (const shapes of ['machines/identity/installationKeySchemas.ts', 'machines/identity/installationIdentity.ts', 'crypto/accountMlDsa65.ts']) {
+    for (const shapes of ['machines/identity/installationKeySchemas.ts', 'machines/identity/installationIdentity.ts', 'crypto/accountMlDsa65.ts',
+        'machines/machineStoredContent.ts', 'ephemeralRunner/activation.ts']) {
         expect(files.has(resolve(protocol, shapes)), shapes).toBe(true);
     }
-    expect(files.has(resolve(protocol, 'crypto/mlDsa65.ts'))).toBe(false);
+    for (const checker of ['ephemeralRunner/runnerStatements.ts', 'crypto/mlDsa65.ts']) {
+        expect(files.has(resolve(protocol, checker)), checker).toBe(false);
+    }
     expect(loaded.flatMap(({ file, imports }) => imports.filter(({ kind, path }) =>
         kind !== 'dynamic-import' && path.startsWith('@noble/post-quantum/')).map(({ path }) => `${file} -> ${path}`))).toEqual([]);
 }, 60_000);

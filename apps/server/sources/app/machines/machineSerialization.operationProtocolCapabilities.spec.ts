@@ -30,7 +30,7 @@ describe('serializeMachineRow operation protocol capabilities', () => {
             machineId: 'machine-1',
             installationId: 'installation-1',
             machineContentKeyFingerprint: `runner-machine-content-key-sha256:${'a'.repeat(64)}`,
-            accountSignatureBase64Url: 'A'.repeat(86),
+            accountSignatureBase64Url: 'A'.repeat(4_412),
         };
         expect(serializeMachineRow({
             ...baseMachineRow,

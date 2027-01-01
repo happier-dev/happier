@@ -1,3 +1,5 @@
+import { signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -7,7 +9,6 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import type { RunnerClaimPayloadV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import {
   computeRunnerMachineContentKeyFingerprintV1,
-  signRunnerMachineContentKeyBindingV1,
 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
 import { sealRunnerPacketV1 } from '@happier-dev/protocol/ephemeralRunner/sealedPacketV1';
 
@@ -57,7 +58,7 @@ const LAUNCH_MANIFEST_COMMITMENT = encodeBase64(new Uint8Array(32).fill(3), 'bas
  * The creator's activation signing identity — the only identity this Runner's
  * own activation package can derive, and the only one the proof is signed with.
  */
-const activationSigningKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5));
+const activationSigningKeyPair = runnerActivationKeyFixture(new Uint8Array(32).fill(5));
 /**
  * A different, Home-relayed Account signing identity. Nothing signs with it any
  * more, so feeding it to the verifier refuses every E2EE Runner endpoint.

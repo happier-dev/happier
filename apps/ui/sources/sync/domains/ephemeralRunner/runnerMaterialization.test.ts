@@ -1,4 +1,5 @@
-import { signRunnerEndpointFactsV1, signRunnerConsentV1, signRunnerReadinessV1, signRunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
+import { signRunnerEndpointFactsV1, signRunnerConsentV1, signRunnerReadinessV1, signRunnerBrokerReadinessRequestV1, signRunnerClaimV1, verifyRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
@@ -24,10 +25,9 @@ import {
     computeRunnerAuthoringCommitmentV1,
     type RunnerPreparedAuthoringV1,
 } from '@happier-dev/protocol/ephemeralRunner/launchManifest';
-import { signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import { openRunnerPacketV1 } from '@happier-dev/protocol/ephemeralRunner/sealedPacketV1';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import { computeRunnerMachineContentKeyFingerprintV1, openRunnerMachineContentKeyVerifierFactV1, verifyRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
+import { computeRunnerMachineContentKeyFingerprintV1, openRunnerMachineContentKeyVerifierFactV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodePlainMachineStoredContent} from '@happier-dev/protocol/machines/machineStoredContent';
 import { PREPARE_INITIAL_SESSION_GRANT_RECIPIENT_PATH_V1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -134,7 +134,7 @@ function claimedFixture(
     encryptedContent: unknown = endpointFactsContent,
     submittedAuthoring = preparedAuthoring,
 ) {
-    const activationKey = creatorActivation?.key ?? tweetnacl.sign.keyPair();
+    const activationKey = creatorActivation?.key ?? runnerActivationKeyFixture();
     const installationKey = installationKeyPairFixture();
     const binding = {
         activationId: creatorActivation?.activationId ?? '00000000-0000-4000-8000-000000000007',
@@ -220,7 +220,7 @@ async function claimedFixtureWithCreatorCustody(
     const secretKey = decodeBase64(await readRunnerActivationSigningKey(creatorScope, custody), 'base64url');
     return claimedFixture(recipient, {
         activationId: custody.activationId,
-        key: tweetnacl.sign.keyPair.fromSecretKey(secretKey),
+        key: runnerActivationKeyFixture(secretKey),
     }, encryptedContent);
 }
 
@@ -357,7 +357,7 @@ describe('creator Runner review and materialization', () => {
         const custody = await createRunnerActivationKeyCustody(creatorScope);
         const secretKey = decodeBase64(await readRunnerActivationSigningKey(creatorScope, custody), 'base64url');
         const fixture = claimedFixture(recipient, {
-            activationId: custody.activationId, key: tweetnacl.sign.keyPair.fromSecretKey(secretKey),
+            activationId: custody.activationId, key: runnerActivationKeyFixture(secretKey),
         });
         const encryption = Encryption.createForRotatedAccount({
             readContentRoot: async () => root.slice(),
@@ -778,8 +778,8 @@ describe('creator Runner review and materialization', () => {
         const own = statements(fixture.installationKey.secretKey);
         await expect(accept(own.consent, own.readiness)).resolves.toMatchObject({ consent: own.consent, readiness: own.readiness });
         for (const other of [
-            // Signed with the activation key instead of the installation key.
-            statements(fixture.activationKey.secretKey),
+            // Another computer signs the same statements.
+            statements(installationKeyPairFixture().secretKey),
             statements(fixture.installationKey.secretKey, '00000000-0000-4000-8000-000000000008'),
         ]) {
             await expect(review(other.facts)).rejects.toMatchObject({ code: 'runner_endpoint_facts_unavailable' });

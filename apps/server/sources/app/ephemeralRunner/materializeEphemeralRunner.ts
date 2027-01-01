@@ -1,8 +1,6 @@
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { verifyEd25519Signature } from '@happier-dev/protocol/crypto/ed25519';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -15,9 +13,7 @@ import {
     type RunnerMaterializationResponseV1,
     type RunnerMaterializationResultV1,
 } from "@happier-dev/protocol/ephemeralRunner/materialization";
-import {
-    verifyRunnerMachineContentKeyBindingV1,
-} from "@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding";
+import { verifyRunnerActivationStatementV1, verifyRunnerMachineContentKeyBindingV1 } from "@happier-dev/protocol/ephemeralRunner/runnerStatements";
 import { RunnerActivationReviewV1Schema } from "@happier-dev/protocol/ephemeralRunner/review";
 import { z } from "zod/mini";
 
@@ -350,15 +346,13 @@ export async function materializeEphemeralRunner(params: Readonly<{
                     return { status: 'conflict', reason: 'encryption_mismatch' };
                 }
                 const currentProof = current.endpointFactsRecipient.accountRecipient.signedXWingRecipient;
-                const key = decodeCanonicalBase64UrlFixedLength(row.activationSigningPublicKey, 32);
-                const signature = decodeCanonicalBase64UrlFixedLength(admission.activationSignature, 64);
                 if (currentProof.binding.homeId !== row.homeServerIdentityId
                     || projectVerifiedOtherResourceRecipientV1(currentProof.binding).bindingFingerprint !== admission.bindingFingerprint
-                    || !key || !signature || !verifyEd25519Signature(createRunnerAccountRecipientBirthSigningInputV1({
+                    || !verifyRunnerActivationStatementV1(createRunnerAccountRecipientBirthSigningInputV1({
                         activationId: row.id, homeId: row.homeServerIdentityId, accountId: row.creatorAccountId,
                         sessionId: row.sessionId, machineId: row.machineId,
                         bindingFingerprint: admission.bindingFingerprint, sessionDataKey, machineDataKey,
-                    }), signature, key)) {
+                    }), admission.activationSignature, row.activationSigningPublicKey)) {
                     return { status: 'conflict', reason: 'binding_mismatch' };
                 }
                 runnerBirthAdmission = { [admittedRunnerBirth]: true, tx, accountId: row.creatorAccountId,

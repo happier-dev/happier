@@ -1,17 +1,17 @@
+import { signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import {
   computeRunnerMachineContentKeyFingerprintV1,
-  signRunnerMachineContentKeyBindingV1,
 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
 
 import { openVerifiedRunnerRuntimeBootstrap } from './runtimeBootstrap';
 
 describe('openVerifiedRunnerRuntimeBootstrap', () => {
   it('opens exact signed Machine and Session material', () => {
-    const account = tweetnacl.sign.keyPair();
+    const account = runnerActivationKeyFixture();
     const machineContentKey = new Uint8Array(32).fill(17);
     const sessionDataEncryptionKey = new Uint8Array(32).fill(9);
     const launchManifestCommitment = encodeBase64(new Uint8Array(32).fill(3), 'base64url');
@@ -129,7 +129,7 @@ describe('openVerifiedRunnerRuntimeBootstrap', () => {
   });
 
   it('rejects a Machine binding substituted for another exact Machine', () => {
-    const account = tweetnacl.sign.keyPair();
+    const account = runnerActivationKeyFixture();
     const machineContentKey = new Uint8Array(32).fill(17);
     const launchManifestCommitment = encodeBase64(new Uint8Array(32).fill(3), 'base64url');
     const binding = signRunnerMachineContentKeyBindingV1({
@@ -179,7 +179,7 @@ describe('openVerifiedRunnerRuntimeBootstrap', () => {
   });
 
   it('rejects a valid bootstrap binding other than the exact reviewed binding', () => {
-    const account = tweetnacl.sign.keyPair();
+    const account = runnerActivationKeyFixture();
     const machineContentKey = new Uint8Array(32).fill(17);
     const payload = {
       v: 1 as const,
@@ -233,7 +233,7 @@ describe('openVerifiedRunnerRuntimeBootstrap', () => {
   });
 
   it('zeros decoded Machine material when verification aborts unexpectedly', () => {
-    const account = tweetnacl.sign.keyPair();
+    const account = runnerActivationKeyFixture();
     const machineContentKey = new Uint8Array(32).fill(17);
     const sessionDataEncryptionKey = new Uint8Array(32).fill(9);
     const launchManifestCommitment = encodeBase64(new Uint8Array(32).fill(3), 'base64url');

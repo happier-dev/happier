@@ -112,7 +112,7 @@ it('admits a Team member from the real Home stamp as soon as the owner record re
     if (!requesterMachineKey) throw new Error('Requester Machine key unavailable');
     // Consume the actual Home row projection through the same key decision used
     // by the UI's scoped Machine transport; owner write identity is not its opening key.
-    expect(resolvePublishedMachineDataEncryptionKeyV1({ machine: projection, viewerAccountId: requester.id,
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({ machine: projection, viewerAccountId: requester.id,
         openedDataEncryptionKey: requesterMachineKey })).toEqual({ status: 'e2ee', dataKey });
     const requesterToken = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     const app = Fastify().withTypeProvider<ZodTypeProvider>();

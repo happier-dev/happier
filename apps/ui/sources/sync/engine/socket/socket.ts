@@ -2305,7 +2305,7 @@ export async function handleUpdateContainer(params: {
         let keyResolution = (machineUpdate.access === undefined && expectedAccountMode === undefined)
             || (!runnerTrust && encryption && !isPlainMachineDataKeyMarker(publishedDataEncryptionKey))
             ? { status: 'unavailable' as const }
-            : resolvePublishedMachineDataEncryptionKeyV1({
+            : await resolvePublishedMachineDataEncryptionKeyV1({
             machine: {
                 id: machineId,
                 kind: machineUpdate.kind,

@@ -1,5 +1,7 @@
-import { signRunnerEndpointFactsV1, signRunnerConsentV1, signRunnerReadinessV1, signRunnerBrokerReadinessRequestV1, signRunnerEndpointProjectionProofV1, signRunnerActivationProgressUpdateV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
+import { signRunnerEndpointFactsV1, signRunnerConsentV1, signRunnerReadinessV1, signRunnerBrokerReadinessRequestV1, signRunnerEndpointProjectionProofV1, signRunnerActivationProgressUpdateV1, signRunnerClaimV1, signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { randomUUID } from 'node:crypto';
 import { io as connectSocket } from 'socket.io-client';
 
@@ -33,12 +35,12 @@ import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { runnerActivationProjectionBindingV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
 import { AutomationDefinitionCreateRequestSchema, projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1Sync } from '@happier-dev/protocol';
-import { createRunnerEndpointFactsBoxContextV1, RunnerEndpointFactsV1Schema, signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
+import { createRunnerEndpointFactsBoxContextV1, RunnerEndpointFactsV1Schema } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import { RunnerCredentialSelectionResolutionResponseV1Schema } from '@happier-dev/protocol/teams/credentials/runnerSelectionV1';
 import type { RunnerActivationProgressPhaseV1 } from '@happier-dev/protocol/ephemeralRunner/progress';
 import { claimEphemeralRunnerActivation } from './activationClaim';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
-import { computeRunnerMachineContentKeyFingerprintV1, signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
+import { computeRunnerMachineContentKeyFingerprintV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
 import { readSessionDraft as readSessionDraftWithAuthentication } from '@/app/account/sessionDrafts/sessionDraftService';
 import { db, initDbPostgres } from '@/storage/db';
 import { snapshotEnv, restoreEnv } from '@/testkit/env';
@@ -2200,8 +2202,8 @@ describe('Runner activation and draft lifecycle', () => {
         };
         const refused = { facts: 'unavailable', consent: 'invalid_proof', broker: 'refused', readiness: 'invalid_proof',
             progress: 'invalid_proof', projection: 'conflict', decline: 'conflict' };
-        // Signed with the activation key instead of the installation key.
-        await expect(submit(fixture.activationKey.secretKey, activationId)).resolves.toEqual(refused);
+        // Another computer signs the same statements.
+        await expect(submit(installationKeyPairFixture().secretKey, activationId)).resolves.toEqual(refused);
         await expect(submit(fixture.installationKey.secretKey, randomUUID())).resolves.toEqual(refused);
         // Signing the same bytes again gives another valid signature. Home has checked it and keeps the stored statement.
         await expect(submit(fixture.installationKey.secretKey, activationId)).resolves.toEqual({
@@ -2356,7 +2358,7 @@ describe('Runner activation and draft lifecycle', () => {
                     context: createRunnerEndpointFactsBoxContextV1(claim.payload.binding) });
                 expect(opened && JSON.parse(new TextDecoder().decode(opened))).toEqual(factsContent('/work/selected-project'));
             }
-            expect((await app.inject({ method: 'PUT', url: factsUrl, payload: { ...facts, installationSignature: claim.signature } })).statusCode).toBe(400);
+            expect((await app.inject({ method: 'PUT', url: factsUrl, payload: { ...facts, installationSignature: claim.signature } })).statusCode).toBe(404);
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: { ...facts, payload: { ...payload, content: { t: 'plain', v: factsContent('/work/substituted') } } } })).statusCode).toBe(404);
             const loser = signRunnerEndpointFactsV1({ payload: { ...payload, content: await createContent('/work/loser-package') },
                 installationSecretKey: installationKeyPairFixture().secretKey });
@@ -2568,7 +2570,7 @@ describe('Runner activation and draft lifecycle', () => {
                 // creation. A binding re-signed under any other identity the
                 // Home could publish — including the Account signing identity
                 // carried by the endpoint-facts recipient — is refused.
-                for (const substituteSigner of [accountSigningKey!, tweetnacl.sign.keyPair()]) {
+                for (const substituteSigner of [runnerActivationKeyFixture(accountSigningKey!.secretKey.slice(0, 32)), runnerActivationKeyFixture()]) {
                     const substituted = signRunnerMachineContentKeyBindingV1({
                         payload: {
                             v: machineContentKeyBinding!.v,
@@ -2598,7 +2600,7 @@ describe('Runner activation and draft lifecycle', () => {
                     activationId: request.activationId, creatorAccountId: account.id, machineId: created.activation.machineId,
                     installationId: claim.payload.installation.installationId,
                     machineContentKeyFingerprint: computeRunnerMachineContentKeyFingerprintV1(new Uint8Array(32).fill(14)),
-                    accountSignatureBase64Url: encodeBase64(new Uint8Array(64).fill(14), 'base64url'),
+                    accountSignatureBase64Url: encodeBase64(new Uint8Array(3_309).fill(14), 'base64url'),
                 } : null },
             })).statusCode).toBe(400);
             expect((await app.inject({ method: 'PUT', url: `/v1/ephemeral-runners/activations/${request.activationId}/review`, headers: creatorHeaders,
@@ -2725,7 +2727,7 @@ describe('Runner activation and draft lifecycle', () => {
                 expect(runtimeCredential?.signIn).toBeUndefined();
                 expect(await db.accountSignIn.count({ where: { accountId: account.id } })).toBe(signInsBeforeProjection);
                 expect((await app.inject({ method: 'POST', url: endpointProjectionUrl,
-                    payload: signRunnerEndpointProjectionProofV1({ payload: projectionProof.payload, installationSecretKey: activationKey.secretKey }) })).json())
+                    payload: signRunnerEndpointProjectionProofV1({ payload: projectionProof.payload, installationSecretKey: installationKeyPairFixture().secretKey }) })).json())
                     .toEqual({ status: 'conflict', reason: 'proof_mismatch' });
                 expect((await app.inject({ method: 'POST',
                     url: `/v1/ephemeral-runners/activations/${request.activationId}/endpoint/teardown`,
@@ -2918,6 +2920,14 @@ describe('Runner activation and draft lifecycle', () => {
         if (created.status !== 'created') throw new Error('Activation setup failed');
         const binding = runnerActivationProjectionBindingV1(created.activation);
         const payload = runnerClaimPayload(binding);
+        const foreign = signRunnerClaimV1({ payload, activationSecretKey: runnerActivationKeyFixture().secretKey });
+        const ed25519 = { payload, signature: encodeBase64(tweetnacl.sign.detached(
+            new TextEncoder().encode(createCanonicalJsonSigningInput(payload)),
+            tweetnacl.sign.keyPair.fromSeed(activationKey.secretKey).secretKey), 'base64url') };
+        for (const claim of [foreign, ed25519]) {
+            expect(await claimEphemeralRunnerActivation({ activationId: request.activationId, claim }, options)).toEqual({ status: 'unavailable' });
+        }
+        expect(await readEphemeralRunnerActivation({ creatorAccountId: account.id, activationId: request.activationId })).toMatchObject({ state: 'pending', claim: null });
         const first = signRunnerClaimV1({ payload, activationSecretKey: activationKey.secretKey });
         const second = signRunnerClaimV1({ payload: runnerClaimPayload(binding), activationSecretKey: activationKey.secretKey });
         const results = await Promise.all([first, second].map((claim) => claimEphemeralRunnerActivation({ activationId: request.activationId, claim }, options)));

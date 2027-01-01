@@ -8,8 +8,8 @@ import type { RunnerActivationBindingV1 } from '@happier-dev/protocol/ephemeralR
 import { runnerArtifactTargetForPlatform } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
 import type { RunnerArtifactIdentityV1 } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import tweetnacl from 'tweetnacl';
 
+import { deriveCliMlDsa65PublicKey } from '@/api/encryption/native25519';
 import packageJson from '../../package.json' with { type: 'json' };
 
 export type EphemeralRunnerActivationFileErrorCode =
@@ -29,6 +29,7 @@ export class EphemeralRunnerActivationFileError extends Error {
 export type VerifiedEphemeralRunnerActivationFile = Readonly<{
   document: HappierRunnerActivationFileV1;
   binding: RunnerActivationBindingV1;
+  /** The key's 32-byte seed. */
   activationSecretKey: Uint8Array;
   dispose(): void;
 }>;
@@ -97,11 +98,7 @@ export async function readVerifiedEphemeralRunnerActivationFile(
     document.activation.signingPrivateKeyBase64Url,
     'base64url',
   );
-  if (activationSecretKey.length !== tweetnacl.sign.secretKeyLength) throw invalidActivationFile();
-  const activationSigningPublicKey = encodeBase64(
-    tweetnacl.sign.keyPair.fromSecretKey(activationSecretKey).publicKey,
-    'base64url',
-  );
+  const activationSigningPublicKey = encodeBase64(deriveCliMlDsa65PublicKey(activationSecretKey), 'base64url');
   const activation = document.activation;
   const binding = RunnerActivationBindingV1Schema.safeParse({
     activationId: activation.id,

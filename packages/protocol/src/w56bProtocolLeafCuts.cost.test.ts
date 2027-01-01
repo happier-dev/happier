@@ -1,9 +1,9 @@
-import { verifyRunnerClaimV1 } from './ephemeralRunner/runnerStatements.js';
+import { runnerActivationKeyFixture } from "./ephemeralRunner/runnerActivationKey.testkit.js";
+import { verifyRunnerClaimV1, signRunnerActivationStatementV1 } from './ephemeralRunner/runnerStatements.js';
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import tweetnacl from "tweetnacl";
 import { describe, expect, it } from "vitest";
 import { encodeBase64 } from "./crypto/base64.js";
 import { createCanonicalJsonSigningInput } from "./crypto/canonicalJson.js";
@@ -121,7 +121,7 @@ describe("W56-B protocol leaf-cut module-graph cost contracts", () => {
     }
 
     // Runtime parity: verifyRunnerClaimV1 accepts valid proof and rejects forged machineId
-    const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+    const activationKey = runnerActivationKeyFixture(new Uint8Array(32).fill(11));
     const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(12));
     const binding = {
       activationId: "00000000-0000-4000-8000-000000000002",
@@ -152,10 +152,7 @@ describe("W56-B protocol leaf-cut module-graph cost contracts", () => {
       },
       protocolEpoch: 1 as const,
     };
-    const signature = encodeBase64(tweetnacl.sign.detached(
-      new TextEncoder().encode(createCanonicalJsonSigningInput(payload)),
-      activationKey.secretKey,
-    ), "base64url");
+    const signature = signRunnerActivationStatementV1(new TextEncoder().encode(createCanonicalJsonSigningInput(payload)), activationKey.secretKey);
     expect(verifyRunnerClaimV1({ claim: { payload, signature }, expectedBinding: binding })).toEqual({ payload, signature });
     expect(verifyRunnerClaimV1({ claim: { payload, signature }, expectedBinding: { ...binding, machineId: "mach_other" } })).toBeNull();
   }, 120_000);

@@ -1,34 +1,124 @@
 import { z } from '../zodRuntimePolicy.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { signMlDsa65 } from '../crypto/mlDsa65.js';
 import {
   signMachineInstallationMessage, signMachineInstallationStatement, verifyBasicMachineInstallationProof,
   verifyMachineInstallationStatement,
 } from '../machines/identity/installationSignature.js';
 import { MachineInstallationMlDsa65PublicKeySchema } from '../machines/identity/installationKeySchemas.js';
+import { encodeCanonicalBase64Url } from '../machines/peer/mediation/strictBase64Url.js';
+import { RunnerActivationBindingV1Schema } from './activation.js';
 import {
   createRunnerBrokerReadinessSigningInputV1, RunnerBrokerReadinessFactsV1Schema, RunnerBrokerReadinessRequestV1Schema, readRunnerBrokerReadinessFactsV1,
   type RunnerBrokerReadinessFactsV1, type RunnerBrokerReadinessRequestV1,
 } from './brokerReadinessRequestV1.js';
 import { RunnerConsentPayloadV1Schema, RunnerConsentV1Schema, type RunnerConsentPayloadV1, type RunnerConsentV1 } from './consent.js';
 import {
-  RunnerClaimV1Schema, RunnerEndpointFactsPayloadV1Schema, RunnerEndpointFactsV1Schema, verifyRunnerClaimActivationSignatureV1,
-  type RunnerClaimV1, type RunnerEndpointFactsPayloadV1, type RunnerEndpointFactsV1,
+  RunnerClaimPayloadV1Schema, RunnerClaimV1Schema, RunnerEndpointFactsPayloadV1Schema, RunnerEndpointFactsV1Schema,
+  type RunnerClaimPayloadV1, type RunnerClaimV1, type RunnerEndpointFactsPayloadV1, type RunnerEndpointFactsV1,
 } from './endpoint.js';
 import {
   RunnerEndpointProjectionProofPayloadV1Schema, RunnerEndpointProjectionRequestV1Schema, type RunnerEndpointProjectionRequestV1,
 } from './endpointProjection.js';
+import {
+  readRunnerMachineContentKeyBindingSignedPayloadV1, RunnerMachineContentKeyBindingPayloadV1Schema, RunnerMachineContentKeyBindingV1Schema,
+  type RunnerMachineContentKeyBindingPayloadV1, type RunnerMachineContentKeyBindingV1,
+} from './machineContentKeyBindingSchema.js';
 import {
   RunnerActivationProgressPayloadV1Schema, RunnerActivationProgressUpdateV1Schema, type RunnerActivationProgressUpdateV1,
 } from './progressProof.js';
 import { RunnerReadinessPayloadV1Schema, RunnerReadinessV1Schema, type RunnerReadinessPayloadV1, type RunnerReadinessV1 } from './readiness.js';
 
 /**
- * Everything a temporary computer signs after its claim, and the checks, with the installation key the claim names.
+ * What the activation key signs (the claim and the creator's two statements), everything a temporary computer signs after
+ * its claim with the installation key the claim names, and the checks. Both keys are ML-DSA-65.
  * Not in the barrel: this file loads the ML-DSA library, which the App loads only when it checks.
- * The command line passes its runtime's own signer as `signMessage`.
+ * The command line passes its runtime's own signer as `signMessage`, the App one with its own source of randomness.
  */
 const encodePayload = (payload: unknown) => new TextEncoder().encode(createCanonicalJsonSigningInput(payload));
 const encodeBrokerFacts = (facts: RunnerBrokerReadinessFactsV1) => new TextEncoder().encode(createRunnerBrokerReadinessSigningInputV1(facts));
+
+/** `activationSecretKey` is the 32-byte seed that the package and the creator's device keep. */
+export type SignRunnerActivationMessage = (message: Uint8Array, activationSecretKey: Uint8Array) => Uint8Array;
+
+/** One statement by the activation key as all three carry it. */
+export function signRunnerActivationStatementV1(message: Uint8Array, activationSecretKey: Uint8Array,
+  signMessage: SignRunnerActivationMessage = signMlDsa65): string {
+  return encodeCanonicalBase64Url(signMessage(message, activationSecretKey));
+}
+
+/** Any other form of key or signature is refused. */
+export function verifyRunnerActivationStatementV1(message: Uint8Array, signature: string, activationSigningPublicKey: string): boolean {
+  return verifyMachineInstallationStatement(message, signature, activationSigningPublicKey);
+}
+
+export function signRunnerClaimV1(params: Readonly<{
+  payload: RunnerClaimPayloadV1;
+  activationSecretKey: Uint8Array;
+}>, signMessage: SignRunnerActivationMessage = signMlDsa65): RunnerClaimV1 {
+  const payload = RunnerClaimPayloadV1Schema.parse(params.payload);
+  return { payload, signature: signRunnerActivationStatementV1(encodePayload(payload), params.activationSecretKey, signMessage) };
+}
+
+/** The activation key signed this claim for the expected binding. Whoever accepts a claim uses `verifyRunnerClaimV1`. */
+export function verifyRunnerClaimActivationSignatureV1(params: Readonly<{
+  claim: unknown;
+  expectedBinding: unknown;
+}>): RunnerClaimV1 | null {
+  const claim = RunnerClaimV1Schema.safeParse(params.claim);
+  const expected = RunnerActivationBindingV1Schema.safeParse(params.expectedBinding);
+  if (!claim.success || !expected.success) return null;
+  if (createCanonicalJsonSigningInput(claim.data.payload.binding) !== createCanonicalJsonSigningInput(expected.data)) return null;
+  return verifyRunnerActivationStatementV1(encodePayload(claim.data.payload), claim.data.signature, expected.data.activationSigningPublicKey)
+    ? claim.data : null;
+}
+
+/**
+ * Signs the binding with the creator-generated activation signing identity.
+ *
+ * The creator device generates that identity at package creation and retains
+ * its private key device-locally through proof publication, so the proof needs
+ * no Account signing private key: a DataKey or token-only creator credential
+ * signs the same way.
+ */
+export function signRunnerMachineContentKeyBindingV1(params: Readonly<{
+  payload: RunnerMachineContentKeyBindingPayloadV1;
+  activationSigningSecretKey: Uint8Array;
+}>, signMessage: SignRunnerActivationMessage = signMlDsa65): RunnerMachineContentKeyBindingV1 {
+  const payload = RunnerMachineContentKeyBindingPayloadV1Schema.parse(params.payload);
+  return {
+    ...payload,
+    accountSignatureBase64Url: signRunnerActivationStatementV1(encodePayload(payload), params.activationSigningSecretKey, signMessage),
+  };
+}
+
+/**
+ * Verifies the binding against an independently trusted signing identity.
+ *
+ * `expectedAccountSigningPublicKey` is the creator's activation signing public
+ * key. It must come from the verifier's own trusted scope — the Runner's local
+ * activation package, the Home's persisted activation row, or the creator's
+ * device-local activation custody — and never from the Home-published Machine
+ * row, so substituting verifier key, binding and an Account-openable envelope
+ * together still fails.
+ */
+export function verifyRunnerMachineContentKeyBindingV1(params: Readonly<{
+  binding: unknown;
+  expectedPayload: unknown;
+  /** Trusted creator activation signing public key; not a Home-published field. */
+  expectedAccountSigningPublicKey: string;
+}>): RunnerMachineContentKeyBindingV1 | null {
+  const binding = RunnerMachineContentKeyBindingV1Schema.safeParse(params.binding);
+  if (!binding.success) return null;
+  // The sealed verifier fact rides beside the signature and is not signed, so
+  // both sides are reduced to the exact payload the creator signed.
+  const payload = readRunnerMachineContentKeyBindingSignedPayloadV1(binding.data);
+  const expected = readRunnerMachineContentKeyBindingSignedPayloadV1(params.expectedPayload);
+  if (!payload || !expected) return null;
+  if (createCanonicalJsonSigningInput(payload) !== createCanonicalJsonSigningInput(expected)) return null;
+  return verifyRunnerActivationStatementV1(encodePayload(payload), binding.data.accountSignatureBase64Url, params.expectedAccountSigningPublicKey)
+    ? binding.data : null;
+}
 
 /** The expected binding comes from creator-local custody or the activation row, never the relayed claim. */
 export function verifyRunnerClaimV1(params: Readonly<{
