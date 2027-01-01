@@ -156,6 +156,7 @@ import { dispatchActionFromRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createWorkflowActionExecutor } from '@/session/actions/workflowActionExecutor';
 import { createWorkflowDefinitionActions as createCliWorkflowDefinitionActions } from '@/session/actions/workflowDefinitions';
 import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
+import { prepareWorkflowReplaySourceV1 } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -10675,12 +10676,16 @@ it.each(['settings edit', 'insertion'] as const)(
   const precedingResult = 'answer made by the preceding Agent';
   const revisedResult = 'answer made after editing';
   const first = step('first');
-  const second = step('second');
+  const second = step('second', { input: [{ kind: 'input', name: 'seed' }] });
+  const leftOut = step('left-out');
   const consumingSecond = { ...second, input: [
+    ...second.input,
     { kind: 'result', producer: { blockId: first.id, scope: { kind: 'current' } }, path: [] },
   ] } satisfies typeof second;
-  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(),
-    blocks: [step('wait'), ...(mode === 'settings edit' ? [first, consumingSecond] : [second])] };
+  const inputs = { seed: 'the original Run input' };
+  const definition: WorkflowDefinitionV1 = { version: 1,
+    inputs: [{ name: 'seed', valueType: 'string', required: true }], defaults: retainedConversationDefaults(),
+    blocks: [step('wait'), ...(mode === 'settings edit' ? [first, consumingSecond] : [leftOut, second])] };
   let submitRevision: ((input: WorkflowRunRevisionAdmittedSubmissionV1) => Promise<WorkflowRunUpdateResultV1>) | undefined;
   const owner = createWorkflowRunActionOwner({
     resolveAccountId: async () => accountId,
@@ -10713,7 +10718,7 @@ it.each(['settings edit', 'insertion'] as const)(
       registerRunRevisionSubmission: submit => { submitRevision = submit; },
     });
   };
-  await start({ runId: sourceRunId, source: { kind: 'inline', sourceArtifactId, definition } });
+  await start({ runId: sourceRunId, inputs, source: { kind: 'inline', sourceArtifactId, definition } });
   const entered = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
   const sessionInput = sessionInputBoundary({
@@ -10736,7 +10741,8 @@ it.each(['settings edit', 'insertion'] as const)(
     await entered.promise;
     await expect(owner.execute({ actionId: 'workflow.run.update', context, input: { runId: sourceRunId,
       requestId: 'edit-before-first', expectedRevision: 0,
-      definition: { ...definition, blocks: [definition.blocks[0]!, revisedFirst, consumingSecond] },
+      definition: { ...definition, blocks: [definition.blocks[0]!, revisedFirst,
+        mode === 'insertion' ? { ...consumingSecond, document: withText('Revised second') } : consumingSecond] },
     } })).resolves.toEqual({ kind: 'accepted', revision: 1 });
   } finally {
     resume.resolve();
@@ -10778,6 +10784,33 @@ it.each(['settings edit', 'insertion'] as const)(
   runs.set(exactRunId, createStore(exactRunId));
   await expect(start({ runId: exactRunId, source: { kind: 'inline', definition, replay: { runId: sourceRunId } } }))
     .rejects.toMatchObject({ code: 'ineligible_state' });
+  if (mode === 'insertion') {
+    for (const steps of ['first', 'last'] as const) {
+      const runId = randomUUID();
+      const destination = createStore(runId);
+      runs.set(runId, destination);
+      const request = WorkflowRunStartRequestV1Schema.parse({ runId,
+        source: { kind: 'inline', definition, replay: { runId: sourceRunId, steps } } });
+      const prepared = await prepareWorkflowReplaySourceV1({ runId: sourceRunId, targetMachineId: machineId,
+        request, storage: source, encryption: { witness: { mode: 'plain' } } });
+      expect(prepared?.selectedRepeat).toMatchObject({ inputs, source: { sourceArtifactId,
+        definition: { blocks: (steps === 'first' ? ['wait', 'left-out', 'second'] : ['wait', 'first', 'second']).map(id => ({ id })) } } });
+      await expect(start(request))
+        .resolves.toMatchObject({ run: { id: runId }, admission: 'created' });
+      await expect(start(request)).resolves.toMatchObject({ run: { id: runId }, admission: 'existing' });
+      const newResult = 'answer produced only in the new Run';
+      const repeatedInput = sessionInputBoundary({ wait: { kind: 'final_text', text: newResult } });
+      await expect(execute(destination, repeatedInput)).resolves.toMatchObject({ state: 'succeeded' });
+      const prompts = repeatedInput.enqueue.mock.calls.map(([request]) => request.text);
+      expect(prompts.map(leafLabel)).toEqual(steps === 'first'
+        ? ['wait', 'left-out', 'second'] : ['wait', 'Revised first', 'Revised second']);
+      expect(prompts[2]).toContain(inputs.seed);
+      if (steps === 'last') {
+        expect(prompts[1]).toContain(newResult);
+        expect(prompts[1]).not.toContain(precedingResult);
+      }
+    }
+  }
 });
 
 it.each(['an uninstalled Agent', 'a new Provider sign-in', 'a new saved secret'] as const)(

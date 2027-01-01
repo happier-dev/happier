@@ -30,7 +30,7 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/acti
 import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema, projectWorkflowRequesterConfirmationInputV1, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, readWorkflowStartRunsV1, readWorkflowStartSourceRunIdV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { readRestrictedWorkflowActionRefusalV1, readRestrictedWorkflowRunStepActionIdsV1, readWorkflowRunApprovalProfileIdsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowReplaySignInChoicesV1, readWorkflowStartLaunchChoicesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { readRestrictedWorkflowActionRefusalV1, readRestrictedWorkflowRunStepActionIdsV1, readWorkflowRunApprovalProfileIdsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowReplaySignInChoicesV1, readWorkflowReplayStartRequestV1, readWorkflowStartLaunchChoicesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { projectRunStartEnvironmentSelectorV1, sealWorkflowStartEnvironmentsV1, withWorkflowRunPermissionDefaultsV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
 import { projectArmedWorkflowLaunchFactsV1, projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -2381,13 +2381,14 @@ async function prepareOriginalAccountAction(
   if (fullGuestWorkflow && !hasResourceContentRoot(input.credentials.encryption)) return ACCOUNT_KEY_NOT_HERE;
   const scopedWorkflowRequest = scopedWorkflow ? WorkflowRunStartRequestV1Schema.safeParse(input.input) : undefined;
   if (scopedWorkflowRequest && !scopedWorkflowRequest.success) return fail('invalid_parameters');
-  const scopedWorkflowSources = scopedWorkflowRequest?.success
+  let scopedWorkflowSources = scopedWorkflowRequest?.success
     ? await phase('workflow_sources', () => runWithServerHttpBaseUrl(homeUrl, () => {
       const artifacts = createCredentialedAccountArtifactStore(input.credentials);
       const { source } = scopedWorkflowRequest.data;
       return readWorkflowRunSavedSourcesV1(fullGuestWorkflow ? readWorkflowRunMaterializationSourceV1(source) : source,
         artifactId => artifacts.read(artifactId, { signal: input.signal }), accountId);
     })) : undefined;
+  let selectedRepeatRequest: Parameters<typeof readCliWorkflowChoices>[0]['request'] | undefined;
   let workflowChoices: (Awaited<ReturnType<typeof readCliWorkflowChoices>> & {
     sessionStartRules?: Awaited<ReturnType<typeof import('@/api/actionAutomations').readCliOwnActionRulesV1>>;
   }) | undefined;
@@ -2397,7 +2398,7 @@ async function prepareOriginalAccountAction(
   let namedSessionIds: readonly string[] = [];
   let replaySourceKey: NonNullable<Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedWorkflowBirth']>['replaySourceKey'];
   if (scopedWorkflowRequest?.success && machine?.access) {
-    const choices = { request: scopedWorkflowRequest.data, savedSources: scopedWorkflowSources ?? [] };
+    let choices = { request: scopedWorkflowRequest.data, savedSources: scopedWorkflowSources ?? [] };
     const refusal = restrictedWorkflow && readRestrictedWorkflowActionRefusalV1({ ...choices, machineId: machine.id, machineRole: machine.access.role });
     if (refusal) return refusal;
     try {
@@ -2416,6 +2417,10 @@ async function prepareOriginalAccountAction(
         const prepared = await prepareWorkflowReplayStartV1({ runId: replayRunId, targetMachineId: machine.id, request: choices.request,
           destinationRunId: choices.request.runId, requesterAccountId: accountId,
           storage: createWorkflowRunStorageClient({ token: input.credentials.token, serverHttpBaseUrl: homeUrl }),
+          readSavedSources: source => runWithServerHttpBaseUrl(homeUrl, () => {
+            const artifacts = createCredentialedAccountArtifactStore(input.credentials);
+            return readWorkflowRunSavedSourcesV1(source, artifactId => artifacts.read(artifactId, { signal: input.signal }), accountId);
+          }),
           encryption: accountMaterial ? { witness: { mode: 'e2ee' }, material: accountMaterial } : { witness: { mode: 'plain' } },
           signal: input.signal });
         if (prepared.kind === 'existing') return { deliver: async () => await isCurrent()
@@ -2428,7 +2433,14 @@ async function prepareOriginalAccountAction(
         }
         if (fullReplay && replay) {
           namedSessionIds = replay.namedSessionIds ?? [];
-          if (fullGuestWorkflow && replay.replacementReview) {
+          if (replay.selectedRepeat) {
+            scopedWorkflowSources = [...replay.repeatSavedSources];
+            choices = { ...choices, savedSources: scopedWorkflowSources };
+            selectedRepeatRequest = choiceRequest = readWorkflowReplayStartRequestV1(choices.request, replay);
+            const selectedRefusal = restrictedWorkflow && readRestrictedWorkflowActionRefusalV1({
+              request: selectedRepeatRequest, savedSources: scopedWorkflowSources, machineId: machine.id, machineRole: machine.access.role });
+            if (selectedRefusal) return selectedRefusal;
+          } else if (fullGuestWorkflow && replay.replacementReview) {
             choiceRequest = { ...choiceRequest,
               source: { kind: 'inline', definition: replay.replacementReview.definition }, inputs: replay.replacementReview.inputs };
           } else if (!replay.replacementReview) {
@@ -3753,7 +3765,7 @@ async function prepareOriginalAccountAction(
             const { createRequesterAgentReads } = await import('@/session/creation/requesterAgentReads');
             if (root.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && scopedWorkflowRequest?.success) {
               const { readWorkflowStartContentProbesV1 } = await import('@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1');
-              const sources = { request: scopedWorkflowRequest.data, savedSources: scopedWorkflowSources ?? [] };
+              const sources = { request: selectedRepeatRequest ?? scopedWorkflowRequest.data, savedSources: scopedWorkflowSources ?? [] };
               const { prepareCliKeptWorkflowStartContent } = await import('@/session/creation/restrictedSessionStart');
               const placement = workflowPreparation?.project;
               const startContent = await prepareCliKeptWorkflowStartContent({ ...startReads, serverId: root.serverIdentityId },

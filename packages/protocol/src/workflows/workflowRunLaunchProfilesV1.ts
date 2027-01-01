@@ -344,7 +344,8 @@ type WorkflowLaunchSources = Readonly<{
 
 export function readWorkflowReplayStartRequestV1(request: WorkflowSignInRequest, replay: WorkflowReplayLaunchSource): WorkflowSignInRequest {
   const replacement = replay?.replacementReview;
-  const start = replacement ? { source: { kind: 'inline', definition: replacement.definition }, inputs: replacement.inputs } : request;
+  const start = replay?.selectedRepeat ? { ...request, ...replay.selectedRepeat }
+    : replacement ? { source: { kind: 'inline', definition: replacement.definition }, inputs: replacement.inputs } : request;
   return replay?.roleOverrides === undefined ? start : { ...start, roleOverrides: replay.roleOverrides };
 }
 
@@ -363,7 +364,7 @@ export function readWorkflowStartLaunchChoicesV1(input: WorkflowLaunchSources & 
   const review = input.originalChoices?.find(choice => 'reviewId' in choice);
   const reviewId = input.reviewId ?? readWorkflowStartRunsV1(input.request)?.reviewId;
   const originalReview = review?.reviewId === reviewId ? review : undefined;
-  const reuseOriginalChoices = Boolean(replay && !input.replay?.replacementReview);
+  const reuseOriginalChoices = Boolean(replay && !replay.steps && !input.replay?.replacementReview);
   // A frozen Restricted start can outlive a removed Preset if it has no secrets to reopen.
   const frozenRestrictedStart = input.restricted && Boolean(input.replay?.signInChoices);
   const selectedLaunches = replay && reuseOriginalChoices

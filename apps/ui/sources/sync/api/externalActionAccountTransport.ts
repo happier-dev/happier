@@ -1319,6 +1319,8 @@ async function readAccountWorkflowReplay(account: LazyActionAccountContext,
     const ports: Parameters<typeof replay.prepareWorkflowReplaySourceV1>[0] = {
         runId: replayRunId, targetMachineId: machineId, request,
         storage: createWorkflowRunAccountStorage(account),
+        readSavedSources: source => readWorkflowRunSavedSourcesV1(source,
+            artifactId => account.workflowArtifacts.read(artifactId, { signal, prepareRecipientKeys: false }), account.accountId),
         encryption: contentRoot ? { witness: { mode: 'e2ee' }, material: createAccountScopedCryptoMaterialSnapshotV1({
             accountEncryptionMode: 'e2ee', material: { type: 'contentRoot', contentRoot },
         }) } : { witness: { mode: 'plain' } },
@@ -2138,7 +2140,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     }
     const restrictedWorkflowRequest = restrictedWorkflowCandidate ? WorkflowRunStartRequestV1Schema.safeParse(input) : undefined;
     if (restrictedWorkflowRequest && !restrictedWorkflowRequest.success) return failure('invalid_parameters');
-    const restrictedWorkflowSources = restrictedWorkflowRequest?.success
+    let restrictedWorkflowSources = restrictedWorkflowRequest?.success
         ? await readWorkflowRunSavedSourcesV1(restrictedWorkflowRequest.data.source,
             artifactId => account.workflowArtifacts.read(artifactId, { signal: params.signal, prepareRecipientKeys: false }), account.accountId)
         : undefined;
@@ -2150,7 +2152,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let plainWorkflowMaterial: Pick<ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>,
         'workflowRunActionChoices' | 'workflowRunApprovalProfiles' | 'workflowRunProviderSignIns'> | undefined;
     if (restrictedWorkflowRequest?.success && receivingMachineId) {
-        const choices = { request: restrictedWorkflowRequest.data, savedSources: restrictedWorkflowSources ?? [] };
+        let choices = { request: restrictedWorkflowRequest.data, savedSources: restrictedWorkflowSources ?? [] };
         const refusal = readRestrictedWorkflowActionRefusalV1({ ...choices, machineId: receivingMachineId, machineRole: custody?.role });
         if (refusal) return refusal;
         const replay = readWorkflowFullReplayRequestV1(choices.request.source);
@@ -2162,6 +2164,14 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const prepared = await readAccountWorkflowReplay(account, choices.request, receivingMachineId, contentRoot, params.signal, choices.request.runId);
                 if (prepared?.kind === 'existing') return { ok: true, result: prepared.existing };
                 restrictedReplay = prepared?.source;
+                if (restrictedReplay?.selectedRepeat) {
+                    restrictedWorkflowSources = [...restrictedReplay.repeatSavedSources];
+                    choices = { ...choices, savedSources: restrictedWorkflowSources };
+                    const selectedRefusal = readRestrictedWorkflowActionRefusalV1({
+                        request: readWorkflowReplayStartRequestV1(choices.request, restrictedReplay), savedSources: restrictedWorkflowSources,
+                        machineId: receivingMachineId, machineRole: custody?.role });
+                    if (selectedRefusal) return selectedRefusal;
+                }
             } catch (error) {
                 if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
                 return parseActionExecuteFailure(error) ?? failure('content_unavailable');
@@ -2188,7 +2198,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const { readWorkflowStartApprovalProfiles } = await import('@/sync/ops/actions/readWorkflowStartApprovalProfiles');
                 const [snapshot, profiles] = await Promise.all([
                     readExternalActionRequesterSettingsSnapshot(account, params.signal),
-                    readWorkflowStartApprovalProfiles(account, readWorkflowRunApprovalProfileIdsV1(choices), params.signal),
+                    readWorkflowStartApprovalProfiles(account, readWorkflowRunApprovalProfileIdsV1({
+                        ...choices, request: readWorkflowReplayStartRequestV1(choices.request, restrictedReplay),
+                    }), params.signal),
                 ]);
                 const settings = settingsParse(snapshot.raw);
                 const needs = readWorkflowRunSignInNeedsV1({ ...signInChoices, roles });
@@ -2902,7 +2914,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 ...sources, replay: replaySource, originalChoices, reviewId: reviewDiscussionId ?? undefined, restricted,
             });
             const sessionId = params.invocation?.defaultSessionId;
-            const originSelection = !replay && sessionId
+            const originSelection = (!replay || replay.steps) && sessionId
                 ? await readWorkflowOriginSelection(account, sessionId, machineId, params.signal) : undefined;
             const inheritedLaunches = originSelection?.profileId && !selectedLaunches.some(({ selector }) => selector.profileId === originSelection.profileId)
                 ? [{ selector: { profileId: originSelection.profileId }, sources: undefined, allowMissingProfile: false }] : [];
@@ -3339,7 +3351,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         const reviewKey = reviewDiscussionId ? await openReviewKey(reviewDiscussionId) : undefined;
                         if (reviewDiscussionId && !reviewKey) return { ...failure('review_record_unavailable'), effectAttempted: false };
                         const materializationSource = readWorkflowRunMaterializationSourceV1(confirmedWorkflow.source);
-                        workflowRunSources = replay ? [] : restrictedWorkflowSources ?? await readWorkflowRunSavedSourcesV1(materializationSource,
+                        workflowRunSources = replaySource?.selectedRepeat ? [...replaySource.repeatSavedSources]
+                            : replay ? [] : restrictedWorkflowSources ?? await readWorkflowRunSavedSourcesV1(materializationSource,
                             artifactId => account.workflowArtifacts.read(artifactId, { signal: params.signal, prepareRecipientKeys: false }), account.accountId);
                         const sources = { request: confirmedWorkflow, savedSources: workflowRunSources };
                         const launchProfiles = new Map<string, RestrictedStartLaunchProfileV1>();
@@ -3348,7 +3361,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         const replacement = replaySource?.replacementReview;
                         const startRequest = readWorkflowReplayStartRequestV1(sources.request, replaySource);
                         const { readWorkflowStartApprovalProfiles } = await import('@/sync/ops/actions/readWorkflowStartApprovalProfiles');
-                        const approvalProfiles = await readWorkflowStartApprovalProfiles(account, replay && !replacement
+                        const approvalProfiles = await readWorkflowStartApprovalProfiles(account, replay && !replay.steps && !replacement
                             ? replaySource?.approvalProfileIds ?? []
                             : readWorkflowRunApprovalProfileIdsV1({ ...sources, request: startRequest }), params.signal);
                         const { selectedLaunches, inheritedLaunches, originSelection, reuseOriginalChoices, originalReview } =
@@ -3668,7 +3681,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             if (named.kind === 'available') {
                 if (restrictedWorkflowRequest?.success) {
                     const sources = {
-                        request: restrictedWorkflowRequest.data, savedSources: restrictedWorkflowSources ?? [],
+                        request: restrictedReplay?.selectedRepeat
+                            ? readWorkflowReplayStartRequestV1(restrictedWorkflowRequest.data, restrictedReplay) : restrictedWorkflowRequest.data,
+                        savedSources: restrictedWorkflowSources ?? [],
                     };
                     const project = params.workflowPlacement?.workflowPreparation.project;
                     const needs = readWorkflowRunSignInNeedsV1(restrictedReplay?.signInChoices ?? sources);

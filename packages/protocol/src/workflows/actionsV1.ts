@@ -228,6 +228,7 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
     replay: z.optional(z.strictObject({ runId: WorkflowRunIdV1Schema,
       /** Explicit new-run continuation; the owner reads prior outcomes into the declared previousRoundContext input. */
       intent: z.optional(z.enum(['another_round', 'from_occurrence'])),
+      steps: z.optional(z.enum(['first', 'last'])),
       fromOccurrencePath: z.optional(WorkflowInvocationPathV1Schema),
       sourceAttemptId: z.optional(WorkflowInvocationRecordIdSchema),
       targetRevision: z.optional(WorkflowArtifactRevisionV1Schema),
@@ -253,6 +254,9 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
       context.addIssue({ code: 'custom', path: ['frozenChildren'], message: 'Inline children require a new unbound draft' });
     }
     const replay = source.replay;
+    if (replay?.steps !== undefined && (replay.intent !== undefined || replay.agentOverride !== undefined)) {
+      context.addIssue({ code: 'custom', path: ['replay', 'steps'] });
+    }
     if (replay?.intent === 'from_occurrence') {
       if (!replay.fromOccurrencePath || replay.fromOccurrencePath.blockId === '$root' || !replay.sourceAttemptId
         || !source.sourceArtifactId || source.visibleTeamId !== undefined || source.testStep
