@@ -4831,8 +4831,10 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         ]));
     });
 
-    it.each(['rpc', 'agent', 'restart-waived-agent', 'waived-agent'] as const)('restarts the exact occurrence through fresh Start admission on %s, retaining independent Start approval', async policy => {
+    it.each(['rpc', 'agent', 'agent-changed-after-approval', 'restart-waived-agent', 'waived-agent'] as const)(
+      'restarts the exact occurrence through fresh Start admission on %s, retaining independent Start approval', async policy => {
         const surface = policy === 'rpc' ? 'rpc' : 'agent';
+        const changesAfterApproval = policy === 'agent-changed-after-approval';
         const settings = normalizeActionsSettingsV1({ v: 1, actions: {}, approvalWaivedSurfaces: {
             ...(policy === 'restart-waived-agent' || policy === 'waived-agent' ? { 'localServices.actions.restartManaged': ['agent'] } : {}),
             ...(policy === 'waived-agent' ? { 'localServices.launcher.start': ['agent'] } : {}),
@@ -4870,7 +4872,7 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
             approvalsUpdate: async ({ request }) => { artifact = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
             isApprovalExecutionOriginCurrent: async () => true });
         const request = { requestId: 'restart-service', action: 'restart_managed' as const, force: false,
-            expectedEffectDigest: review.reviewedEffectDigest,
+            ...(!changesAfterApproval && policy !== 'agent' ? { expectedEffectDigest: review.reviewedEffectDigest } : {}),
             target: { kind: 'managed_service' as const, machineId: 'machine', managedServiceId: original.instanceId,
                 workspaceId: h.workspace.id, declaration: h.request.declaration, cwd: h.root } };
         const context = { ...h.context, serverIdentityId: h.serverIdentityId, runtimeAccountId: 'owner',
@@ -4893,9 +4895,19 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
             expect(approvals).toEqual(['localServices.actions.restartManaged']);
             expect(original.snapshot().state).toBe('running');
             expect(h.owner.listProjectServices()).toEqual([original]);
+            if (changesAfterApproval) {
+                await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest,
+                    services: { ...h.manifest.services, worker: { source: { kind: 'command', command: 'different reviewed effect' } } } }));
+            }
             expect(await executor.execute('approval.request.decide', { artifactId: 'restart-review', decision: 'approve' }, {
                 ...context, surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner',
             })).toMatchObject({ ok: true });
+            if (changesAfterApproval) {
+                expect(artifact?.execution).toMatchObject({ ok: false, errorCode: 'project_service_effect_changed' });
+                expect(original.snapshot().state).toBe('running');
+                expect(h.owner.listProjectServices()).toEqual([original]);
+                return;
+            }
             expect(artifact?.execution, JSON.stringify(artifact?.execution)).toMatchObject({ ok: true, result: { status: 'succeeded' } });
         } else {
             expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'succeeded' } });

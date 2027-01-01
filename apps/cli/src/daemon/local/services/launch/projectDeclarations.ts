@@ -1284,9 +1284,11 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
     }
     const prepareRestartManagedService: PrepareRestartProjectManagedService = async (request, handle, execution) => {
         if (handle.kind !== 'workspace') return { status: 'denied', reasonCode: 'workspace_service_required' };
+        const approvedStart = execution.actionContext.nativeServiceStartApproval;
+        const expectedEffectDigest = request.expectedEffectDigest ?? approvedStart?.request.expectedEffectDigest;
         const start: DaemonLocalServiceLauncherStartRequestV1 = {
             ...buildProjectManagedServiceStartRequest(handle),
-            ...(request.expectedEffectDigest ? { expectedEffectDigest: request.expectedEffectDigest } : {}),
+            ...(expectedEffectDigest ? { expectedEffectDigest } : {}),
             ...(request.choice ? { choice: request.choice } : {}),
         };
         // Fresh source/effect/placement review precedes disruption. Stop never authorizes replacement.
@@ -1298,10 +1300,10 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 ...(details && 'reviewedEffectDigest' in details && typeof details.reviewedEffectDigest === 'string'
                     ? { reviewedEffectDigest: details.reviewedEffectDigest } : {}) };
         }
-        const childInput = { ...start, expectedEffectDigest: preparedReview.reviewedEffectDigest };
-        const review = { ...preparedReview, request: childInput };
+        const review = approvedStart ?? { ...preparedReview,
+            request: { ...start, expectedEffectDigest: preparedReview.reviewedEffectDigest } };
         return { children: [{ action: 'localServices.launcher.start', role: PROJECT_SERVICE_RESTART_START_ROLE,
-            input: projectNativeJsonValueForTransport(childInput) }],
+            input: projectNativeJsonValueForTransport(review.request) }],
             approvalPreview: projectNativeJsonValueForTransport({ serviceStartReview: review }),
             prepareExecutionContext: async context => ({ ...context, nativeServiceStartApproval: review }) };
     };
