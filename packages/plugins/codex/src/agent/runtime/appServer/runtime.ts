@@ -127,6 +127,8 @@ import {
 } from './permissionProfile.js';
 import {
   buildCodexAppServerTurnInput,
+  CodexSteerSkillUnavailableError,
+  expandCodexSteerSkills,
   resolveCodexBrowserImageStructuredInput,
   type CodexAppServerTurnInputItem,
 } from './turnInput.js';
@@ -4213,10 +4215,20 @@ export function createCodexAppServerRuntime(
     const appServerClient = await ensureClient();
     assertActiveTurnSteerable();
     const userMessageSeq = readRuntimeUserMessageSeq(options);
-    const steerInput = buildCodexAppServerTurnInput({
+    const turnInput = buildCodexAppServerTurnInput({
       text: message,
       ...(input.structuredInput === undefined ? {} : { structuredInput: input.structuredInput }),
     });
+    let steerInput = turnInput;
+    if (turnInput.some(item => item.type === 'skill')) {
+      const signal = options?.signal;
+      steerInput = await expandCodexSteerSkills(turnInput, {
+        client: { request: (method, args) => appServerClient.request(method, args, signal ? { signal } : undefined) },
+        cwd: params.directory,
+        signal,
+      });
+      assertActiveTurnSteerable();
+    }
     if (!options?.followsSessionPolicy) {
       if (activeTurn.ownerDefaultApproval || activeTurn.approvalsReviewer === 'live_auto_review') {
         throw new CodexSteerRequiresOwnTurnError();
@@ -4254,7 +4266,7 @@ export function createCodexAppServerRuntime(
       // Codex can emit the item after answering. Keep the dispatched id until this turn settles.
       if (!clientUserMessageId) clearPendingProviderPrompt(pendingProviderPrompt);
     }
-    publishSkillMentions(activeTurn, steerInput);
+    publishSkillMentions(activeTurn, turnInput);
     for (const seq of pendingProviderPrompt.userMessageSeqs) {
       appendRollbackUserMessageSeq(activeTurn, seq);
     }
@@ -4830,6 +4842,12 @@ export function createCodexAppServerRuntime(
       if (options?.deliverAs === 'steer') {
         try { await steerInFlightTurn(turnInput, options); }
         catch (error) {
+          if (error instanceof CodexSteerSkillUnavailableError) {
+            return {
+              status: 'rejected', retryable: false, diagnosticCode: 'codex_skill_input_unavailable',
+              diagnostic: 'Codex could not read the selected Skill. Select an available Skill and try again.',
+            };
+          }
           if (error instanceof CodexStoppedSteerError) {
             const unread = error.code === 'input_stopped_before_read';
             return {
