@@ -166,7 +166,7 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
         if (total === 0) return text('plugins.triage.tasks.job.empty', 'Empty');
         const mark = triageJobPhaseMark(phase, model.complete);
         if (mark === 'done' || mark === 'canceled' || mark === 'ready_for_review') return group[mark];
-        return mark === 'working' || done > 0 ? share(done, total) : String(total);
+        return done > 0 || triageJobPhaseStatus(phase, model.complete) === 'started' ? share(done, total) : String(total);
       },
       phaseCount: phase => {
         if (!model.complete) return '';

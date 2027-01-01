@@ -121,6 +121,24 @@ const phased: TaskList = { ...list, todos: [
 ] };
 const about = (taskId: string, ownerAccountId = 'owner') => ({ tasks: phased, about: { taskId, ownerAccountId } });
 
+it('counts a begun phase the same while it waits for an answer', async () => {
+  const tasks: TaskList = { ...phased, todos: phased.todos.map(row => row.id === 'pay' ? { ...row, state: 'started' } : row) };
+  const built = buildTriageJob(tasks, internalTaskRef('job', 'owner', 'owner'))!;
+  const model = { ...built, phases: built.phases.map(phase => ({ ...phase, questionWaiting: true as const })) };
+  await act(async () => { fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'job-words', mountNonce: 'job-words' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(function Surface() {
+      const words = useTriageJobWords(model);
+      return <>{model.phases.map(phase => `${phase.task?.title}: ${words.phaseSummary(phase)}`).join(', ')}</>;
+    }),
+    surfaceContext: createSurfaceContextFixture({ accountScope: list.scope }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }), handlers: {},
+  }); });
+  // Nobody began the second, so there is only its size to say.
+  expect(document.body.textContent).toContain('Payment: 0 of 1, Delivery: 1');
+});
+
 it('draws the edition returned by the Task that needs review in a phase', async () => {
   const withReturn: TaskList = { ...phased, todos: phased.todos.map(row => row.id !== 'card' ? row
     : { ...row, state: 'ready_for_review', results: [{ artifactId: 'checkout-screenshot', bodyVersion: 2 }] }) };
