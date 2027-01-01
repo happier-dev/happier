@@ -259,7 +259,7 @@ export function SaveQueryFlow(
   const sql = console.text.get().sql;
   const own = saved ? isOwnSavedQuery(saved) : false;
   const savedSql = own ? saved?.sql : undefined;
-  const savedDefinitions = own ? console.savedParameterDefinitions() : undefined;
+  const savedDefinitions = console.savedParameterDefinitions();
   const [label, setLabel] = React.useState(saved?.label ?? '');
   const [editedDefaults, setEditedDefaults] = React.useState<ConsoleParameterInputs>();
   const [editedNames, setEditedNames] = React.useState<Readonly<Record<number, string>>>({});
@@ -297,7 +297,8 @@ export function SaveQueryFlow(
     shownDefaults[index] = input;
     const hasValue = input.type === 'null' || input.text !== '';
     const isRetainedEmptyText = retainedInput?.type === input.type && retainedInput.text === '';
-    const value = hasValue || (!edited && override) ? readConsoleParameter(input)
+    // Changing one default hands all shown ones back; a value still as the Console holds it counts as unedited.
+    const value = hasValue || (override && input === override) ? readConsoleParameter(input)
       : isRetainedEmptyText ? retained : undefined;
     invalidDefault ||= hasValue && value === undefined;
     return {

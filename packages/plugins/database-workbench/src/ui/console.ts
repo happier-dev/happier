@@ -131,13 +131,16 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
         const { range, positionedIn, statementRange, ...failure } = error;
         writeFailure.set('write', failure);
     }
-    function resetQueryExecution() {
-        held = {};
+    function detachQueryExecution() {
         requestedOffset = undefined;
         originalRead = undefined;
         originalTarget = undefined;
         // An admitted run can still settle, but its result belongs to the previous query.
         execution.set('run', { mode: 'read', running: execution.get('run').running });
+    }
+    function resetQueryExecution() {
+        held = {};
+        detachQueryExecution();
         parameterInputs.set('parameters', []);
     }
     /** Back in the Console, a kept failure shows again beside what a later run answered. */
@@ -448,7 +451,12 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
             savedListRevision.set('list', savedListRevision.get('list') + 1);
             if (from !== held) return false;
             const run = execution.get('run');
-            if (run.error && ranSql !== undefined && !matchesSavedQuerySql({ sql }, ranSql)) {
+            const shown = run.result?.ok && 'provenance' in run.result ? run.result.provenance?.savedQuery : undefined;
+            if (shown && shown.rowId !== query.rowId) {
+                // Rows of the earlier revision can't stand, or page on, under the new one.
+                keepWriteFailure(run.error);
+                detachQueryExecution();
+            } else if (run.error && ranSql !== undefined && !matchesSavedQuerySql({ sql }, ranSql)) {
                 keepWriteFailure(run.error);
                 const { error, ...rest } = run;
                 execution.set('run', rest);
