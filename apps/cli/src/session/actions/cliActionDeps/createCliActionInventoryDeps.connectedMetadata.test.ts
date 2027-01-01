@@ -64,6 +64,9 @@ it.each(['ready', 'partial', 'unavailable'] as const)('projects real connected i
     if (path.endsWith('/connected-metadata/presentation')) return { status: 200, data: { status: 'present', revision: 3,
       content: { t: 'plain', v: { v: 1, entries: [
         { v: 1, subject: { kind: 'account', account }, label: 'Row Account' },
+        ...['acct_first', 'acct_third'].map(accountId => ({
+          v: 1, subject: { kind: 'account', account: { service, accountId } }, label: 'Shared name',
+        })),
         { v: 1, subject: { kind: 'group', ...group }, label: 'Row Group' },
         ...(status === 'partial' ? [{ v: 99, subject: { kind: 'future' }, label: 'Opaque future entry' }] : []),
       ] } } } };
@@ -82,9 +85,9 @@ it.each(['ready', 'partial', 'unavailable'] as const)('projects real connected i
   const deps = createCliActionInventoryDeps({ token: credentials.token, credentials, sessionId: 'session',
     mode: 'plain', ctx: null, ...{ savedSecretOperationContext: operationContext } });
   const result = await deps.spawnConnectedServicesList!({ agentId: 'codex', backendTargetKey: 'agent:happier.agent.codex/codex' }, { surface: 'cli' });
-  const accountLabel = status === 'unavailable' ? 'Native Account' : 'Row Account';
-  // Without the person's own names a number could point at another account than in the App.
-  const number = (value: number) => status === 'unavailable' ? '' : ` ${value}`;
+  const accountLabel = status === 'unavailable' ? 'ChatGPT wo•••' : 'Row Account';
+  const firstLabel = status === 'unavailable' ? 'ChatGPT acct_•••st' : 'Shared name · acct_•••st';
+  const thirdLabel = status === 'unavailable' ? 'ChatGPT acct_•••rd' : 'Shared name · acct_•••rd';
   const groupLabel = status === 'unavailable' ? 'Native Group' : 'Row Group';
   expect(result).toMatchObject({ profileOptionsByServiceId: {
     'happier.agent.kimi/kimi-code': [{ profileId: 'unsupported-oauth', kind: 'oauth',
@@ -97,16 +100,17 @@ it.each(['ready', 'partial', 'unavailable'] as const)('projects real connected i
     'happier.agent.codex/openai-codex', 'happier.agent.kimi/kimi-code',
   ]),
     profileOptionsByServiceId: { 'happier.agent.codex/openai-codex': [{ profileId: 'work', label: accountLabel,
-      status: 'connected', kind: 'oauth', providerEmail: 'work@example.test' },
-      { profileId: 'acct_first', label: 'ChatGPT account' }, { profileId: 'acct_signed_out', label: `ChatGPT account${number(2)}` },
-      { profileId: 'acct_third', label: `ChatGPT account${number(3)}` }] },
+      status: 'connected', kind: 'oauth' },
+      { profileId: 'acct_first', label: firstLabel }, { profileId: 'acct_signed_out', label: 'ChatGPT acct_•••ut' },
+      { profileId: 'acct_third', label: thirdLabel }] },
     groupOptionsByServiceId: { 'happier.agent.codex/openai-codex': [{ groupId: 'team', label: groupLabel,
       activeProfileId: 'work', memberProfileIds: ['work'], generation: 4, enabledMemberCount: 2, autoSwitch: false, status: 'ready' }] },
     items: [{ value: 'happier.agent.codex/openai-codex:profile:work', label: accountLabel },
-      { value: 'happier.agent.codex/openai-codex:profile:acct_first', label: 'ChatGPT account' },
-      { value: 'happier.agent.codex/openai-codex:profile:acct_third', label: `ChatGPT account${number(3)}` }] });
+      { value: 'happier.agent.codex/openai-codex:profile:acct_first', label: firstLabel },
+      { value: 'happier.agent.codex/openai-codex:profile:acct_third', label: thirdLabel }] });
   expect(profileReads).toEqual(new Set(['https://bob-inventory.test Bearer bob-inventory']));
   expect(JSON.stringify(result)).not.toContain('private-provider-identity');
+  expect(JSON.stringify(result)).not.toContain('work@example.test');
   expect(writes).toEqual(status === 'ready' ? [{ futurePreference: 'retained' }] : []);
   expect(getActiveAccountSettingsSnapshot()).toBe(incumbent);
 });

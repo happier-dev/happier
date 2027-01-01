@@ -624,7 +624,7 @@ function createAgentCatalogActionSpecs() {
     id: 'sessions.spawn.connected_services.list', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'List spawn connected services',
     sideEffectClass: 'read',
-    description: 'List connected-service references available for new sessions without exposing credentials. Omit serverId; the authenticated host binds the Home.',
+    description: 'List connected-service references available for new sessions without exposing credentials. Omit serverId; the authenticated host binds the Home. Account defaults are included unless you pass includeDefaults: false.',
     safety: 'safe',
     placements: ['voice_panel'],
     prompting: { voiceHotPath: true },

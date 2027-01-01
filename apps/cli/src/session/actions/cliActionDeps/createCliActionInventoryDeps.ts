@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
+import { HttpStatusError, readHomeRefusalCode } from '@/api/client/httpStatusError';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -14,8 +15,9 @@ import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/prot
 import { AgentModelsProbeObservationSchema, AgentSessionModesProbeObservationSchema,
   AgentConfigOptionsProbeObservationSchema, projectProbedConfigOptionDefinitions } from '@happier-dev/protocol/capabilities';
 import type { ActionExecuteFailure, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isFromAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { projectAgentModelInventoryLimit } from '@happier-dev/protocol/actions/actionSpecs';
-import { MACHINE_DETAIL_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, MACHINE_DETAIL_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -56,7 +58,7 @@ import type { readActiveConnectedAccountCatalog } from '@/settings/connectedAcco
 import type { createCliConnectedAccountCatalogStore } from '@/settings/connectedAccounts/connectedAccountCatalogStore';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { connectedEntitySubjectKeyV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
-import { loadConnectedAccountLabels, nameConnectedAccounts } from '@/settings/connected/connectedAccountNames';
+import { loadConnectedAccountLabels, nameConnectedAccounts, readConversationConnectedAccountLabel } from '@/settings/connected/connectedAccountNames';
 import type { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -76,7 +78,7 @@ import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCusto
 import { isEmbedStatementV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { isProvenLimitedTokenReview, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { listValueRefSecretIdsV1 } from '@happier-dev/protocol/valueRefs/valueRefV1';
 
 type ModelInventoryItem = Readonly<{
@@ -439,6 +441,8 @@ export function createCliActionInventoryDeps(params: Readonly<{
     operation: params.savedSecretOperationContext,
     credentials: params.credentials ?? params.savedSecretOperationContext?.credentials ?? null,
   };
+  const installedCredentials = params.installedCredentials ?? installedInventoryAccount.credentials;
+  const installedAccountId = installedCredentials && readAccountIdFromToken(installedCredentials.token);
   const readAcpCatalogSnapshot = async (signal?: AbortSignal,
     { operation, credentials }: { operation?: SavedSecretOperationContextV1 | null; credentials: StoredCredentials | null } = installedInventoryAccount) => runWithServerHttpBaseUrl(operation?.serverHttpBaseUrl ?? acpServerHttpBaseUrl, async () => {
     if (!credentials) throw await acpSnapshotUnavailable('not-authenticated');
@@ -1094,34 +1098,52 @@ export function createCliActionInventoryDeps(params: Readonly<{
         return { ...(normalizedAgentId ? { agentId: normalizedAgentId } : {}), supportedServiceIds: [], items: [] };
       }
       const agentId = normalizedAgentId;
-      const availableCredentials = params.savedSecretOperationContext?.credentials ?? params.credentials;
-      if (!availableCredentials) {
-        const { ConnectedServicesDefaultUnavailableError } = await import("@/session/services/spawnConnectedServicesDefaults");
-        throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable');
-      }
-      const custody = resolveRequesterSavedSecretActionCustody({ credentials: availableCredentials,
-        authorization: context?.externalActionExecutionAuthorization, operationContext: params.savedSecretOperationContext });
-      const operationContext = custody.operation;
-      const credentials = custody.credentials;
+      const authorization = context?.externalActionExecutionAuthorization;
+      const requester = readRequesterAccountActionContext(authorization);
       const authorize = params.authorizeConnectedAccountRequest;
       const authorizeRequest = authorize ? (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
         authorize(context, request) : undefined;
-      const storeInput = { credentials, operationContext, signal: context?.signal, authorizeRequest };
-      const store = await runWithServerHttpBaseUrl(acpServerHttpBaseUrl, async () => {
+      const sessionAgent = context?.surface === 'agent' && context.actionCaller?.kind === 'session';
+      if (sessionAgent && authorization?.binding.actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'client_required',
+          error: `Use ${SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1} with includeDefaults: false to list the requester's accounts and pools.` });
+      }
+      if (authorization ? !authorizeRequest : isFromAnotherPersonV1(context?.actionRequestAttributionV1, installedAccountId)) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'client_required',
+          error: 'This computer cannot sign the account list for the requester. Open Connected Accounts in the App.' });
+      }
+      const includeDefaults = args.includeDefaults !== false;
+      const availableCredentials = params.savedSecretOperationContext?.credentials ?? params.credentials;
+      const custody = availableCredentials && (!authorization || requester?.savedSecretOperationContext && requester.accountSettingsContext)
+        ? resolveRequesterSavedSecretActionCustody({ credentials: availableCredentials, authorization,
+          operationContext: params.savedSecretOperationContext })
+        : undefined;
+      if (!custody && includeDefaults) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'connected_services_default_unavailable',
+          error: 'Account defaults cannot be read here. Ask for the accounts and pools with includeDefaults: false.' });
+      }
+      if (!authorization && !custody) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'client_required',
+          error: 'The account list needs a signed-in requester. Open Connected Accounts in the App.' });
+      }
+      const operationContext = custody?.operation;
+      const storeInput = custody ? { credentials: custody.credentials, operationContext, signal: context?.signal, authorizeRequest } : undefined;
+      const serverHttpBaseUrl = authorization ? params.serverHttpBaseUrl ?? acpServerHttpBaseUrl : acpServerHttpBaseUrl;
+      const store = storeInput ? await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
         const { createCliConnectedAccountCatalogStore } = await import("@/settings/connectedAccounts/connectedAccountCatalogStore");
         return createCliConnectedAccountCatalogStore(storeInput);
-      });
+      }) : undefined;
       const assertCurrent = async () => {
-        store.assertCurrent();
+        store?.assertCurrent();
         if (operationContext && !await operationContext.isCurrent()) {
           const { ConnectedServicesDefaultUnavailableError } = await import("@/session/services/spawnConnectedServicesDefaults");
           throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable');
         }
-        store.assertCurrent();
+        store?.assertCurrent();
       };
       await assertCurrent();
-      const includeDefaults = args.includeDefaults !== false;
-      const purposeCatalog = includeDefaults ? await runWithServerHttpBaseUrl(store.serverHttpBaseUrl, () => readActiveConnectedAccountCatalog({
+      const inventoryHome = store?.serverHttpBaseUrl ?? serverHttpBaseUrl;
+      const purposeCatalog = includeDefaults && storeInput ? await runWithServerHttpBaseUrl(inventoryHome, () => readActiveConnectedAccountCatalog({
         ...storeInput, key: 'purposes',
       })) : null;
       await assertCurrent();
@@ -1130,16 +1152,36 @@ export function createCliActionInventoryDeps(params: Readonly<{
         throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding',
           purposeCatalog.status === 'unavailable' ? purposeCatalog.reason : undefined);
       }
-      const accountProfile = await runWithServerHttpBaseUrl(store.serverHttpBaseUrl, () => fetchAccountProfile({ token: credentials.token,
-          signal: context?.signal, authorizeRequest }));
+      const accountProfile = await runWithServerHttpBaseUrl(inventoryHome, () => fetchAccountProfile({
+        projection: 'connected-accounts', token: authorization ? '' : custody?.credentials.token ?? '',
+        signal: context?.signal, authorizeRequest,
+      })).catch((error: unknown) => {
+        context?.signal?.throwIfAborted();
+        const remedy = 'Open Connected Accounts in the App or retry when Home is reachable.';
+        if (error instanceof SignedHomeAuthorizationHttpError) {
+          throw createActionExecuteFailureError({ ...error.failure, error: `${error.failure.error} ${remedy}` });
+        }
+        const failure = parseActionExecuteFailure(error);
+        if (failure) throw createActionExecuteFailureError({ ...failure, error: `${failure.error} ${remedy}` });
+        const homeRefusal = readHomeRefusalCode(error);
+        if (homeRefusal) {
+          throw createActionExecuteFailureError({ ok: false, errorCode: homeRefusal,
+            error: `Home refused the connected accounts list (${homeRefusal}). ${remedy}` });
+        }
+        if (error instanceof HttpStatusError && (error.response.status === 401 || error.response.status === 403)) {
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'not_authenticated',
+            error: 'Home could not sign in the requester. Open Connected Accounts in the App.' });
+        }
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'action_failed',
+          error: `Home did not return the connected accounts list. ${remedy}` });
+      });
       await assertCurrent();
       const accountSettings = includeDefaults
         ? operationContext ? operationContext.readSnapshot()?.settings ?? null : await readAccountSettings()
         : null;
       await assertCurrent();
-      // Labels are optional display hints. Partial catalogs retain readable
-      // neighbors; unavailable metadata must not withdraw credential inventory.
-      const labelsByKey = await loadConnectedAccountLabels({ ...storeInput, serverHttpBaseUrl: store.serverHttpBaseUrl });
+      // Names are optional. A signed profile read does not need custody of the requester's private records.
+      const labelsByKey = storeInput ? await loadConnectedAccountLabels({ ...storeInput, serverHttpBaseUrl: inventoryHome }) : null;
       await assertCurrent();
       const supported = new Set<string>(supportedServiceIds);
       const profileOptionsByServiceId = (accountProfile?.connectedAccountsV4 ?? []).reduce<
@@ -1152,7 +1194,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
       }, {});
       const { readCurrentContributionRegistry } = await import('@/agent/catalog/snapshot');
       const registry = readCurrentContributionRegistry();
-      const names = nameConnectedAccounts({ accounts: Object.values(profileOptionsByServiceId).flat(), labelsByKey,
+      const names = nameConnectedAccounts({ accounts: Object.values(profileOptionsByServiceId).flat(), labelsByKey, audience: 'conversation',
         resolveServiceTitle: (service) => {
           const title = registry.connectedAccountDescriptorsById?.get(buildQualifiedPluginContributionKey(service))?.definition.title;
           return typeof title === 'string' ? title : title?.fallback;
@@ -1169,7 +1211,6 @@ export function createCliActionInventoryDeps(params: Readonly<{
               profileId: account.ref.accountId,
               status: account.status,
               kind: account.kind ?? null,
-              providerEmail: account.providerIdentity?.email ?? null,
               label: name?.inlineLabel ?? name?.primaryLabel ?? null,
             };
           }),
@@ -1182,8 +1223,9 @@ export function createCliActionInventoryDeps(params: Readonly<{
             .filter((group) => buildQualifiedPluginContributionKey(group.ref.service) === serviceId)
             .map((group) => ({
               groupId: group.ref.groupId,
-              label: labelsByKey?.[connectedEntitySubjectKeyV1({ kind: 'group', ...group.ref })]
-                ?? group.displayName ?? group.ref.groupId,
+              label: readConversationConnectedAccountLabel(labelsByKey?.[connectedEntitySubjectKeyV1({ kind: 'group', ...group.ref })])
+                ?? readConversationConnectedAccountLabel(group.displayName) ?? group.ref.groupId,
+              value: `${serviceId}:group:${group.ref.groupId}`,
               activeProfileId: group.activeConnectedAccountId,
               memberProfileIds: group.members
                 .flatMap((member) => member.enabled && isOwnedQualifiedConnectedAccountGroupMemberV4(member) ? [member.connectedAccountId] : []),
