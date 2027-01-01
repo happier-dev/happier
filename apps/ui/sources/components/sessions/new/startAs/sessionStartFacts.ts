@@ -72,7 +72,10 @@ function describeSessionStartSource(source: SessionStartProvenanceV1['target'] |
  */
 export function buildSessionStartFacts(
     values: Readonly<Partial<Record<'agent' | 'model' | 'permission' | 'machine', string | null>> & {
-        folder?: Pick<StartAsFact, 'value' | 'full'> | null;
+        folder?: Pick<StartAsFact, 'value' | 'full'> & Readonly<{
+            /** What the start found in that folder, on a line of its own under the source. */
+            found?: string | null;
+        }> | null;
         /** How much the Agent asks; the Agent's own permission mode is then a line of its own. */
         involvement?: Readonly<{ value: string; source?: SessionStartProvenanceV1['target'] }> | null;
         /** What a person's saved answers let go ahead under Ask me. */
@@ -100,6 +103,7 @@ export function buildSessionStartFacts(
             source: t('leveledSettings.involvement.actionSettings') }] : []),
         ...fact('machine', t('newSession.startAs.machine'), values.machine, provenance?.placement),
         ...fact('folder', t('newSession.wizardSection.folder'), values.folder?.value, provenance?.directory)
-            .map((line) => ({ ...line, full: values.folder?.full })),
+            .map((line) => ({ ...line, full: values.folder?.full,
+                source: [line.source, values.folder?.found].filter(Boolean).join('\n') || undefined })),
     ];
 }

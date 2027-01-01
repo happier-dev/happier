@@ -24,6 +24,7 @@ const { t } = await import('@/text');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { profileDefaults } = await import('@/sync/domains/profiles/profile');
 const { SessionInfoAboutSection } = await import('./SessionInfoAboutSection');
+const { joinHappierFacts } = await import('@happier-dev/plugin-ui/presentation');
 const { SessionInfoStartedWithSection } = await import('./SessionInfoStartedWithSection');
 
 afterEach(async () => { standardCleanup(); await disconnectActiveServerConnection(); });
@@ -212,6 +213,47 @@ it('shows what the Session started with in the lines from before Send, and only 
         serverId="started-with-home" />);
     expect(unrecorded.findByTestId('session-info-started-with.section')).toBeNull();
     await unrecorded.unmount();
+});
+
+it('says at Folder that the start went on in an existing copy, with what was known of it then', async () => {
+    storage.setState(storage.getInitialState(), true);
+    const session = createSessionFixture({ id: 'started-in-copy', serverId: 'started-in-copy-home' });
+    const workspace = (workspaceId: string) => ({ serverId: 'started-in-copy-home', workspaceId, machineId: 'm1', rootPath: `/srv/${workspaceId}` });
+    const revision = 'a1b2c3d4e5f60718293a4b5c6d7e8f9001122334';
+    const tree = (existingCopy?: Readonly<{ revision: string | null; localChangeCount: number | null }>) => <SessionInfoStartedWithSection
+        session={session} serverId="started-in-copy-home" metadata={{ ...session.metadata!,
+            work: { sessionStartProvenanceV1: { target: 'project', directory: 'composer' } },
+            sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
+                identity: { callerCreationNamespace: 'account', creationKey: 'started-in-copy' },
+                recipe: { execution: { machineId: 'm1', directory: { kind: 'path', path: '/srv/repo' } }, organization: { folderId: null, tagIds: [] },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                    projectFilesOrigin: { sourceWorkspace: workspace('repo'), targetWorkspace: workspace('copy'), ...(existingCopy ? { existingCopy } : {}) } },
+            }) } as ReturnType<typeof readSessionOwnerMetadataView>} />;
+    const screen = await renderScreen(tree());
+    const line = (id: string) => screen.getTextContent(screen.findByTestId(`session-info-started-with:${id}`)!);
+    const words = t('sessionInfo.existingCopy');
+    const source = t('newSession.startAs.source.yours');
+    expect(line('folder')).toContain(source);
+    expect(screen.getTextContent()).not.toContain(words);
+
+    const commit = t('settingsPlugins.gitInstall.commit', { commit: 'a1b2c3d' });
+    const files = (count: number) => t('projects.localChanges.filesNotCommitted', { count });
+    const none = t('sessionInfo.existingCopyNoChanges');
+    for (const [existingCopy, known] of [
+        [{ revision, localChangeCount: 2 }, [files(2), commit]],
+        [{ revision, localChangeCount: 0 }, [none, commit]],
+        [{ revision, localChangeCount: null }, [commit]],
+        [{ revision: null, localChangeCount: 1 }, [files(1)]],
+    ] as const) {
+        await screen.update(tree(existingCopy));
+        expect(line('folder')).toContain(source);
+        expect(line('folder').endsWith(joinHappierFacts(words,
+            t('sessionInfo.existingCopyAtStart', { facts: joinHappierFacts(...known) })))).toBe(true);
+    }
+    // Nothing could be read of it: the line says that much and no more.
+    await screen.update(tree({ revision: null, localChangeCount: null }));
+    expect(line('folder').endsWith(words)).toBe(true);
+    await screen.unmount();
 });
 
 it('names to the Session’s owner the connected account it started with, and has no line for the Agent’s own sign-in', async () => {

@@ -13379,6 +13379,9 @@ const enSessionInfo = {
   aiProfile: 'Preset',
   /** The Session started with this Preset as it was before somebody changed it. */
   presetEarlierVersion: ({ name }: { name: string }) => `${name} · an earlier version`,
+  existingCopy: 'Using the existing copy',
+  existingCopyAtStart: ({ facts }: { facts: string }) => `at the start: ${facts}`,
+  existingCopyNoChanges: 'no uncommitted files',
   aiProvider: 'AI provider',
   failedToCopyClaudeCodeSessionId: 'Failed to copy Claude Code Session ID',
   codexSessionId: 'Codex Session ID',

@@ -2568,7 +2568,12 @@ export async function executeSpawnSessionRequest(
                     }
                     if (!retainedOrigin && sessionTargetOrigin && launchExistingSessionId && launchSessionAttachPayload) {
                         const retained = await persistSessionProjectFilesOrigin({ credentials: params.credentials,
-                            sessionId: launchExistingSessionId, origin: sessionTargetOrigin });
+                            sessionId: launchExistingSessionId, origin: {
+                                ...sessionTargetOrigin,
+                                ...(committedLaunchSession?.created && retainedCopy ? {
+                                    existingCopy: { revision: retainedCopy.revision, localChangeCount: retainedCopy.localChangeCount },
+                                } : {}),
+                            } });
                         sessionTargetOrigin = retained.origin;
                         launchSessionAttachPayload = { ...launchSessionAttachPayload, snapshot: {
                             ...launchSessionAttachPayload.snapshot, ...retained.snapshot,

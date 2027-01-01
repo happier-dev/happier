@@ -32,6 +32,7 @@ import { ManagedWorkspaceAddressV2Schema, WorkspaceAddressV2Schema } from '../..
 import { ResolvedSessionProjectFilesV1Schema } from '../../machines/machineIsolationV1.js';
 import { SessionInPlaceWorkspaceSelectionV1Schema, SessionManagedTargetPlacementV1Schema } from './sessionPlacementSelectionV1.js';
 import { SessionProjectFilesSourceV1Schema } from './sessionProjectFilesSourceV1.js';
+import { SessionRetainedCopyFactV1Schema } from './sessionRetainedCopyV1.js';
 import { WorkspaceManifestSchema } from '../../workspaces/manifestSchema.js';
 import { WorkspaceContentPolicyV1Schema } from '../control/handoff/workspaceSyncSchemas.js';
 import { ScmHostingRepositoryIdentityV1Schema } from '../../scm/hostingRepositoryIdentity.js';
@@ -43,6 +44,10 @@ export const SessionProjectFilesOriginV1Schema = lazyZodSchema(() => z.strictObj
   targetWorkspace: WorkspaceAddressV2Schema,
   baseline: z.optional(WorkspaceManifestSchema),
   contentPolicyDigest: z.optional(WorkspaceContentPolicyV1Schema.shape.policyDigest),
+  existingCopy: z.optional(z.strictObject({
+    revision: SessionRetainedCopyFactV1Schema.shape.revision,
+    localChangeCount: SessionRetainedCopyFactV1Schema.shape.localChangeCount,
+  })),
 }));
 export type SessionProjectFilesOriginV1 = z.infer<typeof SessionProjectFilesOriginV1Schema>;
 

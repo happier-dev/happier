@@ -81,7 +81,8 @@ export function withSessionProjectFilesOrigin(correspondence: SessionCreationCor
   if (correspondence.recipe.projectFilesOrigin) return correspondence;
   const retained = origin.targetWorkspace.kind === 'managed'
     ? { sourceWorkspace: origin.sourceWorkspace, targetWorkspace: origin.targetWorkspace,
-      ...(origin.contentPolicyDigest ? { contentPolicyDigest: origin.contentPolicyDigest } : {}) } : origin;
+      ...(origin.contentPolicyDigest ? { contentPolicyDigest: origin.contentPolicyDigest } : {}),
+      ...(origin.existingCopy ? { existingCopy: origin.existingCopy } : {}) } : origin;
   return { ...correspondence, recipe: { ...correspondence.recipe, projectFilesOrigin: retained } };
 }
 

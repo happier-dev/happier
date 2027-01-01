@@ -10341,6 +10341,9 @@ export const ru: TranslationStructure = {
       "ID сессии Claude Code скопирован в буфер обмена",
     aiProfile: "Набор настроек",
     presetEarlierVersion: ({ name }) => `${name} · более ранняя версия`,
+    existingCopy: 'Использует существующую копию',
+    existingCopyAtStart: ({ facts }) => `при запуске: ${facts}`,
+    existingCopyNoChanges: 'незакоммиченных файлов нет',
     aiProvider: "Поставщик ИИ",
     failedToCopyClaudeCodeSessionId:
       "Не удалось скопировать ID сессии Claude Code",

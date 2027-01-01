@@ -12835,6 +12835,9 @@ localTailscale: {
       "Claude Code セッション ID をクリップボードにコピーしました",
     aiProfile: "プリセット",
     presetEarlierVersion: ({ name }) => `${name} · 以前のバージョン`,
+    existingCopy: '既存のコピーを使用',
+    existingCopyAtStart: ({ facts }) => `開始時: ${facts}`,
+    existingCopyNoChanges: '未コミットのファイルなし',
     aiProvider: "AIプロバイダー",
     failedToCopyClaudeCodeSessionId:
       "Claude Code セッション ID のコピーに失敗しました",

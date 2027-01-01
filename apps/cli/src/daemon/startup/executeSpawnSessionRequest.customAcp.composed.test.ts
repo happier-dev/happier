@@ -84,6 +84,8 @@ import { readSessionTeamCredentialApplications } from '@/session/services/sessio
 import { matchesTeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { createSpawnHappyCliEnvScope } from '@/testkit/process/spawnHappyCliHarness';
 import { SESSION_REQUESTED_DIRECTORY_ENV } from '@/agent/runtime/resolveRequestedSessionDirectory';
+import { readSessionMetadataViews } from '@/session/transport/encryption/sessionEncryptionContext';
+import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import { resolveSessionAttachBaseDir } from '@/agent/runtime/sessionAttachPaths';
 import { createConnectedAccountPurposeBindingOwner } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from '../connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
@@ -789,10 +791,16 @@ function fixturePlainSessionBirthResponse(session: V2SessionByIdResponse['sessio
 /** Home's owner metadata write for the one Session a case creates. */
 function installFixtureSessionMetadataWrites(sessionId: string, read: () => V2SessionByIdResponse['session'] | undefined,
   write: (session: V2SessionByIdResponse['session']) => void) {
+  return installFixtureSessionRowsMetadataWrites(id => id === sessionId ? read() : undefined, write);
+}
+
+function installFixtureSessionRowsMetadataWrites(read: (id: string) => V2SessionByIdResponse['session'] | undefined,
+  write: (session: V2SessionByIdResponse['session']) => void) {
   const writes = vi.spyOn(axios, 'patch').mockImplementation(async (url, body) => {
     const path = new URL(String(url)).pathname;
-    const session = read();
-    if (path !== `/v2/sessions/${sessionId}` || !session) throw new Error(`Unexpected Home PATCH ${path}`);
+    const id = /^\/v2\/sessions\/([^/]+)$/.exec(path)?.[1];
+    const session = id ? read(id) : undefined;
+    if (!session) throw new Error(`Unexpected Home PATCH ${path}`);
     const patch = SessionMetadataTuplePatchV1Schema.parse(body);
     if (patch.mode !== 'owner') throw new Error('Expected the ordinary owner metadata tuple');
     const next = V2SessionByIdResponseSchema.parse({ session: { ...session, metadataLayoutVersion: patch.metadataLayoutVersion,
@@ -7650,7 +7658,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   });
 });
 
-describe('a clone onto a managed target', () => {
+describe('Project files on a managed target', () => {
   let withGitHub: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
   beforeAll(async () => {
     withGitHub = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController,
@@ -7664,6 +7672,165 @@ describe('a clone onto a managed target', () => {
   afterAll(async () => { await withGitHub?.dispose(); });
 
   const sessionHolder = resolveSessionHolderExecutablePath();
+  it.skipIf(process.platform !== 'linux' || !sessionHolder || !resolveProcessCustodySupportExecutable('linux'))(
+    'retains the copy observation only for a new Session that starts in an existing managed copy', async () => {
+      installPlainLaunchFeatures();
+      const accountId = 'df38-owner';
+      const machineId = 'df38-machine';
+      const managedId = 'existing-copy-target';
+      const credentials = { ...storage.credentials, token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` };
+      const snapshot = getActiveAccountSettingsSnapshot();
+      if (!snapshot) throw new Error('Missing installed Account settings fixture');
+      storage.persistedToken = credentials.token;
+      setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: resolveAccountSettingsScopeKey(credentials) });
+
+      const rows = new Map<string, V2SessionByIdResponse['session']>();
+      installFixtureSessionRowsMetadataWrites(id => rows.get(id), row => rows.set(row.id, row));
+      const projectRows = createProjectAccountRowsHttpBoundary([]);
+      const firstId = 'cmanagedretainedcopy000001';
+      const secondId = 'cmanagedretainedcopy000002';
+      let creatingId: string | undefined;
+      const previousPost = vi.mocked(axios.post).getMockImplementation()!;
+      vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+        const path = new URL(String(url)).pathname;
+        if (path.startsWith('/v1/account/project-rows/')) return homeResponse((await projectRows(path, body)).data);
+        if (path === '/v1/sessions' && creatingId) {
+          const row = createFixturePlainSession(body, creatingId);
+          rows.set(row.id, row);
+          return fixturePlainSessionBirthResponse(row, config);
+        }
+        if (path === '/v2/sessions/lookup-by-tags') return homeResponse({ sessions: [] });
+        if (path.startsWith('/v1/access-keys/')) return homeResponse({ accessKey: 'placed-machine-control' });
+        if (/^\/v1\/sessions\/[^/]+\/turns\/mutations$/.test(path)) {
+          const sessionId = path.split('/')[3];
+          const mutation = SessionTurnMutationV1Schema.parse(body);
+          return homeResponse({ ok: true, receipt: { v: mutation.v, sessionId, mutationId: mutation.mutationId,
+            action: mutation.action, ...('turnId' in mutation ? { turnId: mutation.turnId } : {}),
+            observedAt: mutation.observedAt, appliedAt: mutation.observedAt, decision: 'applied' } });
+        }
+        if (/^\/v2\/sessions\/[^/]+\/archive$/.test(path)) return homeResponse({ success: true, archivedAt: 123 });
+        return previousPost(url, body, config);
+      });
+      const previousRead = vi.mocked(axios.get).getMockImplementation()!;
+      vi.mocked(axios.get).mockImplementation(async (url, config) => {
+        const path = new URL(String(url)).pathname;
+        const row = rows.get(path.split('/').at(-1) ?? '');
+        if (row && path === `/v2/sessions/${row.id}`) return homeResponse({ session: row });
+        if (path === '/v1/account/profile') return homeResponse({ id: accountId });
+        if (path === '/v2/account/settings') return homeResponse({ content: { t: 'plain', v: {} }, version: 0 });
+        return previousRead(url, config);
+      });
+
+      const source = join(storage.home, 'source');
+      const target = join(storage.home, 'target');
+      await mkdir(source);
+      await mkdir(target);
+      await writeFile(join(source, 'work.txt'), 'original work');
+      const native = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+      const agentTarget = AgentExecutionTargetV1Schema.parse({
+        kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+      });
+      const projectFiles = { kind: 'copy_once' } as const;
+      const placement = { managedId, workspaceRoot: '/workspace', projectFiles };
+      const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile });
+      const processEnv = { ...process.env, HAPPIER_CODEX_PATH: process.execPath };
+      const sessionHost = createDaemonSessionHost({ processEnv, directory: storage.home, logDebug: () => {} });
+      storage.runnerWrapperPid = process.pid;
+      onTestFinished(async () => {
+        await closeFixtureSessionHosts();
+        storage.runnerSpawn = null;
+        storage.runnerWrapperPid = 0;
+      });
+      const launch = async (id: string, reopen = false) => {
+        creatingId = reopen ? undefined : id;
+        const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'local-sandbox', creationKey: id });
+        const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag, recipe: {
+          execution: { machineId, directory: { kind: 'path', path: source } },
+          organization: { folderId: null, tagIds: [] }, agentTarget,
+          modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null,
+          configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: 'persisted',
+          terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null, projectFiles,
+          managedCreation: { homeId: 'srv_df38_owner', managedId, controller: { machineId, installationId: 'requester-installation' } },
+        } });
+        const input = params('alpha', async () => true);
+        const registered = Promise.withResolvers<void>();
+        const launched = Promise.withResolvers<ChildProcess>();
+        storage.runnerSpawn = () => {
+          const runner = new ChildProcess();
+          launched.resolve(runner);
+          return runner;
+        };
+        const request = executeSpawnSessionRequest({ ...input, credentials, machineId, processEnv, deviceLocalSecretStorage,
+          sessionHost, onTrackedSessionRegistered: registered.resolve,
+          prepareAgentIsolationMember: async () => undefined,
+          openManagedSessionTarget: async ({ lifetime }) => ({ id: managedId, lifetime, home: target,
+            holderPath: sessionHolder!, helperPath: resolveProcessCustodySupportExecutable('linux')!,
+            socketDirectory: join(target, 'run'), platform: { os: 'linux', arch: 'x64', home: target },
+            exec: async command => {
+              const ran = native.spawnSync('sh', ['-c', command], { encoding: 'utf8' });
+              return { status: ran.status ?? 1, stdout: ran.stdout, stderr: ran.stderr };
+            },
+            putFile: async () => undefined, ensureWorkspaceRuntime: async () => ({ binaryPath: '/unavailable' }),
+            openChannel: (argv, signal) => {
+              const child = native.spawn(argv[0]!, argv.slice(1), { signal, stdio: ['pipe', 'pipe', 'ignore'] });
+              const channel = Duplex.from({ readable: child.stdout, writable: child.stdin });
+              child.once('error', error => channel.destroy(error));
+              return channel;
+            } }),
+          options: { ...input.options, agentTarget, directory: source, spawnNonce: `${id}-${reopen ? 'reopen' : 'start'}`,
+            ...(reopen ? { existingSessionId: id } : {
+              sessionCreationTag, sessionCreationCorrespondence: correspondence, managedTargetPlacement: placement,
+            }) } });
+        try {
+          const [runner] = await Promise.race([
+            Promise.all([launched.promise, registered.promise]),
+            request.then(result => { throw new Error(`Start settled before runner registration: ${JSON.stringify(result)}`); }),
+          ]);
+          const [tracked] = input.trackedSessionsByKey.values();
+          if (!tracked) throw new Error('Missing tracked Session runner');
+          const report = createOnHappySessionWebhook({ trackedSessionsByKey: input.trackedSessionsByKey,
+            spawnAwaiterByKey: input.spawnAwaiterByKey, deviceLocalSecretStorage, readCredentialsFn: async () => null });
+          await report(id, { hostPid: tracked.pid, path: source, startedBy: 'daemon' } as Parameters<typeof report>[1],
+            undefined, undefined, tracked.trackingKey);
+          await expect(request).resolves.toMatchObject({ type: 'success', sessionId: id });
+          runner.emit('exit', 0, null);
+          await tracked.hostedSession?.observed;
+        } finally {
+          storage.runnerSpawn = null;
+        }
+        const row = rows.get(id);
+        const privateMetadata = row?.ownerMetadata;
+        if (privateMetadata?.t !== 'plain') throw new Error('Missing persisted Session owner metadata');
+        const origin = privateMetadata.v.system?.sessionCreationCorrespondenceV1?.recipe.projectFilesOrigin;
+        if (!origin) throw new Error('Missing persisted project files origin');
+        return origin;
+      };
+
+      const first = await launch(firstId);
+      expect(first).not.toHaveProperty('existingCopy');
+      const copiedRoot = first.targetWorkspace.rootPath;
+      expect(await readFile(join(copiedRoot, 'work.txt'), 'utf8')).toBe('original work');
+      const git = (...args: string[]) => native.execFileSync('git', ['-C', copiedRoot, ...args], { encoding: 'utf8' }).trim();
+      git('init', '-b', 'main');
+      git('add', 'work.txt');
+      git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-m', 'Initial copy');
+      const revision = git('rev-parse', 'HEAD');
+      await writeFile(join(copiedRoot, 'work.txt'), 'locally edited');
+      await writeFile(join(copiedRoot, 'local.txt'), 'locally added');
+
+      const second = await launch(secondId);
+      expect(second.targetWorkspace).toEqual(first.targetWorkspace);
+      expect.soft(second).toHaveProperty('existingCopy', { revision, localChangeCount: 2 });
+      await writeFile(join(copiedRoot, 'later.txt'), 'after the second start');
+      expect(await launch(firstId, true)).toEqual(first);
+      expect(await launch(secondId, true)).toEqual(second);
+      const { ownerMetadata: _excluded, ...sharedRow } = rows.get(secondId)!;
+      const shared = readSessionMetadataViews({ rawSession: sharedRow, credentials, accountEncryptionMode: 'plain' });
+      expect(shared.presentation.metadata).not.toBeNull();
+      expect(shared.presentation.metadata).not.toHaveProperty('sessionCreationCorrespondenceV1');
+      expect(shared.ownerMetadata).toBeNull();
+    }, 120_000);
+
   it.skipIf(process.platform !== 'linux' || !sessionHolder).each([
     { starter: 'the installed Account', guest: false, guestAccount: false, signsIn: ['Bearer installed-git'] },
     { starter: 'another person with a Git account', guest: true, guestAccount: true, signsIn: ['Bearer guest-git'] },

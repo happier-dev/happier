@@ -134,6 +134,22 @@ describe('SessionCreationCorrespondenceV1', () => {
     expect(SessionCreationCorrespondenceV1ReadSchema.parse(selected)).toEqual(selected);
     expect(sessionCreationCorrespondenceMatchesV1(correspondence, selected)).toBe(true);
   });
+  it('retains the existing copy observation with a full revision or unknown values', () => {
+    const origin = {
+      sourceWorkspace: { serverId: 'home', workspaceId: 'source', machineId: 'source-machine', rootPath: '/project' },
+      targetWorkspace: { serverId: 'home', workspaceId: 'copy', machineId: 'target-machine', rootPath: '/copy' },
+    };
+    const withObservation = (revision: string | null, localChangeCount: number | null) => ({
+      ...correspondence,
+      recipe: { ...correspondence.recipe, projectFilesOrigin: { ...origin, existingCopy: { revision, localChangeCount } } },
+    });
+    for (const observed of [withObservation('a'.repeat(40), 2), withObservation(null, null)]) {
+      expect(SessionCreationCorrespondenceV1Schema.parse(observed)).toEqual(observed);
+      expect(SessionCreationCorrespondenceV1ReadSchema.parse(observed)).toEqual(observed);
+    }
+    expect(SessionCreationCorrespondenceV1Schema.safeParse(withObservation('a'.repeat(7), 2)).success).toBe(false);
+    expect(SessionCreationCorrespondenceV1Schema.safeParse(withObservation(null, -1)).success).toBe(false);
+  });
   it('retains the resolved Project files choice as immutable Session birth meaning', () => {
     const selected = { ...correspondence, recipe: { ...correspondence.recipe,
       projectFiles: { kind: 'sync', mode: 'keep_both_in_sync' } } };

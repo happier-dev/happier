@@ -1,11 +1,13 @@
 import * as React from 'react';
 import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { SessionCreationImmutableRecipeV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 import { resolveAgentCatalogProjection, resolveConfiguredAcpAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useDaemonMergedProjectionSummary } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/resolveBundledAgentIdFromContributionIdentity';
+import { formatCodeCommitShortOid } from '@/components/projects/files/code/codeEntryHistoryPresentation';
 import { buildSessionStartFacts } from '@/components/sessions/new/startAs/sessionStartFacts';
 import type { StartAsFact } from '@/components/sessions/new/startAs/startAsPickerTypes';
 import { useStartFolderName } from '@/components/sessions/new/startAs/useStartFolderName';
@@ -19,6 +21,18 @@ import { t } from '@/text';
 import { getSessionMachineLabel } from '@/utils/sessions/machineDisplayNames';
 
 import { useSessionStartedAccount } from './useSessionStartedAccount';
+
+/** The copy the start went on in, as it was then. What nobody could read is left out. */
+function describeExistingCopy(copy: NonNullable<SessionCreationImmutableRecipeV1['projectFilesOrigin']>['existingCopy']): string | null {
+  if (!copy) return null;
+  const { localChangeCount, revision } = copy;
+  const then = joinHappierFacts(
+    localChangeCount === null ? null : localChangeCount === 0 ? t('sessionInfo.existingCopyNoChanges')
+      : t('projects.localChanges.filesNotCommitted', { count: localChangeCount }),
+    revision && t('settingsPlugins.gitInstall.commit', { commit: formatCodeCommitShortOid(revision) }),
+  );
+  return joinHappierFacts(t('sessionInfo.existingCopy'), then && t('sessionInfo.existingCopyAtStart', { facts: then }));
+}
 
 /**
  * What the Session started with, in the lines the composer showed before Send. Values are the ones recorded at its
@@ -63,7 +77,7 @@ export function useSessionStartedWithFacts(params: Readonly<{
       : t('agentInput.model.useCliSettings'),
     permission: permission && getPermissionModeLabelForAgentType(agentId, permission),
     machine: getSessionMachineLabel({ machineId, machine, session: { machineId: metadata?.machineId, host: metadata?.host } }),
-    folder,
+    folder: { ...folder, found: describeExistingCopy(birth.projectFilesOrigin?.existingCopy) },
   }, provenance, presetName, account, serverId);
   return presetName ? [{ id: 'preset', label: t('sessionInfo.aiProfile'), value: presetName }, ...facts] : facts;
 }
