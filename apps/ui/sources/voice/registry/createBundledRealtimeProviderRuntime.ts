@@ -660,7 +660,7 @@ export function createBundledRealtimeProviderRuntime(
           const acquired = await host.acquireDirectMediaConversation({
             adapterId: providerId, controlSessionId: input.controlSessionId,
             requestedTargetSessionAddress: targetSessionAddress,
-            ...(conversationSelection?.kind === 'continue' ? { continuationSessionAddress: conversationSelection.conversationSessionAddress } : {}),
+            start: { selection: conversationSelection, signal: input.signal },
           });
           attempt.directMediaConversation = Object.freeze({
             controlSessionId: input.controlSessionId, conversationSessionId: acquired.conversationSessionId,

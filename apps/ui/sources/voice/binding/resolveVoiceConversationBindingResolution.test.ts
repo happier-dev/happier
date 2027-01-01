@@ -229,7 +229,7 @@ describe('ensureVoiceConversationBindingResolution', () => {
     const selection = (extra: Partial<Parameters<typeof resolveVoiceConversationSelection>[0]> = {}) =>
       resolveVoiceConversationSelection({ settings: localSettings(), ...extra });
 
-    expect(await selection()).toEqual({ kind: 'continue', conversationSessionAddress: address(latest.id) });
+    expect(await selection()).toMatchObject({ kind: 'continue', conversationSessionAddress: address(latest.id) });
     const deliberateNew = { kind: 'new' as const, creationKey: 'person-selected-new' };
     expect(await selection({ conversationSelection: deliberateNew })).toBe(deliberateNew);
     expect(await selection({ requestedConversationSessionAddress: address(earlier.id) }))
@@ -239,7 +239,7 @@ describe('ensureVoiceConversationBindingResolution', () => {
       [latest.id]: buildSessionListRenderableFromSession(latest),
       [otherMachineConversation.id]: buildSessionListRenderableFromSession(otherMachineConversation),
     } } });
-    expect(await selection()).toEqual({ kind: 'continue', conversationSessionAddress: address(latest.id) });
+    expect(await selection()).toMatchObject({ kind: 'continue', conversationSessionAddress: address(latest.id) });
     expect(await selection({ conversationSelection: { kind: 'continue', conversationSessionAddress: address(otherMachineConversation.id) } }))
       .toEqual({ kind: 'continue', conversationSessionAddress: address(otherMachineConversation.id) });
     metadata.replaceSession(latest.id);

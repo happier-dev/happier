@@ -12,6 +12,7 @@ type ReactActEnvironmentGlobal = typeof globalThis & {
 (globalThis as ReactActEnvironmentGlobal).IS_REACT_ACT_ENVIRONMENT = true;
 
 const routeState = vi.hoisted(() => ({
+    platform: 'web' as 'web' | 'ios',
     pathname: '/terminal/connect',
     segments: ['(app)', 'terminal', 'connect'],
 }));
@@ -23,7 +24,7 @@ installRootLayoutRouteCommonModuleMocks({
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({
             Platform: {
-                OS: 'web',
+                get OS() { return routeState.platform; },
                 select: <T,>(choices: { web?: T; default?: T }) => choices?.web ?? choices?.default,
             },
             AppState: { addEventListener: vi.fn(() => ({ remove: vi.fn() })) },
@@ -50,6 +51,7 @@ const { publishPresentationNotice, readPresentationNotices } = await import('@/c
 const { AuthenticatedAppRuntimeMounts } = await import('@/components/appShell/runtime/AuthenticatedAppRuntimeMounts');
 
 afterEach(() => {
+    routeState.platform = 'web';
     routeState.pathname = '/terminal/connect';
     routeState.segments = ['(app)', 'terminal', 'connect'];
     vi.restoreAllMocks();
@@ -96,6 +98,38 @@ describe('RootLayout shell runtimes', () => {
         await act(async () => { screen.tree.update(await rootLayoutRouteElement(RootLayout, null)); });
         await flushHookEffects();
         expect(readPresentationNotices()).toEqual([]);
+    });
+
+    it('settles an opted-out iPhone Shortcut before leaving the terminal route', async () => {
+        routeState.platform = 'ios';
+        const { redirectSystemPath } = await import('@/app/+native-intent');
+        const { readNativeVoiceShortcut, resolveNativeVoiceShortcutUrl } = await import('@/voice/session/nativeVoiceShortcut');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const before = storage.getState().localSettings;
+        storage.setState({ localSettings: { ...before, voiceShortcutEnabled: false } });
+        try {
+            const screen = await renderRootLayout();
+            await act(async () => {
+                expect(redirectSystemPath({ path: resolveNativeVoiceShortcutUrl(), initial: false })).toBeNull();
+                await vi.dynamicImportSettled();
+            });
+            await flushHookEffects();
+            const settledOnTerminal = readNativeVoiceShortcut() === null;
+
+            await act(async () => {
+                storage.setState({ localSettings: { ...before, voiceShortcutEnabled: true } });
+                routeState.pathname = '/';
+                routeState.segments = ['(app)'];
+                const RootLayout = (await import('@/app/(app)/_layout')).default;
+                screen.tree.update(await rootLayoutRouteElement(RootLayout));
+            });
+            await flushHookEffects();
+            expect(settledOnTerminal).toBe(true);
+            expect(readNativeVoiceShortcut()).toBeNull();
+        } finally {
+            readNativeVoiceShortcut()?.finish();
+            storage.setState({ localSettings: before });
+        }
     });
 
     it('does not mount shell runtimes on plain web terminal-connect routes', async () => {

@@ -53,10 +53,12 @@ export async function openHostedVoiceCall(
     const lifecycle = getVoiceSessionLifecycleController();
     if (!lifecycle) throw new Error('Expected the mounted Voice lifecycle');
     await act(async () => { await lifecycle.toggle(target ?? null); });
-    expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', adapterId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+    const snapshot = getVoiceSessionSnapshot();
+    expect(snapshot.status, snapshot.errorProviderMessage ?? snapshot.errorMessage ?? snapshot.errorCode).toBe('connected');
+    expect(snapshot.adapterId).toBe(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
     let socket = XaiVoiceWebSocket.instances.at(-1)!;
     let eventId = 0;
-    const emit = (event: Readonly<Record<string, unknown>>) => socket.emit('message', {
+    const emit = (event: Readonly<Record<string, unknown>>) => XaiVoiceWebSocket.instances.at(-1)!.emit('message', {
         data: JSON.stringify({ event_id: `event_${eventId += 1}`, ...event }),
     });
     const sent = (): Array<Record<string, any>> => XaiVoiceWebSocket.instances.flatMap(connection => connection.sent.map(frame => JSON.parse(frame)));

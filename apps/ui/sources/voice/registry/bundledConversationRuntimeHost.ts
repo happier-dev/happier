@@ -58,6 +58,12 @@ import { resolveSessionAddressFromLocalState } from '@/sync/domains/session/reso
 import {
   captureServerRequestAuthorityForServerAccountScope,
 } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { observeVoiceConversationMemory } from '@/voice/binding/resolveVoiceConversationSelection';
+import {
+  hostedVoiceHomeConversationMemoryKey,
+  rememberVoiceConversation,
+  shouldRememberVoiceConversation,
+} from '@/voice/persistence/voiceTranscriptMemory';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
@@ -949,13 +955,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         signal: input.signal,
       });
     },
-    async acquireDirectMediaConversation(input: Readonly<{
-      adapterId: string;
-      controlSessionId: string;
-      requestedTargetSessionAddress: SessionAddress | null;
-      continuationSessionAddress?: SessionAddress;
-      retiringTranscriptDrain?: BundledRetiringDirectMediaTranscriptDrain;
-    }>) {
+    async acquireDirectMediaConversation(input: Parameters<BundledRealtimeProviderRuntimeHost['acquireDirectMediaConversation']>[0]) {
       if (
         !generation.isCurrent()
         && !hasRetiringDirectMediaTranscriptDrain(input.retiringTranscriptDrain)
@@ -970,7 +970,8 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         : null;
       // What is said about a Session somebody else shared stays in the person's own Voice History.
       const targetCarrierAddress = resolveVoiceExecutionRoot(requestedTargetSessionAddress);
-      const { continuationSessionAddress } = input;
+      const selection = input.start?.selection;
+      const continuationSessionAddress = selection?.kind === 'continue' ? selection.conversationSessionAddress : undefined;
       const exactCarrierAddress = continuationSessionAddress ?? targetCarrierAddress;
       if (continuationSessionAddress && continuationSessionAddress.serverId !== getActiveServerAccountScope()?.serverId) {
         throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
@@ -984,6 +985,42 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         const accountLifetime = exactCarrierAddress
           ? await captureCarrierAccount(exactCarrierAddress.serverId)
           : captureActiveServerAccountScopeLifetime();
+        const start = input.start;
+        const { memorySnapshot, rememberedId } = start && accountLifetime && requestedTargetSessionAddress === null
+          && input.adapterId === HAPPIER_HOSTED_VOICE_PROVIDER_ID
+          && shouldRememberVoiceConversation(voiceSettingsParse(readVoiceSettingsInput(storage.getState().settings)))
+          ? await observeVoiceConversationMemory(accountLifetime, hostedVoiceHomeConversationMemoryKey, start.signal)
+          : {};
+        const bind = async (conversationSessionAddress: SessionAddress) => {
+          start?.signal.throwIfAborted();
+          if (selection && memorySnapshot && generation.isCurrent()) {
+            await rememberVoiceConversation({
+              lifetime: memorySnapshot.lifetime,
+              key: hostedVoiceHomeConversationMemoryKey,
+              sessionId: conversationSessionAddress.sessionId,
+              observed: memorySnapshot,
+            }).catch(() => undefined);
+            start?.signal.throwIfAborted();
+          }
+          return bindCurrentDirectMediaConversation({
+            adapterId: input.adapterId,
+            controlSessionId: input.controlSessionId,
+            conversationSessionAddress,
+            targetSessionAddress: requestedTargetSessionAddress,
+            accountLifetime,
+          });
+        };
+        if (!selection && memorySnapshot && rememberedId) {
+          const { lifetime } = memorySnapshot;
+          const address = { serverId: lifetime.scope.serverId, sessionId: rememberedId };
+          const hydrated = await sync.ensureSessionVisibleForMessageRoute(rememberedId, {
+            forceRefresh: true,
+            serverId: address.serverId,
+            scopeCurrentness: lifetime.isCurrent,
+          }).catch(() => undefined);
+          start?.signal.throwIfAborted();
+          if (hydrated?.kind === 'available' && isAvailableHistoryCarrier(address)) return bind(address);
+        }
         const existing = voiceSessionBindingStore.getState().getByControlSessionId(
           input.controlSessionId,
         );
@@ -1006,13 +1043,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
           && ownsCarrier(existing.conversationSessionAddress)
         ) {
           if (!existingCarrierNeedsHydration) {
-            return bindCurrentDirectMediaConversation({
-              adapterId: input.adapterId,
-              controlSessionId: input.controlSessionId,
-              conversationSessionAddress: existing.conversationSessionAddress,
-              targetSessionAddress: requestedTargetSessionAddress,
-              accountLifetime,
-            });
+            return bind(existing.conversationSessionAddress);
           }
           const existingConversationSessionId = existing.conversationSessionId;
           const hydrated = await sync.ensureSessionVisibleForMessageRoute(
@@ -1028,13 +1059,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
             && hydrated.sessionId === existingConversationSessionId
             && ownsCarrier(existing.conversationSessionAddress)
           ) {
-            return bindCurrentDirectMediaConversation({
-              adapterId: input.adapterId,
-              controlSessionId: input.controlSessionId,
-              conversationSessionAddress: existing.conversationSessionAddress,
-              targetSessionAddress: requestedTargetSessionAddress,
-              accountLifetime,
-            });
+            return bind(existing.conversationSessionAddress);
           }
           if (continuationSessionAddress) throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
           if (targetCarrierAddress) {
@@ -1092,13 +1117,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         if (!generation.isCurrent()) {
           return Object.freeze({ conversationSessionId });
         }
-        return bindCurrentDirectMediaConversation({
-          adapterId: input.adapterId,
-          controlSessionId: input.controlSessionId,
-          conversationSessionAddress,
-          targetSessionAddress: requestedTargetSessionAddress,
-          accountLifetime,
-        });
+        return bind(conversationSessionAddress);
       };
       return targetCarrierAddress
         ? await acquire()

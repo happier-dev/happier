@@ -2747,6 +2747,92 @@ describe('host text during a call', () => {
     });
 });
 
+it.each(['new', 'forget'] as const)('replays the older Hosted conversation after reopening until %s', async (override) => {
+    const { executeVoiceConversationAction } = await import('@/sync/ops/actions/voiceConversationAction');
+    const { getVoiceSessionPresentedAttemptId, resetVoiceSessionRuntimeStateForTests } = await import('@/voice/session/voiceSessionStore');
+    const { buildVoiceTranscriptHistorySessionMetadata } = await import('@/voice/persistence/voiceTranscriptHistorySession');
+    const { readStoredSessionMessages } = await import('@happier-dev/session-core/messages');
+    const { home } = environment.accountConnection;
+    const older = { serverId: home.id, sessionId: 'older-hosted-history' };
+    const defaultWords = 'Default call about the timetable';
+    const olderWords = 'Older call about the orchard';
+    const context = { navigate() {} };
+    const end = () => executeVoiceConversationAction('ui.voice_global.end',
+        { expectedAttempt: getVoiceSessionPresentedAttemptId() }, context);
+    const waitForWords = (sessionId: string, text: string) => vi.waitFor(() => {
+        expect(readStoredSessionMessages(storage.getState(), sessionId)).toEqual(expect.arrayContaining([
+            expect.objectContaining({ kind: 'user-text', text }),
+        ]));
+    });
+
+    const homeFetch = globalThis.fetch;
+    const homeLocalStorage = globalThis.localStorage;
+    const reopen = async () => {
+        await resetVoiceSessionRuntimeStateForTests();
+        vi.stubGlobal('fetch', homeFetch);
+        vi.stubGlobal('localStorage', homeLocalStorage);
+        storage.setState(state => ({
+            sessions: Object.fromEntries(Object.entries(state.sessions).filter(([id]) => id !== older.sessionId)),
+            sessionMessages: {},
+        }));
+        expect(readStoredSessionMessages(storage.getState(), older.sessionId) ?? []).toEqual([]);
+        return openHostedVoiceCall(environment);
+    };
+    const call = await openHostedVoiceCall(environment);
+    try {
+        primeServerFeaturesSnapshot({ serverId: home.id, snapshot: { status: 'ready',
+            features: createRootLayoutFeaturesResponse({ features: { voice: { enabled: true, happierVoice: { enabled: true } } } }),
+        } });
+        const metadata = { path: '', host: '', ...buildVoiceTranscriptHistorySessionMetadata() };
+        environment.sessionHttp.replaceSession(older.sessionId, createPlainSessionCurrentProjectionRecordFixture({
+            id: older.sessionId, metadata, metadataVersion: 1, active: false, updatedAt: 1,
+        }));
+        storage.getState().applySessions([createSessionFixture({
+            id: older.sessionId, serverId: home.id, encryptionMode: 'plain', metadata, metadataVersion: 1,
+            active: false, updatedAt: 1,
+        })]);
+        environment.allowedTranscriptMessageUrls.add(environment.transcriptMessageUrl(older.sessionId));
+        call.personSays(defaultWords);
+        await waitForWords(environment.historySessionId, defaultWords);
+        await act(async () => {
+            expect(await end()).toMatchObject({ status: 'completed' });
+            expect(await executeVoiceConversationAction('ui.voice_global.continue_conversation',
+                { expectedAttempt: null, conversationSessionAddress: older }, context)).toMatchObject({ status: 'completed' });
+        });
+        call.personSays(olderWords);
+        await waitForWords(older.sessionId, olderWords);
+        await act(async () => { expect(await end()).toMatchObject({ status: 'completed' }); });
+    } finally { await call.close(); }
+
+    const reopened = await reopen();
+    const newWords = 'New call about the bridge';
+    try {
+        expect(reopened.spokenTexts()).toContain(olderWords);
+        expect(reopened.spokenTexts()).not.toContain(defaultWords);
+        await act(async () => { expect(await end()).toMatchObject({ status: 'completed' }); });
+        if (override === 'forget') {
+            const { invalidatePersistentVoiceTranscript } = await import('@/voice/persistence/invalidatePersistentVoiceTranscript');
+            await invalidatePersistentVoiceTranscript(storage.getState().settingsScope);
+        } else {
+            const beforeNew = reopened.sent().length;
+            await act(async () => {
+                expect(await executeVoiceConversationAction('ui.voice_global.new_conversation',
+                    { expectedAttempt: null, target: { kind: 'default' } }, context)).toMatchObject({ status: 'completed' });
+            });
+            expect(reopened.sent().slice(beforeNew).some(event => event.type === 'conversation.item.create'
+                && event.item?.role === 'user')).toBe(false);
+            reopened.personSays(newWords);
+            await waitForWords(environment.historySessionId, newWords);
+            await act(async () => { expect(await end()).toMatchObject({ status: 'completed' }); });
+        }
+    } finally { await reopened.close(); }
+
+    const afterOverride = await reopen();
+    try {
+        expect(afterOverride.spokenTexts()).toEqual(override === 'forget' ? [] : [newWords]);
+    } finally { await afterOverride.close(); }
+});
+
 it('starts again in the hidden conversation and keeps its working target', async () => {
     const call = await openHostedVoiceCall(environment);
     try {

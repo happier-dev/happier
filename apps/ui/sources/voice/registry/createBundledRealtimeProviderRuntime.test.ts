@@ -2291,6 +2291,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       adapterId: 'realtime_example',
       controlSessionId: 'session-1',
       requestedTargetSessionAddress: null,
+      start: { signal: expect.any(AbortSignal) },
     });
     await runtime.adapter.stop({ sessionId: 'session-1' });
     await runtime.adapter.start({

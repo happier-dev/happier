@@ -237,7 +237,10 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
     adapterId: string;
     controlSessionId: string;
     requestedTargetSessionAddress: SessionAddress | null;
-    continuationSessionAddress?: SessionAddress;
+    start?: Readonly<{
+      selection?: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection;
+      signal: AbortSignal;
+    }>;
     retiringTranscriptDrain?: BundledRetiringDirectMediaTranscriptDrain;
   }>): BundledDirectMediaConversation | Promise<BundledDirectMediaConversation>;
   releaseDirectMediaConversation(input: Readonly<{

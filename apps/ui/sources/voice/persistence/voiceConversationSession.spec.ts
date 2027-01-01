@@ -798,6 +798,23 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     expect(transcriptMemory.read(VOICE_TRANSCRIPT_MEMORY_KV_KEY)?.version).toBe(0);
   });
 
+  it('uses the same Home memory read when a deleted choice falls back to an existing conversation', async () => {
+    const carrier = homeVoiceCarrier('existing-fallback');
+    sessionRecords.set(carrier.id, carrier);
+    state.sessions[carrier.id] = {
+      id: carrier.id, serverId: homeId, active: true, updatedAt: 1,
+      metadata: { ...voiceFixtureMetadataDefaults, machineId: 'machine-1',
+        systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true },
+        voiceConversationScopeV1: { v: 1, kind: 'voice_home' } },
+    };
+    await seedRememberedVoiceCarrier('deleted-carrier');
+    const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
+    await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe(carrier.id);
+    await expect.poll(readPlainVoiceMemory).toEqual({ v: 1, epoch: 0,
+      lastConversationIds: { 'machine:machine-1': carrier.id } });
+    expect(voiceMemoryReads()).toBe(1);
+  });
+
   it('S316 replaces a deleted carrier, remembers an explicit New, and clears both on Forget', async () => {
     await seedRememberedVoiceCarrier('deleted-carrier');
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();

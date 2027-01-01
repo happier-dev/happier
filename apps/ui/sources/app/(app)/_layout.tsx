@@ -41,6 +41,7 @@ import { renderAppStackScreen } from '@/components/navigation/appStackScreenLayo
 import { ROOT_STACK_ANCHOR } from '@/components/navigation/root/rootStackAnchor';
 import { withSessionsFallbackBack } from '@/components/navigation/root/sessionsFallbackBack';
 import { PROJECT_PAGE_ROUTE_NAMES } from '@/components/workspaceCockpit/project/projectPages';
+import { readNativeVoiceShortcut, subscribeToNativeVoiceShortcut, type VoiceShortcutRequest } from '@/voice/session/nativeVoiceShortcut';
 
 // Direct modal links need a presenting Home screen, including when linking rebuilds the stack.
 export const unstable_settings = { anchor: ROOT_STACK_ANCHOR.routeName };
@@ -79,6 +80,16 @@ const DeferredAuthenticatedAppRuntimeMounts = createDeferredMount<Readonly<{
 const DeferredDesktopMainWindowRuntimes = createDeferredMount(
     () => import('@/desktop/DesktopMainWindowRuntimes').then((module) => module.DesktopMainWindowRuntimes),
 );
+
+const DeferredNativeVoiceShortcutRuntime = createDeferredMount<Readonly<{ isAuthenticated: boolean; request: VoiceShortcutRequest }>>(
+    () => import('@/components/voice/attempt/NativeVoiceShortcutRuntime').then((module) => module.NativeVoiceShortcutRuntime),
+);
+
+const noVoiceShortcut = () => null;
+function NativeVoiceShortcutMount({ isAuthenticated }: Readonly<{ isAuthenticated: boolean }>) {
+    const request = React.useSyncExternalStore(subscribeToNativeVoiceShortcut, readNativeVoiceShortcut, noVoiceShortcut);
+    return request ? <DeferredNativeVoiceShortcutRuntime isAuthenticated={isAuthenticated} request={request} /> : null;
+}
 
 const DeferredVoiceAnnouncer = createDeferredMount(
     () => import('@/components/voice/surface/VoiceAnnouncer').then((module) => module.VoiceAnnouncer),
@@ -237,6 +248,8 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
             {windowContext.role === 'primary' ? <DeferredVoiceAnnouncer /> : null}
             {/* The main window's tray and Quit handoff, outside the onboarding gate (R13C-F3). */}
             {isDesktopShell && windowContext.role === 'primary' ? <DeferredDesktopMainWindowRuntimes /> : null}
+            {Platform.OS === 'ios' && windowContext.role === 'primary'
+                ? <NativeVoiceShortcutMount isAuthenticated={isAuthenticated} /> : null}
             <AuthenticatedAppRuntimeMountsGate
                 windowRole={windowContext.role}
                 isAuthenticated={isAuthenticated}

@@ -5,6 +5,7 @@ import { resolveDisplayMachineIdForSessionFromState } from '@/sync/domains/sessi
 import { fetchSessionListQueryPageForHome } from '@/sync/domains/session/listing/sessionListQueryRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
@@ -32,6 +33,17 @@ export function readLastVoiceConversationAddress(machineId?: string): SessionAdd
     return readVoiceConversationHistory(state, { serverId: scope.serverId, nativeCarrierOnly: true })
         .conversations.find(conversation => conversation.canContinue !== false
             && (machineId === undefined || matchesConversationMachine(state, conversation.address, machineId)))?.address ?? null;
+}
+
+/** A missing memory read leaves ordinary selection available, while cancellation stops Start. */
+export async function observeVoiceConversationMemory(
+    lifetime: ServerAccountScopeLifetime,
+    key: string | null,
+    signal: AbortSignal,
+) {
+    const memorySnapshot = await readVoiceConversationMemory(lifetime, signal).catch(() => undefined);
+    signal.throwIfAborted();
+    return { memorySnapshot, rememberedId: key ? memorySnapshot?.memory.lastConversationIds?.[key] : undefined };
 }
 
 /** Select from the current Home, including when its ordinary rows have not yet loaded. */
@@ -79,32 +91,29 @@ async function loadLastVoiceConversation(
         }
         return last?.address;
     };
-    const memorySnapshot = remember ? await readVoiceConversationMemory(lifetime, signal).catch(() => undefined) : undefined;
+    const key = typeof target === 'string'
+        ? voiceConversationMemoryKey({ kind: 'voice_home' }, target)
+        : voiceConversationMemoryKey({ kind: 'session_root', sessionRootId: target.sessionId });
+    const { memorySnapshot, rememberedId } = remember ? await observeVoiceConversationMemory(lifetime, key, signal) : {};
     signal.throwIfAborted();
-    if (memorySnapshot) {
-        const key = typeof target === 'string'
-            ? voiceConversationMemoryKey({ kind: 'voice_home' }, target)
-            : voiceConversationMemoryKey({ kind: 'session_root', sessionRootId: target.sessionId });
-        const id = key ? memorySnapshot.memory.lastConversationIds?.[key] : undefined;
-        if (id) {
-            let remembered = readLast(id);
-            if (!remembered) {
-                const result = await hydrate(id).catch(() => undefined);
-                signal.throwIfAborted();
-                if (result?.kind === 'available') remembered = readLast(id);
-            }
-            if (remembered) return { address: remembered.address, memorySnapshot };
+    if (rememberedId) {
+        let remembered = readLast(rememberedId);
+        if (!remembered) {
+            const result = await hydrate(rememberedId).catch(() => undefined);
+            signal.throwIfAborted();
+            if (result?.kind === 'available') remembered = readLast(rememberedId);
         }
+        if (remembered) return { address: remembered.address, memorySnapshot };
     }
 
     const loadedAddress = await readLoaded();
-    if (loadedAddress) return { address: loadedAddress };
+    if (loadedAddress) return { address: loadedAddress, memorySnapshot };
     await fetchSessionListQueryPageForHome(serverId, {
         source: { kind: 'ordinary', path: '/v2/sessions', allowV1Fallback: true }, membership: 'rowOnly', signal,
     });
     signal.throwIfAborted();
     const listedAddress = await readLoaded();
-    return listedAddress ? { address: listedAddress } : { memorySnapshot };
+    return { address: listedAddress, memorySnapshot };
 }
 
 /** One policy owner for ordinary binding and provider-owned Global acquisition. */

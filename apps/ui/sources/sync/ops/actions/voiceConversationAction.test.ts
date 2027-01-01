@@ -515,6 +515,32 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
         expect(fixture.peers).toHaveLength(1);
     });
 
+    it('shows the normal microphone refusal for an iPhone Shortcut', async () => {
+        const fixture = await createHarness(false);
+        const { NativeVoiceShortcutRuntime } = await import('@/components/voice/attempt/NativeVoiceShortcutRuntime');
+        const { redirectSystemPath } = await import('@/app/+native-intent');
+        const { readNativeVoiceShortcut, resolveNativeVoiceShortcutUrl } = await import('@/voice/session/nativeVoiceShortcut');
+        const { Modal } = await import('@/modal');
+        const showAlert = vi.spyOn(Modal, 'alert');
+        storage.setState(state => ({ localSettings: { ...state.localSettings, voiceShortcutEnabled: true } }));
+        vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(new DOMException('Refused', 'NotAllowedError'));
+        platformBoundary.os = 'ios';
+        try {
+            expect(redirectSystemPath({ path: resolveNativeVoiceShortcutUrl(), initial: false })).toBeNull();
+        } finally {
+            platformBoundary.os = 'web';
+        }
+        const request = readNativeVoiceShortcut();
+        if (!request) throw new Error('Expected the iPhone shortcut to reach the runtime');
+        runtimeCleanup.push(async () => { request.finish(); });
+        await renderScreen(React.createElement(NativeVoiceShortcutRuntime, { request, isAuthenticated: true }));
+        await vi.waitFor(() => expect(readNativeVoiceShortcut()).toBeNull());
+        const { voice } = await fixture.invoke('ui.voice_global.get', {});
+        expect(voice.presentation?.failureKind).toBe('mic_permission_denied');
+        expect(showAlert).toHaveBeenCalledWith(t('voicePresence.title'), voice.presentation?.failureMessage);
+        expect(fixture.peers).toHaveLength(0);
+    });
+
     it('tells the browser user where to allow a microphone it refused at Start', async () => {
         const fixture = await createHarness(false);
         vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(new DOMException('Refused', 'NotAllowedError'));

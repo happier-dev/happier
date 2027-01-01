@@ -13,6 +13,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 // Forget applies across carriers in the captured Home/Account, as the 0.2 epoch did.
 // The existing Account KV owner supplies encryption, currentness and revision CAS.
 export { VOICE_TRANSCRIPT_MEMORY_KEY };
+export const hostedVoiceHomeConversationMemoryKey = 'hosted_voice_home';
 const memorySchema = z.strictObject({
     v: z.literal(1),
     epoch: z.number().check(z.int(), z.nonnegative()),

@@ -966,11 +966,9 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
         if (!areServerProfileIdentifiersEquivalent(retained.serverId, accountLifetime.scope.serverId)) {
             throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
         }
-        if (!implicitSelection || !conversationSelection.memorySnapshot) {
-            await sync.ensureSessionVisibleForMessageRoute(retained.sessionId, {
-                serverId: retained.serverId, hydrateMessages: false, scopeCurrentness: accountLifetime.isCurrent,
-            });
-        }
+        await sync.ensureSessionVisibleForMessageRoute(retained.sessionId, {
+            serverId: retained.serverId, hydrateMessages: false, scopeCurrentness: accountLifetime.isCurrent,
+        });
         signal.throwIfAborted();
         assertVoiceConversationAccountCurrent(accountLifetime);
         const metadata = readVoiceSessionOwnerMetadataFromState(storage.getState(), retained);

@@ -48,10 +48,13 @@ function AdmitShortcut({ request }: Readonly<{ request: VoiceShortcutRequest }>)
                 return;
             }
             const output = VoiceConversationActionOutputSchemas['ui.voice_global.start'].parse(result.result);
-            if (output.status !== 'unavailable' || output.voice.canStop || output.code === 'stale_voice_attempt') return;
-            if (output.voice.availability === 'setup') {
+            if (output.voice.canStop || (output.status === 'unavailable' && output.code === 'stale_voice_attempt')) return;
+            const failureMessage = output.voice.presentation?.failureMessage;
+            if (output.status === 'unavailable' && output.voice.availability === 'setup') {
                 router.push(SETTINGS_ROUTES.voice);
-            } else if (output.voice.status === 'disconnected') {
+            } else if (failureMessage) {
+                Modal.alert(t('voicePresence.title'), failureMessage);
+            } else if (output.status === 'unavailable') {
                 Modal.alert(t('voicePresence.title'), t('errors.voiceSessionFailed'));
             }
         })().finally(request.finish), { tag: 'NativeVoiceShortcut.start' });
