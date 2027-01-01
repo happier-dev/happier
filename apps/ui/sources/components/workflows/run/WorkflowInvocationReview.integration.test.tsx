@@ -183,7 +183,7 @@ afterEach(async () => {
 });
 afterAll(() => { vi.unstubAllGlobals(); });
 
-async function harness(options: Readonly<{ editor?: 'canvas' | 'phone list'; onWorkspace?: (navigation: WorkspaceNavigationContextValue) => void; waitChoices?: readonly Readonly<{ id: string; label: string; requireNote?: boolean }>[]; textWait?: boolean; actionApproval?: boolean; imageResult?: boolean; endedRun?: boolean; humanAnswer?: boolean; emptyResult?: boolean; concurrentHolds?: boolean; runScreen?: boolean; inboxDetail?: boolean; reviewConversation?: boolean; paused?: boolean; runReadError?: 'history_not_readable' | 'encryption_setup_required'; compact?: boolean; access?: 'owner' | 'edit' | 'view'; wait?: boolean; fieldlessWait?: boolean; waitInputText?: string; richWait?: boolean; picturedWait?: boolean; exactRead?: 'pending' | 'failed'; confirmed?: boolean; plan?: boolean; admittedPlan?: boolean; planProposal?: boolean; existingPlan?: 'saved' | 'repo'; unrelatedProposal?: boolean; currentSource?: 'unchanged' | 'offline' | 'deleted'; planValidationUnavailable?: boolean; uncertainPriorEffects?: boolean; acknowledged?: boolean; ownedOrigin?: boolean }> = {}) {
+async function harness(options: Readonly<{ editor?: 'canvas' | 'phone list'; onWorkspace?: (navigation: WorkspaceNavigationContextValue) => void; waitChoices?: readonly Readonly<{ id: string; label: string; requireNote?: boolean }>[]; textWait?: boolean; actionApproval?: boolean; heldAction?: boolean; imageResult?: boolean; endedRun?: boolean; humanAnswer?: boolean; emptyResult?: boolean; concurrentHolds?: boolean; runScreen?: boolean; inboxDetail?: boolean; reviewConversation?: boolean; paused?: boolean; runReadError?: 'history_not_readable' | 'encryption_setup_required'; compact?: boolean; access?: 'owner' | 'edit' | 'view'; wait?: boolean; fieldlessWait?: boolean; waitInputText?: string; richWait?: boolean; picturedWait?: boolean; exactRead?: 'pending' | 'failed'; confirmed?: boolean; plan?: boolean; admittedPlan?: boolean; planProposal?: boolean; existingPlan?: 'saved' | 'repo'; unrelatedProposal?: boolean; currentSource?: 'unchanged' | 'offline' | 'deleted'; planValidationUnavailable?: boolean; uncertainPriorEffects?: boolean; acknowledged?: boolean; ownedOrigin?: boolean }> = {}) {
     installShippedNativeFrameScheduler();
     // The real modal/composer schedules SDK frame work. Preserve the canonical
     // timer-backed scheduler rather than running a frame recursively in place.
@@ -215,7 +215,7 @@ async function harness(options: Readonly<{ editor?: 'canvas' | 'phone list'; onW
     const imageRef = { kind: 'result', producer: { blockId: 'picture', scope: { kind: 'current' } }, path: [], optional: true };
     const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: proposal.defaults, blocks: [
         ...(options.imageResult ? [{ kind: 'wait', id: 'picture', document: { text: 'Attach a picture', references: [], attachments: [] } }] : []),
-        options.actionApproval ? { kind: 'action', id: 'review', actionId: actionApprovalFacts.actionId,
+        options.actionApproval || options.heldAction ? { kind: 'action', id: 'review', actionId: actionApprovalFacts.actionId,
             input: { serverId: { kind: 'literal', value: actionApprovalFacts.input.serverId } } }
         : options.wait ? { ...createWorkflowLeafBlock({ kind: 'wait' }, new Set()), id: 'review', document: { text: 'Answer', references: [], attachments: [] },
             ...(options.fieldlessWait ? {} : { result: resultContract }), ...(options.richWait ? waitMetadata : {}) }
@@ -266,13 +266,15 @@ async function harness(options: Readonly<{ editor?: 'canvas' | 'phone list'; onW
         const beta = id === betaHeldId;
         const index = WorkflowRunInvocationIndexV1Schema.parse({ id, runId, sequence: root ? '0' : options.concurrentHolds ? beta ? '6' : '5' : '1',
             parentRecordId: root ? null : options.concurrentHolds ? beta ? betaFrameId : alphaFrameId : rootId,
-            memberOrdinal: !root && options.imageResult ? '1' : '0', attempt: '0', contentRevision: root ? '0' : '7', lifecycle: root || options.actionApproval ? 'running' : 'waiting_for_review', createdAt: timestamp, updatedAt: timestamp });
+            memberOrdinal: !root && options.imageResult ? '1' : '0', attempt: '0', contentRevision: root ? '0' : '7', lifecycle: root || options.actionApproval ? 'running' : options.heldAction ? 'waiting_for_approval' : 'waiting_for_review', createdAt: timestamp, updatedAt: timestamp });
         const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', invocationPath: {
             blockId: root ? '$root' : beta ? 'review-beta' : 'review',
             scope: !root && options.concurrentHolds ? [{ kind: 'branch', blockId: 'holds', branchId: beta ? 'beta' : 'alpha' }] : [],
         },
-            blockKind: root ? 'root' : options.actionApproval ? 'action' : options.wait ? 'wait' : 'step', attempt: '0', logicalInvocationRecordId: id,
-            ...(root ? {} : { ...(projectedResultContract === undefined ? {} : { resultContract: projectedResultContract }), ...(options.wait ? {} : { ...(options.emptyResult ? {} : { result: options.imageResult ? { value, consumedImageCount: 1 } : value }),
+            blockKind: root ? 'root' : options.actionApproval || options.heldAction ? 'action' : options.wait ? 'wait' : 'step', attempt: '0', logicalInvocationRecordId: id,
+            ...(root ? {} : options.heldAction ? { execution: { kind: 'action', actionId: actionApprovalFacts.actionId, actionRequestId: 'held-request', localInputId: 'held-input', input: actionApprovalFacts.input,
+                output: { kind: 'approval_request_created', artifactId: 'held-request', actionId: actionApprovalFacts.actionId } } }
+                : { ...(projectedResultContract === undefined ? {} : { resultContract: projectedResultContract }), ...(options.wait ? {} : { ...(options.emptyResult ? {} : { result: options.imageResult ? { value, consumedImageCount: 1 } : value }),
                 execution: options.imageResult ? { kind: 'detached_run', runId: 'conversation', localInputId: 'initial-input', runtimeSelection: {} }
                     : { kind: 'session', sessionId: 'conversation', localInputId: 'initial-input' }, review: { resultSource: options.humanAnswer ? { kind: 'human', accountId: 'answering-person' } : { kind: 'execution_input' } } }) }),
             ...(!root && options.uncertainPriorEffects ? { uncertainPriorEffects: { activity: 'stopped' } } : {}),
@@ -702,6 +704,14 @@ describe('Review through the real Account Action owner and HTTP storage boundary
             expect(card(h).findAll(node => node.props.testID === button).length).toBeGreaterThan(0);
             await h.screen.pressByTestIdAsync(button);
             expect((await settledWith(h, actionApprovalId)).result).toEqual({ ...actionApprovalFacts, answer: { decision, revision: '7' } });
+        });
+
+        it.each(['canvas', 'phone list'] as const)('opens the request an Action waits on from its step (%s)', async (editor) => {
+            const h = await harness({ editor, heldAction: true });
+            const open = `workflow-step-answer-${heldId}-review`;
+            await vi.waitFor(() => expect(h.screen.findByTestId(open)).not.toBeNull());
+            await h.screen.pressByTestIdAsync(open);
+            expect(routerMock.spies.push).toHaveBeenLastCalledWith(expect.stringMatching(/^\/inbox\/approvals\/held-request\?serverId=/u));
         });
 
         it('shows the question without an answer to a person who may only look', async () => {

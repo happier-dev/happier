@@ -702,7 +702,8 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
                 </ItemGroup></ListPresentationProvider></View>
                 {headerActions}
             </View> : null}
-            {wait && (wait.waitKind || wait.links.length > 0 || hasChoices) ? waitCard(wait, compared ? undefined : answerButtons) : hasChoices ? null : answerButtons}
+            {/* What kind of answer it is stands on the step's own line above; the question and its answers follow (lab `edge-waiting`). */}
+            {wait && (wait.links.length > 0 || hasChoices) ? waitCard({ ...wait, waitKind: undefined }, compared ? undefined : answerButtons) : hasChoices ? null : answerButtons}
             {changed ? <View testID={`${prefix}-newer`} style={styles.cardNewer}>{newerNotice}</View> : null}
             {hasChoices || decisionChoices || !editing || noValueNeeded ? null : fieldEditors
                 ? <ListPresentationProvider value="page" pageInsets="contained"><ItemGroup header="none" constrainToContentWidth={false}>{fieldEditors}</ItemGroup></ListPresentationProvider>

@@ -1,10 +1,12 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { readWorkflowInvocationActionApprovalV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { workflowActionApprovalIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 
 import { useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { isExperimentQuestion } from '@/components/experiments/experimentStarter';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
@@ -61,10 +63,14 @@ export function WorkflowStepAnswer(props: Readonly<{
     const item = props.itemLabel === undefined ? null : <Text style={styles.item}>{props.itemLabel}</Text>;
     if (fact.lifecycle !== 'waiting_for_review' || (progress !== undefined
         && (progress.blockKind !== 'wait' || isExperimentQuestion(definition, progress.invocationPath.blockId)))) {
+        // An Action its own policy holds asks through its request, as the Run page's "Needs you" opens it.
+        const request = fact.lifecycle === 'waiting_for_approval' ? readWorkflowInvocationActionApprovalV1(progress?.execution) : null;
         return <View style={styles.answer}>
             {item}
-            <TextLinkButton testID={`workflow-step-answer-${fact.id}-review`} size="meta" label={t('workflows.run.review')}
-                onPress={() => router.push(createWorkflowInvocationRoute(runId, fact.id, lifetime.scope.serverId) as never)} />
+            <TextLinkButton testID={`workflow-step-answer-${fact.id}-review`} size="meta"
+                label={t(request === null ? 'workflows.run.review' : 'inbox.work.detail.openApproval')}
+                onPress={() => router.push((request === null ? createWorkflowInvocationRoute(runId, fact.id, lifetime.scope.serverId)
+                    : buildApprovalHref(request.artifactId, lifetime.scope.serverId)) as never)} />
         </View>;
     }
     // A Wait for a date asks nobody; its opened content is what says what is asked.
