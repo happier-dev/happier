@@ -5,7 +5,9 @@ import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { deploymentDomainProviderObservationProofPayloadV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { expect, it, vi } from 'vitest';
+import { sealArtifactPrivateRevisionMetadata } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { sealAccountRecipientDataKey, sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -191,20 +193,28 @@ export function deploymentAccountPurgeCases() {
         } });
         const recipients = await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId, continuingMemberId, externalGuestId]));
         const authentication = createPresentUserSessionAccessAuthentication();
-        const seal = (id: string, key: Uint8Array) => sealAccountRecipientDataKey({
+        const seal = (id: string, key: Uint8Array, purpose: 'artifact' | 'artifact-provenance' = 'artifact') => sealAccountRecipientDataKey({
             recipient: { kind: 'other', recipient: recipients.get(id)!.recipient },
-            purpose: 'artifact', dataKey: key, randomBytes: nacl.randomBytes,
+            purpose, dataKey: key, randomBytes: nacl.randomBytes,
         });
         async function createTeamItem(kind?: string, share?: 'member' | 'guest') {
             const id = randomUUID();
             const key = nacl.randomBytes(32);
             const provenanceKey = nacl.randomBytes(32);
             const wrap = await seal(accountId, key);
-            const provenanceWrap = await seal(accountId, provenanceKey);
+            const provenanceWrap = await seal(accountId, provenanceKey, 'artifact-provenance');
+            const provenance = await sealArtifactPrivateRevisionMetadata({
+                artifactId: id, bodyVersion: 1, mode: 'e2ee',
+                provenance: { savedBy: { kind: 'agent', accountId, sessionId: 'creating-session' } },
+                sealReaders: async value => privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, key))),
+                sealManagers: async value => privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, provenanceKey))),
+            });
+            if (provenance === null) throw new Error('Expected encrypted Team item revision details');
             expect(await createArtifact({ actorUserId: accountId, artifactId: id, kind,
                 owner: { kind: 'team', teamId: f.team.id },
                 header: new Uint8Array([1]), body: new Uint8Array([2]),
                 dataEncryptionKey: privacyKit.decodeBase64(wrap.encryptedDataKey),
+                provenance: privacyKit.decodeBase64(provenance),
                 provenanceDataEncryptionKey: privacyKit.decodeBase64(provenanceWrap.encryptedDataKey),
                 expectedOwnerContentPublicKeyFingerprint: wrap.recipientContentPublicKeyFingerprint,
                 recipientKeyEnvelopes: share === 'member' ? [await seal(continuingMemberId, key)] : [],
