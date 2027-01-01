@@ -27,16 +27,21 @@ async function harness() {
     const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
     const commands: Array<{ method: string; params?: Record<string, unknown> }> = [];
     const bytes = Buffer.from([0, 255, 128, 65]);
-    const state = { pageText: 'public page', downloadPath: '', uploaded: Buffer.alloc(0), uploadPath: '', uploadPaths: [] as string[], rejectUpload: false, openNextDialogOnAnswer: false, onKeyDown: () => {} };
+    const state = { afterPageCommand: (_method: string, _params?: Record<string, unknown>) => {}, pageText: 'public page', downloadPath: '', uploaded: Buffer.alloc(0), uploadPath: '', uploadPaths: [] as string[], rejectUpload: false, openNextDialogOnAnswer: false, onKeyDown: () => {} };
     let document = { id: 'frame', loaderId: 'opened-document', url: 'https://example.test/' };
     const emit = (method: string, params: Record<string, unknown>, sessionId = 'page') => {
         for (const listener of [...listeners]) listener({ method, params, sessionId });
+    };
+    const replaceDocument = () => {
+        document = { ...document, loaderId: 'replacement', url: 'https://example.test/next' };
+        emit('Page.frameNavigated', { frame: document });
     };
     // Chromium/CDP and its filesystem staging are the only substituted boundary.
     const transport: BrowserSidecarCdpEventCapableTransport = {
         openPage: async () => ({ targetId: 'target', sessionId: 'page' }),
         async dispatchPageCommand(command) {
             commands.push(command);
+            state.afterPageCommand(command.method, command.params);
             if (command.method === 'Page.navigate' && typeof command.params?.url === 'string') {
                 const url = new URL(command.params.url.startsWith('view-source:') ? command.params.url.slice('view-source:'.length) : command.params.url);
                 state.pageText = url.protocol === 'file:' ? await readFile(fileURLToPath(url), 'utf8') : 'public page';
@@ -108,11 +113,86 @@ async function harness() {
                 sidecar: { enabled: true }, context: { enabled: true }, automation: { enabled: true } },
         } }) }),
     });
-    return { service, created, view, bytes, state, commands, emit, execute, runtimeActionExecute,
+    return { service, bridge, replaceDocument, created, view, bytes, state, commands, emit, execute, runtimeActionExecute,
         async dispose() { service.dispose(); await created.dispose?.(); } };
 }
 
 describe('browser interaction Action bridge', () => {
+    it.each([
+        { name: 'click after hover', trigger: 'mouseMoved', pressed: ['mouseMoved'], clickCount: 1, replaced: true, partial: false },
+        { name: 'release after replacement', trigger: 'mousePressed', pressed: ['mouseMoved', 'mousePressed', 'mouseReleased'], clickCount: 1, replaced: true, partial: true },
+        { name: 'second click after replacement', trigger: 'mouseReleased', pressed: ['mouseMoved', 'mousePressed', 'mouseReleased'], clickCount: 2, replaced: true, partial: true },
+        { name: 'link click that commits on release', trigger: 'mouseReleased', pressed: ['mouseMoved', 'mousePressed', 'mouseReleased'], clickCount: 1, replaced: true, partial: false },
+        { name: 'click following pushState', trigger: 'mouseMoved', pressed: ['mouseMoved', 'mousePressed', 'mouseReleased'], clickCount: 1, replaced: false, partial: false },
+    ])('$name', async ({ trigger, pressed, clickCount, replaced, partial }) => {
+        const h = await harness();
+        try {
+            const generation = h.created.contextCapture?.getNavigationState?.(h.view)?.navigationGeneration ?? 0;
+            h.state.afterPageCommand = (method, params) => {
+                if (method !== 'Input.dispatchMouseEvent' || params?.type !== trigger) return;
+                h.state.afterPageCommand = () => {};
+                if (replaced) h.replaceDocument();
+                else h.emit('Page.navigatedWithinDocument', { frameId: 'frame', url: 'https://example.test/next' });
+            };
+            const result = await h.bridge.dispatchInputCommand!({
+                ...h.view, navigationGeneration: generation, actionKind: 'click', payload: { selector: '#same', clickCount },
+            });
+            expect.soft(h.created.contextCapture?.getNavigationState?.(h.view)?.navigationGeneration)
+                .toBe(generation + 1);
+            expect.soft(h.commands.filter(entry => entry.method === 'Input.dispatchMouseEvent').map(entry => entry.params?.type))
+                .toEqual(pressed);
+            if (partial) {
+                expect(result).toMatchObject({
+                    ok: false, errorCode: 'stale_navigation', interruptionCompletion: 'uncertain', data: { completion: 'uncertain' },
+                });
+            }
+            else if (replaced && trigger === 'mouseMoved') expect(result).toEqual({ ok: false, errorCode: 'stale_navigation' });
+            else expect(result).toMatchObject({ ok: true });
+        } finally { await h.dispose(); }
+    });
+
+    it('refuses to press a key when focusing its selector replaces the document', async () => {
+        const h = await harness();
+        try {
+            h.state.afterPageCommand = (method, params) => {
+                if (method === 'Runtime.evaluate' && String(params?.expression).includes('getBoundingClientRect')) h.replaceDocument();
+            };
+            expect(await h.execute('press', { selector: '#same', key: 'Enter' }))
+                .toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
+            expect(h.commands.filter(entry => entry.method === 'Input.dispatchKeyEvent')).toEqual([]);
+        } finally { await h.dispose(); }
+    });
+
+    it('does not continue a coordinate upload into a replacement document', async () => {
+        const h = await harness();
+        try {
+            h.state.afterPageCommand = (method, params) => {
+                if (method === 'Input.dispatchDragEvent' && params?.type === 'dragEnter') h.replaceDocument();
+            };
+            const result = await h.execute('upload', { x: 20, y: 30, files: [{ name: 'dropped.bin', dataBase64: 'AP+A' }] });
+            expect.soft(result).toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
+            expect(h.commands.filter(entry => entry.method === 'Input.dispatchDragEvent').map(entry => entry.params?.type))
+                .toEqual(['dragEnter']);
+        } finally { await h.dispose(); }
+    });
+
+    it('does not give a staged upload to the chooser in a replacement document', async () => {
+        const h = await harness();
+        try {
+            h.emit('Page.fileChooserOpened', { backendNodeId: 44, mode: 'selectSingle' });
+            const chooserId = h.created.contextCapture?.interactions?.getState(h.view)?.fileChooser?.chooserId;
+            expect(chooserId).toBeDefined();
+            const upload = h.bridge.dispatchInputCommand!({
+                ...h.view, navigationGeneration: h.created.contextCapture?.getNavigationState?.(h.view)?.navigationGeneration ?? 0,
+                actionKind: 'upload', payload: { chooserId, files: [{ name: 'chosen.bin', dataBase64: 'AP+A' }] },
+            });
+            h.replaceDocument();
+            h.emit('Page.fileChooserOpened', { backendNodeId: 45, mode: 'selectSingle' });
+            expect.soft(await upload).toEqual({ ok: false, errorCode: 'stale_navigation' });
+            expect(h.commands.filter(entry => entry.method === 'DOM.setFileInputFiles')).toEqual([]);
+        } finally { await h.dispose(); }
+    });
+
     it.each(['use', undefined, 'manage', 'owner'] as const)('keeps owner file bytes out of a non-Manage Session (%s)', async role => {
         const h = await harness();
         const directory = await mkdtemp(join(tmpdir(), 'browser-owner-file-'));

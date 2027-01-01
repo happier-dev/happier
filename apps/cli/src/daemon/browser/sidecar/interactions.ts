@@ -20,10 +20,11 @@ type View = Readonly<{ browserSessionId: string; viewId: string }>;
 export type BrowserSidecarInteractionRequest = View & BrowserSidecarCdpCommandScope & Readonly<{
     actionKind: BrowserAutomationActionKindV1;
     payload: Readonly<Record<string, unknown>>;
+    isCurrentDocument?: () => boolean;
 }>;
 export type BrowserSidecarInteractionResult =
     | Readonly<{ ok: true; data?: Readonly<Record<string, unknown>>; interactionResult?: BrowserInteractionResultV1 }>
-    | Readonly<{ ok: false; errorCode: BrowserAutomationErrorCodeV1 }>;
+    | Readonly<{ ok: false; errorCode: BrowserAutomationErrorCodeV1; interruptionCompletion?: 'uncertain'; data?: Readonly<Record<string, unknown>> }>;
 export type BrowserSidecarInteractions = Readonly<{
     getState(view: View): BrowserInteractionStateV1 | null;
     subscribe(listener: (view: View) => void): () => void;
@@ -326,11 +327,18 @@ export function createBrowserSidecarInteractions(input: Readonly<{
                     return { ok: true };
                 }
                 if (request.actionKind === 'upload') {
+                    const isCurrentDocument = request.isCurrentDocument ?? (() => true);
+                    if (!isCurrentDocument()) return { ok: false, errorCode: 'stale_navigation' };
                     if ('x' in payload) {
                         const files = payload.files as Array<{ name: string; dataBase64: string }>;
                         const paths = await stageUpload(request, files.map(file => ({ name: file.name, bytes: Buffer.from(file.dataBase64, 'base64') })));
                         const data = { items: [], files: paths, dragOperationsMask: 1 };
-                        for (const type of ['dragEnter', 'dragOver', 'drop']) {
+                        if (!isCurrentDocument()) return { ok: false, errorCode: 'stale_navigation' };
+                        await dispatch('Input.dispatchDragEvent', { type: 'dragEnter', x: payload.x, y: payload.y, data });
+                        for (const type of ['dragOver', 'drop']) {
+                            if (!isCurrentDocument()) {
+                                return { ok: false, errorCode: 'stale_navigation', interruptionCompletion: 'uncertain', data: { completion: 'uncertain' } };
+                            }
                             await dispatch('Input.dispatchDragEvent', { type, x: payload.x, y: payload.y, data });
                         }
                         return { ok: true };
@@ -342,6 +350,8 @@ export function createBrowserSidecarInteractions(input: Readonly<{
                     if (views.get(key(request)) !== live) {
                         return { ok: false, errorCode: 'view_closed' };
                     }
+                    if (!isCurrentDocument()) return { ok: false, errorCode: 'stale_navigation' };
+                    if (live.state.fileChooser !== chooser) return { ok: false, errorCode: 'unsupported_action' };
                     await dispatch('DOM.setFileInputFiles', { files: paths, backendNodeId: live.chooserNodeId });
                     if (live.state.fileChooser === chooser) {
                         live.chooserNodeId = undefined;

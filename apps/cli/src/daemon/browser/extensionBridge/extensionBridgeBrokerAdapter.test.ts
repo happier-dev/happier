@@ -2,6 +2,7 @@ import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessio
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { describe, expect, it, vi } from 'vitest';
 
+import { createControlAdapterAutomationTransport } from '../automation/adapters/controlBridge';
 import { createBrowserAutomationOwnerRegistry } from '../automation/owners';
 import { createBrowserDaemonControlBroker } from '../control/broker';
 import { createBrowserDaemonControlRoutes } from '../control/routes';
@@ -332,6 +333,51 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
     await adapter.dispose();
     detach();
     bridge.dispose();
+  });
+
+  it('refuses to press in the tab document that replaces a hovered selector', async () => {
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'acct-alice' });
+    const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: 'acct-alice' });
+    const view = { browserSessionId: 'sess-hover', viewId: 'ext-view-tab-5' };
+    const presses: unknown[] = [];
+    let replaceOnMove = false;
+    const detach = bridge.attachBridgeWriter(frame => {
+      if (frame.kind !== 'cdp_command') return;
+      if (frame.method === 'Input.dispatchMouseEvent') {
+        const eventType = frame.params && typeof frame.params === 'object' && 'type' in frame.params
+          ? frame.params.type : undefined;
+        if (eventType === 'mousePressed') presses.push(frame.params);
+        if (eventType === 'mouseMoved' && replaceOnMove) {
+          bridge.handleIncomingBridgeMessage({ kind: 'cdp_event', sessionId: 'ext-tab-5', method: 'Page.frameNavigated',
+            params: { frame: { id: 'main', url: 'https://docs.example.com/next' } } });
+        }
+      }
+      bridge.handleIncomingBridgeMessage({
+        kind: 'bridge_reply', requestId: frame.requestId, ok: true,
+        result: frame.method === 'Runtime.evaluate' ? { result: { value: { x: 20, y: 30 } } } : {},
+      });
+    });
+    try {
+      bridge.handleIncomingBridgeMessage({
+        kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true },
+        attachedTabs: [{ targetId: 'tab-5', sessionId: 'ext-tab-5', browserSessionId: 'sess-hover', mine: false }],
+      });
+      const transport = createControlAdapterAutomationTransport({ adapter, contextCapture: adapter.contextCapture });
+      const click = () => transport.dispatchInputCommand!({
+        ...view, actionKind: 'click', payload: { selector: '#same' },
+        navigationGeneration: adapter.contextCapture.getNavigationState?.(view)?.navigationGeneration ?? 0,
+        requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' },
+      });
+      expect(await click()).toMatchObject({ ok: true });
+      expect(presses).toHaveLength(1);
+      replaceOnMove = true;
+      expect.soft(await click()).toMatchObject({ ok: false, errorCode: 'stale_navigation' });
+      expect(presses).toHaveLength(1);
+    } finally {
+      await adapter.dispose();
+      detach();
+      bridge.dispose();
+    }
   });
 
   it('redacts nested URLs, inline query secrets, and password markup even without sensitiveValues (BR-R3)', () => {

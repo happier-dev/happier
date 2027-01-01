@@ -957,8 +957,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
   async function dispatchInputCommand(
     command: BrowserAutomationCdpInputInput,
   ): Promise<BrowserAutomationCdpInputResult> {
-    if (command.actionKind === 'clipboardWrite' || command.actionKind === 'clipboardCut' || command.actionKind === 'answerDialog'
-      || (command.actionKind === 'upload' && (typeof command.payload.chooserId === 'string' || 'x' in command.payload))) {
+    if (command.actionKind === 'clipboardWrite' || command.actionKind === 'clipboardCut' || command.actionKind === 'answerDialog') {
       return contextCapture?.interactions?.execute(command) ?? { ok: false, errorCode: 'runtime_unavailable' };
     }
     if (!contextCapture) {
@@ -977,11 +976,34 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     }
     const pointerKey = browserViewKey(command);
     const pointerPhase = command.actionKind === 'drag' && typeof command.payload.phase === 'string' ? command.payload.phase : null;
+    const initialNavigation = contextCapture.getNavigationState?.(command);
+    if (initialNavigation && initialNavigation.navigationGeneration !== command.navigationGeneration) {
+      return { ok: false, errorCode: 'stale_navigation' };
+    }
+    const initialLoaderId = contextCapture.getDocumentLoaderId?.(command);
     // An input that looks for its element straight after Open waits for that page, as a read does.
     if (selector || (command.actionKind === 'drag' && !pointerPhase)) {
       const document = await contextCapture.awaitInitialDocument?.(command);
       if (document && document !== 'committed') return { ok: false, errorCode: document };
     }
+    // A just-opened view may acquire its first loader during the initial wait. The extension's
+    // navigation generation already tracks document commits only.
+    const document = initialLoaderId ?? (contextCapture.getNavigationState?.(command)?.navigationGeneration === command.navigationGeneration
+      ? contextCapture.getDocumentLoaderId?.(command) ?? command.navigationGeneration : command.navigationGeneration);
+    const currentDocument = () => {
+      if (!contextCapture.getNavigationState) return true;
+      const current = contextCapture.getDocumentLoaderId?.(command)
+        ?? contextCapture.getNavigationState(command)?.navigationGeneration;
+      return current === document;
+    };
+    if (command.actionKind === 'upload' && (typeof command.payload.chooserId === 'string' || 'x' in command.payload)) {
+      return contextCapture.interactions?.execute({ ...command, isCurrentDocument: currentDocument })
+        ?? { ok: false, errorCode: 'runtime_unavailable' };
+    }
+    const staleDocument = Symbol();
+    const requireCurrentDocument = () => {
+      if (!currentDocument()) throw staleDocument;
+    };
     const priorPointer = pointerPhase ? viewerPointers.get(pointerKey) : undefined;
     // Await dispatched input across abort, retaining custody for all resulting commands.
     const { requester, sessionBrowserAccess, sessionBrowserPolicy, deadlineMs } = command;
@@ -991,8 +1013,16 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     let uncertainEffect = false;
     let effectAcknowledged = false;
     let cleanupFailed = false;
+    const inputFailure = (error: unknown): Extract<BrowserAutomationCdpInputResult, { ok: false }> => {
+      if (error !== staleDocument) return browserCdpOperationFailure(command, error);
+      return effectAcknowledged
+        ? { ok: false, errorCode: 'stale_navigation', interruptionCompletion: 'uncertain', data: { completion: 'uncertain' } }
+        : { ok: false, errorCode: 'stale_navigation' };
+    };
     const send = async (method: string, params?: Record<string, unknown>, agentPointer?: BrowserCdpInputPoint) => {
       command.signal?.throwIfAborted();
+      // Object-bound follow-ups already address the original document's object, even across a commit.
+      if (method !== 'Runtime.callFunctionOn') requireCurrentDocument();
       const sendsInput = method.startsWith('Input.') || method === 'DOM.setFileInputFiles';
       const previousMouse = heldInput.mouse;
       const previousKey = heldInput.key;
@@ -1023,6 +1053,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     };
     const read = async (expression: string, affectsPage = false, contextId?: number) => {
       command.signal?.throwIfAborted();
+      requireCurrentDocument();
       try {
         return await evaluate(handle, expression, effectScope, contextId);
       } catch (error) {
@@ -1044,13 +1075,11 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       for (let loaded = false; ; ) {
         const value = await look();
         if (!missing(value) || loaded || (command.deadlineMs === undefined && !command.signal)
-          || (command.deadlineMs !== undefined && Date.now() >= command.deadlineMs)) return { value };
+          || (command.deadlineMs !== undefined && Date.now() >= command.deadlineMs)) return value;
         const readiness = evaluateValue(await readAndCheck('document.readyState'));
         loaded = readiness !== 'loading' && readiness !== 'interactive';
         if (!loaded) await delay(100, undefined, { signal: command.signal });
-        // A retry can outlive the admitted document. Ask the same owner used before the first lookup.
-        const document = await contextCapture.awaitInitialDocument?.(command);
-        if (document && document !== 'committed') return { errorCode: document };
+        // The lookup itself checks the pinned document again before crossing into Chromium.
       }
     };
 
@@ -1079,15 +1108,13 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       const contextId = review ? await reviewedWorld(handle, effectScope) : undefined;
       if (contextId === null) return { ok: false, errorCode: 'view_closed' } as const;
       const look = async () => evaluateValue(await readAndCheck(expression, typeof clickLookup !== 'object', contextId));
-      const lookup = clickLookup && clickLookup !== 'beforeMove' ? { value: await look() } : await lookWhileLoading(
+      const value = clickLookup && clickLookup !== 'beforeMove' ? await look() : await lookWhileLoading(
         look,
         found => {
           const result = record(found);
           return result?.afterFocus !== true && !readPoint(found)
             && (result?.errorCode === undefined || result.errorCode === 'selector_not_found');
         });
-      if (lookup.errorCode) return { ok: false, errorCode: lookup.errorCode } as const;
-      const { value } = lookup;
       const point = readPoint(value);
       const errorCode = record(value)?.errorCode;
       if (!point) return { ok: false, errorCode: errorCode === 'selector_ambiguous' || errorCode === 'field_value_rejected'
@@ -1113,7 +1140,11 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
      * sent during the press is held in the page and comes back the same way.
      */
     const stopBeforeSending = async (step: Readonly<{ x: number; y: number }> | 'Enter' | 'Space'): Promise<BrowserAutomationCdpInputResult | null> => {
-      return reviewsForms ? asStop(await inspectSentForm(handle, { ...effectScope, signal: command.signal }, readSentFormExpression(step))) : null;
+      if (!reviewsForms) return null;
+      requireCurrentDocument();
+      const result = await inspectSentForm(handle, { ...effectScope, signal: command.signal }, readSentFormExpression(step));
+      requireCurrentDocument();
+      return asStop(result);
     };
     /** Ends the hold in every case, also after an abort. `undefined` when the page couldn't be asked. */
     const releaseHeldForm = async (): Promise<BrowserAutomationCdpInputResult | null | undefined> => {
@@ -1177,9 +1208,8 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         return { ok: false, errorCode: 'policy_denied' };
       }
       const contextId = await reviewedWorld(handle, effectScope);
-      if (contextCapture.getNavigationState?.(command)?.navigationGeneration !== command.navigationGeneration) {
-        return { ok: false, errorCode: 'stale_navigation' };
-      }
+      if (!contextCapture.getNavigationState) return { ok: false, errorCode: 'stale_navigation' };
+      requireCurrentDocument();
       if (contextId === null) return { ok: false, errorCode: 'view_closed' };
       // Check and activate in the same document turn. A later navigation invalidates the CDP world.
       const result = evaluateValue(await read(reviewedClickExpression(click.locator, reviewed), true, contextId));
@@ -1260,12 +1290,12 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
             }
             return { ok: true, ...protection };
           } catch (error) {
-            const failure = browserCdpOperationFailure(command, error);
+            const failure = inputFailure(error);
             // Acknowledged input can trigger navigation before the post-input check.
             if (effectAcknowledged && error instanceof BrowserSidecarCdpContextGoneError && failure.errorCode === 'runtime_unavailable') {
               return { ok: true, ...protection };
             }
-            return { ...failure, ...protection, ...(effectAcknowledged ? { data: { matched: true } } : {}) };
+            return { ...failure, ...protection, ...(effectAcknowledged ? { data: { ...failure.data, matched: true } } : {}) };
           } finally {
             // The object belongs to this document. It may already be gone after navigation.
             if (objectId) await dispatchPageCommand(handle, 'Runtime.releaseObject', { objectId }, custody).catch(() => undefined);
@@ -1280,8 +1310,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           const lookup = await lookWhileLoading(
             async () => evaluateValue(await read(fieldEditExpression(selector, value, actionKind), true)),
             edited => record(edited)?.result === 'selector_not_found' && record(edited)?.matched !== true);
-          if (lookup.errorCode) return { ok: false, errorCode: lookup.errorCode };
-          const outcome = record(lookup.value);
+          const outcome = record(lookup);
           publishActiveTarget(outcome);
           const result = outcome?.result;
           if (outcome?.matched === true) effectAcknowledged = true;
@@ -1302,9 +1331,8 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
             () => send('Runtime.evaluate', { expression, returnByValue: false, awaitPromise: false }),
             remote => evaluateValue(remote) === 'selector_not_found',
           );
-          if (lookup.errorCode) return { ok: false, errorCode: lookup.errorCode };
-          const objectId = stringField(record(lookup.value)?.result, 'objectId');
-          if (!objectId) return { ok: false, errorCode: evaluateValue(lookup.value) === 'selector_ambiguous'
+          const objectId = stringField(record(lookup)?.result, 'objectId');
+          if (!objectId) return { ok: false, errorCode: evaluateValue(lookup) === 'selector_ambiguous'
             ? 'selector_ambiguous' : 'selector_not_found' };
           try {
             if (command.onActiveTarget) {
@@ -1332,7 +1360,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           } finally {
             // Chrome reads native File paths later when a form submits. The live interaction
             // owner retains their bytes until this view closes; only the remote object is done.
-            await contextCapture.transport.dispatchPageCommand({ ...handle, method: 'Runtime.releaseObject', params: { objectId } });
+            await dispatchPageCommand(handle, 'Runtime.releaseObject', { objectId }, custody).catch(() => undefined);
           }
         }
         case 'drag': {
@@ -1371,8 +1399,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
             };
             const lookup = await lookWhileLoading(
               async () => evaluateValue(await readAndCheck(expression, true)), missing);
-            if (lookup.errorCode) return { ok: false, errorCode: lookup.errorCode };
-            const points = record(lookup.value);
+            const points = record(lookup);
             if (points?.errorCode === 'selector_ambiguous') return { ok: false, errorCode: 'selector_ambiguous' };
             from ??= readPoint(points?.from);
             to ??= readPoint(points?.to);
@@ -1429,7 +1456,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           return { ok: false, errorCode: 'unsupported_action' };
       }
     } catch (error) {
-      return browserCdpOperationFailure(command, error);
+      return inputFailure(error);
     } };
     let result: BrowserAutomationCdpInputResult;
     try {
@@ -1451,7 +1478,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         catch { cleanupFailed = true; }
       }
     }
-    if (reviewsForms) {
+    if (reviewsForms && currentDocument()) {
       // After the held input is let go: that release can still send a form.
       const held = await releaseHeldForm();
       if (held === undefined) cleanupFailed = true;
@@ -1460,10 +1487,11 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     const protection = result.protectedOperand ? { protectedOperand: true as const } : {};
     // Every input was acknowledged before the interruption could stop one: that action is done, not stopped.
     if (command.signal?.aborted && !result.ok && result.interactionResult?.kind !== 'submission') {
-      return { ok: false, errorCode: 'user_canceled', interruptionCompletion: uncertainEffect || cleanupFailed ? 'uncertain' : 'stopped', ...protection };
+      return { ok: false, errorCode: 'user_canceled',
+        interruptionCompletion: uncertainEffect || cleanupFailed || result.interruptionCompletion === 'uncertain' ? 'uncertain' : 'stopped', ...protection };
     }
     if (uncertainEffect) return { ok: false, errorCode: 'runtime_unavailable', interruptionCompletion: 'uncertain', ...protection };
-    if (!cleanupFailed) return result;
+    if (!cleanupFailed || (!result.ok && result.errorCode === 'stale_navigation' && result.interruptionCompletion === 'uncertain')) return result;
     if (!effectAcknowledged && !result.ok && result.interruptionCompletion !== 'uncertain') {
       return { ...result, interruptionCompletion: 'uncertain' };
     }

@@ -599,6 +599,13 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       }
       return null;
     },
+    getDocumentLoaderId: (view) => {
+      for (const surface of getViewContextCaptureSurfaces(view)) {
+        const loaderId = surface.getDocumentLoaderId?.(view);
+        if (loaderId !== undefined) return loaderId;
+      }
+      return undefined;
+    },
     awaitInitialDocument: async (view) => {
       for (const surface of getViewContextCaptureSurfaces(view)) {
         if (surface.awaitInitialDocument) return surface.awaitInitialDocument(view);

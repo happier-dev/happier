@@ -861,6 +861,10 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                     const session = sessions.get(view.browserSessionId);
                     return !session?.closing ? session?.result?.contextCapture?.getNavigationState?.(view) ?? null : null;
                 },
+                getDocumentLoaderId: (view) => {
+                    const session = sessions.get(view.browserSessionId);
+                    return !session?.closing ? session?.result?.contextCapture?.getDocumentLoaderId?.(view) : undefined;
+                },
                 awaitInitialDocument: async (view) => {
                     const session = sessions.get(view.browserSessionId);
                     if (!session?.result || session.closing) return 'view_closed';

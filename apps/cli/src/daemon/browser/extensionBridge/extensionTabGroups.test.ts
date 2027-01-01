@@ -2747,9 +2747,13 @@ describe('browser extension tab groups', () => {
         }
         return {};
       });
-      const type = (selector: string) => automation.dispatchInputCommand!({
-        ...view, actionKind: 'type', navigationGeneration: 1, payload: { selector, text: 'hello' }, requester: ext.requester,
-      });
+      const type = (selector: string) => {
+        const navigationGeneration = automation.getNavigationGeneration?.(view);
+        if (navigationGeneration == null) throw new Error('Opened tab has no navigation generation');
+        return automation.dispatchInputCommand!({
+          ...view, actionKind: 'type', navigationGeneration, payload: { selector, text: 'hello' }, requester: ext.requester,
+        });
+      };
       await expect(type('#name')).resolves.toEqual({ ok: true });
       if (overlayFails) {
         expect(log.mock.calls).toContainEqual(['[browser-extension] Agent pointer overlay skipped']);

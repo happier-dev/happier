@@ -150,6 +150,8 @@ export type BrowserSidecarContextCaptureSurface = Readonly<{
     subscribeViewLifecycle?(listener: BrowserSidecarViewLifecycleSubscriber): () => void;
     getNavigationEvent?(view: Readonly<{ browserSessionId: string; viewId: string }>): Extract<BrowserEventV1, { kind: 'navigationStateChanged' }> | null;
     getNavigationState?(view: Readonly<{ browserSessionId: string; viewId: string }>): BrowserSidecarNavigationState | null;
+    /** Private native document identity. It stays stable through same-document navigation. */
+    getDocumentLoaderId?(view: Readonly<{ browserSessionId: string; viewId: string }>): string | undefined;
     subscribeBrowserEvents?(listener: (event: BrowserEventV1) => void): () => void;
 }>;
 
@@ -222,6 +224,7 @@ export type BrowserSidecarCdpControlAdapter = BrowserDaemonControlAdapter & Read
     extensions: Pick<BrowserSidecarExtensionSurface, 'openView'>;
     getNavigationEvent(view: Readonly<{ browserSessionId: string; viewId: string }>): Extract<BrowserEventV1, { kind: 'navigationStateChanged' }> | null;
     getNavigationState(view: Readonly<{ browserSessionId: string; viewId: string }>): BrowserSidecarNavigationState | null;
+    getDocumentLoaderId(view: Readonly<{ browserSessionId: string; viewId: string }>): string | undefined;
     subscribeBrowserEvents(listener: (event: BrowserEventV1) => void): () => void;
     resolvePageHandle(
         view: Readonly<{ browserSessionId: string; viewId: string }>,
@@ -1150,6 +1153,7 @@ export function createBrowserSidecarCdpControlAdapter(
             return bound ? stateEvent(bound) : null;
         },
         getNavigationState(view) { return boundViews.get(browserViewKey(view))?.state ?? null; },
+        getDocumentLoaderId(view) { return boundViews.get(browserViewKey(view))?.loaderId; },
         resolvePageHandle(view) {
             if (view.browserSessionId !== input.browserSessionId) return null;
             const bound = boundViews.get(browserViewKey(view));
