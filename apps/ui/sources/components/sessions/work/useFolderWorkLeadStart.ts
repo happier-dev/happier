@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createSessionFolderWorkspaceIdentityV1, type SessionSectionV1 } from '@happier-dev/protocol/sessions/organization/folders';
-import { readActionStartTargetUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { SessionCreationKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -16,12 +15,24 @@ import { registerNewSessionFolderLeadFollowUp } from '@/components/sessions/new/
 import { demandSessionListContent } from '@/sync/domains/session/useSessionContentDemand';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { buildManualSessionCreationKey, executeSessionSpawnNewAction } from '@/sync/ops/actions/sessionSpawnNewAction';
-import { resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+import { buildManualSessionCreationKey, executeSessionSpawnNewAction, type SessionSpawnNewActionResult } from '@/sync/ops/actions/sessionSpawnNewAction';
+import { isCrewMemberFolderMissing, resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { useWorkspaceRefs } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { randomUUID } from '@/platform/randomUUID';
 import { VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE } from '@/voice/agent/projectVoiceConfiguredAgentTarget';
+
+/** Refused before anything was created because the start lacks something: a computer, an agent or a folder. */
+function readMissingStart(result: Extract<SessionSpawnNewActionResult, Readonly<{ ok: false }>>): 'computer' | 'other' | null {
+    // The Home refuses a removed computer before it sends anything there.
+    if (result.errorCode === 'machine_unavailable' && result.effectAttempted !== true) return 'other';
+    if (result.effectAttempted !== false) return null;
+    if (result.errorCode === 'target_unavailable') {
+        const { details } = result;
+        return details && typeof details === 'object' && 'reason' in details && details.reason === 'machine_target_unavailable' ? 'computer' : 'other';
+    }
+    return result.errorCode === VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE || isCrewMemberFolderMissing(result) ? 'other' : null;
+}
 
 type Lead = ReadyFolderLead & Readonly<{ agentId: string | null }>;
 type LeadProgress = Readonly<{
@@ -112,12 +123,12 @@ export function useFolderWorkLeadStart(input: Readonly<{
             const creationKey = birthKey.current ??= buildManualSessionCreationKey(randomUUID());
             let dismissed = false;
             let agentId: string | null = null;
-            const result = await executeWithInPlaceApprovalReview({
+            const start = (onCheckout: boolean) => executeWithInPlaceApprovalReview({
                 actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
                 onDismissed: () => { dismissed = true; },
                 execute: (executor, signal) => executeSessionSpawnNewAction({
                     creationKey, title: name, initialInput: { text: words }, organizationPlacement: { folderId, tagIds: [] },
-                    ...(!projectRef && machineId ? { executionTarget: { serverId: scope.serverId, machineId } } : {}),
+                    ...((!projectRef || onCheckout) && machineId ? { executionTarget: { serverId: scope.serverId, machineId } } : {}),
                     ...(directory ? { directory: { kind: 'path', path: directory } }
                         : workspace?.t === 'managedSessions' ? { directory: { kind: 'managed' } } : {}),
                     ...(projectRef ? { projectContext: { projectRef } } : {}),
@@ -125,12 +136,13 @@ export function useFolderWorkLeadStart(input: Readonly<{
                     onSessionCreationPrepared: ({ agentTarget }) => { agentId = agentTarget?.identity.localId ?? null; },
                 }, executor),
             });
+            // The Project's own choice of computer goes first; without one, it's the computer that has the folder.
+            let result = await start(false);
+            if (!dismissed && binding.isCurrent() && !result.ok && projectRef && machineId && readMissingStart(result) === 'computer') result = await start(true);
             if (dismissed || !binding.isCurrent()) return;
             if (!result.ok) {
                 if (result.effectAttempted === false) birthKey.current = null;
-                const missing = readActionStartTargetUnavailableDetailsV1(result.details)?.reason;
-                if (missing === 'machine_target_unavailable' || missing === 'agent_contribution_unavailable'
-                    || result.errorCode === VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE) openDraft();
+                if (readMissingStart(result)) openDraft();
                 else setError(resolveSessionSpawnNewActionFailureMessage(result));
                 return;
             }

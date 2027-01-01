@@ -16,6 +16,8 @@ import { createPlainSessionByIdResponseFixture, createSessionViewerFixture } fro
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createEmptyAccountBootstrapHttpResponse, createEmptyAccountMigrationCensusHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -87,11 +89,14 @@ const { WorkspaceRouteBody } = await import('@/app/(app)/session-folder/[folderI
 
 it.each([
     'work controls', 'a new send beside a failure', 'another lead', 'Board menu', 'a question', 'starts a new lead and retries a refusal', 'shows the start failure before adoption', 'opens New Session without saved placement',
+    'starts on the computer with the Project when nothing else is chosen', 'opens New Session when that computer is gone',
 ] as const)(
     'opens independent folder work and exercises %s', async (scenario) => {
     const phoneScenario = scenario !== 'work controls' && scenario !== 'a new send beside a failure';
+    const computerGone = scenario === 'opens New Session when that computer is gone';
+    const inProject = computerGone || scenario === 'starts on the computer with the Project when nothing else is chosen';
     const rejectsStart = scenario === 'shows the start failure before adoption';
-    const leading = scenario === 'starts a new lead and retries a refusal' || rejectsStart;
+    const leading = scenario === 'starts a new lead and retries a refusal' || rejectsStart || inProject;
     const currentLeads = new Map<string, string>();
     const relationWrites: string[] = [];
     const births: unknown[] = [];
@@ -103,6 +108,7 @@ it.each([
     const accountId = phoneScenario ? 'folder-lead-account' : 'folder-account';
     const machine = createMachineFixture({ id: 'lead-machine', active: true, activeAt: Date.now() });
     let refuse = true;
+    const projectRefs = () => [{ id: 'shop', serverId, projectKey: 'shop', machineId: computerGone ? 'gone' : machine.id, rootPath: '/work', createdAtMs: 1 }];
     const spawn = leading ? await createExternalActionAccountHttpBoundary({
         serverUrl, serverIdentityId, accountId, machineId: machine.id, machine,
         installationId: 'lead-installation', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, tokenEpoch: 0,
@@ -146,6 +152,8 @@ it.each([
                 const bootstrap = createEmptyAccountBootstrapHttpResponse(path, init) ?? createEmptyAccountMigrationCensusHttpResponse(path, init);
                 if (bootstrap) return bootstrap;
             }
+            if (inProject && path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: projectRefs() }));
+            if (inProject && path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) return Response.json({ status: 'absent' });
             const eligibility = /^\/v1\/sessions\/(member-\d+)\/manager\/options$/.exec(path);
             if (leading && eligibility) {
                 const sessionId = eligibility[1]!;
@@ -227,7 +235,7 @@ it.each([
     const publishMembers = (members: readonly string[], version: number) => {
         const snapshot = buildSessionOrganizationSnapshotFromLegacyTestSettings({
             serverId, sessionFoldersV1: { folders: [
-                { id: 'parent', workspace: leading ? { t: 'workspaceScope', serverId, machineId: machine.id, rootPath: '/work' } : null, parentId: null, name: 'Parent', createdAt: 1, updatedAt: 1 },
+                { id: 'parent', workspace: inProject ? { t: 'workspaceRef', serverId, workspaceRefId: 'shop' } : leading ? { t: 'workspaceScope', serverId, machineId: machine.id, rootPath: '/work' } : null, parentId: null, name: 'Parent', createdAt: 1, updatedAt: 1 },
                 { id: folderId, workspace: null, parentId: 'parent', name: title, createdAt: 1, updatedAt: 1 },
                 { id: otherFolderId, workspace: null, parentId: 'parent', name: 'Other', createdAt: 1, updatedAt: 1 },
             ] },
@@ -241,6 +249,7 @@ it.each([
             rememberLastUsedBackendSelection({ serverId, accountId }, { lastUsedAgent: 'codex',
                 lastUsedBackendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
             await storage.getState().activateSettingsScope({ serverId, accountId });
+            if (inProject) applyProjectAccountRowsFixture(storage, { workspaceRefs: projectRefs() });
             storage.getState().applySettingsLocal({ actionsSettingsV1: { v: 1, approvalWaivedSurfaces: {
                 [SESSION_SPAWN_NEW_ACTION_ID_V1]: ['ui'],
                 'session.manager.set': ['ui'],
@@ -269,10 +278,18 @@ it.each([
             expect(first.getTextContent()).toContain(title);
             expect(first.findByTestId(phoneScenario ? 'session-work-wide-list' : 'session-work-board:column:working')).toBeTruthy();
         });
-        if (scenario === 'opens New Session without saved placement') {
+        if (scenario === 'starts on the computer with the Project when nothing else is chosen') {
+            await first.pressByTestIdAsync('folder-work-lead');
+            await vi.waitFor(() => expect(births, first.getTextContent()).toEqual([expect.objectContaining({
+                executionTarget: expect.objectContaining({ machineId: machine.id }), directory: { kind: 'path', path: '/work' },
+            })]));
+            await vi.waitFor(() => expect(relationWrites.sort()).toEqual(['member-0', 'member-2']));
+            return;
+        }
+        if (scenario === 'opens New Session without saved placement' || computerGone) {
             await first.pressByTestIdAsync('folder-work-lead');
             await vi.waitFor(() => {
-                expect(push).toHaveBeenLastCalledWith({
+                expect(push, first.getTextContent()).toHaveBeenLastCalledWith({
                     pathname: '/new', params: expect.objectContaining({ sectionId: folderId, draftId: expect.any(String) }),
                 });
                 const draftId = push.mock.lastCall?.[0].params.draftId;
