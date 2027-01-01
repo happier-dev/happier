@@ -223,6 +223,7 @@ function readWindowsProcessCreationDatePredecessorIsoSync(
   pid,
   spawnSyncImpl,
   expectedCreationDate = '',
+  timeout = PROCESS_INSTANCE_PROBE_TIMEOUT_MS,
 ) {
   // New fingerprints retain CIM's microsecond precision. Existing ISO fingerprints with a
   // nonzero seventh digit still use their exact CIM observation rather than being truncated.
@@ -245,17 +246,18 @@ function readWindowsProcessCreationDatePredecessorIsoSync(
   return readSpawnOutput(spawnSyncImpl(
     'powershell.exe',
     ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
-    { encoding: 'utf8', windowsHide: true, shell: false, timeout: PROCESS_INSTANCE_PROBE_TIMEOUT_MS,
+    { encoding: 'utf8', windowsHide: true, shell: false, timeout,
       stdio: ['ignore', 'pipe', 'inherit'] },
   ));
 }
 
 // Every lock records when its own process started. Asking Windows takes a blocking program start,
-// and the answer can't change while this process runs.
+// and the answer can't change while this process runs. Without it no lock can be taken, and the first
+// PowerShell start on a busy computer can take many seconds, so this question has no time limit.
 let ownWindowsCreationDate = null;
 
 function readOwnWindowsCreationDateSync() {
-  return ownWindowsCreationDate ??= readWindowsProcessCreationDatePredecessorIsoSync(process.pid, spawnSync);
+  return ownWindowsCreationDate ??= readWindowsProcessCreationDatePredecessorIsoSync(process.pid, spawnSync, '', 0);
 }
 
 export function readProcessInstanceFingerprintSync(
