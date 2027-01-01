@@ -257,6 +257,25 @@ describe('Storage worktree read launches', () => {
         expect(worktrees.every(worktree => worktree.fingerprint)).toBe(true);
     }, 120_000);
 
+    it('finds the fork pull request of a marked worktree with one read of the marks', async () => {
+        const f = await fixture();
+        git(f.root, 'remote', 'add', 'contributor', 'https://github.com/contributor/fixture.git');
+        git(f.root, 'config', 'branch.b5.remote', 'contributor');
+        git(f.root, 'config', 'branch.b5.merge', 'refs/heads/b1');
+        git(f.root, 'config', 'branch.b5.happierPullRequestBaseRemote', 'origin');
+        expect(await f.listPullRequests(f.paths[5]!)).toMatchObject({ success: true });
+        const marks: string[] = [];
+        const read = () => runWithScmCommandRunner(command => {
+            if (command.args[0] === 'config' && /happierPullRequestBaseRemote/i.test(command.args.join(' '))) marks.push(command.cwd);
+            return host(command);
+        }, () => readStorageWorktrees({ cwds: [f.root], registry: f.registry }));
+        expect(f.find(await read(), f.paths[5]!)).toMatchObject({ pullRequestState: 'open', pullRequestNumber: 7 });
+        // The main checkout's own snapshot, then all the others together.
+        expect(marks).toHaveLength(2);
+        git(f.root, 'config', '--add', 'branch.b5.happierPullRequestBaseRemote', '');
+        expect(f.find(await read(), f.paths[5]!)?.pullRequestState).toBeUndefined();
+    }, 120_000);
+
     it('finds the pull request of a worktree whose own configuration names the hosted remote', async () => {
         const f = await fixture();
         git(f.root, 'remote', 'set-url', 'origin', join(f.root, 'elsewhere.git'));

@@ -61,6 +61,24 @@ export async function readForkCheckoutTarget(cwd: string, branch: string | null)
     return baseRemote ? { baseRemote, source: await readSourceTracking(cwd, branch) } : null;
 }
 
+/** The marks of every branch in one read, for checkouts that share `cwd`'s configuration. */
+export async function readSharedForkCheckoutTargets(cwd: string): Promise<typeof readForkCheckoutTarget> {
+    const marks = new Map<string, string>();
+    const read = readCurrentBackendRuntimeServices()
+        ? await git(cwd, ['config', '-z', '--get-regexp', String.raw`^branch\..*\.happierpullrequestbaseremote$`]) : null;
+    // Git exits 1 when no branch has a mark. After any other failure each checkout asks for itself.
+    if (read && !read.success && read.exitCode !== 1) return readForkCheckoutTarget;
+    for (const entry of read?.success ? read.stdout.split('\0') : []) {
+        const [, branch, baseRemote] = /^branch\.([^\n]*)\.[^.\n]*(?:\n(.*))?$/s.exec(entry) ?? [];
+        // As for a single read, the last value counts, also when it is empty.
+        if (branch) marks.set(branch, baseRemote?.trim() ?? '');
+    }
+    return async (checkout, branch) => {
+        const baseRemote = branch ? marks.get(branch) : undefined;
+        return branch && baseRemote ? { baseRemote, source: await readSourceTracking(checkout, branch) } : null;
+    };
+}
+
 function checkoutCommandFailure(stderr: string): CheckoutFailure {
     return { success: false, errorCode: mapGitErrorCode(stderr), error: stderr };
 }

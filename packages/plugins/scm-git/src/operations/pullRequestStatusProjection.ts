@@ -16,7 +16,7 @@ import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv
 import { parseGitRemoteVerbose } from '../remoteListParser.js';
 import { runScmCommand } from '../runtime.js';
 import { readUpstreamRepository, resolveCheckoutPullRequestHeadBranch } from '../reviewBranch.js';
-import { readForkCheckoutTarget } from './pullRequestForkBranch.js';
+import { readForkCheckoutTarget, readSharedForkCheckoutTargets } from './pullRequestForkBranch.js';
 import { DEFAULT_WORKTREE_STATUS_CONCURRENCY } from '../worktreeStatusEnricher.js';
 import { defaultPrStatusCache, readPrStatusProjectionScope, type PrStatusCache } from '../hostingProviders/prStatusCache.js';
 import type { ResolvedScmHostingProviderRegistry } from '../hostingProviders/types.js';
@@ -189,11 +189,13 @@ export const readGitWorktreePullRequestStatuses: ReadWorktreePullRequestStatuses
     const ownConfig = await Promise.all(worktrees.map(({ path }) => readBranchConfig(path)));
     const sharedPath = worktrees.find((_, index) => !ownConfig[index])?.path;
     // The snapshot's own checkout may be the one with different remotes.
-    const shared = sharedPath && snapshot.repo.rootPath && await readBranchConfig(snapshot.repo.rootPath)
-        ? await readCheckoutRemotes(sharedPath) : snapshot.repo.remotes;
+    const snapshotHasOwnConfig = snapshot.repo.rootPath !== null && Boolean(sharedPath) && await readBranchConfig(snapshot.repo.rootPath);
+    const shared = sharedPath && snapshotHasOwnConfig ? await readCheckoutRemotes(sharedPath) : snapshot.repo.remotes;
     const remotesByIndex = await mapWithConcurrency(worktrees, DEFAULT_WORKTREE_STATUS_CONCURRENCY,
         async ({ path }, index) => (ownConfig[index] ? await readCheckoutRemotes(path) : shared));
     const registry = await resolveStatusHostingProviderRegistry([...new Set(remotesByIndex)].flatMap(remotes => remotes ?? []));
+    const readSharedFork = registry && sharedPath && worktrees.some(({ branch }, index) => branch && !ownConfig[index])
+        ? await readSharedForkCheckoutTargets(snapshotHasOwnConfig ? sharedPath : snapshot.repo.rootPath ?? sharedPath) : readForkCheckoutTarget;
     const result = await mapWithConcurrency(worktrees, DEFAULT_WORKTREE_STATUS_CONCURRENCY, async (worktree, index) => {
         const remotes = remotesByIndex[index];
         if (!remotes) return null;
@@ -206,7 +208,7 @@ export const readGitWorktreePullRequestStatuses: ReadWorktreePullRequestStatuses
         const status = projectPullRequestStatus({
             ...(registry ? { registry } : {}),
             snapshot: checkout,
-            forkCheckout: registry ? await readForkCheckoutTarget(worktree.path, worktree.branch) : null,
+            forkCheckout: registry ? await (ownConfig[index] ? readForkCheckoutTarget : readSharedFork)(worktree.path, worktree.branch) : null,
         }).pullRequestStatus;
         return status ? { path: worktree.path,
             pullRequestStatus: { openPullRequest: status.openPullRequest, authState: status.authState } } : null;
