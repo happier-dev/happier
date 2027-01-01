@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import type { DeploySuggestionCatalogV1 } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 
 const routerMock = await vi.hoisted(async () => {
@@ -155,6 +155,11 @@ function suggestionBoundary(overrides: Ports) {
   );
   execute.mockImplementation(executor.execute);
 }
+
+// The Describe form loads on demand. Warm its real module before timing the inbox flow.
+beforeAll(async () => {
+  await import('./auto/NewAppAutoStep');
+}, 300_000);
 
 async function openDescribe(name: string) {
   const fixture = await createPlainPromptLibraryCatalogHomeFixture(

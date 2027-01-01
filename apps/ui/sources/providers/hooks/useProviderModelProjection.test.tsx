@@ -127,7 +127,7 @@ describe('useProviderModelProjection', () => {
         await vi.waitFor(() => expect(projectionRequests).toHaveLength(initialReadCount + 1));
     });
 
-    it('refreshes the person\'s own Provider on somebody else\'s computer', async () => {
+    it('rereads the person\'s own Provider on somebody else\'s computer', async () => {
         await account.reset();
         const shared = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true,
             access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' },
@@ -143,12 +143,18 @@ describe('useProviderModelProjection', () => {
         const hook = await renderHook(() => useProviderModelProjection({ enabled: true, machineId: shared.id,
             serverId: guest.serverId, agentTargetKey: 'agent:happier.agent.codex/codex',
             sourceConnectionId: connectionId }));
-        const asked = (actionId: 'providers.models.projection' | 'providers.models.refresh') =>
-            account.home.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1(actionId)).length;
-        await waitForHomeGovernance(() => expect(asked('providers.models.projection'), JSON.stringify([hook.getCurrent().status, hook.getCurrent().error])).toBeGreaterThan(0));
-        expect(asked('providers.models.refresh')).toBe(0);
+        const requests = (actionId: 'providers.models.projection' | 'providers.models.refresh') =>
+            account.home.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1(actionId));
+        await waitForHomeGovernance(() => expect(requests('providers.models.projection').length).toBeGreaterThan(0));
+        const opened = requests('providers.models.projection').length;
+        expect(requests('providers.models.refresh')).toHaveLength(0);
+
         await act(async () => { await hook.getCurrent().refresh(); });
-        expect(asked('providers.models.refresh')).toBe(1);
+
+        expect(requests('providers.models.projection').slice(opened)).toEqual([
+            expect.objectContaining({ serverId: guest.serverId, input: expect.objectContaining({ machineId: shared.id }) }),
+        ]);
+        expect(requests('providers.models.refresh')).toHaveLength(0);
     });
 
     it('names a model of the person\'s own Provider in a whole picker on somebody else\'s computer, and sends no accounts there', async () => {

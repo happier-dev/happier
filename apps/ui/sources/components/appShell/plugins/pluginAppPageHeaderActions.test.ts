@@ -301,6 +301,7 @@ describe('dispatchPluginPageHeaderAction', () => {
             ok: false,
             code: 'stale_surface',
             reason: 'plugin_ui_generation_retired',
+            actionHandlerInvocation: 'notStarted',
         });
 
         expect(execute).not.toHaveBeenCalled();

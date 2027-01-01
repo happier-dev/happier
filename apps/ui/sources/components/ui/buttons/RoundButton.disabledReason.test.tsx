@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 
 const { RoundButton } = await import('./RoundButton');
+const { default: AnchoredTooltip } = await import('../overlays/AnchoredTooltip');
 
 describe('RoundButton disabled reason (MR6: a disabled control names its reason at the control)', () => {
   it('gives the reason as the accessibility hint, and only while disabled', async () => {
@@ -50,7 +51,11 @@ describe('RoundButton disabled reason (MR6: a disabled control names its reason 
       screen.findByTestId('start')?.props.onPress?.();
     });
     expect(onPress).not.toHaveBeenCalled();
-    expect(screen.findByTestId('start-tooltip')).toBeTruthy();
-    expect(screen.findByTestId('start-tooltip')?.props.label).toBe('Lima is asleep.');
+    await vi.waitFor(() => {
+      expect(screen.findByType(AnchoredTooltip).props).toMatchObject({
+        testID: 'start-tooltip',
+        label: 'Lima is asleep.',
+      });
+    });
   });
 });

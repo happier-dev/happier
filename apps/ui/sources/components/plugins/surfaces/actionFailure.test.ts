@@ -64,8 +64,9 @@ it.each([
         status: 'error', code: 'plugin_ui_action_read_failed', retryable: true,
         details: { machineId: 'locked-machine' }, failureCause,
     });
+    if (projected.status !== 'error') throw new Error('Expected the projected read failure');
     expect(presentActionExecutionFailure({ ok: false, errorCode: projected.code, message: projected.message,
-        details: projected.details, failureCause: projected.failureCause } as Parameters<typeof presentActionExecutionFailure>[0]).reason).toBe(words());
+        details: projected.details, failureCause: projected.failureCause }).reason).toBe(words());
 });
 
 it('lets a declared read retry when the Home did not answer, and keeps a write unsettled', () => {

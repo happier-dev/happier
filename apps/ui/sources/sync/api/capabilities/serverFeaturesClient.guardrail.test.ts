@@ -1,18 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const SOURCES_ROOT = join(__dirname, '..', '..', '..');
 
-async function listSourceFiles(dir: string): Promise<string[]> {
-    const entries = await readdir(dir, { withFileTypes: true });
-    const files: string[] = [];
+function listSourceFiles(dir: string, files: string[] = []): string[] {
+    const entries = readdirSync(dir, { withFileTypes: true });
     for (const entry of entries) {
         if (entry.name === 'node_modules' || entry.name === 'testkit' || entry.name === '__tests__') continue;
         if (entry.name.startsWith('.')) continue;
         const full = join(dir, entry.name);
         if (entry.isDirectory()) {
-            files.push(...await listSourceFiles(full));
+            listSourceFiles(full, files);
             continue;
         }
         if (!entry.isFile()) continue;
@@ -24,7 +23,7 @@ async function listSourceFiles(dir: string): Promise<string[]> {
 }
 
 describe('capabilities guardrails', () => {
-    it('only fetches /v1/features via serverFeaturesClient', async () => {
+    it('only fetches /v1/features via serverFeaturesClient', () => {
         const allowed = new Set<string>([
             join(SOURCES_ROOT, 'sync', 'api', 'capabilities', 'serverFeaturesClient.ts'),
             // Canonical HTTP owners classify this path for compatibility and
@@ -42,10 +41,10 @@ describe('capabilities guardrails', () => {
             join(SOURCES_ROOT, 'demoMode', 'runtime', 'demoBoot.ts'),
         ]);
 
-        const files = await listSourceFiles(SOURCES_ROOT);
+        const files = listSourceFiles(SOURCES_ROOT);
         const offenders: string[] = [];
         for (const file of files) {
-            const content = await readFile(file, 'utf8');
+            const content = readFileSync(file, 'utf8');
             if (/['"]\/v1\/features['"]/u.test(content) && !allowed.has(file)) {
                 offenders.push(file);
             }

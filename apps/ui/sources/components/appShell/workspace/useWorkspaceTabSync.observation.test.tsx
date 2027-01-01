@@ -86,8 +86,10 @@ describe('workspace tab sync observed Account request', () => {
                     stopStatuses();
                 }
             }
-            await vi.waitFor(() => expect(reads).toBe(2));
-            expect(owner().tabSyncStatus).toBe('pending');
+            await vi.waitFor(() => {
+                expect(reads).toBe(2);
+                expect(owner().tabSyncStatus).toBe('pending');
+            });
             expect(owner().sharedTabs?.order).toEqual(['remote']);
 
             await act(async () => { gapRead.resolve(); });

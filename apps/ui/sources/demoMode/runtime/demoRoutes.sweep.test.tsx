@@ -631,6 +631,9 @@ function rendersExpectedMissingRecord(route: string, params: Readonly<Record<str
                 && content.includes(t('projects.deployments.services.checkMissingTitle'));
         case 'bot-template':
             return content.includes(t('botTemplates.unavailable'));
+        case 'session-folder/[folderId]':
+            return params.folderId === missingRecordId
+                && content.includes(t('sessionsList.unavailableSection'));
         case 'files/captured':
             return content.includes(t('common.unavailable'));
         case 'preview-service/[machineId]/[targetId]':

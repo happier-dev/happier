@@ -76,7 +76,12 @@ const row = (screen: Awaited<ReturnType<typeof renderScreen>>, testID: string) =
 
 // The steps load on demand; their first cold load can outlast one test's wait.
 beforeAll(async () => {
-  await Promise.all([import('./NewAppDeploySteps'), import('./auto/NewAppAutoStep'), import('./auto/NewAppAutoAdjust')]);
+  await Promise.all([
+    import('./NewAppDeploySteps'),
+    import('./auto/NewAppAutoStep'),
+    import('./auto/NewAppAutoAdjust'),
+    import('./NewAppMakingSteps'),
+  ]);
 }, 300_000);
 afterEach(() => standardCleanup());
 beforeEach(() => {
@@ -1841,8 +1846,10 @@ it.each(['dialog', 'page'] as const)('opens the created Project with the build c
     await waitForHomeGovernance(() => expect(calls('session.authoring.open')).toHaveLength(1));
     // Making shows the two phases it awaits: made, and the first message opening (DESIGN-ACCEPT-4 M1).
     const { PlanChecklistCard } = await import('@/components/systemTasks/planChecklist/PlanChecklistCard');
-    const making = screen.findAllByType(PlanChecklistCard).find((node) => node.props.testID === 'newApp.making');
-    expect(making?.props.executionById).toMatchObject({ create: { status: 'done' }, open: { status: 'running' } });
+    await waitForHomeGovernance(() => {
+      const making = screen.findAllByType(PlanChecklistCard).find((node) => node.props.testID === 'newApp.making');
+      expect(making?.props.executionById).toMatchObject({ create: { status: 'done' }, open: { status: 'running' } });
+    });
     expect(screen.getTextContent()).toContain('alice\u2060/\u2060replay\u201150\u2011reviewed\u2011bakery');
     await act(async () => openFirstMessage());
     expect(calls('projects.starters.create')).toHaveLength(1);

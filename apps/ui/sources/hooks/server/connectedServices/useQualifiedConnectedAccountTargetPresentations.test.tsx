@@ -90,7 +90,7 @@ describe('captured Home qualified Account presentation', () => {
             displayName: 'Review pool', policy: { v: 2 }, activeConnectedAccountId: null,
             generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1, members: [],
         });
-        const run = {
+        const run: Parameters<typeof useExecutionRunEmptyPoolName>[0] = {
             intent: 'review',
             startedByAccountId: owner,
             resolvedSelection: { source: 'explicit' as const, connectedServices: { v: 2 as const, bindingsByServiceId: {

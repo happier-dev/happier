@@ -454,7 +454,7 @@ describe('MobileBottomChromeHost mounted chrome', () => {
             await act(async () => arrival.moveHomeArrival(null));
             expect(screen.findAllByType(MainAppTabBar)).toHaveLength(0);
             // The first paint releases the bar on the page's clock.
-            await act(async () => vi.advanceTimersToNextFrame());
+            await act(async () => { vi.advanceTimersToNextFrame(); });
             expect(screen.findAllByType(MainAppTabBar)).toHaveLength(1);
             expect(native.animations.map(animation => animation.delay)).toContain(arrival.HOME_ARRIVAL_PAGE_DISSOLVE.delayMs);
             await act(async () => arrival.finishHomeArrival());

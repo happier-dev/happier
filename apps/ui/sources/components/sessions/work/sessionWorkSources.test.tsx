@@ -82,7 +82,9 @@ describe('the Session Work operation source', () => {
         const after = projectWork({ ...input,
             pieceSessions: [toWorkReportSessionSource(stopped, now + 1)] }, before);
 
-        expect.soft(groupWorkForBoard(after).find(entry => entry.piece)?.workers).toMatchObject([
+        const entry = groupWorkForBoard(after).find(entry => entry.piece);
+        if (!entry?.piece) throw new Error('Expected the work piece on the board');
+        expect.soft(entry.workers).toMatchObject([
             { title: 'Voucher desk', status: { state: 'stopped' } },
         ]);
         expect.soft(after.pieces[0]).toMatchObject({ group: 'stopped', workerKeys: ['session:outside'] });

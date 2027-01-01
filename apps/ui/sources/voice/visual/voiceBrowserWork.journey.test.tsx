@@ -1691,6 +1691,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
     it('waits while paused, stops on Cancel, and reviews again what the person changed after taking over', async () => {
         const { work, sent, site, controls } = draft;
         const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => { void draft.feature.controlSharedWork('stop'); }} />);
+        const handBack = () => card.findByTestId('voice-browser-work-hand-back');
         const press = (name: string) => card.pressByTestIdAsync(`voice-browser-work-${name}`);
         await act(async () => { await draft.fill('#to', 'nora@example.test'); });
         await act(async () => {
@@ -1712,7 +1713,10 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         const oldSend = card.findAllByTestId('voice-browser-work-send')
             .find(node => typeof node.props.onPress === 'function')!.props.onPress;
         await press('edit');
-        await vi.waitFor(() => expect(work.read()).toMatchObject({ hold: 'taken', review: null }));
+        await vi.waitFor(() => {
+            expect(work.read()).toMatchObject({ hold: 'taken', review: null });
+            expect(handBack()).not.toBeNull();
+        });
         await press('hand-back');
         await vi.waitFor(() => expect(work.read()).toMatchObject({ phase: 'review', review: { id: asked.artifactId } }));
         site.yields = false;
@@ -1720,7 +1724,10 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         await vi.waitFor(() => expect(work.read()).toMatchObject({ hold: 'paused', messages: [expect.any(String)] }));
         site.yields = true;
         await press('take');
-        await vi.waitFor(() => expect(work.read()).toMatchObject({ hold: 'taken', review: null, messages: [] }));
+        await vi.waitFor(() => {
+            expect(work.read()).toMatchObject({ hold: 'taken', review: null, messages: [] });
+            expect(handBack()).not.toBeNull();
+        });
         expect(await work.decide(asked.artifactId, 'approve', 'tap')).toMatchObject({ ok: false });
         document.querySelector<HTMLInputElement>('#to')!.value = 'mine@example.test';
         await press('hand-back');
