@@ -118,7 +118,7 @@ function readPropertyChain(source: string, startIndex: number) {
 
 function readCallSelectors(text: string, codeOnly: string, start: number) {
   const selector = /\s*(?:(source|tool)|(['"])(source|tool)\2)\s*:\s*/y;
-  const literal = /(['"])([^'"\\]+)\1\s*(?=[,}])/y;
+  const literal = /(?:(['"])([^'"\\]+)\1|`((?:[^`\\$]|\$(?!\{))+)`)\s*(?=[,}])/y;
   const values: { source?: string; tool?: string } = {};
   let propertyStart = start;
   let depth = 0;
@@ -130,7 +130,8 @@ function readCallSelectors(text: string, codeOnly: string, start: number) {
       if (match) {
         literal.lastIndex = selector.lastIndex;
         const key = (match[1] ?? match[3]) === 'source' ? 'source' : 'tool';
-        values[key] = literal.exec(text)?.[2];
+        const value = literal.exec(text);
+        values[key] = value?.[2] ?? value?.[3];
       }
       if (char === '}') return values;
       propertyStart = cursor + 1;
@@ -191,7 +192,7 @@ export function extractCodeModeToolReferences(code: string): CodeModeToolReferen
   }
 
   const toolsRootRe = /(?<![\w$])tools(?=\s*(?:\?\.|\.|\[))/g;
-  const callObjectStart = /\(\s*\{/y;
+  const callObjectStart = /(?:\?\.\s*)?\(\s*\{/y;
   for (const match of codeOnly.matchAll(toolsRootRe)) {
     let previous = match.index! - 1;
     while (previous >= 0 && /\s/.test(codeOnly[previous]!)) previous -= 1;

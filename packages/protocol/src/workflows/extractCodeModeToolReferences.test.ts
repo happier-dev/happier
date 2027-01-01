@@ -50,3 +50,23 @@ it('reads dot, optional and bracket calls on the tools root and ignores member r
   `);
   expect(references.all).toEqual(['mcp.x.ordinary', 'mcp.x.optional', 'mcp.x.bracket']);
 });
+
+it('reads optional invocations on the tools root', () => {
+  const references = extractCodeModeToolReferences(`
+    await tools.call?.({ source: 'happier', tool: 'session.status.get', args: {} });
+    await tools?.['call']?. ({ source: 'weather', tool: 'forecast' });
+    await local.tools.call?.({ source: 'weather', tool: 'member' });
+  `);
+
+  expect(references.all).toEqual(['happier.session.status.get', 'mcp.weather.forecast']);
+});
+
+it('reads plain template selectors and ignores interpolation', () => {
+  const references = extractCodeModeToolReferences(`
+    await tools.call({ source: \`weather\`, tool: \`forecast\` });
+    await tools.call({ source: \`weather\`, tool: \`prefix-\${suffix}\` });
+    await tools.call({ source: \`prefix-\${suffix}\`, tool: 'forecast' });
+  `);
+
+  expect(references.all).toEqual(['mcp.weather.forecast']);
+});
