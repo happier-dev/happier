@@ -221,7 +221,7 @@ function specimenPictures(scene: Scene): ReadonlyMap<string, string> {
   if (scene.pictures === false) return new Map();
   return new Map(projectTryItExpectations(scene.testers).flatMap(({ results }) => results.flatMap(result => result.steps.flatMap((step): [string, string][] => {
     const moment = readTryItMoment(result.tester.report, step);
-    return moment ? [[momentKey(moment.recording.recordingId, moment.atMs), page(step.stepId === 'save-1' ? 8 : 6, step.stepId.startsWith('rename') && step.stepId > 'rename-3' ? 'Dinners out' : 'Big dining')]] : [];
+    return moment && moment.stillAtMs !== null ? [[momentKey(moment.recording.recordingId, moment.stillAtMs), page(step.stepId === 'save-1' ? 8 : 6, step.stepId.startsWith('rename') && step.stepId > 'rename-3' ? 'Dinners out' : 'Big dining')]] : [];
   }))));
 }
 

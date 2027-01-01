@@ -43,7 +43,7 @@ const RESULT_KEYS = {
   passed: 'reviewWalkthrough.detail.tryIt.sizes.passed',
 } as const satisfies Record<ReviewTryItVerdictV1, string>;
 
-type Shown = Readonly<{ target: ReviewTryItTargetV1; moment: TryItMoment }>;
+type Shown = Readonly<{ target: ReviewTryItTargetV1; moment: TryItMoment; stillAtMs: number }>;
 
 /** The moment of the result a cell stands for: the worst of its testers', which a press opens too. */
 function readCellMoment(expectation: TryItExpectation): TryItMoment | null {
@@ -76,7 +76,7 @@ export const ReviewTryItGrid = React.memo(function ReviewTryItGrid(props: Readon
     const expectation = mode === 'closed' ? undefined : expectations.find(item => item.key === shownKey);
     const target = expectation && targets.find(item => item.targetId === expectation.targetId);
     const moment = expectation && readCellMoment(expectation);
-    return target && moment ? { target, moment } : null;
+    return target && moment && moment.stillAtMs !== null ? { target, moment, stillAtMs: moment.stillAtMs } : null;
   }, [expectations, mode, shownKey, targets]);
   const title = (row: TryItGridRow) => <Text variant="label" emphasis="medium" style={styles.title}>{tryItExpectationTitle(row)}</Text>;
   const cells = (row: TryItGridRow) => targets.map(target => <View key={target.targetId} role="cell" style={styles.column}>
@@ -134,7 +134,7 @@ const GridCell = React.memo(function GridCell(props: Readonly<{
   </View>;
   const { key, verdict } = expectation;
   const time = moment ? formatPlaybackTime(moment.atMs / 1000) : null;
-  const points = moment?.recording.mediaRef ? { onPointerEnter: () => onPoint(key, anchor.current), onPointerLeave: () => onPoint(key, null) } : null;
+  const points = moment?.recording.mediaRef && moment.stillAtMs !== null ? { onPointerEnter: () => onPoint(key, anchor.current), onPointerLeave: () => onPoint(key, null) } : null;
   const failed = verdict === 'failed';
   return <View ref={anchor} collapsable={false} {...points}>
     <HappierPressable testID={`review-try-it:grid:${expectation.scenarioId}:${expectation.targetId}`} onPress={() => onOpen(expectation)}
@@ -149,9 +149,9 @@ const GridCell = React.memo(function GridCell(props: Readonly<{
 
 /** The picture at a result's moment. Its recording is read only while somebody points at it. */
 function GridPreview(props: Shown & Readonly<{ lifetime: ServerAccountScopeLifetime | null }>) {
-  const { moment, target } = props;
+  const { moment, stillAtMs, target } = props;
   const { uri } = useTryItRecordingMedia(moment.recording, props.lifetime, true);
-  const picture = useTryItPictures(uri, String(moment.atMs), PREVIEW_READ_WIDTH).get(moment.atMs);
+  const picture = useTryItPictures(uri, String(stillAtMs), PREVIEW_READ_WIDTH).get(stillAtMs);
   const { height, width } = target.viewport ?? { width: 16, height: 10 };
   return <View testID="review-try-it:grid-preview" pointerEvents="none" style={styles.previewBody}>
     <View style={[styles.picture, { height: Math.min(PREVIEW.maxPictureHeight, Math.round(PREVIEW_PICTURE_WIDTH * (height / width))) }]}>

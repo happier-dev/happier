@@ -399,11 +399,14 @@ export type ReviewTryItMomentV1 = Readonly<{
 
 /** The latest retained chapter for the original Browser or other recorded target. */
 export function readReviewTryItMomentV1(report: ReviewTryItReportV1, step: ReviewTryItStepResultV1): ReviewTryItMomentV1 | null {
+  // A checked step ends with its deciding check. Where that clip is gone, no other check's result may stand in for it.
+  const deciding = step.verification === 'checked' ? step.moments.at(-1)?.chapterId : undefined;
   for (const moment of [...step.moments].reverse()) {
     const recording = report.recordings.find(item => item.recordingId === moment.recordingId && item.targetId === step.targetId);
     const chapter = recording?.mediaRef && recording.chapters.find(item => item.chapterId === moment.chapterId);
-    if (recording && chapter) return { recording, startMs: chapter.startOffsetMs, atMs: chapter.endOffsetMs,
-      stillAtMs: step.verification === 'checked' && chapter.actionKind !== 'check' ? null : readBrowserRecordingChapterStillOffsetMsV1(chapter) };
+    if (!recording || !chapter || (deciding !== undefined && chapter.actionKind === 'check' && moment.chapterId !== deciding)) continue;
+    return { recording, startMs: chapter.startOffsetMs, atMs: chapter.endOffsetMs,
+      stillAtMs: deciding !== undefined && chapter.actionKind !== 'check' ? null : readBrowserRecordingChapterStillOffsetMsV1(chapter) };
   }
   return null;
 }

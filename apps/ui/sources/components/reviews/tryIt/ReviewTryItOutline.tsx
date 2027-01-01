@@ -74,9 +74,9 @@ export function useTryItOutlinePictures(expectations: readonly TryItExpectation[
       const moment = result && readTryItMoment(result.tester.report, tryItKeyStep(result));
       if (moment) moments.set(expectation.key, moment);
     }
-    const byId = new Map([...moments.values()].map(({ recording }) => [recording.recordingId, recording]));
+    const byId = new Map([...moments.values()].flatMap(({ recording, stillAtMs }) => stillAtMs === null ? [] : [[recording.recordingId, recording] as const]));
     return { moments, recordings: [...byId.values()].map((recording): RecordingPictures => ({ recording, timesKey: [...new Set([...moments.values()]
-      .flatMap(moment => moment.recording.recordingId === recording.recordingId ? [moment.atMs] : []))].sort((a, b) => a - b).join(',') })) };
+      .flatMap(moment => moment.recording.recordingId === recording.recordingId && moment.stillAtMs !== null ? [moment.stillAtMs] : []))].sort((a, b) => a - b).join(',') })) };
   }, [expectations, reviewerId]);
   const [read, setRead] = React.useState<ReadonlyMap<string, ReadonlyMap<number, string>>>(NOTHING_READ);
   const keep = React.useCallback((key: string, pictures: ReadonlyMap<number, string>) => setRead(previous => new Map(previous).set(key, pictures)), []);
@@ -91,9 +91,11 @@ export function useTryItOutlinePictures(expectations: readonly TryItExpectation[
   const pictureOf = React.useCallback((key: string): Readonly<{ timeMs: number; pictured: boolean; uri: string | undefined }> | null => {
     const moment = moments.get(key);
     if (!moment) return null;
+    // Its deciding check wasn't recorded: the time leads into the film, and no other picture stands for the result.
+    if (moment.stillAtMs === null) return { timeMs: moment.atMs, pictured: false, uri: undefined };
     const id = moment.recording.recordingId;
     const kept = read.get(pictureKey(id, recordings.find(item => item.recording.recordingId === id)!.timesKey));
-    return { timeMs: moment.atMs, pictured: kept !== undefined || id === recordingId && mediaUri !== null, uri: kept?.get(moment.atMs) };
+    return { timeMs: moment.atMs, pictured: kept !== undefined || id === recordingId && mediaUri !== null, uri: kept?.get(moment.stillAtMs) };
   }, [mediaUri, moments, read, recordingId, recordings]);
   return { pictureOf, readers };
 }

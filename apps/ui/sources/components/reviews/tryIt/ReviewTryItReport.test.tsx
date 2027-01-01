@@ -159,6 +159,29 @@ it('opens at the step a finding names, and a reload of the same address opens it
   }
 });
 
+const withDecidingStill = (change: { stillOffsetMs: number } | { actionKind: 'click' }): ReviewTryItReportV1 => {
+  const report = buildReviewTryItReportFixture({ checked: ['rename-4'] });
+  return { ...report, recordings: report.recordings.map(film => ({ ...film,
+    chapters: film.chapters.map(chapter => chapter.endOffsetMs === 124_000 ? { ...chapter, ...change } : chapter) })) };
+};
+/** The pictures in the outline, by the time in the recording they were read at. */
+const outlinePictures = (screen: Awaited<ReturnType<typeof renderScreen>>) => [...new Set(screen.findByTestId('review-try-it:outline')!
+  .findAll(node => typeof node.props.source?.uri === 'string').map(node => Number(/@([\d.]+)$/.exec(node.props.source.uri)?.[1])))];
+
+it('pictures an expectation by what its deciding check saw, never by the end of that step or by another check', async () => {
+  const focus: Props['focus'] = { reviewId: 'review', roundOrdinal: 1, reviewerId: 'qa', scenarioId: 'delete', stepId: 'delete-1', targetId: 'desktop', occurrence: 1, attempt: 1 };
+  const seen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', withDecidingStill({ stillOffsetMs: 121_500 }))], { focus })} />);
+  await layout(seen);
+  await vi.waitFor(() => expect(outlinePictures(seen)).toContain(121.5));
+  expect(outlinePictures(seen)).not.toContain(124);
+  await seen.unmount();
+
+  const unseen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', withDecidingStill({ actionKind: 'click' }))], { focus })} />);
+  await layout(unseen);
+  await vi.waitFor(() => expect(outlinePictures(unseen).length).toBeGreaterThan(0));
+  expect(outlinePictures(unseen)).not.toContain(124);
+});
+
 it('plays a pressed step from just before it, and only stands there with reduced motion', async () => {
   const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture())])} />);
   await layout(screen);

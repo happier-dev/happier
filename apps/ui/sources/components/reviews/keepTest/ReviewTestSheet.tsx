@@ -439,7 +439,7 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
 
   const pictureOf = (draft: TestDraft) => (item: ReviewTestStep) => {
     const moment = readTryItMoment(draft.result.tester.report, item.step);
-    return moment ? pictures.get(momentKey(moment.recording.recordingId, moment.atMs)) : undefined;
+    return moment && moment.stillAtMs !== null ? pictures.get(momentKey(moment.recording.recordingId, moment.stillAtMs)) : undefined;
   };
   const body = (draft: TestDraft) => <ReviewTestSteps steps={draft.steps} decisions={draft.decisions} disabled={locked || draft.saved !== null}
     tried={trials.of(draft.id)?.steps ?? null} stop={readStop(draft, trials.of(draft.id))} waits={trials.of(draft.id)?.waits ?? null}
@@ -617,9 +617,9 @@ export function ReviewTestSheet(props: SheetProps) {
       const result = testedBy(expectation, props);
       for (const step of result.steps) {
         const moment = readTryItMoment(result.tester.report, step);
-        if (!moment) continue;
+        if (!moment || moment.stillAtMs === null) continue;
         const entry = times.get(moment.recording.recordingId) ?? { recording: moment.recording, times: new Set<number>() };
-        entry.times.add(moment.atMs);
+        entry.times.add(moment.stillAtMs);
         times.set(moment.recording.recordingId, entry);
       }
     }

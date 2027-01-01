@@ -118,7 +118,7 @@ export function buildReviewTryItReportFixture(options: Readonly<{
     ...(recording === 'unavailable' ? {} : { sessionId: 'tester-session', durationMs: lastSecond * 1000,
       mediaRef: { refKind: 'sessionMedia' as const, mediaId: `${recordingId}:${targetId}`, mediaKind: 'video' as const, mimeType: 'video/mp4', sizeBytes: 1_200_000 } }),
     chapters: list.flatMap(expectation => expectation.steps.flatMap((step, index) => recorded(step) ? [{ v: 1 as const, chapterId: chapterId(targetId, expectation, index),
-      startOffsetMs: Math.max(0, step.from ?? step.at - 2) * 1000, endOffsetMs: step.at * 1000, actionKind: 'click',
+      startOffsetMs: Math.max(0, step.from ?? step.at - 2) * 1000, endOffsetMs: step.at * 1000, actionKind: checked?.includes(`${expectation.id}-${index + 1}`) ? 'check' : 'click',
       status: 'succeeded' as const, requesterClass: 'agent' as const, diagnosticsRefs: [] }] : [])),
   });
   const phoneExpectations = [SAVE, RENAME_WORKS];
