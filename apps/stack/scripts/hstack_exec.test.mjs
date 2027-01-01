@@ -1049,6 +1049,49 @@ case "$*" in *MemAvailable*/proc/meminfo) echo ${memory} ;; *MemTotal*/proc/memi
   assert.equal(started.size, 3, 'the third one starts once the others are older');
 });
 
+test('a large run does not start where less memory is left than it takes, except on a small computer', { skip, timeout: 90_000 }, async t => {
+  const { base, start } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w' }] }));
+  writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 500000000 0% /\n', { mode: 0o755 });
+  const memory = (free, total) => writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
+case "$*" in *MemAvailable*/proc/meminfo) echo ${free} ;; *MemTotal*/proc/meminfo) echo ${total} ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
+`, { mode: 0o755 });
+  // 5 GB beyond the 10 that stay free.
+  memory(15, 250);
+  let started = '';
+  const child = start('--target=w', '--large', '--', 'echo', 'large');
+  t.after(() => child.kill());
+  child.stdout.on('data', data => { started += data; });
+  await sleep(8000);
+  assert.equal(started, '');
+  memory(5, 64);
+  for (let i = 0; i < 400 && !started; i++) await sleep(100);
+  assert.equal(started, 'large\n');
+});
+
+test('small runs that just started count until they can have shown how much memory they take', { skip, timeout: 90_000 }, async t => {
+  const { base, start, worker } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w' }] }));
+  writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 500000000 0% /\n', { mode: 0o755 });
+  // 6 GB beyond the 10 that stay free: enough for two with 3 each.
+  writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
+case "$*" in *MemAvailable*/proc/meminfo) echo 16 ;; *MemTotal*/proc/meminfo) echo 250 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
+`, { mode: 0o755 });
+  const started = new Set();
+  for (const name of ['a', 'b', 'c']) {
+    const child = start('--target=w', '--', 'sh', '-c', `echo ${name}; sleep 60`, `${name}.test.js`);
+    child.stdout.on('data', () => started.add(name));
+    t.after(() => child.kill());
+  }
+  for (let i = 0; i < 300 && started.size < 2; i++) await sleep(100);
+  await sleep(6000);
+  assert.equal(started.size, 2);
+  const places = join(worker, '.happier-stack/run/places'), earlier = new Date(Date.now() - 90_000);
+  for (const name of readdirSync(places).filter(name => name.endsWith('.list'))) utimesSync(join(places, name), earlier, earlier);
+  for (let i = 0; i < 300 && started.size < 3; i++) await sleep(100);
+  assert.equal(started.size, 3, 'the third one starts once the others are older');
+});
+
 test('runs go in the order they came; --queue-first counts as an hour earlier and --queue-last as an hour later', { skip, timeout: 60_000 }, async t => {
   const { base, start, worker } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1, smallPlaces: 1 }] }));

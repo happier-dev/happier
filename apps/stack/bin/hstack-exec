@@ -471,7 +471,12 @@ free_memory() { # GB-that-stay-free
   local slice left
   slice=/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/happier.slice/happier-jobs.slice
   memory=$(memory_gb MemAvailable) what='of memory free'
-  if [ "${1:-0}" -gt 0 ]; then memory=$((${memory:-0} - $1)) what="$what beyond the $1 that stay free"; fi
+  if [ "${1:-0}" -gt 0 ]; then
+    # A small run takes about 3 GB, of whatever kind, and three quarters of it within a minute: until then it counts with 3.
+    # On 1 January 2027 35 came within six minutes, each saw the same free memory, and 50 GB were gone.
+    local young; young=$(find "$HOME/.happier-stack/run/places" -maxdepth 1 -name 'small-*.list' -mmin -1 2>/dev/null | wc -l)
+    memory=$((${memory:-0} - $1 - 3 * young)) what="$what beyond the $1 that stay free and 3 for each small run that just started"
+  fi
   # The limit less what is used, but files and lists that the system gives up when memory gets short count as free.
   left=$(awk '$1 == "max" { exit } NF == 1 { left += seen++ ? -$1 : $1 }
     $1 == "inactive_file" || $1 == "slab_reclaimable" { left += $2 }
@@ -508,7 +513,9 @@ starts_left() {
   local left=$((${memory:-0} / 10)) disk=$((($(free_disk_mb "$HOME") / 1000 - needed_disk) / 3)) young
   [ "$disk" -ge "$left" ] || left=$disk
   young=$(find "$HOME/.happier-stack/run/places" -maxdepth 1 -name 'large-*.list' -mmin -3 | wc -l)
-  [ "$left" -ge 1 ] || left=1
+  # A small computer never has that much; on a big one it means that the runs there have taken it: on 1 January 2027 one more
+  # started with 2 GB left for it, and the computer stood still for a minute.
+  [ "$left" -ge 1 ] || [ "$(emergency_memory)" -gt 0 ] || left=1
   echo $((left - young))
 }
 
@@ -537,7 +544,7 @@ probe_worker() { # caller size needs places allow-self
   free=$(free_here "$2" "${4:-$(default_places)}")
   [ "$free" -gt 0 ] || { echo "all ${4:-$(default_places)} places for $2 runs are taken"; return; }
   if [ "$2" = large ]; then
-    left=$(starts_left); [ "$left" -gt 0 ] || { echo 'the large runs that just started have not shown yet how much memory and disk they take'; return; }
+    left=$(starts_left); [ "$left" -gt 0 ] || { echo 'too little memory or disk for one more large run beside those that just started'; return; }
     [ "$free" -le "$left" ] || free=$left
   fi
   echo "$memory $free"
@@ -576,7 +583,8 @@ serve() { # checkout-id folder size places needs command...
       [ "${memory:-1}" -gt 0 ] && cpu_room && taken=1
       # First the mark, then the look: of those that come in the same moment, each sees the others.
       list=$base/places/$place.list; rm -rf "$list"; [ -z "$taken" ] || mkdir "$list"
-      [ "$size" = small ] || [ -z "$taken" ] || [ "$(starts_left)" -ge 0 ] || { rmdir "$list"; taken=''; }
+      # Here it counts itself.
+      [ -z "$taken" ] || if [ "$size" = small ]; then free_memory "$(emergency_memory)"; [ "${memory:-1}" -gt -3 ]; else [ "$(starts_left)" -ge 0 ]; fi || { rmdir "$list"; taken=''; }
       break
     done
   fi
@@ -737,7 +745,7 @@ serve() { # checkout-id folder size places needs command...
   # The declarations that type checks read, by the sources of the packages (prepareReferencedTypecheckDeclarations.mjs).
   printf %s "$base/cache/declarations-$(grep -E '^[^ ]+ [^ ]+ (packages/|scripts/workspaces/|pnpm-[^/]*$|package\.json$|tsconfig[^/]*$)' \
     "$list/files" | grep -vE ' packages/tests/|\.(test|spec)\.' | LC_ALL=C sort | cksum | tr ' ' -).tar.gz" >"$run/.git/declarations"
-  rm -rf "$list"; [ "$size" = small ] || mkdir "$list"
+  rm -rf "$list"; mkdir "$list"
   temporary=$(mktemp -d /tmp/hs.XXXXXX); export TMPDIR="$temporary" HSTACK_RUNNING=worker
   packages=$(awk '/^[^ ]/ { skip = /^importers:/ } !skip' "$run/pnpm-lock.yaml" | cksum | tr ' ' -)
   # Translating the sources takes most of the time of a test run, so all runs share what Vitest keeps. Our patch to Vitest
