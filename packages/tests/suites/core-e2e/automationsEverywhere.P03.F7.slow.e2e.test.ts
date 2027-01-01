@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
@@ -25,7 +26,7 @@ describe('Shared approval profiles: contributed target admission', () => {
     }
   }, 0);
 
-  it('AE.P03.F7-admission applies Ask and Allowed to the contributed target without Artifact reads', async () => {
+  it('AE.P03.F7-admission applies Ask and Allowed to the contributed target with one profile read and one consent read per admission', async () => {
     const testDir = await mkdtemp(join(tmpdir(), 'ae-p03-contributed-profile-'));
     let effects = 0;
     // Only the external deployment provider is replaced. The installed plugin,
@@ -140,10 +141,19 @@ describe('Shared approval profiles: contributed target admission', () => {
     for (let admission = 0; admission < 3; admission += 1) {
       expect(await invoke())
         .toMatchObject({ ok: true, result: { deployed: true } });
+      const reads = fixture.takeRequestObservations()
+        .filter(({ method, path }) => method === 'GET' && /^\/v[12]\/artifacts(?:\/|\?|$)/u.test(path))
+        .map(({ path }) => {
+          const route = new URL(path, fixture!.actionServerApiUrl);
+          if (route.pathname === `/v1/artifacts/${profiles[1]}`) return 'profile';
+          if (route.pathname === '/v1/artifacts'
+            && route.searchParams.get('kinds') === JSON.stringify([SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1])
+            && route.searchParams.get('approvalSessionIds') === JSON.stringify([session.sessionId])) return 'consent';
+          return 'unexpected Artifact route';
+        });
+      expect(reads.sort(), `Artifact GETs for admission ${admission + 1}`).toEqual(['consent', 'profile']);
     }
     expect(effects).toBe(4);
-    expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'GET'
-      && /^\/v[12]\/artifacts(?:\/|\?|$)/u.test(path))).toEqual([]);
     await pickProfile(profiles[2]!);
     const disabled = await invoke();
     expect(disabled.ok).toBe(false);
