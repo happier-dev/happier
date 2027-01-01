@@ -1617,6 +1617,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
 
   it.each([
     { retryAfterMs: null, expectedChecks: [1_000, 12_000], outcome: 'after the pool ran out of eligible members' },
+    { retryAfterMs: 10_000, expectedChecks: [1_000, 12_000], outcome: 'once the provider allows a retry' },
     { retryAfterMs: 60_000, expectedChecks: [1_000, 180_000], outcome: 'but not before the provider allows a retry' },
   ])('rechecks capacity recovery on a pool switch $outcome', async ({ retryAfterMs, expectedChecks }) => {
     const { RuntimeAuthRecoveryScheduler } = await import('./RuntimeAuthRecoveryScheduler');
@@ -1624,38 +1625,89 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     vi.setSystemTime(0);
     onTestFinished(() => { vi.useRealTimers(); });
     const sessionId = 'late-capacity';
-    const classification = usageLimitClassification({
-      kind: 'capacity', limitCategory: 'capacity', quotaScope: 'provider', providerLimitId: null, groupGeneration: 1, retryAfterMs,
-    });
-    const target = { serviceId: classification.serviceId, groupId: 'codex-main', profileId: 'available' };
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const groupId = 'team';
     const resetAtMs = 180_000;
+    const revisions: Readonly<Record<string, string>> = {
+      primary: 'csr_aaaaaaaaaaaaaaaaaaaaaa', backup: 'csr_bbbbbbbbbbbbbbbbbbbbbb', available: 'csr_cccccccccccccccccccccc',
+    };
+    const quota = (remainingPct: number): ConnectedServiceAuthGroupMemberRuntimeState => ({
+      quotaSnapshot: {
+        capturedAtMs: Date.now(), staleAfterMs: 600_000, effectiveRemainingPercent: remainingPct, exhausted: remainingPct === 0,
+        meters: [{ meterId: 'weekly', limitCategory: 'usage_limit', remainingPct, resetAtMs, providerLimitId: null }],
+      },
+      ...(remainingPct === 0 ? { quotaExhaustedUntilMs: resetAtMs } : {}),
+    });
+    const memberStates = new Map([['primary', quota(5)], ['backup', quota(100)], ['available', quota(0)]]);
+    let current: ConnectedServiceAuthGroupSwitchState = {
+      serviceId, groupId, activeProfileId: 'primary', generation: 1, runtimeStateRevision: 0, credentialRevision: revisions.primary,
+      policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'least_limited', autoSwitch: true, softSwitchRemainingPercent: 15 },
+      members: Object.keys(revisions).map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
+      memberStatesByProfileId: memberStates,
+    };
+    const installedTarget = () => ({ serviceId, groupId, profileId: current.activeProfileId ?? '',
+      generation: current.generation, credentialRevision: current.credentialRevision ?? null });
+    let installed = installedTarget();
+    // Group storage and the vendor's credential application are the system boundaries; selection stays real.
+    const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: Date.now,
+      loadState: async () => current,
+      commitSwitch: async ({ toProfileId }) => current = { ...current, activeProfileId: toProfileId,
+        generation: current.generation + 1, credentialRevision: revisions[toProfileId] },
+      applyGeneration: async () => {
+        installed = installedTarget();
+        return { ok: true, mode: 'hot_apply', materializedTargetByServiceId: { [serviceId]: installed } };
+      },
+    });
+    const switchPool = () => coordinator.switchBeforeTurn({
+      sessionId, serviceId, groupId, reason: 'soft_threshold', observedProfileId: installed.profileId,
+    });
+    const continuedOn: Array<string | null> = [];
+    const tracked = { trackingKey: legacyPidSessionTrackingKey(123), startedBy: 'daemon' as const, happySessionId: sessionId, pid: 123 };
     const checks: number[] = [];
     const scheduler = new RuntimeAuthRecoveryScheduler({
-      nowMs: Date.now, baseBackoffMs: 1_000, jitterMs: () => 0,
-      recover: async () => {
+      durableStore: createSerializedRecoveryStore(), nowMs: Date.now, baseBackoffMs: 1_000, jitterMs: () => 0,
+      recover: input => {
         checks.push(Date.now());
-        return { status: 'switch_attempted', result: checks.length === 1
-          ? { status: 'no_eligible_member', groupExhausted: true, retryAtMs: resetAtMs, generation: 2, excluded: [] }
-          : { status: 'observed_generation', activeProfileId: target.profileId, generation: 3 } };
+        return handleConnectedServiceRuntimeAuthFailureForSession({
+          ...input, switchCoordinator: coordinator, getChildren: () => [tracked],
+          resolveRegisteredRuntimeAuthFailureSource: async () => installed,
+          continueAfterRuntimeAuthSwitch: async ({ activeProfileId }) => { continuedOn.push(activeProfileId); },
+        });
       },
     });
     onTestFinished(() => scheduler.dispose());
-    await scheduler.beginClassifiedFailure({ sessionId, classification, resumePromptMode: 'standard', deferToScheduler: true });
+
+    const classification = usageLimitClassification({
+      ...installed, kind: 'capacity', limitCategory: 'capacity', quotaScope: 'provider', providerLimitId: null, retryAfterMs,
+      groupGeneration: installed.generation, expectedCredentialRevision: installed.credentialRevision,
+    });
+    // The report from the first account arrives after the Session moved on to a second one, which then runs out.
+    await expect(switchPool()).resolves.toMatchObject({ status: 'switched', activeProfileId: 'backup', generation: 2 });
+    memberStates.set('primary', quota(0)).set('backup', quota(0));
+    await scheduler.beginClassifiedFailure({
+      sessionId, reportId: 'late-capacity', classification, resumePromptMode: 'standard', deferToScheduler: true,
+    });
     expect(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', lastError: 'capacity', nextRetryAtMs: 1_000 });
-    await scheduler.wakeAfterPoolSwitch({ sessionId, target: { ...target, profileId: 'backup' } });
+    await scheduler.wakeAfterPoolSwitch({ sessionId, target: installed });
     expect(checks).toEqual([]);
 
     await vi.advanceTimersByTimeAsync(12_000);
     expect(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', lastError: 'no_eligible_member', nextRetryAtMs: resetAtMs });
+    memberStates.set('available', quota(100));
+    await expect(switchPool()).resolves.toMatchObject({ status: 'switched', activeProfileId: 'available', generation: 3 });
     await scheduler.wakeMatchingQuotaRecoveries({ fetchedAtMs: Date.now(), owns: async () => true, matches: () => true });
-    await scheduler.wakeAfterPoolSwitch({ sessionId, target: { ...target, groupId: 'other-pool' } });
+    await scheduler.wakeAfterPoolSwitch({ sessionId, target: { ...installed, groupId: 'other-pool' } });
     expect(checks).toEqual([1_000]);
-    await scheduler.wakeAfterPoolSwitch({ sessionId, target });
+    expect(continuedOn).toEqual([]);
+
+    await scheduler.wakeAfterPoolSwitch({ sessionId, target: installed });
     expect(checks).toEqual(expectedChecks.filter(checkedAtMs => checkedAtMs <= Date.now()));
     await vi.advanceTimersByTimeAsync(resetAtMs - Date.now());
     expect(checks).toEqual(expectedChecks);
+    expect(continuedOn).toEqual(['available']);
     expect(scheduler.read(sessionId)).toMatchObject({
-      status: 'resumed_awaiting_proof', pendingTargetProfileId: target.profileId, nextRetryAtMs: null,
+      status: 'resumed_awaiting_proof', pendingTargetProfileId: 'available', pendingTargetGeneration: 3, nextRetryAtMs: null,
     });
   });
 
