@@ -702,6 +702,8 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 isOccurrenceCurrent: engineEntry.isCurrent,
                             })
                             : undefined;
+                        // Mark early rejection handled while preserving it for the Run that awaits services.
+                        void services?.catch(() => undefined);
                         const effectiveSessionCapabilities = params.nativeAgentSessionCapabilities
                             ?? readAgentSessionCapabilities(params.agent.richDefinition?.definition);
                         const sessionOpenCapabilities = effectiveSessionCapabilities?.open;
