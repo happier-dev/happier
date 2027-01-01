@@ -106,6 +106,16 @@ describe('changing a page in the Browser', () => {
         alert.mockRestore();
     });
 
+    it('uses the New Session refusal in the page editor window', async () => {
+        const { t } = await import('@/text');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        onTestFinished(() => alert.mockRestore());
+        const code = 'session_authoring_unavailable';
+        const reason = t('machineDetailPage.isolation.outcome.offline', { machine: 'Work computer' });
+        presentSayFailure(new PageEditorSessionError(code, { ok: false, errorCode: code, error: reason }));
+        expect(alert).toHaveBeenCalledWith(t('pageEditor.notSent'), reason, expect.any(Array));
+    });
+
     it('says why a page can’t be changed and leaves the Browser as it was', async () => {
         const { screen, handle, reported } = await browser();
         await act(async () => handle.current?.start('change'));

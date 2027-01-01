@@ -87,6 +87,7 @@ import { useCurrentRoutePathname } from '@/components/appShell/workspace/current
 import { useNewSessionPlacementSessions } from '@/components/sessions/new/hooks/screenModel/useNewSessionPlacementSessions';
 import { SameFolderWorktreeHint } from '@/components/sessions/new/components/SameFolderWorktreeHint';
 import { OutcomeRow } from '@/components/sessions/new/placement/SessionIsolationOutcomeLine';
+import { describeSessionIsolationOutcome, describeSessionPlacementOffline } from '@/components/sessions/new/placement/sessionIsolationOutcome';
 import { readSelectedManagedProject, useNewSessionProjectFilesPlacement } from '@/components/sessions/new/hooks/screenModel/useNewSessionProjectFilesPlacement';
 import { useCurrentProjectedAgentCapabilities } from '@/agents/hooks/useCurrentProjectedAgentCapabilities';
 import { supportsAgentControllerWorkspace } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
@@ -5746,6 +5747,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         requiresLocalAgent,
     });
     const selectedMachineMissing = useMachineMissing(targetServerId ?? null, selectedMachineId);
+    const admissionLoadingReason = t('common.loading');
     const createAdmission = resolveNewSessionCreateAdmission([
         { ready: !cloudHomeSelected || initialTriggers.every(trigger => trigger.project !== undefined),
             reason: t('pluginSurfaces.state.sourceRequired.title') },
@@ -5772,7 +5774,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         projectFilesRequirement,
         { ready: cloudSelected || inheritsPresetDirectory || directoryPreflight.ready,
             reason: directoryPreflight.reason
-                ?? (directoryPreflight.code ? t('newSession.requesterFoldersFailed') : t('common.loading')) },
+                ?? (directoryPreflight.code ? t('newSession.requesterFoldersFailed') : admissionLoadingReason) },
         { ready: !configuredTargetBlocksStart,
             reason: agentLaunchBlockedReason ?? (creationProfile ? null : `${t('settings.acpCatalog')} · ${t('common.unavailable')}`) },
         { ready: !canInferProject || (!projectLookupFolderPending && !folderProject.reading), reason: null },
@@ -5795,7 +5797,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             || agentLaunchBlockedReason === null,
             reason: agentLaunchBlockedReason ?? '' },
         resolveNewSessionInitialAccessRequirement({ access: currentAuthoringDraft.access, availability: collaborationAvailability,
-            loadingReason: t('common.loading'), unsupportedReason: t('session.access.homeUnsupported') }),
+            loadingReason: admissionLoadingReason, unsupportedReason: t('session.access.homeUnsupported') }),
         { ready: targetServerId !== null, reason: t('newSession.notConnectedToServer') },
         resolveNewSessionAgentSettingsRequirement({ readiness: selectedAgentScopedPluginSettings.readiness,
             unavailableReason: `${agentLabel} · ${t('settingsAgents.configuration')} · ${t('common.unavailable')}` }),
@@ -5807,14 +5809,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         { ready: !temporaryComputerLaunchActive, reason: t('newSession.startingSession') },
     ]);
     const canCreate = createAdmission.canCreate;
-    const checkoutSubmission = submissionCheckout ? {
-        agent: awaitsDefaultAgent || !selectedUiAgentType ? null : { agentId: selectedUiAgentType, agentName: agentLabel },
-        submit: canCreate && !cloudSelected
-            && selectedMachineId === submissionCheckout.machineId
-            && targetServerId && areServerProfileIdentifiersEquivalent(targetServerId, submissionCheckout.serverId)
-            && normalizeWorkspaceRootPath(getRequestedPath(), displayedMachineHomeDir ?? undefined) === normalizeWorkspaceRootPath(submissionCheckout.rootPath)
-            ? handleCreateSession : null,
-    } : undefined;
     // With no computer on the Home, Send opens "Which Machine should join?"; the message stays in the composer.
     const requestMachineForSend = createAdmission.asksForMachine ? onOpenAddMachine : undefined;
     const awaitsAgent = createAdmission.awaitsAgent === true;
@@ -6889,6 +6883,46 @@ export function useNewSessionScreenModel(input?: Readonly<{
             ? { kind: 'existing' as const, name: formatPathRelativeToHome(checkout.path, displayedMachineHomeDir ?? undefined) } : undefined;
     }, [checkoutCreationDraft, checkoutChipModel, checkoutFolderWasRead, displayedMachineHomeDir]);
 
+    const sessionIsolation = { snapshot: isolationSnapshot, proposedOutcome: proposedIsolationOutcome,
+        sharedMachine: requesterDisclosure, worktree, hostedByHome: cloudUsesHome, homePictureLimits,
+        agentEnvironment: cloudSelected && cloudOutcomeLabel ? {
+            text: cloudOutcomeLabel, textOnlyReason: cloudUi?.textOnlyKey ? translateCloud(cloudUi.textOnlyKey) : undefined,
+        } : undefined,
+        serverId: targetServerId ?? null,
+        machineName: managedMachineSelection?.selection.kind === 'one-off' && !selectedMachine
+            ? null : simplePanelProps.machineName ?? null,
+        offline: selectedComputerOffline && !botDraftOffline,
+        startRefusal: selectedMachineStartRefusal,
+        managedPresence: selectedMachineManagedPresence,
+        override: isolationOverride, progress: managedMachineCreationProgress,
+        projectFilesOverride: projectFilesPlacement.projectFilesOverride,
+        projectFilesOutcome: projectFilesPlacement.projectFilesOutcome,
+        onProjectFilesChange: projectFilesPlacement.onProjectFilesChange,
+        placementPreset: managedMachineSelection?.selection.kind === 'preset' ? { presetId: managedMachineSelection.selection.id,
+            name: readManagedMachineSelectionName(managedMachineSelection) } : null,
+        // A copy that can't be made isn't promised below the reason for it.
+        remoteWorkspace: projectFilesRequirement.ready ? remoteWorkspacePlacement.outcome : null,
+        ...(!hostSpawnExecutor && selectedMachine && canManageMachine(selectedMachine) ? { onOverrideChange: changeIsolationOverride } : {}) };
+    const checkoutSubmission = (() => {
+        if (!submissionCheckout) return undefined;
+        const agent = awaitsDefaultAgent || !selectedUiAgentType ? null : { agentId: selectedUiAgentType, agentName: agentLabel };
+        if (canCreate) {
+            const matches = !cloudSelected && selectedMachineId === submissionCheckout.machineId
+                && targetServerId && areServerProfileIdentifiersEquivalent(targetServerId, submissionCheckout.serverId)
+                && normalizeWorkspaceRootPath(getRequestedPath(), displayedMachineHomeDir ?? undefined) === normalizeWorkspaceRootPath(submissionCheckout.rootPath);
+            return matches ? { agent, submit: handleCreateSession, reason: null } : undefined;
+        }
+        const outcome = describeSessionIsolationOutcome({ ...sessionIsolation, outcome: proposedIsolationOutcome });
+        const machineName = sessionIsolation.remoteWorkspace?.controllerName ?? sessionIsolation.machineName;
+        const reason = outcome.speaks && (outcome.kind === 'offline' || outcome.kind === 'absent' || outcome.kind === 'refused')
+            ? outcome.text
+            : sessionIsolation.offline && machineName ? describeSessionPlacementOffline(machineName)
+                : createAdmission.disabledReason && createAdmission.disabledReason !== admissionLoadingReason
+                    ? composerConnectionStatus?.text ?? createAdmission.disabledReason
+                    : null;
+        return { agent, submit: null, reason };
+    })();
+
     const taskInputPlaceholder = typeof embeddedHost?.pageOwned === 'object' && embeddedHost.pageOwned.placeholder !== undefined
         ? embeddedHost.pageOwned.placeholder : taskComposer ? t('newSession.taskInputPlaceholder', { agent: agentLabel }) : undefined;
     const startingAgentId = agentStartBlock || agentLaunchRefusal || awaitsDefaultAgent ? null : simplePanelProps.agentType ?? null;
@@ -6906,26 +6940,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             inheritedConsequence: inheritedTeamVisibility?.notice },
         spaceMembership: organizationPlacementState.spaceMembership,
         setSpaceMembership: organizationPlacementState.setSpaceMembership,
-        sessionIsolation: { snapshot: isolationSnapshot, proposedOutcome: proposedIsolationOutcome,
-            sharedMachine: requesterDisclosure, worktree, hostedByHome: cloudUsesHome, homePictureLimits,
-            agentEnvironment: cloudSelected && cloudOutcomeLabel ? {
-                text: cloudOutcomeLabel, textOnlyReason: cloudUi?.textOnlyKey ? translateCloud(cloudUi.textOnlyKey) : undefined,
-            } : undefined,
-            serverId: targetServerId ?? null,
-            machineName: managedMachineSelection?.selection.kind === 'one-off' && !selectedMachine
-                ? null : simplePanelProps.machineName ?? null,
-            offline: selectedComputerOffline && !botDraftOffline,
-            startRefusal: selectedMachineStartRefusal,
-            managedPresence: selectedMachineManagedPresence,
-            override: isolationOverride, progress: managedMachineCreationProgress,
-            projectFilesOverride: projectFilesPlacement.projectFilesOverride,
-            projectFilesOutcome: projectFilesPlacement.projectFilesOutcome,
-            onProjectFilesChange: projectFilesPlacement.onProjectFilesChange,
-            placementPreset: managedMachineSelection?.selection.kind === 'preset' ? { presetId: managedMachineSelection.selection.id,
-                name: readManagedMachineSelectionName(managedMachineSelection) } : null,
-            // A copy that can't be made isn't promised below the reason for it.
-            remoteWorkspace: projectFilesRequirement.ready ? remoteWorkspacePlacement.outcome : null,
-            ...(!hostSpawnExecutor && selectedMachine && canManageMachine(selectedMachine) ? { onOverrideChange: changeIsolationOverride } : {}) },
+        sessionIsolation,
         requesterIsolation: ownIsolation,
         instructionsCreation,
         botCreation: isBotDraft

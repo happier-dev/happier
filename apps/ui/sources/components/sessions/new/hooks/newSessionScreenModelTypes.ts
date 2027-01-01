@@ -104,6 +104,8 @@ export type NewSessionScreenModel =
         checkoutSubmission?: Readonly<{
             agent: Readonly<{ agentId: string; agentName: string }> | null;
             submit: ((options: HandleCreateSessionOptions) => Promise<void>) | null;
+            /** New Session's own words for why it can't start; null while it can or is still loading. */
+            reason: string | null;
         }>;
         managedDefaults?: Readonly<{
             context: import('@happier-dev/protocol/teams/managedDefaults').ManagedSessionDefaultsContext;

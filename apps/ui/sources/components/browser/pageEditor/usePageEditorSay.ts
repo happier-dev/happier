@@ -54,12 +54,11 @@ export type PageEditorNewSession = Readonly<{
 
 /** Keep the incumbent first-input settlement attached to this one page message. */
 export function submitPageEditorFirstMessage(
-    submit: ((options: HandleCreateSessionOptions) => Promise<void>) | null,
+    submit: (options: HandleCreateSessionOptions) => Promise<void>,
     { text, structuredInput, withoutMessage, signal }: Parameters<PageEditorNewSession['submit']>[0],
 ): Promise<PageEditorSessionSubmission> {
     const retired = { kind: 'blocked', errorCode: 'action_account_scope_changed' } as const;
     if (signal.aborted) return Promise.resolve(retired);
-    if (!submit) return Promise.resolve({ kind: 'blocked', errorCode: 'session_authoring_unavailable' });
     return new Promise((resolve, reject) => {
         const abort = () => resolve(retired);
         const release = () => signal.removeEventListener('abort', abort);

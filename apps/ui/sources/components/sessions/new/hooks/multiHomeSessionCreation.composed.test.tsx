@@ -8047,6 +8047,112 @@ describe('multi-Home Session creation composition', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('admits Page Editor New Session sends only for the checkout that received the words', async () => {
+        const { PageEditorNewSessionAuthoring } = await import('@/components/browser/pageEditor/PageEditorNewSessionAuthoring');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { t } = await import('@/text');
+        const inventoryStarted = createDeferred<void>();
+        const inventory = createDeferred<void>();
+        socketBoundary.cliInventory = () => {
+            inventoryStarted.resolve();
+            return inventory.promise;
+        };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('page-editor', { applyConnectionManager: true }));
+        await arrangeProductionCreateBoundary({ activeServerId: homeAScopeId, targetServerId: homeAScopeId,
+            additionalMachine: { id: 'machine-c', host: 'Other computer' } });
+        const account = await captureLazyActionAccountContext(homeAScopeId);
+        onTestFinished(account.dispose);
+        const lifetime = account.accountLifetime;
+        const checkout = { serverId: homeAScopeId, machineId: 'machine-b', rootPath: '/workspace/project' };
+        const other = { ...checkout, machineId: 'machine-c', rootPath: '/workspace/other' };
+        const draftIdentity = {};
+        type Authoring = NonNullable<Parameters<React.ComponentProps<typeof PageEditorNewSessionAuthoring>['onChange']>[0]>;
+        type Submission = Awaited<ReturnType<Authoring['submit']>>;
+        let authoring: Authoring | null = null;
+        const onChange = (next: Authoring | null) => { authoring = next; };
+        const editor = (target: typeof checkout | null) => <InjectedAuthProvider credentials={{ token: homeAToken }}>
+            {target && <PageEditorNewSessionAuthoring lifetime={lifetime} checkout={target} draftIdentity={draftIdentity}
+                workspaceRef={{ ...target, id: 'editor-project', createdAtMs: 1 }} onChange={onChange} />}
+        </InjectedAuthProvider>;
+        const begin = async (text: string, signal = new AbortController().signal) => {
+            const owner = authoring;
+            if (!owner) throw new Error('Expected the Page Editor authoring owner');
+            const receipt: { result?: Submission } = {};
+            await act(async () => {
+                void owner.submit({ text, structuredInput: { v: 1 }, signal }).then(result => { receipt.result = result; });
+            });
+            return receipt;
+        };
+        const nextCreated = (sessionId: string) => {
+            socketBoundary.result = { type: 'success', disposition: 'created', sessionId,
+                executionTarget: { serverId: homeAScopeId, machineId: checkout.machineId },
+                organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'accepted', localId: sessionId } };
+        };
+
+        // This visible editor has no focused New Session route or saved Agent.
+        screenFocusBoundary.focused = false;
+        const screen = await renderScreen(editor(checkout));
+        try {
+            await vi.waitFor(() => expect(authoring).toMatchObject({ agent: null }));
+            await inventoryStarted.promise;
+            const cancelled = new AbortController();
+            const closed = await begin('Closed page words', cancelled.signal);
+            expect(closed.result).toBeUndefined();
+            await act(async () => cancelled.abort());
+            expect(closed.result).toMatchObject({ kind: 'blocked', errorCode: 'action_account_scope_changed' });
+            await screen.update(editor(null));
+            await screen.update(editor(checkout));
+            await vi.waitFor(() => expect(authoring).toMatchObject({ agent: null }));
+            const moved = await begin('Old checkout words');
+            await screen.update(editor(other));
+            await vi.waitFor(() => expect(moved.result).toMatchObject({ kind: 'blocked', errorCode: 'browser_context_navigation_stale' }));
+            await vi.waitFor(() => expect(authoring).toMatchObject({ agent: null }));
+            const waitingForOther = await begin('Keep the words for the other computer');
+            expect(waitingForOther.result).toBeUndefined();
+            await act(async () => {
+                recordMachineRequestFailed({ ...lifetime.scope, machineId: other.machineId });
+                storage.getState().applyMachines(machineHttpSnapshots.get(new URL(homeA.serverUrl).origin)!
+                    .map(machine => machine.id === other.machineId ? { ...machine, active: false, activeAt: 1 } : machine),
+                true, { sourceServerId: homeAScopeId });
+            });
+            const offlineReason = { kind: 'blocked', failure: {
+                error: t('machineDetailPage.isolation.outcome.offline', { machine: 'Other computer' }),
+            } };
+            await vi.waitFor(() => expect(waitingForOther.result).toMatchObject(offlineReason));
+            const offline = await begin('Keep these offline words');
+            expect(offline.result).toMatchObject(offlineReason);
+            await screen.update(editor(checkout));
+            await vi.waitFor(() => expect(authoring).toMatchObject({ agent: null }));
+
+            const waiting = await begin('Keep these page editor words');
+            expect(waiting.result).toBeUndefined();
+            expect(sessionSpawnCalls()).toHaveLength(0);
+            nextCreated('page-editor-first');
+            inventory.resolve();
+            await vi.waitFor(() => expect(waiting.result).toEqual({ kind: 'sent', sessionId: 'page-editor-first' }));
+            expect(sessionSpawnCalls()).toHaveLength(1);
+            expect(sessionSpawnCalls()[0]?.input).toMatchObject({
+                executionTarget: { machineId: checkout.machineId }, initialInput: { text: 'Keep these page editor words' },
+            });
+
+            await screen.update(editor(null));
+            await screen.update(editor(checkout));
+            await vi.waitFor(() => expect(authoring).toMatchObject({ agent: { agentId: expect.any(String) } }));
+            nextCreated('page-editor-second');
+            const ready = await begin('More page editor words');
+            await vi.waitFor(() => expect(ready.result).toEqual({ kind: 'sent', sessionId: 'page-editor-second' }));
+            expect(sessionSpawnCalls()).toHaveLength(2);
+            expect(sessionSpawnCalls()[1]?.input).toMatchObject({ initialInput: { text: 'More page editor words' } });
+
+        } finally {
+            inventory.resolve();
+            screenFocusBoundary.focused = true;
+            await screen.unmount();
+        }
+    });
+
     describe('the worktree of a new Session', () => {
         const directory = '/workspace/project';
         const otherWorktree = '/workspace/project/.dev/worktree/other';

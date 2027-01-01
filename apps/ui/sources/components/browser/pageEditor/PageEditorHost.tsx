@@ -207,8 +207,11 @@ function useSay({ active, lifetime }: Words): PageEditorSayControl | null {
 export function presentSayFailure(error: unknown) {
     if (!(error instanceof PageEditorSessionError)) { void Modal.alert(t('pageEditor.notSent'), t('pageEditor.notSentBody')); return; }
     if (error.personTold) return;
+    const authoringReason = error.code === 'session_authoring_unavailable' ? error.failure?.error : undefined;
     alertActionExecutionFailure(error.failure ?? { ok: false, errorCode: error.code, error: error.code }, {
-        title: t('pageEditor.notSent'), fallbackMessage: t(error.code === 'page_unavailable' ? 'pageEditor.pageNotOpen' : 'pageEditor.notSentBody'), closedCodesOnly: true,
+        title: t('pageEditor.notSent'),
+        fallbackMessage: authoringReason ?? t(error.code === 'page_unavailable' ? 'pageEditor.pageNotOpen' : 'pageEditor.notSentBody'),
+        closedCodesOnly: true,
     });
 }
 
