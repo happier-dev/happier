@@ -7,7 +7,7 @@ import type { ActivityLog } from '@/daemon/guard/activityLog';
 import type { MachineStoragePolicyV1 } from '@happier-dev/protocol/storage/storageV1';
 import type { MachineGuardActivityEntryV1 } from '@happier-dev/protocol/machines/guard/activityV1';
 import { createStorageOperations, isListedStorageItem, isStorageItemVisible, readPrivateCapturePaths } from './storageOperations';
-import type { StorageProtectionFacts } from './protection/protectedPaths';
+import { storageProtectionBlocksPassiveSizing, type StorageProtectionFacts } from './protection/protectedPaths';
 import { compareStorageSuggestions, readStorageScanHints, resolveStorageScanShortcuts, storageCandidateRepositoryFacts, type CompletedStorageSuggestionScan } from './suggestions/recognizers';
 import { readRepositoryIgnoredPaths } from '@/scm/readRepositoryIgnoredPaths';
 import { createHash } from 'node:crypto';
@@ -306,7 +306,16 @@ export function createStorageService(deps: StorageServiceDeps) {
             ...volumeFacts.map(volume => ({ id: `volume:${volume.id}`, paths: provisionalSuggestions.filter(item =>
                 item.verdict === 'safe' && volumeFor(item.path)?.id === volume.id).map(item => item.path), excludeIncomplete: true })),
         ];
-        const paths = [...new Set(projected.map(item => item.path))];
+        const sizingPaths = new Set<string>();
+        let deferredRootSizing = false;
+        for (const item of projected) {
+            if (lowPower && storageProtectionBlocksPassiveSizing(item.reason)) {
+                deferredRootSizing = true;
+                continue;
+            }
+            sizingPaths.add(item.path);
+        }
+        const paths = [...sizingPaths];
         const measured = paths.length || unions.some(union => union.paths.length) ? await timeWebLatencyPhase('storage.summary.measure-native', async () =>
             measureNativeDisk({ paths, unions, lowPower, excludedPaths: await readPrivateCapturePaths(deps.catalog.happyHomeDir) }, { signal }))
             : { v: 1 as const, perPath: [], totalAllocatedBytes: 0, totalExclusiveBytes: 0 };
@@ -409,6 +418,7 @@ export function createStorageService(deps: StorageServiceDeps) {
         items = nextItems;
         sizedTrashEntries = trashEntries;
         suggestions = nextSuggestions;
+        if (deferredRootSizing) dirtyOnOpen = true;
         cached = result;
         return result;
     }
