@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { defineUiSurface, ErrorState, LoadingState, formatHappierDataBytes, usePluginHostReadiness, useSurfaceContext, type HappierSelectionActionBarAction, type PassiveDocumentProps } from '@happier-dev/plugin-ui';
+import { defineUiSurface, ErrorState, HappierBodyEdgeContext, LoadingState, formatHappierDataBytes, usePluginHostReadiness, useSurfaceContext, type HappierSelectionActionBarAction, type PassiveDocumentProps } from '@happier-dev/plugin-ui';
 import { buildArtifactHtmlDocumentV1, HARD_OPENABLE_CONTENT_MAX_BYTES_V1, type ComposerRefV1, type RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { OfficeSource } from '../../office/address.js';
@@ -359,10 +359,10 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
             description={String(pictureDelta.after ?? '')} edited={pictureDelta.after !== pictureDelta.before}
             readOnly={computerAway} onDescribe={text => pictures.describe(pictureDelta.place, text)} /> : <OfficeSlideTextBefore text={slideBefore} />}
         {deck ? <OfficeSlides parts={deck} version={content.status === 'ready' ? content.sha256 : ''} onShow={index => { void office.showPart(index); }} /> : null}
-        {office.unshown && !failure ? <div className="office-note"><ErrorState layout="line" kind="unavailable" accessibilitySemantics="status" testID="office-newer-not-shown"
-            title={copy('officePage.newerNotShown')} onRetry={() => { void office.checkReview(); }} /></div> : null}
-        {viewer.status === 'failed' && !failure ? <div className="office-note"><ErrorState layout="line" kind="unavailable" accessibilitySemantics="status" testID="office-viewer-failed"
-            title={copy(viewer.code === 'office_viewer_slow' ? 'officePage.viewerSlow' : 'officePage.quickView')} onRetry={office.startViewer} /></div>
+        {office.unshown && !failure ? <div className="office-note"><HappierBodyEdgeContext.Provider value><ErrorState layout="line" kind="unavailable" accessibilitySemantics="status" testID="office-newer-not-shown"
+            title={copy('officePage.newerNotShown')} onRetry={() => { void office.checkReview(); }} /></HappierBodyEdgeContext.Provider></div> : null}
+        {viewer.status === 'failed' && !failure ? <div className="office-note"><HappierBodyEdgeContext.Provider value><ErrorState layout="line" kind="unavailable" accessibilitySemantics="status" testID="office-viewer-failed"
+            title={copy(viewer.code === 'office_viewer_slow' ? 'officePage.viewerSlow' : 'officePage.quickView')} onRetry={office.startViewer} /></HappierBodyEdgeContext.Provider></div>
             : fontSubstitutions.length > 0 ? <p className="office-note" data-testid="office-missing-fonts">{file.format === 'docx' ? <OfficeGlyph name="info" size={16} /> : null}<span>{fontSubstitutions.length === 1
                 ? copy('officePage.fontShown', { font: fontSubstitutions[0]!.wanted, shown: fontSubstitutions[0]!.shown })
                 : copy('officePage.fonts', { fonts: new Intl.ListFormat(locale).format(fontSubstitutions.map(font => font.wanted)) })}</span></p>

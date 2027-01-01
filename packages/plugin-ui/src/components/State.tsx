@@ -645,6 +645,7 @@ function SurfaceStateAdapterView(authored: SurfaceStateProps & Readonly<{ action
       ...(quietActions ? { invitation: false } : {}) };
   };
   const line = size === 'line';
+  const drawsIcons = useOptionalPluginUiPresentationHost() !== null;
   const widgetState = quietActions && !line && props.placement !== 'start' && props.body === undefined;
   const empty = props.kind === 'empty';
   const unavailable = props.kind === 'unavailable';
@@ -659,7 +660,8 @@ function SurfaceStateAdapterView(authored: SurfaceStateProps & Readonly<{ action
   const iconName = props.icon ?? resolveHappierStateFailureGlyph(props.kind) ?? STATE_DEFAULT_GLYPH[props.kind];
   const glyph = props.kind === 'loading'
     ? <Spinner size={line ? HAPPIER_STATE_LINE_METRICS.glyphPx - 2 : metrics ? metrics.glyphPx - 4 : 28} accessibilityLabel={loadingLabel} />
-    : iconName
+    // A page of its own (hosted web) has no host that draws icons: the words then start where the glyph would.
+    : iconName && drawsIcons
       ? <PluginUiIconGlyph
           name={iconName}
           size={line ? HAPPIER_STATE_LINE_METRICS.glyphPx : metrics?.glyphPx ?? UNSIZED_STATE_GLYPH_PX}

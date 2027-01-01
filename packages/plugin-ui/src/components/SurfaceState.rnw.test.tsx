@@ -206,4 +206,12 @@ describe('SurfaceState: the shared full state composition', () => {
     expect(retried).toBe(1);
     mount.unmount();
   });
+
+  it.each(['line', 'pane'] as const)('keeps no empty place for a glyph where nothing draws icons (%s)', size => {
+    const mount = mountSurface(<ErrorState testID="failed" size={size} kind="unavailable" title="Couldn't load" onRetry={() => {}} />);
+    try {
+      expect(textOf(mount.container)).toContain("Couldn't load");
+      expect(mount.container.querySelector('[aria-hidden="true"]')).toBeNull();
+    } finally { mount.unmount(); }
+  });
 });
