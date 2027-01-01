@@ -41,6 +41,7 @@ import { TriageTaskOriginText, useTriageTaskDiscussionOrigin, type TriageLinkedT
 import { parseTriageRouteSubPathV1 } from '../navigation/location.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../internalTasks/configuration.js';
+import { triageTaskLinkInvocationFailureV1 } from '../../actions/taskWriteFailure.js';
 import { checkTriageTaskWrite } from './taskWrite.js';
 import { useTriageJob } from './job/useTriageJob.js';
 import { useTriagePostMutationRow } from './useTriagePostMutationRow.js';
@@ -254,6 +255,7 @@ it.each([
 
 it('creates once from an error and repairs only its failed origin link before opening the task', async () => {
   const source = createTriageSourceV1Fixture();
+  const diagnostic = 'Account Collection server rejected the operation: collection_unavailable';
   const originError = { entryRef: testkitEntryRef({ kindId: 'error-issue', entryId: 'checkout-error' }),
     display: { title: 'Checkout fails after payment', scopeLabel: 'Production' } };
   const actions: string[] = [];
@@ -274,7 +276,8 @@ it('creates once from an error and repairs only its failed origin link before op
       actions.push(action);
       if (action === 'tasks/create-v1') {
         expect(TriageCreateTaskActionInputV1Schema.parse(input)).toMatchObject({ originError, linkSession: 'task-session' });
-        return { kind: 'createdAndLinkAttempted', creation: { kind: 'applied', observation: source.getResult }, originErrorLink: 'failed', sessionLink: 'linked' };
+        return { kind: 'createdAndLinkAttempted', creation: { kind: 'applied', observation: source.getResult }, originErrorLink: 'failed', sessionLink: 'linked',
+          originErrorLinkFailure: triageTaskLinkInvocationFailureV1(new PluginError({ code: 'collection_unavailable', message: diagnostic })) };
       }
       expect(action).toBe('tasks/set-origin-error-v1');
       expect(input).toMatchObject({ originError, entryRef: { source: source.configuredInstance.instance.source, ...source.getResult.localRef } });
@@ -288,9 +291,16 @@ it('creates once from an error and repairs only its failed origin link before op
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
   expect(fixture.rawTaskWrites).toEqual([]);
   expect(created).toEqual([]);
+  expect(document.body.textContent).not.toContain(diagnostic);
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Details' })); });
+  expect(await fixture.getByText('collection_unavailable')).toBeDefined();
+  expect(await fixture.getByText(diagnostic)).toBeDefined();
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Details' })); });
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Repair origin link' })); });
   expect(created).toEqual([]);
+  expect(document.body.textContent).not.toContain('The owner refused the origin link.');
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Details' })); });
+  expect(await fixture.getByText('The owner refused the origin link.')).toBeDefined();
   expect(await fixture.getByText('request-origin-repair-1')).toBeDefined();
   expect(await fixture.getByText('triage_tasks_origin_forbidden')).toBeDefined();
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Repair origin link' })); });

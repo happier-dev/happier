@@ -57,6 +57,10 @@ export function ActionFailureDetails({ code, message, details, requestId, detail
       ])].join('\n') || undefined}
       action={inline.action} />;
   }
+  const diagnostic = !showReason && reasonBannerFallback === undefined ? specific(message) : undefined;
+  if (diagnostic !== undefined && !lines.some(line => line.value === diagnostic)) {
+    lines.push({ key: 'message', label: text('plugins.triage.sourceFailure.reason', 'Reason'), value: diagnostic });
+  }
   return <Stack gap="small">
     {reasonBannerFallback !== undefined
       ? <Banner tone="warning" title={specificReason ?? specific(message) ?? reasonBannerFallback} />
