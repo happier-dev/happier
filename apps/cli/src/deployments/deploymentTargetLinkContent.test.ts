@@ -72,9 +72,14 @@ describe('private target link content through the canonical Account Artifact rea
             type: 'dataKey', machineKey: wrongSecret, publicKey: x25519.getPublicKey(wrongSecret) } },
             getAccountEncryptionMode: async () => 'e2ee' });
         const read = () => runWithServerHttpBaseUrl('http://home.test', () => store.read(reference.contentArtifactId, readOptions));
+        get.mockImplementation(async (url: string) => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/encryption/currentness') {
+                return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) };
+            }
+            throw new Error(`Unexpected Home GET: ${path}`);
+        });
         get.mockResolvedValueOnce({ status: 200, data: row });
-        // Before it says that a key is missing, the reader asks the Home which key is current.
-        get.mockResolvedValueOnce({ status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) });
         await expect(read()).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
         get.mockResolvedValueOnce({ status: 200, data: { ...row, encryptionMode: 'plain' } });
         await expect(read()).rejects.toMatchObject({ code: 'artifact_account_mode_mismatch' });
