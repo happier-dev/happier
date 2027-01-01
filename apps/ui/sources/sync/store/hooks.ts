@@ -348,7 +348,8 @@ export function useSessionSelector<T>(id: string, serverId: string | null | unde
 }
 
 /** Project just the matching committed input from the loaded transcript's local-ID index. */
-export function useSessionCommittedInputText(sessionId: string, serverId: string | null | undefined, localId: string | undefined) {
+function useSessionCommittedInput<T>(sessionId: string, serverId: string | null | undefined, localId: string | undefined,
+  select: (message: Extract<Message, { kind: 'user-text' }>) => T) {
   const id = normalizeSessionId(sessionId);
   const activeServerId = useActiveServerSnapshot(Boolean(localId && serverId)).serverId;
   return useStorage(state => {
@@ -356,8 +357,17 @@ export function useSessionCommittedInputText(sessionId: string, serverId: string
     const transcript = state.sessionMessages[id];
     const messageId = transcript?.reducerState.localIds.get(localId);
     const message = messageId ? transcript?.messagesById[messageId] : undefined;
-    return message?.kind === 'user-text' && !message.notDelivered ? message.text : undefined;
+    return message?.kind === 'user-text' && !message.notDelivered ? select(message) : undefined;
   }, { sessions: localId ? [id] : [], sessionMessages: localId ? [id] : [] });
+}
+
+export function useSessionCommittedInputText(sessionId: string, serverId: string | null | undefined, localId: string | undefined) {
+  return useSessionCommittedInput(sessionId, serverId, localId, message => message.text);
+}
+
+/** Who sent that input; the message carries them, so nothing is read for it. */
+export function useSessionCommittedInputActor(sessionId: string, serverId: string | null | undefined, localId: string | undefined) {
+  return useSessionCommittedInput(sessionId, serverId, localId, message => message.accountActor);
 }
 
 /** Select the census owner's accepted checkout; transcript and unrelated Project edits retain identity. */

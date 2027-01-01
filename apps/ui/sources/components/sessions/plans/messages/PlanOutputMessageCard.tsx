@@ -22,6 +22,7 @@ import type { PlanCardContent, PlanCardModel, PlanCardState } from '@/components
 import { useSharedSessionTaskItems } from '@/components/sessions/work/sessionWorkTaskItems';
 import { usePlanCardContext } from '@/components/sessions/plans/usePlanCardContext';
 import { usePlanStart } from '@/components/sessions/plans/usePlanStart';
+import { usePlanStarter } from '@/components/sessions/plans/usePlanStarter';
 import { readNewestRunPlan } from '@/components/sessions/plans/useOfferedPlan';
 import { usePlanTaskSave } from '@/components/sessions/plans/usePlanTaskSave';
 import { planTaskStepId, usePlanStepAgentDraft } from '@/components/sessions/plans/usePlanStepAgents';
@@ -442,15 +443,16 @@ function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
         }, 'save').catch(() => undefined);
     };
 
+    const starter = usePlanStarter(props.sessionId, serverId, isSharedTranscript ? undefined : offerKey);
     const cardState: PlanCardState = runs.declined || state.status === 'declined_offer' ? { kind: 'closed' }
-        : runs.started ? { kind: 'started' }
+        : runs.started ? { kind: 'started', words: starter }
         : runs.changed ? { kind: 'changed' }
         : runs.queued ? { kind: 'queued', ...(runs.queuedRefusal ? { note: t('session.pendingActivation.queued.title') } : {}) }
         : replacement && !observedTurnId ? overtaken
         : archived && (state.status === 'waiting' || state.status === 'changed_offer') ? { kind: 'changed', note: t('session.planOutput.closed') } : (() => {
         switch (state.status) {
             case 'observed_turn': return { kind: 'delivered' };
-            case 'started': return { kind: 'started' };
+            case 'started': return { kind: 'started', words: starter };
             case 'queued': return { kind: 'queued' };
             case 'delivered': return { kind: 'delivered' };
             case 'overtaken': return overtaken;

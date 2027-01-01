@@ -14,6 +14,7 @@ import { sendConfirmedPlanAdoption, sendConfirmedPlanInput } from '@/components/
 import { PlanCardRule } from '@/components/sessions/plans/PlanCardRule';
 import { usePlanCardContext } from '@/components/sessions/plans/usePlanCardContext';
 import { usePlanInputDelivery } from '@/components/sessions/plans/useNativePlanTaskLinks';
+import { usePlanStarter } from '@/components/sessions/plans/usePlanStarter';
 import { usePlanStart, type PlanSubmission } from '@/components/sessions/plans/usePlanStart';
 import { usePlanStepAgentDraft } from '@/components/sessions/plans/usePlanStepAgents';
 import { usePlanTaskSave } from '@/components/sessions/plans/usePlanTaskSave';
@@ -134,6 +135,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
         }
     };
 
+    const starter = usePlanStarter(sessionId, serverId, `plan-offer-start:${offerId}`);
     const localStatus = operation.state.status;
     const { delivery, sendWaiting } = input;
     const pendingAnswer = delivery?.status === 'waiting' ? delivery.offerAnswer : undefined;
@@ -159,7 +161,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
     else if (delivery?.status === 'failed' || pendingAnswer) {
         state = { kind: 'notSent', reason: pendingAnswer ? t('errors.permissionAnswerUnconfirmed') : t('session.planOutput.failedToAdopt') };
     }
-    else if (offer.status === 'started' || localStatus === 'started') state = { kind: 'started' };
+    else if (offer.status === 'started' || localStatus === 'started') state = { kind: 'started', words: starter };
     else if (changed) state = { kind: 'changed', note: failure };
     else if (failure) state = { kind: 'notSent', reason: failure };
     else if (continuing) state = { kind: 'continuing' };

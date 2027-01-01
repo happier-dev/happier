@@ -596,7 +596,7 @@ async function renderPlan(options: { graph?: unknown; offer?: boolean; continuin
     const arrivalReads = () => homes.requests.filter(entry => entry.method === 'GET'
         && entry.path.includes('/messages/by-local-id/'));
     const removeOffer = () => source.update({ messages: [], reducerState: null, metadata: null, agentState: { requests: {} } });
-    return { screen, mount, mountOffer, replies, credentials, removeOffer, readTasks, startBesideRow, respondToPermission, serverId, navigate, publishReplacement, reopenStarted, openLaterOffer,
+    return { screen, sessionId: source.sessionId, mount, mountOffer, replies, credentials, removeOffer, readTasks, startBesideRow, respondToPermission, serverId, navigate, publishReplacement, reopenStarted, openLaterOffer,
         takeForAutomation, pending, publishApproved, deliveries, arrivalReads, storeReferences, refuseReferences: (refuse: boolean) => { refuseReferences = refuse ? 'forbidden' : false; },
         conflictOnReferences: () => { refuseReferences = 'conflict'; },
         onKvReply: (hook: () => Promise<void>) => { beforeKvReply = hook; },
@@ -1728,6 +1728,23 @@ it('keeps the edited Change when a retry returns stale without a status', async 
     expect(replies[1]?.params).toEqual(replies[0]?.params);
     expect(replies[2]?.params).toEqual(replies[0]?.params);
     expect(readPlainInputText([...pending.enqueued.values()][0]?.content)).toContain('My retained edit');
+});
+
+it.each([
+    ['names the viewer', { accountId: 'owner', profile: null }, 'session.planOutput.startedByYou'],
+    ['names a colleague', { accountId: 'sam', accessibility: 'current', profile: { name: 'Sam' } }, 'session.planOutput.youStarted · Sam'],
+    ['names nobody it can’t name', { accountId: 'sam', accessibility: 'current', profile: null }, 'session.planOutput.youStarted'],
+] as const)('%s on a started offer from its start message', async (_name, sender, words) => {
+    const { screen, serverId, sessionId } = await renderPlan({ graph: tasks, receiveReferences: true, offer: true });
+    await screen.pressByTestIdAsync('plan-card-start');
+    await waitForHomeGovernance(() => expect(collectHostText(screen.tree)).toContain('session.planOutput.youStarted'));
+    await act(async () => {
+        storage.getState().applyMessages(sessionId, [{
+            id: 'start', localId: 'plan-offer-start:published-offer', createdAt: 9, isSidechain: false, role: 'user',
+            content: { type: 'text', text: 'Start' }, accountActor: { v: 1, serverId, ...sender },
+        } as never]);
+    });
+    await waitForHomeGovernance(() => expect(collectHostText(screen.tree)).toContain(words));
 });
 
 it('reconciles a lost Start input reply against the delivered Home record', async () => {

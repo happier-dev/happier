@@ -130,7 +130,7 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
                         : started ? <Icon name="check-circle" size={MARK_PX} color={theme.colors.state.success.textForeground} /> : null}
                     <Text style={styles.title}>{t('session.planOutput.title')}</Text>
                     <View style={styles.grow}>
-                        {props.answered?.words ?? <Text style={styles.quiet} numberOfLines={1}>{footerNote(model) ?? t('session.planOutput.youStarted')}</Text>}
+                        {props.answered?.words ?? <Text style={styles.quiet} numberOfLines={1}>{footerNote(model) ?? (model.state.kind === 'started' ? model.state.words : undefined) ?? t('session.planOutput.youStarted')}</Text>}
                     </View>
                     <Text style={styles.quiet}>{t('tools.fullView.show')}</Text>
                     <Icon name="caret-down" size={12} color={theme.colors.text.secondary} />

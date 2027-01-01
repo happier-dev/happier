@@ -58,7 +58,8 @@ export type PlanCardState =
     /** The answer or message is on its way, for instance while the computer is off. */
     | Readonly<{ kind: 'queued'; note?: string }>
     | Readonly<{ kind: 'delivered' }>
-    | Readonly<{ kind: 'started' }>
+    /** `words` say who started it, where that is known. */
+    | Readonly<{ kind: 'started'; words?: string }>
     | Readonly<{ kind: 'changed'; note?: string }>
     /** The plan was asked for alone, or the person declined it. Nothing starts from it. */
     | Readonly<{ kind: 'closed' }>
