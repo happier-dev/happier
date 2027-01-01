@@ -278,7 +278,7 @@ patchedDependencies:
   powershell-utils@0.2.1: dcc39e0d15eb6086ea123a1e168b13cbd0a93a13c3c906e6d95e0ca48fcc176d
   react-dom@19.3.0: a06fdbcd9f1feaf754a85900638a541821b92d874dfa61de9709267fb19e4ad6
   react-native-audio-api@0.8.4: 0ff47c646059256885d12b499a96086e9b583689c7f6d0c8adbba02039f635de
-  react-native-enriched-markdown@0.5.0: 7ae801c7c03bfff94dd50c7842c55b1c84fefff415862d3d652c4ac57c0ddce5
+  react-native-enriched-markdown@0.5.0: 24822fb8b30b7433a3afcc0fc66281bc75cfaaab2c8f71551f82c3d20190cde5
   react-native-reanimated@4.7.1: 9b747b30ccaea3a2c5351fcdedf3e3dd7dde9b9a6619a118df1daf14b65f8de5
   react-native-unistyles@3.5.3: 5b7dcfc1cbac146005e7870f3076c3bc3007ce96b4007ac6d77b505b93df41d5
   react-native-web@0.21.4: 9351d803fbd21f95956d4fea28a86ae40a49f7bdec9eeff97ccba33260794684
@@ -2331,7 +2331,7 @@ importers:
         version: 14.1.1(react-native@0.88.2(patch_hash=ec478f7e7ac012a63d36e3a7aea07429445f622c4350b017d3efb5628e8d97b8)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))
       react-native-enriched-markdown:
         specifier: 0.5.0
-        version: 0.5.0(patch_hash=7ae801c7c03bfff94dd50c7842c55b1c84fefff415862d3d652c4ac57c0ddce5)(@expo/config-plugins@58.0.14(supports-color@8.1.1)(typescript@5.9.3))(katex@0.16.28)(react-native@0.88.2(patch_hash=ec478f7e7ac012a63d36e3a7aea07429445f622c4350b017d3efb5628e8d97b8)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
+        version: 0.5.0(patch_hash=24822fb8b30b7433a3afcc0fc66281bc75cfaaab2c8f71551f82c3d20190cde5)(@expo/config-plugins@58.0.14(supports-color@8.1.1)(typescript@5.9.3))(katex@0.16.28)(react-native@0.88.2(patch_hash=ec478f7e7ac012a63d36e3a7aea07429445f622c4350b017d3efb5628e8d97b8)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
       react-native-gesture-handler:
         specifier: ~3.3.0
         version: 3.3.0(react-native@0.88.2(patch_hash=ec478f7e7ac012a63d36e3a7aea07429445f622c4350b017d3efb5628e8d97b8)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
@@ -32316,7 +32316,7 @@ snapshots:
       react-native-reanimated: 4.7.1(patch_hash=9b747b30ccaea3a2c5351fcdedf3e3dd7dde9b9a6619a118df1daf14b65f8de5)(react-native-worklets@0.13.0(patch_hash=3926ac8e60bdba52b090777b9423c45801e87c8467b7e7af9246c6820e766af5)(@babel/core@7.29.17(supports-color@8.1.1))(react-native@0.88.2(patch_hash=ec478f7e7ac012a63d36e3a7aea07429445f622c4350b017d3efb5628e8d97b8)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1))(react-native@0.88.2(patch_hash=ec478f7e7ac012a63d36e3a7aea07429445f622c4350b017d3efb5628e8d97b8)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
       use-latest-callback: 0.2.6(react@19.3.0)
 
-  react-native-enriched-markdown@0.5.0(patch_hash=7ae801c7c03bfff94dd50c7842c55b1c84fefff415862d3d652c4ac57c0ddce5)(@expo/config-plugins@58.0.14(supports-color@8.1.1)(typescript@5.9.3))(katex@0.16.28)(react-native@0.88.2(patch_hash=ec478f7e7ac012a63d36e3a7aea07429445f622c4350b017d3efb5628e8d97b8)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0):
+  react-native-enriched-markdown@0.5.0(patch_hash=24822fb8b30b7433a3afcc0fc66281bc75cfaaab2c8f71551f82c3d20190cde5)(@expo/config-plugins@58.0.14(supports-color@8.1.1)(typescript@5.9.3))(katex@0.16.28)(react-native@0.88.2(patch_hash=ec478f7e7ac012a63d36e3a7aea07429445f622c4350b017d3efb5628e8d97b8)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0):
     dependencies:
       react: 19.3.0
       react-native: 0.88.2(patch_hash=ec478f7e7ac012a63d36e3a7aea07429445f622c4350b017d3efb5628e8d97b8)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1)
