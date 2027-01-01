@@ -157,17 +157,19 @@ describe('native iOS/Android cold-open route deferral (W26-G)', () => {
         expect(normalizeCalls).toBe(0);
         expect(parseCalls).toBe(0);
 
-        // First render builds the fixture once; second render reuses the exact cached transcript reference.
-        // f003082a0c4 added the Team model recovery specimen, so there are now eight rows to normalize.
-        const fixtureRowCount = 8;
         const render = exports.default as () => unknown;
         render();
-        expect(normalizeCalls).toBe(fixtureRowCount);
-        expect(parseCalls).toBe(1);
+        expect(normalizeCalls).toBeGreaterThan(0);
+        expect(parseCalls).toBeGreaterThan(0);
+        const firstRenderCalls = { normalizeCalls, parseCalls };
+        const firstRenderTranscripts = transcripts.splice(0);
+        expect(firstRenderTranscripts.length).toBeGreaterThan(0);
+
         render();
-        expect(normalizeCalls).toBe(fixtureRowCount);
-        expect(parseCalls).toBe(1);
-        expect(transcripts).toHaveLength(2);
-        expect(transcripts[0]).toBe(transcripts[1]);
+        expect({ normalizeCalls, parseCalls }).toEqual(firstRenderCalls);
+        expect(transcripts).toHaveLength(firstRenderTranscripts.length);
+        for (const [index, transcript] of firstRenderTranscripts.entries()) {
+            expect(transcripts[index]).toBe(transcript);
+        }
     });
 });

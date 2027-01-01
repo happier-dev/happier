@@ -361,6 +361,7 @@ type SessionStatesFixture = Readonly<{
   transcript: Message[];
   quotaIssue: ReturnType<typeof buildQuotaIssue>;
   limited: Message[];
+  limitIssues: Readonly<Record<'reset' | 'no reset' | 'credit' | 'key cap', ReturnType<typeof buildLimitIssue>>>;
   pool: ReturnType<typeof buildUsedUpPool>;
 }>;
 
@@ -374,6 +375,12 @@ function getSessionStatesFixture(): SessionStatesFixture {
     transcript: buildTranscript(nowMs),
     quotaIssue: buildQuotaIssue(nowMs),
     limited: buildLimitedTranscript(nowMs),
+    limitIssues: {
+      reset: buildLimitIssue(nowMs, 'reset'),
+      'no reset': buildLimitIssue(nowMs, 'no reset'),
+      credit: buildLimitIssue(nowMs, 'credit'),
+      'key cap': buildLimitIssue(nowMs, 'key cap'),
+    },
     pool: buildUsedUpPool(nowMs),
   };
   return cachedSessionStatesFixture;
@@ -476,12 +483,12 @@ export default function SessionStatesDevScreen() {
               : null)}
             <TranscriptMarkerRow marker={{ type: 'turn-end', outcome: 'limited', durationMs: 14_000, joinsChanges: false }} />
           </SessionTranscriptSourceProvider>
-          <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={buildLimitIssue(fixture.nowMs, 'reset')} wait="waiting" onlyAccount />
-          <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={buildLimitIssue(fixture.nowMs, 'reset')} wait="waiting" />
-          <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={buildLimitIssue(fixture.nowMs, 'credit')} wait="waiting" onlyAccount />
-          <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={buildLimitIssue(fixture.nowMs, 'credit')} wait="waiting" />
-          <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={buildLimitIssue(fixture.nowMs, 'key cap')} onlyAccount />
-          <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={buildLimitIssue(fixture.nowMs, 'no reset')} onlyAccount />
+          <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={fixture.limitIssues.reset} wait="waiting" onlyAccount />
+          <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={fixture.limitIssues.reset} wait="waiting" />
+          <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={fixture.limitIssues.credit} wait="waiting" onlyAccount />
+          <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={fixture.limitIssues.credit} wait="waiting" />
+          <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={fixture.limitIssues['key cap']} onlyAccount />
+          <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={fixture.limitIssues['no reset']} onlyAccount />
         </View>
       ) : null}
       {only === null || only === 'pool' ? (
