@@ -10,7 +10,7 @@ import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/ap
 
 import { resolveToolViewDetailLevel, type ToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
 import { useSetting } from '@/sync/domains/state/storage';
-import { ToolInlineBody } from '@/components/tools/shell/views/ToolInlineBody';
+import { ToolInlineBody, useToolInlineBodyPresentation } from './ToolInlineBody';
 import { TranscriptCollapsible } from '@/components/sessions/transcript/motion/TranscriptCollapsible';
 import { buildToolHeaderModel } from '@/components/tools/shell/presentation/buildToolHeaderModel';
 import { deriveToolTimelineDensity } from '@/components/tools/normalization/policy/deriveToolTimelineDensity';
@@ -252,8 +252,9 @@ export const ToolTimelineRow = React.memo((props: {
             </View>
         ) : (headerRightElements[0] ?? null);
 
-    const isBodyVisible = inlineDetailLevel !== 'title' && inlineDetailLevel !== 'compact';
-    const bodyDetailLevel: 'summary' | 'full' = inlineDetailLevel === 'full' ? 'full' : 'summary';
+    const { isBodyVisible, renderBodyDetailLevel, showsResultMedia } = useToolInlineBodyPresentation(
+        inlineDetailLevel, effectiveIsExpanded, props.hasResultMedia,
+    );
     const sidechainHydrationStatus = transcriptSidechainId
         ? sidechainHydration.bySidechainId[transcriptSidechainId]?.status ?? sidechainHydration.status
         : sidechainHydration.status;
@@ -264,14 +265,6 @@ export const ToolTimelineRow = React.memo((props: {
             sidechainId: transcriptSidechainId,
             status: sidechainHydrationStatus,
         });
-    const lastVisibleBodyDetailLevelRef = React.useRef<'summary' | 'full'>(bodyDetailLevel);
-    if (isBodyVisible) {
-        lastVisibleBodyDetailLevelRef.current = bodyDetailLevel;
-    }
-    const renderBodyDetailLevel = isBodyVisible ? bodyDetailLevel : lastVisibleBodyDetailLevelRef.current;
-    // `children` hold the media and mount only while expanded: a collapsed preview has none to show.
-    const showsResultMedia = props.hasResultMedia === true && (effectiveIsExpanded || !isBodyVisible);
-
     const collapsibleId =
         props.messageId ??
         toolForRendering.id ??

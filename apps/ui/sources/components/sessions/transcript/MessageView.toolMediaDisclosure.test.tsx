@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createPartialStorageModuleMock, renderScreen, standardCleanup } from '@/dev/testkit';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
@@ -23,6 +23,17 @@ installMessageViewCommonModuleMocks({
     }),
 });
 
+// Supply the daemon file bytes while exercising the real preview loader and tool renderers.
+vi.mock(import('@/sync/domains/transfers/runtime/bulkTransferPipeline'), async (importOriginal) => ({
+    ...await importOriginal(),
+    downloadDaemonSessionFileToDestination: async ({ request, destination }) => {
+        const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=', 'base64');
+        await destination.writeBytes(image);
+        await destination.close();
+        return { ok: true, name: request.path, sizeBytes: image.length };
+    },
+}));
+
 afterEach(() => standardCleanup());
 
 const DETAILS_UNAVAILABLE = 'tools.workflowActivityView.unavailable';
@@ -40,6 +51,8 @@ describe('tool-result media disclosure', () => {
             : { kind: 'session', accessLevel: 'admin', canApprovePermissions: true });
         const { MessageView } = await import('./MessageView');
         const path = '.happier/uploads/artifacts/read-image/comparison.png';
+        const tileId = `message-session-media-inline-image:${path}`;
+        const previewId = `message-session-media-inline-image-preview:${path}`;
         const message: ToolCallMessage = {
             kind: 'tool-call', id: 'read-image', localId: null, createdAt: 1, children: [],
             tool: { id: 'read-1', name: 'Read', state: 'completed', input: { file_path: 'comparison.png' }, createdAt: 1, startedAt: 1, completedAt: 2, description: null, result: {} },
@@ -52,16 +65,21 @@ describe('tool-result media disclosure', () => {
         for (const detail of ['title', 'summary'] as const) {
             collapsedDetail = detail;
             const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" interaction={interaction} />);
-            expect(screen.findByTestId(`message-session-media-inline-image:${path}`)).toBeNull();
+            expect(screen.findByTestId(tileId)).toBeNull();
             // A collapsed preview has no image in it, so it must not be left blank.
             expect(screen.getTextContent().includes(DETAILS_UNAVAILABLE)).toBe(detail === 'summary');
             const header = mode === 'cards' ? 'tool-view-header-primary' : 'tool-timeline-row';
             await act(async () => { screen.pressByTestId(header); });
-            expect(screen.findByTestId(`message-session-media-inline-image:${path}`)).not.toBeNull();
-            // A public viewer gets an icon in place of the image, which does not explain itself.
+            expect(screen.findByTestId(tileId)).not.toBeNull();
+            if (viewer === 'owner') {
+                await vi.waitFor(() => expect(screen.findByTestId(previewId)).not.toBeNull());
+            } else {
+                expect(screen.findByTestId(previewId)).toBeNull();
+            }
             expect(screen.getTextContent().includes(DETAILS_UNAVAILABLE)).toBe(viewer === 'public');
             await act(async () => { screen.pressByTestId(header); });
-            expect(screen.findByTestId(`message-session-media-inline-image:${path}`)).toBeNull();
+            expect(screen.findByTestId(tileId)).toBeNull();
+            expect(screen.getTextContent().includes(DETAILS_UNAVAILABLE)).toBe(detail === 'summary');
             await screen.unmount();
         }
     });

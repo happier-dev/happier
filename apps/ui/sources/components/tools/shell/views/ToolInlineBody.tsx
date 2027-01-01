@@ -6,6 +6,7 @@ import type { Message, ToolCall } from '@/sync/domains/messages/messageTypes';
 import type { Metadata } from '@/sync/domains/state/storageTypes';
 
 import { getToolViewComponent } from '@/components/tools/renderers/core/_registry';
+import type { ToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
 import { StructuredResultView } from '@/components/tools/renderers/system/StructuredResultView';
 import { knownTools } from '@/components/tools/catalog';
 import { ToolHeaderActionsContext } from '@/components/tools/shell/presentation/ToolHeaderActionsContext';
@@ -25,6 +26,19 @@ import { useHistoricalTranscriptAgentId } from '@/components/sessions/transcript
 
 type ToolInlineBodyMode = 'card' | 'timeline';
 type ToolPayloadKind = 'input' | 'output';
+
+export function useToolInlineBodyPresentation(detailLevel: ToolViewDetailLevel, expanded: boolean, hasResultMedia?: boolean) {
+    const isBodyVisible = detailLevel === 'summary' || detailLevel === 'full';
+    const lastVisibleDetailLevel = React.useRef<'summary' | 'full'>('summary');
+    if (isBodyVisible) lastVisibleDetailLevel.current = detailLevel;
+
+    return {
+        isBodyVisible,
+        renderBodyDetailLevel: lastVisibleDetailLevel.current,
+        // A collapsed summary has no media. A disappearing body should not flash the fallback.
+        showsResultMedia: hasResultMedia === true && (expanded || !isBodyVisible),
+    };
+}
 
 type ToolPayloadPreview = Readonly<{
     code: string;
