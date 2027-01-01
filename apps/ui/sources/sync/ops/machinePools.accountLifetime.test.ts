@@ -207,7 +207,7 @@ describe('machine pool Account lifetime', () => {
         await switchActiveHomeToBob();
         releaseCredentials();
 
-        await expect(pending).rejects.toMatchObject({ code: 'action_account_scope_changed' });
+        await expect(pending).rejects.toMatchObject({ errorCode: 'action_account_scope_changed' });
         expect(boundary.pendingResponses).toHaveLength(0);
         expect(getStorage().getState().machinePoolListByServerId[boundary.activeServerId]).toBeUndefined();
     });

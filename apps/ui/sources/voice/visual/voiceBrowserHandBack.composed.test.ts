@@ -230,11 +230,17 @@ describe('shared Browser work in a Hosted call', () => {
                 ]));
                 await call.playForcedWords();
 
+                // The replacement watch is still reporting changes to #crates. Finish
+                // its reply to the reset before asking the provider to start a new watch.
+                crates.textContent = '5 crates';
+                const resetReport = t('voicePresence.browser.textChanged', { text: '5 crates' });
+                await vi.waitFor(() => expect(call.forcedWords().at(-1)).toBe(resetReport));
+                await call.playForcedWords();
+
                 for (const [locator, disappear] of [
                     ['#boxes', () => boxes.remove()],
                     ['text=5 crates', () => { crates.textContent = '6 crates'; }],
                 ] as const) {
-                    crates.textContent = '5 crates';
                     expect(await watch(locator, locator)).toMatchObject({ status: 'completed' });
                     confirm('disappearance_' + locator);
                     const endedReports = () => call.spokenTexts()
