@@ -68,6 +68,7 @@ import { openTeamCredentialProviderBroker } from '@/api/client/providerBrokerApi
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1, ProviderBrokerOpenRequestV1Schema, type ProviderBrokerOpenRequestV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { logger } from '@/ui/logger';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { resolveConnectedServiceMaterializedRootDir } from '@/daemon/connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
 
 const boundary = vi.hoisted(() => ({ control: null as unknown }));
 // Capture the fixture's installed control services and start the real loopback router.
@@ -208,6 +209,8 @@ it.each(['Full', 'Restricted'] as const)('runs a foreign recipient’s applied T
           restrictedTarget: true },
       },
     };
+    // Spawn registration retains the signed attribution alongside the scoped start.
+    tracked.requesterWorkAttributionV1 = tracked.scopedSessionRequester.attribution;
   }
   const homePost = vi.mocked(axios.post).getMockImplementation();
   if (!homePost) throw new Error('Missing installed Home HTTP boundary');
@@ -303,7 +306,7 @@ it.each(['Full', 'Restricted'] as const)('runs a foreign recipient’s applied T
   tracked.agentRuntimeDaemonServiceAuthorityFilePath = authorityPath;
   await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, happySessionId: sessionId, startedBy: 'daemon',
     processStartTimeMs: fixture.runner.processStartTimeMs, processCommandHash: fixture.runner.processCommandHash,
-    ...(!restricted ? { requesterWorkAttributionV1: tracked.requesterWorkAttributionV1 } : {}),
+    requesterWorkAttributionV1: tracked.requesterWorkAttributionV1,
     ...(tracked.scopedSessionRequester ? { scopedSessionRequester: tracked.scopedSessionRequester } : {}),
     runnerAgentSourceCustodyV1: retainedAgent.sourceCustody, agentRuntimeDaemonServiceAuthorityFilePath: authorityPath });
   const issued = await publishAgentRuntimeDaemonServiceAuthority({ happyHomeDir: f.directory, publicReleaseRing: configuration.publicReleaseRing,
@@ -486,7 +489,10 @@ it.each(['Full', 'Restricted'] as const)('runs a foreign recipient’s applied T
     expect(await readFile(join(cwd, 'foreign-native-tasks.jsonl'), 'utf8')).toContain(task);
     const nativeOpens = (await readFile(join(cwd, 'foreign-native-opens.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     expect(nativeOpens).toEqual(expect.arrayContaining([expect.objectContaining({
-      model: teamSelection.modelId, nativeHome: expect.stringContaining(join(f.directory, 'connected-services', 'requester-accounts', 'account-requester')),
+      model: teamSelection.modelId,
+      nativeHome: resolveConnectedServiceMaterializedRootDir({
+        baseDir: join(f.directory, 'connected-services'), agentId, materializationKey: started.runId,
+      }),
     })]));
     expect(runAuthority).toEqual([expect.objectContaining({ status: 'current', requestingAccountId: 'requester' })]);
     expect(foreignAuthority).toEqual([{ status: 'not_current', reason: 'identity_mismatch' }]);

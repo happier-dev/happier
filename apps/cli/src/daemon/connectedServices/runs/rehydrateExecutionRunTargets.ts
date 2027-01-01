@@ -19,7 +19,7 @@ type CandidateMarker = Readonly<{
  * Re-attests one still-running current-writer run over the existing scoped
  * runner/daemon channel. The public marker remains cleanup-only: its receipt
  * can only join the runner-carried registration to the exact running
- * run/activation/Agent and never supplies bindings, paths, or authority itself.
+ * run/activation/Agent. Only terminal cleanup can consume the recorded root.
  */
 export async function reattestRunningExecutionRunConnectedServices(input: Readonly<{
   markers: readonly CandidateMarker[] | (() => Promise<readonly CandidateMarker[]>);

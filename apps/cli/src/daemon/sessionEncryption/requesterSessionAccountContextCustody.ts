@@ -87,8 +87,12 @@ export function findTrackedSessionByHappySessionId(
 export function readTrackedRequester(tracked: Pick<TrackedSession, 'requesterWorkAttributionV1' | 'scopedSessionRequester'
   | 'spawnOptions'> | null | undefined, serverId: string): RetainedAttribution | undefined {
   const scoped = tracked?.scopedSessionRequester;
-  return tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1
-    ?? (scoped && { ...scoped.attribution, serverId });
+  const retained = tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1;
+  // Spawn registration can retain the scoped attribution under the signed Home id as well.
+  if (scoped && (!retained || retained.serverId === scoped.attribution.serverId)) {
+    return { ...(retained ?? scoped.attribution), serverId };
+  }
+  return retained;
 }
 
 /** The Account a Session on this computer runs for, when its start named one. The Account this daemon runs for otherwise. */

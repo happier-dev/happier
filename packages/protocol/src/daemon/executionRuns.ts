@@ -182,14 +182,15 @@ export type ExecutionRunConnectedServicesLaunchV1 = z.infer<typeof ExecutionRunC
 
 /**
  * Privacy-bounded terminal cleanup custody. It grants no purpose, request-auth,
- * run-target, or replay authority; the daemon can only derive the exact
- * materialized root already owned by this run key and Agent.
+ * run-target, or replay authority. The recorded root can only name a
+ * canonical materialization already owned by this Run key and Agent.
  */
 export const ExecutionRunConnectedServicesCleanupReceiptV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   activationId: z.string().check(z.uuid()),
   runKey: z.string().check(z.trim(), z.minLength(1)),
   agentId: z.string().check(z.trim(), z.minLength(1)),
+  materializedRoot: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }));
 export type ExecutionRunConnectedServicesCleanupReceiptV1 = z.infer<
   typeof ExecutionRunConnectedServicesCleanupReceiptV1Schema

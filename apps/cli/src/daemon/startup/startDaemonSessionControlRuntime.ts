@@ -11736,10 +11736,14 @@ export async function startDaemonSessionControlRuntime(
       params.trackedSessionsByKey.values(),
       parentSessionId,
     );
+    // Closed-account Sessions materialize lent Run accounts under the daemon's base,
+    // where native-home preparation and recovery must also find them.
+    if (keepsAccountContentClosed(tracked, params.externalActionAccountId)) {
+      return params.connectedServicesMaterializationBaseDir;
+    }
     let attribution = parentSessionId === null
       ? (await readRetainedExecutionRunRecord(runId).catch(() => null))?.requesterWorkAttributionV1
-      : tracked?.requesterWorkAttributionV1 ??
-      tracked?.spawnOptions?.requesterWorkAttributionV1;
+      : readTrackedRequester(tracked, params.serverId);
     if (!attribution && parentSessionId !== null) {
       const installation = readInstallationIdentityIfExistsSync();
       if (installation && params.requesterSessionCustodyServerId) {
@@ -12014,9 +12018,16 @@ export async function startDaemonSessionControlRuntime(
         agentId,
         materializedRoot,
         parentSessionId,
+        recordedForTerminalCleanup,
       }) => {
-        const baseDir =
-          await resolveExecutionRunMaterializationBaseDir(parentSessionId, runKey);
+        const machineBaseDir = params.connectedServicesMaterializationBaseDir;
+        // A terminal receipt carries the root returned at allocation. The exact
+        // machine path needs no surviving Session or requester sign-in.
+        const recordedMachineRoot = recordedForTerminalCleanup && materializedRoot === resolveConnectedServiceMaterializedRootDir({
+          baseDir: machineBaseDir, materializationKey: runKey, agentId,
+        });
+        const baseDir = recordedMachineRoot ? machineBaseDir
+          : await resolveExecutionRunMaterializationBaseDir(parentSessionId, runKey);
         // A retained ordinary marker may already carry its exact root even
         // when its runner is gone. The canonical cleanup owner validates it
         // against the ordinary root; a Bob/unknown root never passes that proof.

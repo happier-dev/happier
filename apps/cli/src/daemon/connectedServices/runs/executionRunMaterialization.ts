@@ -261,6 +261,7 @@ export type CreateExecutionRunConnectedServicesBridgeDeps = Readonly<{
         agentId: CatalogAgentId;
         materializedRoot: string;
         parentSessionId: string | null;
+        recordedForTerminalCleanup?: true;
     }>) => (() => void | Promise<void>) | null | Promise<(() => void | Promise<void>) | null>;
     captureRunnerIdentity: (input: Readonly<{
         runnerPid: number;
@@ -1768,7 +1769,8 @@ export function createExecutionRunConnectedServicesBridge(
                     clearTerminalReceipt: false,
                 });
             }
-            const materializedRoot = input.materializedRoot ?? await deps.resolveRunMaterializedRoot({
+            const recordedRoot = parsed.data.materializedRoot;
+            const materializedRoot = recordedRoot ?? input.materializedRoot ?? await deps.resolveRunMaterializedRoot({
                 runKey: parsed.data.runKey,
                 agentId: parsed.data.agentId,
                 parentSessionId: input.sessionId,
@@ -1779,6 +1781,7 @@ export function createExecutionRunConnectedServicesBridge(
                 agentId: parsed.data.agentId,
                 materializedRoot,
                 parentSessionId: input.sessionId,
+                ...(recordedRoot ? { recordedForTerminalCleanup: true } : {}),
             });
             // A durable home has no disposable allocation to reclaim. The exact
             // terminal receipt is already validated, so its cleanup is complete.
