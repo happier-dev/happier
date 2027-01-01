@@ -1715,6 +1715,74 @@ describe('OnboardingWizardSurface', () => {
         }
     });
 
+    it.each([
+        { home: 'asked for', signedOut: false },
+        { home: 'asked for', signedOut: true },
+        { home: 'selected', signedOut: false },
+        { home: 'selected', signedOut: true },
+    ] as const)(
+        'starts the Account Service certificate by itself unless the person signed out of the Home $home (signed out: $signedOut)',
+        async ({ home, signedOut }) => {
+            const { serverUrl, profileId, authEntryOptions } = await openAutomaticHome(['mtls'], 'mtls');
+            const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+            if (signedOut) {
+                const credential = { token: 'previous-session' };
+                await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: profileId }, credential);
+                expect(await TokenStorage.removeCredentialsForServerUrl(serverUrl, {
+                    serverId: profileId, expectedCredentials: credential, deliberateSignOut: true,
+                })).toBe(true);
+            }
+            const certificate = authEntryOptions.automaticAuthenticationAction;
+            if (certificate?.execution.kind !== 'mtls' || !authEntryOptions.authenticationCatalog) {
+                throw new Error('Expected the projected certificate action');
+            }
+            const endpointUrl = 'https://accounts.example.test';
+            const serverIdentityId = 'srv_accounts';
+            const onContinueWithAccountServiceProvider = vi.fn();
+            const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+            const screen = await renderScreen(React.createElement(OnboardingWizardSurface, {
+                layout: 'portrait', isDesktopShell: false, isHomeAuthenticated: false,
+                authEntryOptions: home === 'selected'
+                    ? { ...authEntryOptions, requestedHomeTarget: undefined } : authEntryOptions,
+                accountServiceEntry: {
+                    effectiveSignInService: { kind: 'external', endpoint: endpointUrl },
+                    endpoint: { url: endpointUrl, source: 'default' }, status: 'ready', transport: {}, retry: () => {},
+                    discovery: {
+                        endpointUrl, serverIdentityId, canonicalServerUrl: endpointUrl,
+                        capability: { version: 1, homeDirectory: true, homeEnrollment: true,
+                            homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(2603) } },
+                        authenticationCatalog: authEntryOptions.authenticationCatalog,
+                        authenticationActions: [certificate], automaticAuthenticationAction: certificate,
+                        keyLoginAvailable: false, oauthProviderIds: [], preferredProvisionProviderId: null,
+                        accountServiceDisplayName: 'Acme',
+                        snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse(), serverIdentityId },
+                    },
+                },
+                onContinueWithAccountServiceProvider,
+            }));
+
+            await flushHookEffects({ cycles: 3, turns: 3 });
+            if (signedOut) {
+                expect(onContinueWithAccountServiceProvider).not.toHaveBeenCalled();
+                const panel = screen.find(node => typeof node.props.onContinueWithAccountServiceProvider === 'function'
+                    && typeof node.props.onContinueWithHomeAuthentication === 'function' && typeof node.props.onOpenRestore === 'function');
+                await act(async () => { await panel!.props.onContinueWithAccountServiceProvider({
+                    ...certificate, authority: { purpose: 'account_service', service: { endpointUrl, serverIdentityId } },
+                    intendedHome: authEntryOptions.requestedHomeTarget,
+                }); });
+                expect(onContinueWithAccountServiceProvider).toHaveBeenCalledExactlyOnceWith(
+                    expect.objectContaining({ intendedHome: authEntryOptions.requestedHomeTarget }),
+                    expect.not.objectContaining({ automatic: true }),
+                );
+            } else {
+                expect(onContinueWithAccountServiceProvider).toHaveBeenCalledExactlyOnceWith(
+                    expect.objectContaining({ authority: expect.objectContaining({ purpose: 'account_service' }) }),
+                    expect.objectContaining({ automatic: true }),
+                );
+            }
+        },
+    );
+
     it('does not start the certificate by itself after a signed-out person goes back from another way in', async () => {
         const { serverUrl, profileId, authEntryOptions } = await openAutomaticHome(['github', 'mtls'], 'mtls');
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
