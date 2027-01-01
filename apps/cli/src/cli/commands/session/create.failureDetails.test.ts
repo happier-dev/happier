@@ -14,6 +14,7 @@ import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { captureConsoleJsonOutput, captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { configuration } from '@/configuration';
 import { readStoredCredentials } from '@/persistence';
@@ -332,7 +333,7 @@ it.each([
       return;
     }
     if (request.method === 'GET' && (path === '/v1/features/authenticated' || path === '/v1/features')) {
-      response.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } }));
+      response.end(JSON.stringify({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } }));
       return;
     }
     if (request.method === 'POST' && (path === '/v1/actions/session.spawn_new/execution-authorization'
