@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
-import type { ActionDtoShape_036487d029e6f197, ActionDtoShape_18d82ea2481c929f, ActionDtoShape_4f76d3592fc024c4, ActionDtoShape_abc59d3f915626d4, ActionDtoShape_cac12c6102e48e81, ActionDtoShape_d2fd43c9cdda0ffc, ActionDtoShape_de882e3590ebe7bc, ActionDtoShape_f7c802bc8bcea2f3 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_00f354ab30005ea5, ActionDtoShape_036487d029e6f197, ActionDtoShape_18d82ea2481c929f, ActionDtoShape_4f76d3592fc024c4, ActionDtoShape_d2fd43c9cdda0ffc, ActionDtoShape_de882e3590ebe7bc, ActionDtoShape_ed9a9ca01679f87d, ActionDtoShape_f7c802bc8bcea2f3 } from './pluginActionDtoShapes.generated.js';
 
 export type BrowserRecordingActionInputById = {
     readonly "browser.recording.start": {
@@ -54,23 +54,23 @@ export type BrowserRecordingActionInputById = {
 export type BrowserRecordingActionResultById = {
     readonly "browser.recording.start": {
         status: 'started';
-        recording: ActionDtoShape_abc59d3f915626d4;
+        recording: ActionDtoShape_ed9a9ca01679f87d;
     } | ActionDtoShape_f7c802bc8bcea2f3;
     readonly "browser.recording.stop": {
         status: 'failed';
-        recording: ActionDtoShape_abc59d3f915626d4;
+        recording: ActionDtoShape_ed9a9ca01679f87d;
         reason: 'capture_failed' | 'capture_unavailable' | 'expired' | 'logout' | 'media_persistence_failed' | 'permission_denied' | 'policy_revoked' | 'retention_limit' | 'session_closed' | 'unsupported' | 'user_canceled' | 'user_discarded' | 'user_stopped';
         failureCause?: ActionFailureCauseV1 | undefined;
         requestId?: string | undefined;
         saveFailure?: 'transcript_attach_failed' | 'workspace_write_failed' | undefined;
     } | {
         status: 'finalized';
-        recording: ActionDtoShape_abc59d3f915626d4;
+        recording: ActionDtoShape_ed9a9ca01679f87d;
     } | ActionDtoShape_f7c802bc8bcea2f3;
-    readonly "browser.recording.cancel": ActionDtoShape_cac12c6102e48e81;
-    readonly "browser.recording.status": null | ActionDtoShape_abc59d3f915626d4;
-    readonly "browser.recording.listForView": ActionDtoShape_abc59d3f915626d4[];
-    readonly "browser.recording.discard": ActionDtoShape_cac12c6102e48e81;
+    readonly "browser.recording.cancel": ActionDtoShape_00f354ab30005ea5;
+    readonly "browser.recording.status": null | ActionDtoShape_ed9a9ca01679f87d;
+    readonly "browser.recording.listForView": ActionDtoShape_ed9a9ca01679f87d[];
+    readonly "browser.recording.discard": ActionDtoShape_00f354ab30005ea5;
     readonly "browser.recording.cleanupExpired": ActionDtoShape_18d82ea2481c929f;
     readonly "browser.recording.attachToComposer": {
         ok: true;

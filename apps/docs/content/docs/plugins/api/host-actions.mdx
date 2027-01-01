@@ -1157,7 +1157,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `agents.models.list`
 
-**List agent models** — List available models for an agent backend. With purpose "llm_task_runner" and a task (memory_hints, deploy_suggestion, scm_commit_message, scm_diff_summary, session_replay_summary, side_question, page_part, session_title, voice_cleanup), report which Agent and model that background task runs on the machine: the stored choice when one is set, otherwise what Auto picks among the ready Agents, or why nothing is ready. Omit serverId; the authenticated host binds the Home.
+**List agent models** — List available models for an agent backend. With purpose "llm_task_runner" and a task (memory_hints, deploy_suggestion, scm_commit_message, scm_diff_summary, session_replay_summary, side_question, page_part, session_title, voice_cleanup, qa_feature_suggestion), report which Agent and model that background task runs on the machine: the stored choice when one is set, otherwise what Auto picks among the ready Agents, or why nothing is ready. Omit serverId; the authenticated host binds the Home.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -4269,6 +4269,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `target.kind` (select): Page type
 - `target.url` (url): URL
 - `target.machineId` (text): Machine
+- `emulation.kind` (select): Page size
+- `emulation.presetId` (select): Device
+- `emulation.width` (integer, required): Width
+- `emulation.height` (integer, required): Height
 - `viewerId` (text): Viewer id
 - `kind` (text): Kind
 - `target.targetId` (json, required): Target id
@@ -4609,6 +4613,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `target.kind` (select): Page type
 - `target.url` (url): URL
 - `target.machineId` (text): Machine
+- `emulation.kind` (select): Page size
+- `emulation.presetId` (select): Device
+- `emulation.width` (integer, required): Width
+- `emulation.height` (integer, required): Height
 - `viewerId` (text): Viewer id
 - `kind` (text): Kind
 - `target.targetId` (json, required): Target id
