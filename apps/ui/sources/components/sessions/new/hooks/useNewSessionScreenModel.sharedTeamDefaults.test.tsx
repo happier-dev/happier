@@ -49,8 +49,8 @@ afterEach(async () => { standardCleanup(); resetTeamsDirectoryEngineForTests(); 
 afterAll(() => network.dispose());
 
 describe('shared Team defaults through New Session', () => {
-    it.each(['Project', 'Home'] as const)('uses the Project defaults when opening New Session from %s', async entry => {
-        const home = await network.addHome(`https://project-team-defaults-${entry.toLowerCase()}.test`, 'member');
+    it.each(['Project', 'Home', 'Prefilled Home'] as const)('uses the Project defaults when opening New Session from %s', async entry => {
+        const home = await network.addHome(`https://project-team-defaults-${entry.toLowerCase().replace(' ', '-')}.test`, 'member');
         const scope = { serverId: home.id, accountId: 'member' };
         const sourceProfile = { id: 'project-profile', name: 'Project profile' };
         const machineProfile = { id: 'machine-profile', name: 'Machine profile' };
@@ -119,6 +119,9 @@ describe('shared Team defaults through New Session', () => {
         storage.getState().applySettingsLocal(settings);
         storage.getState().applyMachines([createMachineFixture({ id: 'machine-1', active: true, storageMode: 'plain' })], false,
             { sourceServerId: home.id });
+        if (entry === 'Prefilled Home') storage.getState().applyAuthoringMemory({
+            recentMachinePaths: [{ machineId: checkout.machineId, path: checkout.rootPath }],
+        });
         await vi.waitFor(() => expect(storage.getState().projectAccountRows?.workspaceRefs).toContainEqual(expect.objectContaining({ id: checkout.id })));
         const { buildProjectNewSessionOrigin, admitProjectAuthoringOrigin } = await import('@/components/projects/detail/projectRouteState');
         const { workspaceAddressFromRefV1 } = await import('@happier-dev/protocol/workspaces/workspaceRefResolutionV1');
@@ -209,7 +212,7 @@ describe('shared Team defaults through New Session', () => {
             }
             const saved = readNewSessionDraftFromRepository({ scope, draftId });
             expect(saved).not.toHaveProperty('approvalProfileId');
-            if (entry === 'Home') {
+            if (entry !== 'Project') {
                 expect(saved).not.toHaveProperty('projectContext');
                 expect(saved?.primaryTeamId).toBeFalsy();
             }

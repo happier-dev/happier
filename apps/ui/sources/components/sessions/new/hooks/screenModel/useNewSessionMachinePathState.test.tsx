@@ -1337,6 +1337,32 @@ describe('useNewSessionMachinePathState', () => {
         await hook.unmount();
     });
 
+    it('exposes the committed recent folder for Project lookup after switching computers', async () => {
+        const { useNewSessionMachinePathDraft, useNewSessionMachinePathStateFromDraft } = await import('./useNewSessionMachinePathState');
+        const { resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+        const home = await network.addHome('https://folder-placement-project.test', 'folder-member');
+        const serverId = resolveServerProfileScopeId(home);
+        const machines = toMachines({ id: 'machine-a' }, { id: 'machine-b' });
+        const recentMachinePaths = [{ machineId: 'machine-a', path: '/first/repo' }, { machineId: 'machine-b', path: '/second/repo' }];
+        const hook = await renderHook(() => {
+            const draft = useNewSessionMachinePathDraft({ serverId, machines, recentMachinePaths, machineIdParam: undefined, pathParam: undefined });
+            return useNewSessionMachinePathStateFromDraft(draft, {});
+        });
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({
+                selectedMachineId: 'machine-a', selectedPath: '/first/repo',
+                projectLookupFolder: { machineId: 'machine-a', path: '/first/repo' },
+            }));
+            await act(async () => hook.getCurrent().setSelectedMachineTarget({ machineId: 'machine-b' }));
+            expect(hook.getCurrent()).toMatchObject({
+                selectedMachineId: 'machine-b', selectedPath: '/second/repo',
+                projectLookupFolder: { machineId: 'machine-b', path: '/second/repo' },
+            });
+            await act(async () => hook.getCurrent().setDirectoryIntent({ kind: 'managed' }));
+            expect(hook.getCurrent().projectLookupFolder).toBeNull();
+        } finally { await hook.unmount(); }
+    });
+
     it('commits an explicit Machine and its Machine-scoped path through one target transition', async () => {
         const hook = await renderMachinePathState({
             machines: toMachines(

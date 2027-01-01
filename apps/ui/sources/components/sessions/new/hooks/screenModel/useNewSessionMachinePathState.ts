@@ -15,7 +15,7 @@ import { resolveManagedSessionDefaults, type ManagedSessionDefaultsContext, type
 import { isOwnComputerDefaultCandidate, resolvePreferredLaunchMachineId } from '@/components/settings/pickers/resolvePreferredMachineId';
 import { resolveMachineDestinationPurposeEligibility } from '@/components/sessions/new/components/machineSelection/buildMachineDestinationModel';
 import { normalizeOptionalParam } from '@/profileRouteParams';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isMachineReachable, type MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
 import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
@@ -313,6 +313,8 @@ type NewSessionMachinePathState = Readonly<{
     directoryKind: SessionDirectoryIntentV1['kind'];
     /** The intent the session is created with; `null` while a folder intent has no path yet. */
     directoryIntent: SessionDirectoryIntentV1 | null;
+    projectLookupFolder: NewSessionProjectLookupFolder | null;
+    projectLookupFolderPending: boolean;
     authoredDirectoryIntent: SessionDirectoryIntentV1 | null;
     offersDevcontainerWorkspace: boolean;
     directoryStartSource: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartComposerSourcesV1['directory'];
@@ -328,9 +330,14 @@ type NewSessionMachinePathState = Readonly<{
     managedWake: 'asleep' | 'starting' | undefined;
 }>;
 
-export type PickedNewSessionFolder = Readonly<{ scope: ServerAccountScope; machineId: string; path: string }>;
+export type NewSessionProjectLookupFolder = Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    machineId: string;
+    homeDir: string;
+    path: string;
+}>;
 
-/** Owns the editable placement before defaults are applied. A committed folder can supply its Project's defaults. */
+/** Owns the editable placement before defaults are applied. */
 export function useNewSessionMachinePathDraft(params: NewSessionMachinePathDraftParams) {
     // A repository seed may carry a matching folder. Without one, the person's
     // unrelated recent folders and the Machine's home are not suggestions.
@@ -455,14 +462,6 @@ export function useNewSessionMachinePathDraft(params: NewSessionMachinePathDraft
     const selectedPathDraftRef = React.useRef<string>(selectedPath);
     /** The person chose this very folder. A default shown in the field is not a choice. */
     const [directoryChosen, setDirectoryChosen] = React.useState(false);
-    const authoredTarget = authoredExecutionTarget?.kind === 'machine' ? authoredExecutionTarget.target : null;
-    const pickedPath = fixedDirectoryIntent?.kind === 'path' ? fixedDirectoryIntent.path : selectedPath;
-    const pickedNewSessionFolder: PickedNewSessionFolder | null = scope && authoredTarget && pickedPath
-        && areServerProfileIdentifiersEquivalent(authoredTarget.serverId, scope.serverId)
-        && (fixedDirectoryIntent?.kind ?? directoryKindState) === 'path'
-        && (fixedDirectoryIntent !== null || directoryChosen || normalizePathParam(params.pathParam) === pickedPath
-            || getPersistedPathForMachine(authoredTarget.machineId) === pickedPath)
-        ? { scope, machineId: authoredTarget.machineId, path: pickedPath } : null;
     return {
         params, binding, scope, liveInventory, readMachines, resolveRecentPathsForMachine,
         resolveMachineId, resolveCurrentDefaultMachineId, getPersistedPathForMachine, resolvePersistedMachineId,
@@ -470,7 +469,7 @@ export function useNewSessionMachinePathDraft(params: NewSessionMachinePathDraft
         authoredExecutionTarget, setExecutionTarget, managedMachineSelectionState, setManagedMachineSelection,
         fixedDirectoryIntent, directoryKindState, setDirectoryKindState, selectedPath, setSelectedPathState,
         selectedPathDraftRef, directoryChosen, setDirectoryChosen,
-        pickedNewSessionFolder, allowAutomaticFolder,
+        allowAutomaticFolder,
     };
 }
 
@@ -664,15 +663,14 @@ export function useNewSessionMachinePathStateFromDraft(
     const managedPlacementMachineKey = effectivePlacement?.kind === 'machine' && (placementDecision.source !== 'explicit' || placedByPreset)
         ? JSON.stringify([effectivePlacement.target.serverId, effectivePlacement.target.machineId, presetDirectory]) : null;
     const lastManagedPlacementMachineKeyRef = React.useRef<string | null>(null);
+    const nextManagedPath = selectedTargetInCurrentHome && lastManagedPlacementMachineKeyRef.current !== managedPlacementMachineKey
+        && !hasUserEditedPathRef.current && !normalizePathParam(params.pathParam)
+        ? presetDirectory || getBestPathForMachine(selectedMachineId) : null;
     React.useEffect(() => {
         if (!selectedTargetInCurrentHome) return;
-        const previousKey = lastManagedPlacementMachineKeyRef.current;
-        if (previousKey === managedPlacementMachineKey) return;
         lastManagedPlacementMachineKeyRef.current = managedPlacementMachineKey;
-        if (!managedPlacementMachineKey && previousKey === null) return;
-        if (hasUserEditedPathRef.current || normalizePathParam(params.pathParam)) return;
-        applyCommittedSelectedPath(presetDirectory || getBestPathForMachine(selectedMachineId));
-    }, [applyCommittedSelectedPath, getBestPathForMachine, managedPlacementMachineKey, params.pathParam, presetDirectory, selectedMachineId, selectedTargetInCurrentHome]);
+        if (nextManagedPath !== null) applyCommittedSelectedPath(nextManagedPath);
+    }, [applyCommittedSelectedPath, managedPlacementMachineKey, nextManagedPath, selectedTargetInCurrentHome]);
 
     /**
      * Is this selection a *qualified target change*?
@@ -1100,6 +1098,14 @@ export function useNewSessionMachinePathStateFromDraft(
         const path = readWorkspacePathSpellingV1(selectedPath);
         return path ? { kind: 'path', path } : null;
     }, [directoryKind, fixedDirectoryIntent, selectedPath, selectedTargetInCurrentHome]);
+    // A replacement Machine and the previous Machine's prefill can coexist for one render.
+    const projectLookupFolderPending = !fixedDirectoryIntent && nextManagedPath !== null && nextManagedPath !== selectedPath;
+    const projectPath = !managedMachineSelection && !projectLookupFolderPending && directoryIntent?.kind === 'path'
+        ? directoryIntent.path : null;
+    const projectLookupFolder = React.useMemo<NewSessionProjectLookupFolder | null>(() =>
+        scope && binding && scopedSelectedMachineId && projectPath
+            ? { lifetime: binding, machineId: scopedSelectedMachineId, homeDir: machineHomeDir, path: projectPath } : null,
+    [binding, machineHomeDir, projectPath, scope, scopedSelectedMachineId]);
     const scopedDirectoryPreflight = useNewSessionDirectoryPreflight({ machineId: scopedSelectedMachineId, binding,
         // The accepted-input owner wakes first, then prepares/validates this exact directory.
         enabled: !managedWake && memberPlacement && !ownIsolation.launchPreparable && directoryIntent?.kind === 'path',
@@ -1160,6 +1166,8 @@ export function useNewSessionMachinePathStateFromDraft(
         folderChoiceRequired: !allowAutomaticFolder && directoryKind === 'path' && !effectivePath,
         directoryKind,
         directoryIntent,
+        projectLookupFolder,
+        projectLookupFolderPending,
         offersDevcontainerWorkspace,
         authoredDirectoryIntent: fixedDirectoryIntent || hasAuthoredDirectory || directoryKind !== 'path'
             || Boolean(normalizePathParam(params.persistedPath)) ? directoryIntent : null,

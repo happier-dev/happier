@@ -1909,6 +1909,8 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             agentType: 'claude', agentTarget: agentTarget('claude'), permissionMode: 'yolo',
             acpSessionModeId: null, updatedAt: persistedDraft.updatedAt,
         } });
+        const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        applyProjectAccountRowsFixture(fixtureStorage);
         const mounted = await renderNewSessionScreenModel(() => {}, { draftId });
         await settleNewSessionScreenModel();
         const composer = () => {

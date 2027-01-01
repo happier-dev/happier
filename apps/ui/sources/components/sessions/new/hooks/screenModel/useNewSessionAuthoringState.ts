@@ -68,6 +68,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
     access?: SessionAuthoringDraft['access'];
     primaryTeamId?: SessionAuthoringDraft['primaryTeamId'];
     projectContext?: SessionAuthoringDraft['projectContext'];
+    inferredProjectContext?: NonNullable<SessionAuthoringDraft['projectContext']>;
     teamCredentialBindings?: SessionAuthoringDraft['teamCredentialBindings'];
     initialTriggers?: SessionAuthoringDraft['initialTriggers'];
     getSessionName?: () => string;
@@ -204,7 +205,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         organizationPlacement: params.organizationPlacement,
         access: params.access,
         primaryTeamId: params.primaryTeamId,
-        projectContext: params.projectContext,
+        projectContext: params.projectContext === undefined ? params.inferredProjectContext : params.projectContext,
         teamCredentialBindings: params.teamCredentialBindings,
         initialTriggers: params.initialTriggers,
         prompt: sessionPrompt,
@@ -273,6 +274,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         params.access,
         params.primaryTeamId,
         params.projectContext,
+        params.inferredProjectContext,
         params.teamCredentialBindings,
         params.initialTriggers,
         params.selectedProfileId,
@@ -326,7 +328,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
             draft = { ...draft, automation: params.automationDraft };
         }
         // A Preset's "no folder" is never saved as the person's own choice: another Preset may bring the folder back.
-        draft = { ...draft, directoryKind: params.directoryKind,
+        draft = { ...draft, directoryKind: params.directoryKind, projectContext: params.projectContext,
             ...(params.checkoutForPersistence && !agentEnvironment ? { checkoutCreationDraft: params.checkoutForPersistence.value } : {}) };
         if (agentEnvironment) {
             draft = {
@@ -410,6 +412,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         params.checkoutForPersistence?.value,
         params.checkoutCreationDraft,
         params.directoryKind,
+        params.projectContext,
         params.resumeSessionId,
         params.sessionPlacement,
         params.staticAgentId,

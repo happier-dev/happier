@@ -738,6 +738,7 @@ describe('multi-Home Session creation composition', () => {
 
     async function renderProductionCreateCaller(params: Parameters<typeof arrangeProductionCreateBoundary>[0] & Readonly<{
         draftId?: string;
+        beforeMount?: () => Promise<void>;
         mountTemporaryController?: boolean;
         mountWorkflowComposer?: boolean;
         dockedHost?: import('../navigation/newSessionHost').NewSessionEmbeddedHost;
@@ -746,6 +747,7 @@ describe('multi-Home Session creation composition', () => {
         submissionCheckout?: NonNullable<Parameters<typeof useNewSessionScreenModel>[0]>['submissionCheckout'];
     }>) {
         await arrangeProductionCreateBoundary(params);
+        await params.beforeMount?.();
         const draftId = params.draftId ?? crypto.randomUUID();
         const activeProfile = profiles.getServerProfileById(params.activeServerId);
         if (!activeProfile) throw new Error('Creation fixture has no active Home profile');
@@ -7331,6 +7333,102 @@ describe('multi-Home Session creation composition', () => {
         expect(record.ownerMetadata.v.work?.authoringOriginV1).toBeUndefined();
     });
 
+    it('shows a fixed Team setting for an untouched Project folder and sends its Project context', async () => {
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { teamSummaryFixture, teamPolicyFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { ProjectSourcesReadOutputV1Schema } = await import('@happier-dev/protocol/projects/sources/projectSourceV1');
+        const features = createRootLayoutFeaturesResponse({ features: { teams: { enabled: true } } });
+        const directory = '/workspace/prefilled-project';
+        const team = teamSummaryFixture({ viewerRole: 'member', policy: teamPolicyFixture({
+            managedDefaultsStatus: 'available', managedDefaults: { groups: {}, team: {
+                fixedSettings: { coordinationHelperQuietReport: { afterMinutes: 30 } },
+            } },
+        }) });
+        const source = { id: 'prefilled-source', name: 'Shared project', revision: 1,
+            owner: { kind: 'team', teamId: team.id }, audience: [], createdByAccountId: 'owner' };
+        let homeIdentity: string | null = null;
+        const checkout = () => ({ id: 'prefilled-checkout', serverId: homeIdentity!, machineId: 'machine-b',
+            rootPath: directory, projectKey: 'prefilled-project', createdAtMs: 1, source: { sourceId: source.id, revision: source.revision } });
+        let sourceRequested = false;
+        const releaseSource = createDeferred<void>();
+        sessionHttpBoundary = async url => {
+            const { pathname } = new URL(url);
+            if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') return Response.json({ ...features,
+                capabilities: { ...features.capabilities, serverIdentity: { serverIdentityId: homeIdentity } } });
+            if (pathname === '/v1/teams/list') return Response.json({ items: [team], nextCursor: null });
+            if (pathname === '/v1/teams/get') return Response.json(team);
+            if (pathname === '/v1/home/governance/get') return Response.json({ homeDefaults: null });
+            if (pathname === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [checkout()] }));
+            if (pathname === '/v1/account/project-rows/read') return Response.json({ status: 'absent' });
+            if (pathname === `/v1/projects/sources/${source.id}`) {
+                sourceRequested = true;
+                await releaseSource.promise;
+                return Response.json(ProjectSourcesReadOutputV1Schema.parse({ ok: true, source, canManage: false, sessionDefaults: { revision: 1, defaults: {
+                    placement: { kind: 'machine', target: { serverId: checkout().serverId, machineId: 'elsewhere' } },
+                } } }));
+            }
+            return coreHttp(pathname);
+        };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('prefilled-project', { applyConnectionManager: true,
+            beforeActivateHome: async home => { homeIdentity = home.serverIdentityId!; } }));
+        routeBoundary.params = { spawnServerId: homeAScopeId };
+        const hook = await renderProductionCreateCaller({
+            activeServerId: homeAScopeId,
+            targetServerId: homeAScopeId,
+            beforeMount: async () => {
+                await sync!.refreshMachinesThrottled({ force: true });
+                expect(storage.getState().machines['machine-b']?.metadata?.homeDir).toBe('/workspace');
+                const projectRows = await sync!.projectAccountRowsOwnerFor({ serverId: homeAScopeId, accountId: 'account-a' });
+                if (!projectRows) throw new Error('Expected the Home’s Project rows owner');
+                const census = await projectRows.read();
+                expect(census.workspaceRefs).toContainEqual(expect.objectContaining({ id: checkout().id }));
+                await sync!.applyAuthoringMemoryDelta({ recentMachinePath: { machineId: 'machine-b', path: directory } });
+            },
+        });
+        const composer = () => {
+            const model = hook.getCurrent();
+            return model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer;
+        };
+        try {
+            await act(async () => composer().promptStore.setPrompt('Start in the remembered Project folder.'));
+            const projectRead = () => hook.getCurrent().managedDefaults?.projectRead;
+            await vi.waitFor(() => expect(projectRead()?.input).toMatchObject({ projectRef: { projectKey: checkout().projectKey } }));
+            await vi.waitFor(() => expect(sourceRequested).toBe(true));
+            expect(composer().canCreate).toBe(false);
+            expect(sessionSpawnCalls()).toHaveLength(0);
+            await act(async () => releaseSource.resolve());
+            await vi.waitFor(() => expect(projectRead()?.data, JSON.stringify({ input: projectRead()?.input, status: projectRead()?.status, error: projectRead()?.error })).toMatchObject({ source: { id: source.id } }));
+            await vi.waitFor(() => expect(composer().canCreate).toBe(true));
+            const renderOptions = composer().agentInputExtraActionChips?.find(chip => chip.controlId === 'options')?.collapsedContentPopover?.renderContent;
+            if (typeof renderOptions !== 'function') throw new Error('Expected Before it starts');
+            const options = await renderScreen(<>{renderOptions({ requestClose: () => {}, maxHeight: 560 })}</>);
+            try {
+                const line = 'before-start.coordinationHelperQuietReport';
+                expect(options.findByTestId(`${line}.from`)?.props.children).toBe('leveledSettings.source.fixedBy');
+                await options.pressByTestIdAsync(line);
+                expect(options.findByTestId(`${line}:5`)).toBeNull();
+            } finally { await options.unmount(); }
+            socketBoundary.result = { type: 'pending', outcome: 'unknown', retryWithSameCreationKey: true };
+            await act(async () => { await readProductionCreateAction(hook.getCurrent())({ initialMessage: 'skip' }); });
+            await vi.waitFor(() => expect(sessionSpawnCalls(), readStartFailure(hook.getCurrent())?.text).toHaveLength(1));
+            const receiver = sessionCreationHttpBoundaries.get(new URL(homeA.serverUrl).origin);
+            expect(receiver?.requests[0]?.input).toMatchObject({ projectContext: {
+                projectRef: { serverId: homeAScopeId, projectKey: checkout().projectKey },
+                sourceRef: { serverId: homeAScopeId, sourceId: source.id },
+            } });
+            expect(sessionSpawnCalls()[0]?.input).toMatchObject({
+                executionTarget: { serverId: homeAScopeId, machineId: 'machine-b' },
+                directory: { kind: 'path', path: directory },
+            });
+        } finally {
+            releaseSource.resolve();
+            await hook.unmount();
+        }
+    });
+
     it.each([true, false])('reads Project defaults once per qualified Project for the composer and working-folder hint (same: %s)', async (sameProject) => {
         // Project defaults are an Account read, so the Home needs its connection.
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
@@ -7718,6 +7816,10 @@ describe('multi-Home Session creation composition', () => {
                 permissionMode: 'default' as const, permissionModeExplicit: false }),
             updatedAt: 1, entryIntent: 'session',
         } });
+        // The Project census is separate from the Account Settings read held below.
+        const projectRows = await sync!.projectAccountRowsOwnerFor(scope);
+        if (!projectRows) throw new Error('Expected the Home’s Project rows owner');
+        await projectRows.read();
         await saveForegroundDraft(scope, address);
         await act(async () => refreshProfileCatalog(scope));
         socketBoundary.result = {
@@ -7941,6 +8043,11 @@ describe('multi-Home Session creation composition', () => {
             const settings = { ...storage.getState().settings,
                 newSessionDefaultCheckoutModeV1: options.accountDefault ? 'git_worktree' : 'current_path' };
             storage.getState().applySettings(settings as never, 1);
+            if (options.openingSettings) {
+                const projectRows = await sync!.projectAccountRowsOwnerFor(scope);
+                if (!projectRows) throw new Error('Expected the Home’s Project rows owner');
+                await projectRows.read();
+            }
             const hook = await open();
             await act(async () => storage.getState().applySettings(settings as never, 2));
             await flushHookEffects();

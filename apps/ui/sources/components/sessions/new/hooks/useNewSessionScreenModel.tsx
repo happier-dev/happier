@@ -227,7 +227,7 @@ import { projectSessionDefaultsSelectionForHome } from '@/hooks/projects/useProj
 import { resolveProjectRoutePathForSurface } from '@/components/workspaceCockpit/project/projectCockpitState';
 import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/workspaceRefs';
-import { useNewSessionProjectContext } from './useNewSessionProjectContext';
+import { useNewSessionAuthoredProjectContext, useNewSessionProjectContext } from './useNewSessionProjectContext';
 import { useNewSessionProjectSetup } from './useNewSessionProjectSetup';
 import { buildManagedSessionDefaultsContext, resolveManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
 import { useNewSessionCapabilitiesChip } from '@/components/sessions/capabilities/useSessionCapabilitiesChip';
@@ -1201,12 +1201,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         cacheScopeKey: capabilityServerId,
     });
     const suppliedProjectContext = input?.projectContext !== undefined ? input.projectContext : hydratedTempAuthoringDraft?.projectContext;
-    const { selection: projectContext, authoredSelection: authoredProjectContext } = useNewSessionProjectContext(
-        suppliedProjectContext, persistedDraft, draftScope, hostBoundMachineId ? null : placementDraft.pickedNewSessionFolder,
-    );
+    const authoredProjectContext = useNewSessionAuthoredProjectContext(suppliedProjectContext, persistedDraft, draftScope);
     // The draft keeps its Project while another Home is chosen; only that Project's own Home reads its defaults.
-    const launchProjectContext = projectSessionDefaultsSelectionForHome(projectContext, targetServerId);
-    // A Project inferred from a folder stays tied to that folder. The Machine resolves the actual launch directory.
     const authoredProjectForHome = projectSessionDefaultsSelectionForHome(authoredProjectContext, targetServerId);
     const launchProject = React.useMemo(() => ({ selection: authoredProjectForHome }), [authoredProjectForHome]);
     const [approvalProfileEdit, setApprovalProfileEdit] = React.useState<Readonly<{
@@ -1405,24 +1401,20 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // Placement needs the same pushed Team context before the machine-dependent
     // Agent catalog resolves. Each field owner resolves its final Agent below.
     // A host-bound start gets the Account's defaults from its host; its own sign-in can't read them.
-    const managedSessionDefaults = useManagedSessionDefaults({
+    const defaultsInput = {
         enabled: backgroundDetailsReady && hostBoundMachineId === null,
         serverId: targetServerId ?? '',
         teamId: accessDraftState.primaryTeamId,
         access: accessDraftState.access,
-        projectContext: launchProjectContext,
         memberDefaults: memberSessionDefaults,
         explicitChoices: explicitApprovalProfileChoice,
         agentTargetKey: resolveBackendTargetKeyV2(routeBackendTarget ?? hydratedTempBackendTarget
             ?? hydratedPersistedBackendTarget ?? { kind: 'backend', backendId: DEFAULT_AGENT_ID }),
-    });
-    const projectOwnerTeamId = managedSessionDefaults.projectRead.projectTeamId;
-    projectTeamId.current = accessDraftState.primaryTeamId === null ? projectOwnerTeamId : null;
-    // Session admission completes an omitted Start as with this winner. Show it without authoring it.
-    const projectPresetId = React.useMemo(() => !launchProjectContext || authoredAgentChoice
-        || sourceContextState.sourceContext || resumeSessionId.trim() ? null
-        : resolveManagedSessionDefaults({ ...managedSessionDefaults.read.context, agentTargetKey: '' }).startAsPresetId.value ?? null,
-    [authoredAgentChoice, managedSessionDefaults.read.context, launchProjectContext, resumeSessionId, sourceContextState.sourceContext]);
+    };
+    const placementDefaults = useManagedSessionDefaults({ ...defaultsInput, projectContext: authoredProjectForHome });
+    const inheritsProjectPreset = !authoredAgentChoice && !sourceContextState.sourceContext && !resumeSessionId.trim();
+    const placementProjectPresetId = inheritsProjectPreset && authoredProjectForHome
+        ? resolveManagedSessionDefaults({ ...placementDefaults.read.context, agentTargetKey: '' }).startAsPresetId.value ?? null : null;
     const hasActionDefault = persistedDraft?.actionDefault !== undefined;
     const { profiles: launchProfiles, hasCompleteData, stale, status: profileCatalogStatus } = useHomeAiLaunchProfileCatalog(
         targetServerId ? temporaryComputerTargetScope : accountSettingsScope, undefined, newSessionRouteIsFocused && newSessionLayoutPresented,
@@ -1503,7 +1495,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
 
     // Read before the Machine is settled: the Agents that Machine offers decide the rest of the Preset.
     const placedProfileId = selectedRoleId || selectedCrewId ? null
-        : (authoredProfileId === undefined ? initialProfileAuthoringIntent.profileId : authoredProfileId) ?? projectPresetId;
+        : (authoredProfileId === undefined ? initialProfileAuthoringIntent.profileId : authoredProfileId) ?? placementProjectPresetId;
     const placedRow = placedProfileId ? profileMap.get(placedProfileId) : undefined;
     const placedProfile = placedRow && isProfileEnabled(placedRow, profileEnabledById)
         ? launchProfiles.find(row => row.id === placedProfileId) : undefined;
@@ -1544,6 +1536,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         folderChoiceRequired,
         directoryKind: chosenDirectoryKind,
         authoredDirectoryIntent,
+        projectLookupFolder,
+        projectLookupFolderPending,
         offersDevcontainerWorkspace,
         directoryIntentFixed,
         directoryStartSource,
@@ -1553,8 +1547,29 @@ export function useNewSessionScreenModel(input?: Readonly<{
         getBestPathForMachine,
     } = useNewSessionMachinePathStateFromDraft(placementDraft, {
         presetPlacement,
-        managedDefaults: managedSessionDefaults.read.context,
+        managedDefaults: placementDefaults.read.context,
     });
+    // The folder can supply the Project's setup after placement settles. An explicitly
+    // opened Project can place a Session before a folder is selected.
+    const canInferProject = defaultsInput.enabled && authoredProjectContext === undefined && !persistedDraft?.authoringOrigin;
+    const independentPresetDirectory = placedProfile && isLaunchProfileV2(placedProfile)
+        ? resolveLaunchProfilePlacementDirectoryIntentV1(placedProfile.placement) : null;
+    const folderProject = useNewSessionProjectContext(canInferProject
+        && (authoredDirectoryIntent || !independentPresetDirectory || independentPresetDirectory.kind === 'path')
+        ? projectLookupFolder : null);
+    const inferredProjectContext = folderProject.selection;
+    const launchProjectContext = authoredProjectForHome ?? inferredProjectContext;
+    const inferredDefaults = useManagedSessionDefaults({
+        ...defaultsInput, enabled: inferredProjectContext !== undefined, projectContext: inferredProjectContext,
+    });
+    const managedSessionDefaults = inferredProjectContext ? inferredDefaults : placementDefaults;
+    const projectOwnerTeamId = managedSessionDefaults.projectRead.projectTeamId;
+    projectTeamId.current = accessDraftState.primaryTeamId === null ? projectOwnerTeamId : null;
+    const projectPresetId = inferredProjectContext && inheritsProjectPreset
+        ? resolveManagedSessionDefaults({ ...managedSessionDefaults.read.context, agentTargetKey: '' }).startAsPresetId.value ?? null
+        : placementProjectPresetId;
+    const launchDirectoryIntent = authoredDirectoryIntent ?? (inferredProjectContext && projectPresetId && projectLookupFolder
+        ? { kind: 'path' as const, path: projectLookupFolder.path } : undefined);
     const effectiveWorktreeRouteMode = React.useMemo(() => {
         const normalizedWorktreeParam = normalizeOptionalParam(worktreeParam);
         const raw = typeof normalizedWorktreeParam === 'string' ? normalizedWorktreeParam.trim() : '';
@@ -1734,14 +1749,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
         accountTarget: PersistedBackendTargetRefV2;
         authoredTarget: PersistedBackendTargetRefV2 | null;
     }>) => routingByKey ? resolveSessionStartV1({
-        composer: { directory: authoredDirectoryIntent ?? undefined, target: authoredTarget ? toStartRouting(authoredTarget) : undefined, settings: startSettings },
+        composer: { directory: launchDirectoryIntent, target: authoredTarget ? toStartRouting(authoredTarget) : undefined, settings: startSettings },
         preset,
         row: crewLeadSetup,
         role: startRole ? { ok: true, selection: startRole } : undefined,
         managed: managedSessionDefaults.read.context,
         account: { target: toStartRouting(accountTarget) },
         routingFor: key => routingByKey.get(readBackendTargetKeyV2(key) ?? key),
-    }) : null, [authoredDirectoryIntent, crewLeadSetup, managedSessionDefaults.read.context, preset, routingByKey, startRole, startSettings, toStartRouting]);
+    }) : null, [launchDirectoryIntent, crewLeadSetup, managedSessionDefaults.read.context, preset, routingByKey, startRole, startSettings, toStartRouting]);
     const [isCreatingLocally, setIsCreating] = React.useState(false);
     const [temporaryComputerLaunchActive, setTemporaryComputerLaunchActive] = React.useState(false);
     const actionOperationReconciliationCallbacksRef = React.useRef<Readonly<{
@@ -3846,6 +3861,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         primaryTeamId: launchAccess.primaryTeamId,
         accessForPersistence,
         projectContext: authoredProjectContext,
+        inferredProjectContext,
         teamCredentialBindings,
         selectedMachine,
         selectedMachineSpawnReadiness,
@@ -5441,14 +5457,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const resolvedStart = React.useMemo(() => {
         const target = toStartRouting(backendTarget);
         const managed = creationDefaultsContext;
-        const chosenPlace = placementForPersistence.placementExplicit === true;
+        const chosenPlace = inferredProjectContext !== undefined || placementForPersistence.placementExplicit === true;
         const localSessionPlacement = projectFilesPlacement.localSessionPlacement;
         return target ? resolveSessionStartV1({
             composer: {
                 target: authoredBackendTarget ? target : undefined,
                 modelSelection: modelSelectionForPersistence,
                 permissionMode: permissionModeExplicit ? parsePermissionIntentAlias(permissionMode) ?? undefined : undefined,
-                directory: authoredDirectoryIntent ?? undefined,
+                directory: launchDirectoryIntent,
                 approvalProfileId,
                 settings: startSettings,
                 placement: chosenPlace && localSessionPlacement && localSessionPlacement.kind !== 'managed' ? localSessionPlacement : undefined,
@@ -5467,7 +5483,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 return routingByKey?.get(targetKey) ?? (targetKey === target.key || targetKey === selectedBackendTargetKey ? target : undefined);
             },
         }) : null;
-    }, [approvalProfileId, authoredBackendTarget, authoredDirectoryIntent, authoredSelectedProfileId, backendTarget, creationDefaultsContext, crewLeadSetup,
+    }, [approvalProfileId, authoredBackendTarget, authoredSelectedProfileId, backendTarget, creationDefaultsContext, crewLeadSetup, inferredProjectContext, launchDirectoryIntent,
         modelSelectionForPersistence, permissionMode, permissionModeExplicit, placementForPersistence, preset, projectFilesPlacement.localSessionPlacement,
         routingByKey, selectedBackendTargetKey, selectedMachineId, startRole, startSettings, targetServerId, toStartRouting]);
     const approvalInvolvement = useNewSessionApprovalInvolvement({
@@ -5522,9 +5538,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
         sessionStartComposerSources,
         managedDefaultsUnavailable: managedSessionDefaults.projectRead.data?.unavailableDefaults,
         managedDefaultsAuthoredChoices: {
-            ...(placementForPersistence.placementExplicit === true && placementForPersistence.executionTarget?.kind === 'machine'
-                ? { executionTarget: placementForPersistence.executionTarget.target } : {}),
-            ...(placementForPersistence.placementExplicit === true && effectiveCurrentAuthoringDraft.sessionPlacement
+            ...(inferredProjectContext && executionTarget?.kind === 'machine'
+                ? { executionTarget: executionTarget.target }
+                : placementForPersistence.placementExplicit === true && placementForPersistence.executionTarget?.kind === 'machine'
+                    ? { executionTarget: placementForPersistence.executionTarget.target } : {}),
+            ...((inferredProjectContext || placementForPersistence.placementExplicit === true) && effectiveCurrentAuthoringDraft.sessionPlacement
                 ? { sessionPlacement: effectiveCurrentAuthoringDraft.sessionPlacement } : {}),
         },
         onStartAnother: input?.onStartAnother,
@@ -5754,6 +5772,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 ?? (directoryPreflight.code ? t('newSession.requesterFoldersFailed') : t('common.loading')) },
         { ready: !configuredTargetBlocksStart,
             reason: agentLaunchBlockedReason ?? (creationProfile ? null : `${t('settings.acpCatalog')} · ${t('common.unavailable')}`) },
+        { ready: !canInferProject || (!projectLookupFolderPending && !folderProject.reading), reason: null },
         // What follows judges the Agent on screen, which nobody chose and which may still change.
         { ready: !awaitsDefaultAgent, reason: null, awaitsAgent: true },
         resolveNewSessionCredentialDefaultsRequirement({ status: poolMaySupplyLaunchRoute ? 'ready' : connectedAccountDefaultsStatus,
