@@ -6,9 +6,6 @@ import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from "@happier-dev/protocol/actions/ac
 import { projectExternalActionMachineRuntimeDemandV1 } from "@happier-dev/protocol/actions/actionSpecs";
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from "@happier-dev/protocol/actions/externalActionApi";
 import { sealExternalActionRequestV2 } from "@happier-dev/protocol/actions/externalActionEncryption";
-import { createExternalOAuthFinalizeContinuationV1 } from "@happier-dev/protocol/auth/externalOAuth";
-import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/auth/keyChallenge";
-import { signInitialAccountMlDsa65Proof } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { computeContentPublicKeyFingerprint, decodeBase64, encodeBase64, MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, sealSessionOwnerMetadataEnvelopeV1 } from "@happier-dev/protocol";
 import { encodeBase64 as encodeProtocolBase64 } from "@happier-dev/protocol/crypto/base64";
 import { MachineAccessRecipientCensusResponseV1Schema, MachineRecipientKeyEnvelopeCommitResponseV1Schema } from "@happier-dev/protocol/machines/machineAccessV1";
@@ -18,6 +15,14 @@ import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountSco
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { openSessionDataKeyBundle, sealSessionDataKeyBundleV0 } from "@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto";
+import { ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_TOKEN_UTF8_BYTES } from "@happier-dev/protocol/auth/accountDirectory";
+import { openHomeEnrollmentTokenOther } from "@happier-dev/protocol/crypto/homeEnrollmentTokenOther";
+import {
+    computeHomeQrBindingProofV2,
+    deriveHomeQrRendezvousSecretV2,
+    deriveHomeQrRendezvousVerifierV2,
+    sealHomeQrProvisioningResponseV2,
+} from "@happier-dev/protocol/crypto/qrProvisioningV2";
 import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { sealSessionDataKeyEnvelopeItemV1 } from "@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1";
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
@@ -26,7 +31,7 @@ import { homeDomainActionTransportV1 } from "@happier-dev/protocol/actions/homeD
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from "@happier-dev/protocol/connect/legacyConnectedServiceCompatibility";
 import { sealQualifiedConnectedAccountContentEnvelope } from "@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope";
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusResponseV1Schema } from "@happier-dev/protocol/crypto/privateLabelRecipientCensusV1";
-import { TeamCredentialResourceEntitledPageV1Schema, teamCredentialDisplayNamePrivateLabelBindingV1 } from "@happier-dev/protocol/teams/credentials/resourceV1";
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceEntitledPageV1Schema, teamCredentialDisplayNamePrivateLabelBindingV1 } from "@happier-dev/protocol/teams/credentials/resourceV1";
 import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1 } from "@happier-dev/protocol/sessions/messages/sessionInputAdmission";
 import { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT } from "@happier-dev/protocol/sessions/runtime/activity/transport";
 import { SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, SessionHumanPresenceSnapshotV1Schema, SessionHumanPresenceVisibleReplaceResultV1Schema } from "@happier-dev/protocol/sessions";
@@ -36,7 +41,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 
 import { registerPrivateLabelRecipientCensusRoute } from "@/app/api/routes/account/registerPrivateLabelRecipientCensusRoute";
 import { sealE2eePrivateLabelForCensus } from "@/testkit/privateLabelFixture";
-import { registerAuthEntryRoute } from "@/app/api/routes/auth/registerAuthEntryRoute";
+import { authRoutes } from "@/app/api/routes/auth/authRoutes";
 import { registerExternalActionRoutes } from "@/app/api/routes/actions/registerExternalActionRoutes";
 import { connectRoutes } from "@/app/api/routes/connect/connectRoutes";
 import { signExternalOAuthFinalize } from "@/app/api/routes/connect/testkit/externalOAuthFinalizeProof";
@@ -44,7 +49,6 @@ import { homeGovernanceRoutes } from "@/app/api/routes/home/homeGovernanceRoutes
 import { startOidcStubServer } from "@/app/api/testkit/oidcStub";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { auth } from "@/app/auth/auth";
-import { issueKeyChallengeV2 } from "@/app/auth/keyChallengeV2";
 import { machinesRoutes } from "@/app/api/routes/machines/machinesRoutes";
 import { billingRoutes } from "@/app/billing/registerBillingRoutes";
 import { createPolarSimulator, productId, signingKey } from "@/app/billing/teamPlanPolar.testkit";
@@ -82,6 +86,7 @@ it.each(["free", "paid"] as const)("company sign-in through Team departure and r
         HAPPIER_CANONICAL_SERVER_URL: homeOrigin,
         HAPPIER_PUBLIC_SERVER_URL: homeOrigin,
         HAPPIER_WEBAPP_URL: "https://app.example.test",
+        HAPPIER_FEATURE_AUTH_PAIRING__DESKTOP_QR_MOBILE_SCAN_ENABLED: "1",
         HAPPIER_FEATURE_TEAMS__ENABLED: "1",
         HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: "1",
         HAPPIER_FEATURE_PROVIDERS__ENABLED: "1",
@@ -140,7 +145,7 @@ it.each(["free", "paid"] as const)("company sign-in through Team departure and r
     registerExternalActionRoutes(app);
     registerPrivateLabelRecipientCensusRoute(app);
     homeGovernanceRoutes(app);
-    registerAuthEntryRoute(app, { isEmailDeliveryReady: () => false });
+    authRoutes(app, { isEmailDeliveryReady: () => false });
     registerTeamRoutes(app);
     sessionRoutes(app);
     sessionPendingRoutes(app);
@@ -212,7 +217,10 @@ it.each(["free", "paid"] as const)("company sign-in through Team departure and r
         },
     }), "computer publishes its credential broker capability").toMatchObject({ result: "success" });
     await enrollE2eeFixtureAccount(ownerId, ownerIdentity.recoverySecret);
-    const ownerToken = await createAccountTokenForTests(ownerId, { kind: "account", authority: "present_user", signIn: "new" });
+    const ownerToken = await auth.createToken(ownerId, undefined, {
+        kind: "account", authority: "present_user", signIn: "new",
+        authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+    });
     const owner = {
         id: ownerId, homeId: await getOrCreateServerIdentityId(),
         contentRoot: deriveAccountContentRootV2(ownerIdentity.recoverySecret),
@@ -248,9 +256,28 @@ it.each(["free", "paid"] as const)("company sign-in through Team departure and r
     });
     const enabled = await teamPost("/v1/teams/identity/connections/enable", { connectionId: connection.id, expectedRevision: connection.revision });
     expect(enabled.connection).toMatchObject({ enabled: true, state: "connected" });
-    await teamPost("/v1/teams/policy/set", { admissionMode: "jit", defaultSessionHistoryAccess: "from_membership" });
+    await teamPost("/v1/teams/policy/set", {
+        admissionMode: "jit", defaultSessionHistoryAccess: "from_membership",
+        previousAuthenticationPolicy: null,
+        authenticationPolicy: {
+            v: 1, mode: "restricted", accepted: [
+                { kind: "home_method", methodId: "key_challenge" },
+                { kind: "team_connection", connectionId: enabled.connection.id },
+            ],
+        },
+    });
 
-    async function signIn(subject: ReturnType<typeof companyPerson>, enrolled = false) {
+    async function companyOAuthReturn(path: string, query: URLSearchParams, token?: string) {
+        const start = ok(await send("GET", `${path}/params?${query}`, token), "start Team OAuth");
+        const redirect = await externalFetch(start.url, { redirect: "manual" });
+        expect(redirect.status, "issuer redirects to Home").toBe(302);
+        const callback = new URL(redirect.headers.get("location")!);
+        const home = await send("GET", callback.pathname + callback.search);
+        expect(home.statusCode, "Home redirects to App").toBe(302);
+        return new URL(String(home.headers.location)).searchParams;
+    }
+
+    async function signIn(subject: ReturnType<typeof companyPerson>) {
         person = subject;
         const page = await entry();
         const action = page.actions?.find((candidate: { origin?: string }) => candidate.origin === "team");
@@ -260,40 +287,18 @@ it.each(["free", "paid"] as const)("company sign-in through Team departure and r
             publicKey: encodeBase64(subject.signingKeyPair.publicKey),
         });
         const path = `/v1/auth/external/${action.methodId}`;
-        const start = ok(await send("GET", `${path}/params?${query}`), "start Team OAuth");
-        const redirect = await externalFetch(start.url, { redirect: "manual" });
-        expect(redirect.status, "issuer redirects to Home").toBe(302);
-        const callback = new URL(redirect.headers.get("location")!);
-        const home = await send("GET", callback.pathname + callback.search);
-        expect(home.statusCode, "Home redirects to App").toBe(302);
-        const result = new URL(String(home.headers.location));
-        const pending = result.searchParams.get("pending");
-        if (!pending) return { error: result.searchParams.get("error"), response: null };
-        const proof = enrolled
-            ? await signEnrolledFinalize(action.methodId, pending, subject)
-            : await signExternalOAuthFinalize({ providerId: action.methodId, pending, signingKeyPair: subject.signingKeyPair, username: subject.name });
+        const result = await companyOAuthReturn(path, query);
+        const pending = result.get("pending");
+        if (!pending) return { error: result.get("error"), response: null };
+        const proof = await signExternalOAuthFinalize({ providerId: action.methodId, pending, signingKeyPair: subject.signingKeyPair, username: subject.name });
         const response = await send("POST", `${path}/finalize`, undefined, {
             pending, ...proof, username: subject.name, contentPublicKey: encodeBase64(subject.binding.contentPublicKey),
             contentPublicKeySig: encodeBase64(subject.binding.contentPublicKeySig),
         });
         return { error: response.statusCode >= 400 ? response.json().error : null, response };
     }
-    async function signEnrolledFinalize(providerId: string, pending: string, subject: ReturnType<typeof companyPerson>) {
-        const continuation = createExternalOAuthFinalizeContinuationV1({ providerId, pending, username: subject.name });
-        const challenge = await issueKeyChallengeV2({ purpose: "account", continuation, env: process.env });
-        if (!challenge) throw new Error("Missing enrolled Account OAuth challenge");
-        const proofSuite = "ml-dsa-65";
-        const signingInput = createKeyChallengeProofSigningInputV3({
-            proofSuite, purpose: continuation.kind, credentialKind: "account", locator: subject.signingKeyPair.publicKey,
-            challenge, continuation: continuation.digest,
-        });
-        return {
-            publicKey: encodeBase64(subject.signingKeyPair.publicKey), challengeId: challenge.challengeId, proofSuite,
-            signature: encodeBase64(await signInitialAccountMlDsa65Proof(signingInput, subject.recoverySecret, tweetnacl.randomBytes)),
-        };
-    }
-    async function signInAccount(subject: ReturnType<typeof companyPerson>, enrolled = false) {
-        const attempt = await signIn(subject, enrolled);
+    async function signInAccount(subject: ReturnType<typeof companyPerson>) {
+        const attempt = await signIn(subject);
         if (!attempt.response) throw new Error(`Sign-in ended at callback: ${attempt.error}`);
         const { token } = ok(attempt.response, "finalize company sign-in");
         const identity = await auth.verifyToken(token);
@@ -495,21 +500,25 @@ it.each(["free", "paid"] as const)("company sign-in through Team departure and r
         .toMatchObject({ accountId: employee.accountId, custodianAccountId: owner.id, restrictedSessionSpawnCodec: true });
 
     const sessionDataKey = tweetnacl.randomBytes(32);
-    const sessionId = await createSession(owner.id, ownerToken, ownerIdentity.recoverySecret, sessionDataKey);
-    const grants = ok(await send("POST", "/v2/sessions/access-grants/set", ownerToken, {
-        sessionId, subject: { kind: "team", teamId }, accessLevel: "edit", canApprovePermissions: false,
-    }), "share encrypted Session with Team");
-    expect(grants.changed).toBe(true);
-    const envelopePath = `/v2/sessions/${sessionId}/data-key/envelopes`;
+    async function shareOwnerSession(sessionDataKey: Uint8Array) {
+        const sessionId = await createSession(owner.id, ownerToken, ownerIdentity.recoverySecret, sessionDataKey);
+        const grants = ok(await send("POST", "/v2/sessions/access-grants/set", ownerToken, {
+            sessionId, subject: { kind: "team", teamId }, accessLevel: "edit", canApprovePermissions: false,
+        }), "share encrypted Session with Team");
+        expect(grants.changed).toBe(true);
+        const envelopePath = `/v2/sessions/${sessionId}/data-key/envelopes`;
+        const recipient = (await send("GET", envelopePath, ownerToken)).json().items?.find(
+            (row: { recipientAccountId: string }) => row.recipientAccountId === employee.accountId,
+        );
+        const sealed = await sealSessionDataKeyEnvelopeItemV1({
+            item: recipient, actor: null, homeId: owner.homeId, sessionDataKey, randomBytes: tweetnacl.randomBytes,
+        });
+        if (sealed.kind !== "prepared") throw new Error(`Session recipient preparation: ${sealed.kind}`);
+        expect(ok(await send("PATCH", envelopePath, ownerToken, { entries: [sealed.entry] }), "publish Session envelope").appliedCount).toBe(1);
+        return { sessionId, envelopePath };
+    }
+    const { sessionId, envelopePath } = await shareOwnerSession(sessionDataKey);
     const detailPath = `/v2/sessions/${sessionId}?accessProjectionVersion=1`;
-    const recipient = (await send("GET", envelopePath, ownerToken)).json().items?.find(
-        (row: { recipientAccountId: string }) => row.recipientAccountId === employee.accountId,
-    );
-    const sealed = await sealSessionDataKeyEnvelopeItemV1({
-        item: recipient, actor: null, homeId: owner.homeId, sessionDataKey, randomBytes: tweetnacl.randomBytes,
-    });
-    if (sealed.kind !== "prepared") throw new Error(`Session recipient preparation: ${sealed.kind}`);
-    expect(ok(await send("PATCH", envelopePath, ownerToken, { entries: [sealed.entry] }), "publish Session envelope").appliedCount).toBe(1);
     const readSharedSession = (token: string) => send("GET", detailPath, token);
     const shared = ok(await readSharedSession(employee.token), "company member reads encrypted Session").session;
     const openedKey = openEncryptedDataKeyEnvelopeV1({
@@ -624,7 +633,59 @@ it.each(["free", "paid"] as const)("company sign-in through Team departure and r
         expect(await readSeats()).toMatchObject({ activeMemberCount: 2, paidSeats: 2 });
     }
     subject.enabled = true;
-    const returned = await signInAccount(subject, true);
+    const qrRecipient = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
+    const qrSecret = tweetnacl.randomBytes(32);
+    const qr = {
+        direction: "requester_displays" as const,
+        pairId: Buffer.from(tweetnacl.randomBytes(32)).toString("base64url"),
+        homeServerIdentityId: owner.homeId,
+        requesterPublicKey: qrRecipient.publicKey,
+        qrSecret,
+        issuedAtMs: Date.now(),
+        expiresAtMs: Date.now() + 60_000,
+    };
+    const publicKey = encodeBase64(qrRecipient.publicKey);
+    const pairing = { pairId: qr.pairId, homeServerIdentityId: owner.homeId, publicKey };
+    expect(ok(await send("POST", "/v2/auth/account/request", undefined, { publicKey }), "request device approval"))
+        .toMatchObject({ state: "requested" });
+    ok(await send("POST", "/v1/auth/pairing/start", employee.token, {
+        direction: qr.direction, pairId: qr.pairId, expiresAtMs: qr.expiresAtMs,
+        secretHash: Buffer.from(deriveHomeQrRendezvousVerifierV2(qrSecret)).toString("base64url"),
+    }), "start device approval from original browser");
+    ok(await send("POST", "/v1/auth/pairing/request", undefined, {
+        ...pairing, expiresAtMs: qr.expiresAtMs,
+        secret: Buffer.from(deriveHomeQrRendezvousSecretV2(qrSecret)).toString("base64url"),
+        bindingProof: computeHomeQrBindingProofV2(qr),
+    }), "bind device approval to the new browser");
+    const provisioning = sealHomeQrProvisioningResponseV2(qr, {
+        type: "dataKey", key: tweetnacl.randomBytes(32), contentRoot: deriveAccountContentRootV2(subject.recoverySecret),
+    }, tweetnacl.randomBytes);
+    ok(await send("POST", "/v1/auth/account/response", employee.token, {
+        ...pairing, responseKind: "dataKey", response: encodeBase64(provisioning),
+    }), "approve new browser from original browser");
+    const approved = ok(await send("POST", "/v2/auth/account/request", undefined, pairing), "retrieve approved device credential");
+    expect(approved).toMatchObject({ state: "authorized", homeAccountId: employee.accountId });
+    const pairedTokenBytes = await openHomeEnrollmentTokenOther({
+        purpose: "qr-token", recipient: qrRecipient, envelope: decodeBase64(approved.tokenEncrypted),
+        admission: { homeId: owner.homeId, accountId: approved.homeAccountId, admissionId: qr.pairId },
+        maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_TOKEN_UTF8_BYTES,
+    });
+    if (!pairedTokenBytes) throw new Error("Missing token for the approved browser");
+    const pairedToken = new TextDecoder().decode(pairedTokenBytes);
+    expect((await auth.verifyToken(pairedToken))?.authenticationEvidence).toBeUndefined();
+
+    person = subject;
+    const connectPath = `/v1/connect/external/${provider.id}`;
+    const callback = await companyOAuthReturn(connectPath, new URLSearchParams({
+        purpose: "team_admission", origin: "team", teamId, connectionId: enabled.connection.id,
+    }), pairedToken);
+    expect(callback.get("error")).toBeNull();
+    expect(callback.get("status")).toBe("connected");
+    const companySignIn = ok(await send("POST", `${connectPath}/finalize`, pairedToken, {
+        pending: callback.get("pending"), username: callback.get("username"),
+    }), "finish company sign-in on the approved browser");
+    expect(typeof companySignIn.token, "company sign-in rotates the approved browser credential").toBe("string");
+    const returned = { token: companySignIn.token as string, accountId: (await auth.verifyToken(companySignIn.token))?.userId ?? "" };
     expect(returned.accountId).toBe(employee.accountId);
     if (polar) {
         await approveSeat(returned);
@@ -639,6 +700,38 @@ it.each(["free", "paid"] as const)("company sign-in through Team departure and r
         .not.toEqual(expect.arrayContaining([expect.objectContaining({ recipientAccountId: returned.accountId })]));
     expect(await readMachine(returned.token), "new Member receives the current Everyone computer grant")
         .toMatchObject({ access: { role: "use", effectiveAccessClass: "restricted" } });
-    expect(await readEntitledCredential(returned.token), "new Member receives the current Everyone credential grant")
-        .toEqual([expect.objectContaining({ id: sharedCredential.id })]);
+    const newSession = await shareOwnerSession(tweetnacl.randomBytes(32));
+    const discoverCredential = (token: string) => send("POST", TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, token, {
+        teamIds: [teamId], executionMachineId: registeredMachine.id,
+    });
+    const readNewSession = (token: string) =>
+        send("GET", `/v2/sessions/${newSession.sessionId}?accessProjectionVersion=1`, token);
+    for (const [device, token] of [["new browser", returned.token], ["original browser", employee.token]]) {
+        const discovery = await discoverCredential(token);
+        const catalog = discovery.statusCode === 200 ? TeamCredentialResourceDiscoveryPageV1Schema.parse(discovery.json()) : null;
+        expect.soft({
+            status: discovery.statusCode,
+            failures: catalog?.failures ?? discovery.json().error,
+            resourceIds: catalog?.resources.map(resource => resource.id),
+        }, `${device} discovers the Everyone credential on the shared computer`).toEqual({
+            status: 200, failures: [], resourceIds: [sharedCredential.id],
+        });
+        const detail = await readNewSession(token);
+        expect.soft({
+            status: detail.statusCode,
+            ...(detail.statusCode === 200
+                ? { hasRecipientEnvelope: typeof detail.json().session?.dataEncryptionKey === "string" }
+                : { error: detail.json().error }),
+        }, `${device} opens a Session shared after return`).toEqual({ status: 200, hasRecipientEnvelope: true });
+    }
+
+    expect(await readMachine(pairedToken), "the pre-OAuth credential still sees the Account's computer grant")
+        .toMatchObject({ access: { role: "use", effectiveAccessClass: "restricted" } });
+    const pairedCatalog = ok(await discoverCredential(pairedToken), "discover with the approved device credential before OAuth");
+    expect(TeamCredentialResourceDiscoveryPageV1Schema.parse(pairedCatalog)).toMatchObject({
+        resources: [], failures: [{ teamId, error: "team_authentication_required" }],
+    });
+    const pairedSession = await readNewSession(pairedToken);
+    expect(pairedSession.statusCode).toBe(403);
+    expect(pairedSession.json()).toMatchObject({ error: "team_authentication_required", signInTeamId: teamId });
 }, 180_000);
