@@ -6320,6 +6320,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 surface: 'cli' as const,
                 scope: input.scope,
                 ...(input.requesterAccount ? { requesterAccount: input.requesterAccount } : {}),
+                ...(input.scope.kind === 'execution_run' && pluginActionMachineId && !accountCustodyWithheld
+                    ? { approvalContext: { defaultSessionMachineId: pluginActionMachineId } }
+                    : {}),
                 ...(input.scope.kind === 'session'
                     ? { session: Object.freeze({ id: input.scope.sessionId }) }
                     : {}),
