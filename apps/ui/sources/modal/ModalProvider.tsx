@@ -204,7 +204,9 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
         hideModal(modal.id);
     }, [hideModal]);
 
-    useEffect(() => {
+    // Registered before any child's effect of the same commit: on a cold launch a link's route mounts together with
+    // this host and presents from its own effect, which would otherwise find no host and lose the dialog.
+    React.useLayoutEffect(() => {
         if (!active) {
             return undefined;
         }

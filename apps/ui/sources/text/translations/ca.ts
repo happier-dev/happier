@@ -10170,6 +10170,9 @@ settingsSession: {
         // Used across connect flows and settings
         authenticateTerminal: 'Autentica el terminal',
         pasteUrlFromTerminal: 'Enganxa l\'URL d\'autenticació del teu terminal',
+        linkDeviceConfirmTitle: 'Vols enllaçar un dispositiu nou?',
+        linkDeviceConfirmDescription: 'El dispositiu nou tindrà accés complet al teu compte. Continua només si ara mateix estàs configurant el teu propi dispositiu.',
+        linkDeviceConfirmAction: 'Enllaça el dispositiu',
         deviceLinkedSuccessfully: 'Dispositiu enllaçat amb èxit',
         terminalConnectedSuccessfully: 'Terminal connectat amb èxit',
         terminalAlreadyConnected: 'Connexió Ja Utilitzada',

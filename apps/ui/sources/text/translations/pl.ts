@@ -10795,6 +10795,9 @@ settingsSession: {
     // Used across connect flows and settings
     authenticateTerminal: "Uwierzytelnij terminal",
     pasteUrlFromTerminal: "Wklej URL uwierzytelnienia z terminala",
+    linkDeviceConfirmTitle: "Połączyć nowe urządzenie?",
+    linkDeviceConfirmDescription: "Nowe urządzenie otrzyma pełny dostęp do Twojego konta. Kontynuuj tylko wtedy, gdy właśnie konfigurujesz własne urządzenie.",
+    linkDeviceConfirmAction: "Połącz urządzenie",
     deviceLinkedSuccessfully: "Urządzenie połączone pomyślnie",
     terminalConnectedSuccessfully: "Terminal połączony pomyślnie",
     terminalAlreadyConnected: "Połączenie zostało już użyte",

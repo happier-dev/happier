@@ -17,6 +17,7 @@ import {
 import { storePlainAccountSettingsDbValue } from "@/app/encryption/accountSettingsStorage";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
+import { verifyAccountKeyProof } from "@/app/auth/verifyAccountKeyProof";
 import { encodeCredentialTokenBytes } from "@/app/api/routes/connect/connectedServicesV2/credentialTokenCodec";
 import { encryptString } from "@/modules/encrypt";
 import { encodeUtf8Bytes } from "@/app/api/routes/connect/connectedServicesV3/bytesCodec";
@@ -140,7 +141,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     if (signatureBytes.length !== tweetnacl.sign.signatureLength) {
                         return { type: "invalid-params" as const };
                     }
-                    const signatureOk = tweetnacl.sign.detached.verify(challengeBytes, signatureBytes, publicKeyBytes);
+                    const signatureOk = verifyAccountKeyProof({ challenge: challengeBytes, signature: signatureBytes, publicKey: publicKeyBytes });
                     if (!signatureOk) {
                         return { type: "invalid-params" as const };
                     }

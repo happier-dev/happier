@@ -7,8 +7,11 @@ import { installAuthHookCommonModuleMocks } from './authHookTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
-const { modalAlertSpy, routerPushSpy, screenState } = vi.hoisted(() => ({
+const { modalAlertSpy, modalConfirmSpy, approveSpy, buildResponseSpy, routerPushSpy, screenState } = vi.hoisted(() => ({
     modalAlertSpy: vi.fn(),
+    modalConfirmSpy: vi.fn(async () => true),
+    approveSpy: vi.fn(async () => {}),
+    buildResponseSpy: vi.fn(async () => new Uint8Array([9])),
     routerPushSpy: vi.fn(),
     screenState: {
         platformOS: 'ios' as 'ios' | 'web',
@@ -23,6 +26,7 @@ installAuthHookCommonModuleMocks({
             spies: {
                 alert: modalAlertSpy,
                 alertAsync: modalAlertSpy,
+                confirm: modalConfirmSpy,
             },
         }).module;
     },
@@ -77,11 +81,11 @@ vi.mock('@/encryption/libsodium', () => ({
 }));
 
 vi.mock('@/auth/flows/buildAccountLinkResponse', () => ({
-  buildAccountLinkResponse: vi.fn(() => ({ t: 'stub' })),
+  buildAccountLinkResponse: buildResponseSpy,
 }));
 
 vi.mock('@/auth/flows/accountApprove', () => ({
-  authAccountApprove: vi.fn(async () => {}),
+  authAccountApprove: approveSpy,
 }));
 
 describe('useConnectAccount (scanner lifecycle)', () => {
@@ -189,5 +193,39 @@ describe('useConnectAccount (scanner lifecycle)', () => {
     });
     expect(ok).toBe(true);
     expect(modalAlertSpy).not.toHaveBeenCalledWith('common.error', 'modals.invalidAuthUrl', expect.anything());
+  });
+
+  it.each([
+    { answer: false, sent: 0 },
+    { answer: true, sent: 1 },
+  ])('hands over the account only after the person says yes (answer: $answer)', async ({ answer, sent }) => {
+    const { useConnectAccount } = await import('./useConnectAccount');
+
+    let hookApi: ReturnType<typeof useConnectAccount> | null = null;
+    function Probe() {
+      hookApi = useConnectAccount();
+      return null;
+    }
+
+    await renderScreen(<Probe />);
+    modalConfirmSpy.mockClear();
+    buildResponseSpy.mockClear();
+    approveSpy.mockClear();
+    let builtBeforeAnswer = 0;
+    modalConfirmSpy.mockImplementationOnce(async () => {
+      builtBeforeAnswer = buildResponseSpy.mock.calls.length;
+      return answer;
+    });
+
+    let ok: boolean | null = null;
+    await act(async () => {
+      ok = await hookApi!.processAuthUrl('happier:///account?abc123');
+    });
+
+    expect(modalConfirmSpy).toHaveBeenCalledTimes(1);
+    expect(builtBeforeAnswer).toBe(0);
+    expect(ok).toBe(answer);
+    expect(buildResponseSpy).toHaveBeenCalledTimes(sent);
+    expect(approveSpy).toHaveBeenCalledTimes(sent);
   });
 });

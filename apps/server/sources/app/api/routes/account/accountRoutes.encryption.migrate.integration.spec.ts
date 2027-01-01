@@ -15,7 +15,7 @@ import {
 import { mutateConnectedServiceCredential } from "../connect/credentials/mutation";
 import { registerAutomationCrudRoutes } from "../automations/registerAutomationCrudRoutes";
 import tweetnacl from "tweetnacl";
-import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "@happier-dev/protocol";
+import { createAccountContentPublicKeyBindingMessage, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "@happier-dev/protocol";
 import * as privacyKit from "privacy-kit";
 
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -117,7 +117,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
     it("requires complete Machine conversion before enabling e2ee and commits content with the Account mode", async () => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional", HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1" });
         const kp = tweetnacl.sign.keyPair();
-        const challenge = new Uint8Array([1, 2, 3]);
+        const challenge = new Uint8Array(32).fill(3);
         const account = await db.account.create({ data: { publicKey: privacyKit.encodeHex(new Uint8Array(kp.publicKey)), encryptionMode: "plain", settingsVersion: 0 } });
         const marker = MACHINE_PLAIN_DATA_KEY_MARKER;
         const machine = await db.machine.create({ data: {
@@ -136,6 +136,14 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         };
         const inject = (body: unknown) => app.inject({ method: "POST", url: "/v1/account/encryption/migrate", headers: { "x-test-user-id": account.id }, payload: body });
         expect(await updateAccountEncryptionMode({ accountId: account.id, mode: "e2ee" })).toEqual({ status: "migration_required" });
+        const publishedMessage = createAccountContentPublicKeyBindingMessage(tweetnacl.box.keyPair().publicKey);
+        const replayed = await inject({ ...payload, keyProof: {
+            publicKey: payload.keyProof.publicKey,
+            challenge: privacyKit.encodeBase64(new Uint8Array(publishedMessage)),
+            signature: privacyKit.encodeBase64(new Uint8Array(tweetnacl.sign.detached(publishedMessage, kp.secretKey))),
+        } });
+        expect(replayed.statusCode).toBe(400);
+        expect(replayed.json()).toEqual({ error: "invalid-params" });
         const omitted = await inject(payload);
         expect(omitted.statusCode).toBe(400);
         expect(omitted.json()).toEqual({ error: "machines_require_upgrade" });

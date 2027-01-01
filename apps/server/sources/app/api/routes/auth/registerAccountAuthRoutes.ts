@@ -9,11 +9,6 @@ import { resolveAccountAuthRequestPolicyFromEnv } from "./accountAuthRequestPoli
 export function registerAccountAuthRoutes(app: Fastify): void {
     const requestedSchema = z.object({ state: z.literal('requested') });
     const invalidKeySchema = z.object({ error: z.literal('Invalid public key') });
-    const authorizedV1Schema = z.object({
-        state: z.literal('authorized'),
-        token: z.string(),
-        response: z.string(),
-    });
     const authorizedV2Schema = z.object({
         state: z.literal('authorized'),
         tokenEncrypted: z.string(),
@@ -64,6 +59,9 @@ export function registerAccountAuthRoutes(app: Fastify): void {
                 return reply.send({ state: 'requested' });
             }
 
+            // The public key is in the QR code, so anyone who saw it can ask here. Only v2 answers an approval, sealed to that key.
+            if (version === 'v1') return reply.send({ state: 'requested' });
+
             if (answer.response && answer.responseAccountId) {
                 const token = await issueApprovedSignInToken({
                     accountId: answer.responseAccountId,
@@ -74,14 +72,6 @@ export function registerAccountAuthRoutes(app: Fastify): void {
                     }) !== null,
                 });
                 if (!token) return reply.send({ state: 'requested' });
-                if (version === 'v1') {
-                    return reply.send({
-                        state: 'authorized',
-                        token,
-                        response: answer.response,
-                    });
-                }
-
                 const ephemeralKeyPair = tweetnacl.box.keyPair();
                 const nonce = tweetnacl.randomBytes(tweetnacl.box.nonceLength);
                 const encrypted = tweetnacl.box(new TextEncoder().encode(token), nonce, publicKey, ephemeralKeyPair.secretKey);
@@ -110,7 +100,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
                 publicKey: z.string(),
             }),
             response: {
-                200: z.union([requestedSchema, authorizedV1Schema]),
+                200: requestedSchema,
                 401: invalidKeySchema,
             }
         }

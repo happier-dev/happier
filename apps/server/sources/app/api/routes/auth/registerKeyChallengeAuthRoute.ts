@@ -3,6 +3,7 @@ import { z } from "zod";
 import * as privacyKit from "privacy-kit";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
+import { verifyAccountKeyProof } from "@/app/auth/verifyAccountKeyProof";
 import { issueSignInToken } from "@/app/auth/signIn/signIn";
 import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
 import { enforceLoginEligibility } from "@/app/auth/enforceLoginEligibility";
@@ -62,7 +63,7 @@ export function registerKeyChallengeAuthRoute(app: Fastify): void {
         if (signature.length !== tweetnacl.sign.signatureLength) {
             return reply.code(401).send({ error: 'Invalid signature' });
         }
-        const isValid = tweetnacl.sign.detached.verify(challenge, signature, publicKey);
+        const isValid = verifyAccountKeyProof({ challenge, signature, publicKey });
         if (!isValid) {
             return reply.code(401).send({ error: 'Invalid signature' });
         }

@@ -10754,6 +10754,9 @@ settingsSession: {
     // Used across connect flows and settings
     authenticateTerminal: "Авторизация терминала",
     pasteUrlFromTerminal: "Вставьте URL авторизации из вашего терминала",
+    linkDeviceConfirmTitle: "Связать новое устройство?",
+    linkDeviceConfirmDescription: "Новое устройство получит полный доступ к вашей учетной записи. Продолжайте, только если вы прямо сейчас настраиваете собственное устройство.",
+    linkDeviceConfirmAction: "Связать устройство",
     deviceLinkedSuccessfully: "Устройство успешно связано",
     terminalConnectedSuccessfully: "Терминал успешно подключен",
     terminalAlreadyConnected: "Подключение уже использовано",
