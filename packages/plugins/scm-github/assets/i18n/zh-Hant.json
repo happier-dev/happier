@@ -542,6 +542,7 @@
   "plugins.github.releases.session.draft": "在工作階段中起草",
   "plugins.github.releases.session.notes": "在工作階段中取得發佈說明協助",
   "forgeCi.run.fix": "在工作階段中修復",
+  "forgeCi.failure.handoffNote": "代理程式會收到此摘要、步驟記錄和註解。",
   "forgeCi.run.fixWithAgent": "使用 {agent} 修復",
   "plugins.github.releases.session.draftWithAgent": "使用 {agent} 起草",
   "plugins.github.releases.session.notesWithAgent": "使用 {agent} 撰寫說明",

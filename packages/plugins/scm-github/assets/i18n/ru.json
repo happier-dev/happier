@@ -542,6 +542,7 @@
   "plugins.github.releases.session.draft": "Подготовить в сессии",
   "plugins.github.releases.session.notes": "Помощь с описанием в сессии",
   "forgeCi.run.fix": "Исправить в сессии",
+  "forgeCi.failure.handoffNote": "Агент получает эту сводку, журнал шага и аннотации.",
   "forgeCi.run.fixWithAgent": "Исправить с {agent}",
   "plugins.github.releases.session.draftWithAgent": "Подготовить с {agent}",
   "plugins.github.releases.session.notesWithAgent": "Написать описание с {agent}",

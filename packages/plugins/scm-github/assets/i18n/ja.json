@@ -542,6 +542,7 @@
   "plugins.github.releases.session.draft": "セッションで下書きする",
   "plugins.github.releases.session.notes": "セッションでリリースノートを手伝ってもらう",
   "forgeCi.run.fix": "セッションで修正",
+  "forgeCi.failure.handoffNote": "エージェントには、この概要、ステップのログ、注釈が渡されます。",
   "forgeCi.run.fixWithAgent": "{agent} で修正",
   "plugins.github.releases.session.draftWithAgent": "{agent} で下書き",
   "plugins.github.releases.session.notesWithAgent": "{agent} でノートを書く",

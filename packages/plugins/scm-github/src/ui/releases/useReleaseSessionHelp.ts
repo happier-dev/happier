@@ -3,11 +3,11 @@ import { readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import { presentActionFailure } from '@happier-dev/plugin-sdk/ui';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { readSessionComposerMessageAdmission } from '@happier-dev/plugin-sdk/sessions';
+import { openSessionInputDestinationV1, readSessionComposerMessageAdmission } from '@happier-dev/plugin-sdk/sessions';
 import { usePluginTranslation } from '@happier-dev/plugin-ui';
 import { projectPluginActionRejectionV1 } from '@happier-dev/plugin-ui/hostApi';
 import { readTriageSessionHandoffChoicesV1 } from '@happier-dev/triage-sources/runtime';
-import type { TriageSessionHandoffSelectionV1 } from '@happier-dev/triage-protocol/v1';
+import { TriageSessionHandoffResultV1Schema, type TriageSessionHandoffSelectionV1 } from '@happier-dev/triage-protocol/v1';
 import type { ForgeReleaseActionInputByOperationV1 } from '@happier-dev/triage-protocol/releases/v1';
 import { useGithubTriageButtonChoiceV1, useGithubTriageHandoffHostV1 } from '../actions/useGithubTriageButtonChoice.js';
 import { requestReleaseNotesAssistanceV1 } from './assistance.js';
@@ -51,9 +51,19 @@ function refusal(result: unknown): Readonly<{ code: string; requestId?: string; 
     return { code: 'release_session_help_outcome_unavailable' };
 }
 
-export async function presentGithubTriageHandoffRefusalV1(host: RenderContext['hostApi'], result: unknown, signal: AbortSignal) {
-    const failure = refusal(result);
-    if (failure === null || signal.aborted) return;
+/** The configured handoff never navigates: a person's press opens the Session it started, or says why it couldn't. */
+export async function presentGithubTriageHandoffV1(host: RenderContext['hostApi'], result: unknown, signal: AbortSignal) {
+    let failure = refusal(result);
+    if (signal.aborted) return;
+    if (failure === null) {
+        const outer = record(result);
+        const handoff = TriageSessionHandoffResultV1Schema.safeParse(record(outer?.ok === true ? outer.result : result)?.handoff);
+        if (!handoff.success || handoff.data.kind !== 'sendResult') return;
+        const opened = await openSessionInputDestinationV1({ ...handoff.data.session, signal,
+            execute: (id, input, options) => host.executeAction(id, input, options) });
+        if (opened.status === 'opened' || signal.aborted) return;
+        failure = { code: opened.failure?.codes[0] ?? 'action_outcome_unknown' };
+    }
     try {
         const presentation = await presentActionFailure(host, { ok: false, errorCode: failure.code,
             ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }) }, { signal });

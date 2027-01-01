@@ -33,7 +33,7 @@ const choices = { v: 1, kind: 'choices', actions: [{ label: 'Other action', sele
 const composed = { v: 1, handoff: { kind: 'composed', destination: { kind: 'newSessionDraft' } } } as const;
 type HostCall = Readonly<{ action: PluginContributionRef; input: JsonValue; signal: AbortSignal }>;
 
-async function mount(respond: (call: HostCall) => Promise<JsonValue> | JsonValue, button?: true) {
+async function mount(respond: (call: HostCall) => Promise<JsonValue> | JsonValue, button?: true, openSession?: (input: JsonValue) => void) {
   let fix: ReturnType<typeof useGithubCiFixV1> | undefined;
   let rerender: React.Dispatch<React.SetStateAction<number>> | undefined;
   let signal: AbortSignal | undefined;
@@ -53,6 +53,7 @@ async function mount(respond: (call: HostCall) => Promise<JsonValue> | JsonValue
         signal = context.signal;
         return <Body signal={context.signal} />;
       }), handlers: { executeAction: request => {
+        if (request.action === 'session.open' && openSession) { openSession(request.input ?? null); return Promise.resolve({ ok: true }); }
         if (typeof request.action !== 'object') throw new Error('Expected qualified Action');
         return Promise.resolve(respond({ action: request.action, input: request.input ?? null, signal: request.signal }));
       } } });
@@ -87,6 +88,23 @@ describe('explicit CI Fix through the public mounted Action transport', () => {
       expect(await mounted.fix(target)).toEqual(composed);
       expect(requests[0]).toMatchObject({ handoff: { ...selection, delivery: 'send' } });
       expect(requests[1]).toMatchObject({ handoff: { ...selection, delivery: 'send' }, resumeStart: unavailable.recovery });
+    } finally { await mounted.dispose(); }
+  });
+
+  it.each<Readonly<{ name: string; result: JsonValue; opened: JsonValue[] }>>([
+    { name: 'started', result: { status: 'accepted', localId: 'sent' }, opened: [{ serverId: 'home', sessionId: 'started-session' }] },
+    { name: 'refused', result: { status: 'rejected', code: 'session_input_target_update_required' }, opened: [] },
+  ])('leads to the Session a pressed button has $name', async ({ result, opened }) => {
+    const settled = { v: 1, handoff: { kind: 'sendResult', session: { serverId: 'home', sessionId: 'started-session' }, result } };
+    const openings: JsonValue[] = [];
+    const mounted = await mount((call): JsonValue => {
+      if (call.action.localId === 'actions/read-v1') return choices;
+      if (call.action.localId === GITHUB_CI_ACTION_REFS_V1.readFailureContext.localId) return { kind: 'value', value: summary };
+      return settled;
+    }, true, input => { openings.push(input); });
+    try {
+      expect(await mounted.fix(target)).toEqual(settled);
+      expect(openings).toEqual(opened);
     } finally { await mounted.dispose(); }
   });
 

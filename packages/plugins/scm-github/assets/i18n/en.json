@@ -543,6 +543,7 @@
   "plugins.github.releases.session.draft": "Draft in a session",
   "plugins.github.releases.session.notes": "Notes help in a session",
   "forgeCi.run.fix": "Fix in a session",
+  "forgeCi.failure.handoffNote": "The agent gets this summary, the step log and the annotations.",
   "forgeCi.run.fixWithAgent": "Fix with {agent}",
   "plugins.github.releases.session.draftWithAgent": "Draft with {agent}",
   "plugins.github.releases.session.notesWithAgent": "Write notes with {agent}",

@@ -340,7 +340,7 @@ function FailureCard({
               variant="meta"
               tone="secondary"
               valueKey="forgeCi.failure.handoffNote"
-              fallback="Fixing it in a session hands the agent this summary, the step log and the annotations. Nothing is sent until you press Send."
+              fallback="The agent gets this summary, the step log and the annotations."
             />
           </Row>
         </>

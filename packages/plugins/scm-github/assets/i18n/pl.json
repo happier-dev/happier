@@ -542,6 +542,7 @@
   "plugins.github.releases.session.draft": "Przygotuj w sesji",
   "plugins.github.releases.session.notes": "Pomoc z notatkami w sesji",
   "forgeCi.run.fix": "Napraw w sesji",
+  "forgeCi.failure.handoffNote": "Agent dostaje to podsumowanie, dziennik kroku i adnotacje.",
   "forgeCi.run.fixWithAgent": "Napraw z {agent}",
   "plugins.github.releases.session.draftWithAgent": "Przygotuj z {agent}",
   "plugins.github.releases.session.notesWithAgent": "Napisz notatki z {agent}",

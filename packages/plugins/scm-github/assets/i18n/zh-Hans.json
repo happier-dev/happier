@@ -542,6 +542,7 @@
   "plugins.github.releases.session.draft": "在会话中起草",
   "plugins.github.releases.session.notes": "在会话中获取发布说明帮助",
   "forgeCi.run.fix": "在会话中修复",
+  "forgeCi.failure.handoffNote": "智能体会收到此摘要、步骤日志和注释。",
   "forgeCi.run.fixWithAgent": "使用 {agent} 修复",
   "plugins.github.releases.session.draftWithAgent": "使用 {agent} 起草",
   "plugins.github.releases.session.notesWithAgent": "使用 {agent} 撰写说明",

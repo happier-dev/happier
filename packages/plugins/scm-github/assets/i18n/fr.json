@@ -542,6 +542,7 @@
   "plugins.github.releases.session.draft": "Rédiger dans une session",
   "plugins.github.releases.session.notes": "Aide pour les notes dans une session",
   "forgeCi.run.fix": "Corriger dans une session",
+  "forgeCi.failure.handoffNote": "L’agent reçoit ce résumé, le journal de l’étape et les annotations.",
   "forgeCi.run.fixWithAgent": "Corriger avec {agent}",
   "plugins.github.releases.session.draftWithAgent": "Rédiger avec {agent}",
   "plugins.github.releases.session.notesWithAgent": "Écrire les notes avec {agent}",
