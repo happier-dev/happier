@@ -961,7 +961,7 @@ function processUsageData(state: ReducerState, usage: UsageData | null, row: Tra
     const inputTokens = usage?.input_tokens ?? 0;
     const cacheCreation = usage?.cache_creation_input_tokens ?? 0;
     const cacheRead = usage?.cache_read_input_tokens ?? 0;
-    const canDeriveContext = hasTotals && reportedWindow === null && usage?.context_usage_scope !== 'turn_aggregate';
+    const canDeriveContext = hasTotals && reportedWindow === null && usage?.context_usage_scope === undefined;
     const usedTokens = reportedContext ?? (canDeriveContext ? inputTokens + cacheCreation + cacheRead : null);
 
     // Keep provider observations authoritative and order them by the provider's

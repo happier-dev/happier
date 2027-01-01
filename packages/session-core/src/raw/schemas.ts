@@ -13,7 +13,8 @@ export type RawRecord = TranscriptRawRecordV1;
 export type RawAgentContent = TranscriptRawAgentContentV1;
 export type AgentEvent = TranscriptRawAgentEventV1;
 export type UsageData = TranscriptRawUsageDataV1 & {
-    context_usage_scope?: 'turn_aggregate';
+    /** Totals that say nothing about the context in use. 0.2 marks the rows before a Claude turn's result `accounting_only`. */
+    context_usage_scope?: 'turn_aggregate' | 'accounting_only';
 };
 
 export const RawRecordSchema: typeof rawRecordSchema = rawRecordSchema;

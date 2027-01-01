@@ -1021,6 +1021,21 @@ describe('reducer', () => {
             });
         });
 
+        it('keeps the measured context when a later Claude row of 0.2 only counts tokens', () => {
+            const claudeRow = (id: string, createdAt: number, usage: Record<string, unknown>) => {
+                const row = normalizeRawMessage(id, null, createdAt, { role: 'agent', content: { type: 'output', data: { type: 'assistant', uuid: id, parentUuid: null,
+                    isSidechain: false, message: { role: 'assistant', model: 'claude-opus-5-6', content: [{ type: 'text', text: id }], usage } } } });
+                if (!row) throw new Error('Expected the Claude row to normalize');
+                return row;
+            };
+            const counted = { input_tokens: 90_000, output_tokens: 900 };
+            const state = createReducer();
+            reducer(state, [claudeRow('measured', 1000, { input_tokens: 10, output_tokens: 20, context_used_tokens: 25_000 })]);
+            expect(reducer(state, [claudeRow('counting', 2000, { ...counted, context_usage_scope: 'accounting_only' })]).usage)
+                .toMatchObject({ inputTokens: 90_000, outputTokens: 900, contextSize: 25_000 });
+            expect(reducer(state, [claudeRow('older-0.2', 3000, counted)]).usage).toMatchObject({ contextSize: 90_000 });
+        });
+
         it('projects a canonical provider snapshot and prefers it over scalar context telemetry', () => {
             const state = createReducer();
             const contextSnapshot = {
