@@ -3365,17 +3365,20 @@ describe('Account Workflow Library and settings', () => {
         expect(screen.findByProps({ accessibilityLabel: 'workflows.triggers.then.message', value: 'The machine needs attention' })).toBeTruthy();
     });
 
-    it.each(['ask', 'automatic', 'hosted'] as const)('reopens saved push consent and saves the %s trigger with its retained identity', async choice => {
-        const hosted = choice === 'hosted';
+    it.each(['ask', 'automatic', 'hosted', 'hosted-token'] as const)('reopens saved push consent and saves the %s trigger with its retained identity', async choice => {
+        const tokenOnly = choice === 'hosted-token';
+        const hosted = choice === 'hosted' || tokenOnly;
+        const pluginId = tokenOnly ? 'happier.scm.forge.gitlab' : 'happier.scm.forge.github';
+        const webhookEndpointId = `wh_ep_${'A'.repeat(22)}`;
         const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
         const { buildDeploymentPushRequest } = await import('./deploymentPushSetup');
         const { DeploymentPushTriggerFields } = await import('./DeploymentPushTriggerFields');
         const push = { kind: 'pluginEvent' as const, enabled: true,
-            eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/repository-pushed-v1' },
+            eventRef: { pluginId, localId: 'automation/repository-pushed-v1' },
             sourceInstanceId: 'repository:app', sourceContractVersion: 1, sourceConfig: {}, displayLabel: 'App repository',
             filter: null, maximumObservationAgeMs: null,
             observationTransport: { kind: 'checkpointedPull' as const, watcherMaterializationRef: {
-                machineId: project.machineId, pluginId: 'happier.scm.forge.github', materializationId: 'github' } } };
+                machineId: project.machineId, pluginId, materializationId: 'forge' } } };
         const request = buildDeploymentPushRequest({ environment: { serverId, environmentId: 'staging', projectSourceId: 'source' },
             targetLinkId: 'runtime', project }, push, 'ask', 'main');
         await addWorkflowTrigger(request);
@@ -3401,8 +3404,8 @@ describe('Account Workflow Library and settings', () => {
         const hostedSource = hosted ? createWorkflowAutomationTriggerDetailFixture(saved.id, {
             triggerId,
             trigger: { ...push, sourceConfig: { repositoryId: '123' }, observationTransport: {
-                kind: 'durablePush', webhookEndpointId: `wh_ep_${'A'.repeat(22)}`,
-                endpointMaterializationRef: { machineId: project.machineId, pluginId: push.eventRef.pluginId, materializationId: 'github' },
+                kind: 'durablePush', webhookEndpointId,
+                endpointMaterializationRef: { machineId: project.machineId, pluginId, materializationId: 'forge' },
                 webhookRoutingSourceInstanceId: push.sourceInstanceId,
             } },
         }, saved.triggers[0]!.revision) : undefined;
@@ -3426,25 +3429,36 @@ describe('Account Workflow Library and settings', () => {
                 header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' }, body: JSON.stringify({ ...content, name: 'Production' }) });
         } finally { artifacts.dispose(); }
         home.answer(serverId, 'GET /v1/deployments/environments/staging', { body: { ok: true, environment, targetLinks: [] } });
+        if (hosted) home.answer(serverId, 'POST /v1/plugins/webhooks/endpoints/read', { body: {
+            webhookEndpointId, revision: 1, contribution: push.eventRef, sourceInstanceId: push.sourceInstanceId,
+            routing: 'accountEndpoint', readiness: 'ready', publicUrl: 'https://home.test/webhooks/app', createdAt: 1,
+            brokerVerifier: { routeId: 'forge-route', kind: tokenOnly ? 'gitlab_token_v1' : 'github_hmac_sha256_v1', hostedRepository: true },
+        } });
         resetTriggerSets();
         const screen = await renderAccountScreen(<AccountTriggersSection />);
         await waitForHomeGovernance(() => expect(screen.findByTestId(`workflows-column:trigger:${saved.id}`)).not.toBeNull());
         await screen.pressByTestIdAsync(`workflows-column:trigger:${saved.id}`);
         expect(screen.findByType(DeploymentPushTriggerFields).props.approval).toBe(hosted ? 'ask' : 'automatic');
-        if (hosted) await screen.pressByTestIdAsync('deployment-push-approval:automatic');
-        await waitForHomeGovernance(() => expect(screen.getTextContent())
-            .toContain('deployApproval.automaticNamedDescription(name=Production)'));
+        if (tokenOnly) {
+            expect(screen.getTextContent()).toContain('pushAccount.askOnly');
+            expect(screen.findByTestId('deployment-push-approval:automatic')?.props.accessibilityState?.disabled).toBe(true);
+        } else {
+            if (hosted) await screen.pressByTestIdAsync('deployment-push-approval:automatic');
+            await waitForHomeGovernance(() => expect(screen.getTextContent())
+                .toContain('deployApproval.automaticNamedDescription(name=Production)'));
+        }
         expect(screen.findByTestId('deployment-push-branch')?.props.value).toBe('main');
-        if (!hosted) await act(async () => screen.changeTextByTestId('deployment-push-branch', ' release '));
+        if (!hosted || tokenOnly) await act(async () => screen.changeTextByTestId('deployment-push-branch', ' release '));
         if (choice === 'ask') await screen.pressByTestIdAsync('deployment-push-approval:ask');
-        expect(screen.findByType(DeploymentPushTriggerFields).props.approval).toBe(hosted ? 'automatic' : choice);
+        expect(screen.findByType(DeploymentPushTriggerFields).props.approval).toBe(tokenOnly ? 'ask' : hosted ? 'automatic' : choice);
         await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
         await waitForHomeGovernance(() => expect(writes()).toHaveLength(1));
         if (hosted) {
             expect(writtenContext(writes()[0]!)).toMatchObject({
-                deploymentTriggers: [{ triggerId, branch: 'main', brokerManaged: true }],
+                deploymentTriggers: [{ triggerId, branch: tokenOnly ? 'release' : 'main', brokerManaged: true }],
             });
-            expect(writtenContext(writes()[0]!)).not.toHaveProperty('actionAsks');
+            if (tokenOnly) expect(writtenContext(writes()[0]!)).toMatchObject({ actionAsks: [triggerId] });
+            else expect(writtenContext(writes()[0]!)).not.toHaveProperty('actionAsks');
             expect(rows[0]?.triggers.map(trigger => trigger.id)).toEqual([triggerId]);
             return;
         }

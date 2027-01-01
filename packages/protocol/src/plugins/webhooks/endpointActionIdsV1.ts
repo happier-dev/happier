@@ -1,11 +1,12 @@
 
 /** Action identity leaf: schema modules and the registry share these constants. */
+export const PLUGIN_WEBHOOK_ENDPOINT_READ_ACTION_ID_V1 = 'plugin.webhook.endpoint.read' as const;
 export const PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1 = 'plugin.webhook.status.read' as const;
 export const PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1 = 'plugin.webhook.endpoint.credential.private.write' as const;
 
 export const PLUGIN_WEBHOOK_ACTION_IDS_V1 = Object.freeze([
   'plugin.webhook.endpoint.ensure',
-  'plugin.webhook.endpoint.read',
+  PLUGIN_WEBHOOK_ENDPOINT_READ_ACTION_ID_V1,
   'plugin.webhook.endpoint.revoke',
   'plugin.webhook.endpoint.retarget',
   'plugin.webhook.endpoint.routingPolicy.update',

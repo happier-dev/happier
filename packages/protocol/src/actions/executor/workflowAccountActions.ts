@@ -1,3 +1,4 @@
+import { GITLAB_WEBHOOK_SIGNING_UNAVAILABLE } from '../../plugins/contributions/webhooks.js';
 import { START_AGENT_UNAVAILABLE_CODE } from '../../sessions/creation/restrictedStartAgentV1.js';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_RUN_HANDOVER_ACTION_ID_V1 } from '../actionIds.js';
@@ -186,7 +187,8 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     ? httpStatus === null ? parsed.data : projectConfirmedHomeActionRefusal(parsed.data, httpStatus)
     : { ok: false, errorCode: 'storage_unavailable', error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.storage_unavailable.text,
       failureCause: sourceCause ?? projectActionFailureCauseV1(error, phase, { allowUnknownErrorCode: true }) };
-  if (result.errorCode === START_AGENT_UNAVAILABLE_CODE || isWorkflowCheckNowRefusalCodeV1(result.errorCode)) return result;
+  if (result.errorCode === START_AGENT_UNAVAILABLE_CODE || result.errorCode === GITLAB_WEBHOOK_SIGNING_UNAVAILABLE
+    || isWorkflowCheckNowRefusalCodeV1(result.errorCode)) return result;
   if (result.errorCode === 'server_unreachable' || result.errorCode === 'client_required' || result.errorCode === 'e2ee_machine_required'
     || result.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED || result.errorCode === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED
     || result.errorCode === 'saved_secret_unavailable' || result.errorCode === 'artifact_encryption_material_unavailable'

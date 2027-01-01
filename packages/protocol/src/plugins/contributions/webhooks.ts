@@ -15,6 +15,13 @@ export const PluginWebhookSignedVerifierKindV1Schema = lazyZodSchema(() => z.enu
 ]));
 export type PluginWebhookSignedVerifierKindV1 = z.infer<typeof PluginWebhookSignedVerifierKindV1Schema>;
 
+export const GITLAB_WEBHOOK_SIGNING_UNAVAILABLE = 'gitlab_webhook_signing_unavailable';
+
+/** A GitLab token proves possession but does not authenticate the push body for an automatic deploy. */
+export function readHostedPushAutomaticRefusalV1(kind: PluginWebhookSignedVerifierKindV1 | undefined) {
+  return kind === 'gitlab_token_v1' ? GITLAB_WEBHOOK_SIGNING_UNAVAILABLE : undefined;
+}
+
 /** A Discord dispatch is authenticated by the Home's Gateway session. */
 export const DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1 = 'discord_gateway_v1' as const;
 

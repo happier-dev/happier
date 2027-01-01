@@ -2,8 +2,8 @@ import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { PluginWebhookActionInputSchemasV1, PluginWebhookActionOutputSchemasV1, type PluginWebhookPresentUserActionIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
-import { PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/plugins/webhooks/endpointActionIdsV1';
+import { PluginWebhookActionInputSchemasV1, PluginWebhookActionOutputSchemasV1, PluginWebhookEndpointReadResultV1Schema, type PluginWebhookPresentUserActionIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { PLUGIN_WEBHOOK_ENDPOINT_READ_ACTION_ID_V1, PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/plugins/webhooks/endpointActionIdsV1';
 import { PluginWebhookAccountSafeStatusResultV1Schema, PluginWebhookDeliveryDiscardInputV1Schema, PluginWebhookDeliveryDiscardResultV1Schema, PluginWebhookDeliveryReplayInputV1Schema, PluginWebhookDeliveryReplayResultV1Schema, type PluginWebhookAccountStatusRequestV1 } from '@happier-dev/protocol/plugins/webhooks/statusV1';
 
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
@@ -49,6 +49,12 @@ export function createPluginWebhookEndpointHttpActionExecutor(params: Readonly<{
         }
         return PluginWebhookActionOutputSchemasV1[actionId].parse(payload);
     };
+}
+
+export async function readHostedPushWebhookVerifier(request: ServerFetch, webhookEndpointId: string, signal?: AbortSignal) {
+    const endpoint = await createPluginWebhookEndpointHttpActionExecutor({ request })(
+        PLUGIN_WEBHOOK_ENDPOINT_READ_ACTION_ID_V1, { webhookEndpointId, includeBrokerVerifier: true }, { signal });
+    return PluginWebhookEndpointReadResultV1Schema.parse(endpoint).brokerVerifier;
 }
 
 export type PluginWebhookAdministrationHttpClient = Readonly<{

@@ -3,6 +3,8 @@ import { isHomeViewCheckReachedEventV1 } from '../../dataViews/homeViewCheckV1.j
 import { isPluginAutomationActionSubjectV1, readPluginAutomationSubjectV1 } from '../../automations/automationPluginSubjectV1.js';
 import { encodeBase64 } from '../../crypto/base64.js';
 import { SESSION_WORK_STATE_GET_ACTION_ID_V1 } from '../actionIds.js';
+import { readHostedPushAutomaticRefusalV1 } from '../../plugins/contributions/webhooks.js';
+import type { PluginWebhookEndpointReadResultV1 } from '../../plugins/webhooks/endpointV1.js';
 import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
 import { GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED, HOSTED_REPOSITORY_WEBHOOK_REMOVAL_UNCONFIRMED } from '../../automations/automationEventSetupResultV1.js';
 import { MCP_WEBHOOK_REMOVAL_UNCONFIRMED } from '../../mcp/protocol2026V1.js';
@@ -297,6 +299,8 @@ export type PreparePrivateGscSchedule = (input: Readonly<{
 }>, signal?: AbortSignal) => Promise<Readonly<{ startsAt: number; broker: PrivateGscSchedule }>>;
 
 export type WorkflowTriggerActionsDependencies = Readonly<{
+  readHostedPushWebhookVerifier?: (webhookEndpointId: string, signal?: AbortSignal) =>
+    Promise<PluginWebhookEndpointReadResultV1['brokerVerifier']>;
   freezeRunNowWorkflowInputs?: (input: Readonly<{
     row: WorkflowTriggerListRow;
     inputs: WorkflowResolvedInputsV1;
@@ -3145,6 +3149,14 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           || (deployment !== undefined && deployment?.brokerManaged !== true)) refuse('invalid_input');
         if ((enabled === true || deployment !== undefined || actionApproval !== undefined) && (!caller
           || !hasPresentUserActionConsentV1(WORKFLOW_TRIGGER_UPDATE_ACTION_ID, input, caller))) refuse('present_user_required');
+        if (actionApproval === 'automatic') {
+          const endpointId = previousTrigger?.kind === 'pluginEvent' && previousTrigger.observation.kind === 'durablePush'
+            ? previousTrigger.observation.webhookEndpointId : undefined;
+          const verifier = endpointId ? await deps.readHostedPushWebhookVerifier?.(endpointId, caller?.signal) : undefined;
+          if (!verifier?.hostedRepository && !verifier?.githubInstallationId) refuse('broker_operation_unavailable');
+          const refusal = readHostedPushAutomaticRefusalV1(verifier.kind);
+          if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: refusal, error: refusal, effectAttempted: false });
+        }
       } else if (deployment?.brokerManaged) refuse('invalid_input');
       assertHostedWorkflowSiteInput(
         cloudGrowth?.jobKind === 'workflow_template' ? cloudGrowth.siteId : row.hostedWorkflowSiteId,

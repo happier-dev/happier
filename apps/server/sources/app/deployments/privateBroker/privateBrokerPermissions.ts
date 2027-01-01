@@ -1,3 +1,4 @@
+import { readHostedPushAutomaticRefusalV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import type { BrokerWebhookFilterRejectedTriggerV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
@@ -885,8 +886,8 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
                 return reply.code(403).send(brokerUnavailable());
             }
             if ('homeToken' in credential && credential.homeToken && permission.actions[0]?.actionId !== APPROVAL_REQUEST_CREATE_ACTION_ID_V1) {
-                return reply.code(403).send(credential.verifier.kind === 'gitlab_token_v1'
-                    ? brokerFailure('gitlab_webhook_signing_unavailable') : brokerUnavailable());
+                const refusal = readHostedPushAutomaticRefusalV1(credential.verifier.kind);
+                return reply.code(403).send(refusal ? brokerFailure(refusal) : brokerUnavailable());
             }
             receiptSeed = await readPinnedBrokerReceiptSeed(opened.receiptSeed, permission.receiptPublicKey);
         } else {

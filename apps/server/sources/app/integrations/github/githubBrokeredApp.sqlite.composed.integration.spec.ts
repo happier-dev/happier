@@ -947,12 +947,12 @@ it.each([
                 observation: expect.objectContaining({ kind: 'durablePush', webhookEndpointId }),
             })]);
             const pushedAt = Math.floor(Date.now() / 1000);
-            const deliver = (id: string, sha: string, secret = shared ? app.keys.webhookSecret : journey.hook.secret, githubPushedAt = pushedAt) => {
+            const deliver = (id: string, sha: string, secret = shared ? app.keys.webhookSecret : journey.hook.secret, githubPushedAt = pushedAt, branch = 'main') => {
                 if (!shared && forgeKind === 'gitlab') {
                     const time = String(pushedAt);
                     const body = JSON.stringify({ object_kind: 'push', project: { id: repo.id, path_with_namespace: repo.full_name,
                         web_url: 'https://gitlab.com/' + repo.full_name, default_branch: 'main' },
-                        ref: 'refs/heads/main', before: 'a'.repeat(40), after: sha });
+                        ref: 'refs/heads/' + branch, before: 'a'.repeat(40), after: sha });
                     if (forge === 'gitlab-token') {
                         return journey.inject(new URL(journey.hook.url).pathname, { method: 'POST', body,
                             headers: { 'content-type': 'application/json', 'x-gitlab-token': secret,
@@ -988,6 +988,8 @@ it.each([
                 expect(approvals).toHaveLength(1);
                 expect(Buffer.from(approvals[0]!.body).includes('b'.repeat(40))).toBe(false);
                 expect(deploymentRequests).toHaveLength(0);
+                const { getStorage } = await import('../../../../../ui/sources/sync/domains/state/storage');
+                getStorage().getState().resetWorkflowTriggerSets();
                 const serverId = await journey.signInOnSecondDevice();
                 const { createDefaultActionExecutor } = await import('../../../../../ui/sources/sync/ops/actions/defaultActionExecutor');
                 const executor = createDefaultActionExecutor({ resolveServerIdForSessionId: () => serverId });
@@ -997,6 +999,37 @@ it.each([
                 expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
                 await expect.poll(() => db.deployment.count({ where: { environmentId: env.environmentId, state: 'succeeded' } })).toBe(1);
                 expect(deploymentRequests).toEqual([expect.objectContaining({ project: 'prj_exact', gitSource: expect.objectContaining({ sha: 'b'.repeat(40) }) })]);
+                if (forge === 'gitlab-token') {
+                    const secondAppLifetime = captureActiveServerAccountScopeLifetime();
+                    if (!secondAppLifetime?.isCurrent()) throw new Error('Expected the second App to have an active Account');
+                    expect(getStorage().getState().workflowTriggerSetsById).toEqual({});
+                    const [set] = await listWorkflowTriggerSets({ scope: 'account_inline' }, { accountLifetime: secondAppLifetime });
+                    if (!set) throw new Error('Expected the second App to open the saved trigger');
+                    const opened = getStorage().getState().workflowTriggerSetsById[set.automationId];
+                    const triggerId = opened?.triggers[0]?.id;
+                    if (!triggerId) throw new Error('Expected the store to have the opened trigger');
+                    expect(opened.context?.actionAsks).toContain(triggerId);
+                    const update = (expectedRevision: number, patch: Parameters<typeof updateWorkflowTrigger>[0]['patch']) =>
+                        updateWorkflowTrigger({ automationId: opened.automationId, triggerId, expectedRevision, patch },
+                            { accountLifetime: secondAppLifetime });
+                    const edited = await update(opened.revision, { deployment: { branch: 'release', brokerManaged: true } });
+                    expect(edited.set.context?.actionAsks).toContain(triggerId);
+                    const next = await deliver('edited-branch', 'c'.repeat(40), undefined, undefined, 'release');
+                    expect(next.statusCode, next.body).toBe(202);
+                    const afterEdit = (await db.artifact.findMany({ where: { accountId: journey.accountId } }))
+                        .filter(row => readArtifactKindFromHintV1(decodeArtifactKindV1(row.kind).kindHint) === APPROVAL_ARTIFACT_KINDS_V1.builtIn);
+                    expect(afterEdit).toHaveLength(2);
+                    expect(deploymentRequests).toHaveLength(1);
+
+                    const readStored = () => Promise.all([
+                        db.automation.findUniqueOrThrow({ where: { id: opened.automationId } }),
+                        db.automationTrigger.findMany({ where: { automationId: opened.automationId } }),
+                    ]);
+                    const beforeRefusal = await readStored();
+                    await expect.soft(update(edited.set.revision, { actionApproval: 'automatic' }))
+                        .rejects.toMatchObject({ rawCode: 'gitlab_webhook_signing_unavailable' });
+                    expect(await readStored()).toEqual(beforeRefusal);
+                }
                 if (!shared) {
                     const { removeWorkflowTrigger } = await import('../../../../../ui/sources/sync/domains/workflows/workflowTriggerActions');
                     journey.hook.refuseRemoval = forge === 'gitlab';

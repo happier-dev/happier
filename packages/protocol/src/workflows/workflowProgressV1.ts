@@ -1,4 +1,5 @@
 import { isVersionedArtifact, WorkerDeliverablesV1Schema } from '../sessions/relations/workerUpdateV1.js';
+import { GITLAB_WEBHOOK_SIGNING_UNAVAILABLE } from '../plugins/contributions/webhooks.js';
 import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { WorkStartPreferencesV1Schema } from '../sessions/workStartPreferencesV1.js';
 import { AutomaticCheckStartRefusalV1Schema } from '../actions/actionFailurePresentation.js';
@@ -1762,7 +1763,7 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   }),
   z.extend(envelope, {
     errorCode: z.enum([...WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1, PQ_ACCOUNT_FOREIGN_MACHINE,
-      'action_forbidden', 'credential_scope_denied']),
+      'action_forbidden', 'credential_scope_denied', GITLAB_WEBHOOK_SIGNING_UNAVAILABLE]),
   }),
   ]);
 });

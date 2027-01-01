@@ -10,6 +10,7 @@ import type { AutomationTriggerId } from '@happier-dev/protocol/automations/auto
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { readHostedPushAutomaticRefusalV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { pluginWebhookEndpointReadResultV1Answer, PluginWebhookEndpointRetargetResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { parseConversationConnectionWebhookSourceInstanceIdV1 } from '@happier-dev/channels-protocol/v1';
 import { randomUUID } from '@/platform/randomUUID';
@@ -39,6 +40,28 @@ import { readWorkflowTriggerArmingPreset, type WorkflowTriggerArmingPreset } fro
  */
 
 export type WorkflowTriggerWriteResult = Readonly<z.output<typeof WorkflowTriggerWriteResultV1Schema>>;
+
+export async function readHostedPushEditRefusal(
+    set: WorkflowTriggerSetV1,
+    triggerId: AutomationTriggerId | null,
+    lifetime: ServerAccountScopeLifetime,
+    signal?: AbortSignal,
+) {
+    if (!set.context?.deploymentTriggers?.some(trigger => trigger.triggerId === triggerId && trigger.brokerManaged)) return;
+    const saved = set.triggers.find(trigger => trigger.id === triggerId);
+    if (saved?.kind !== 'pluginEvent' || saved.observation.kind !== 'durablePush') return;
+    try {
+        const { readHostedPushWebhookVerifier } = await import('@/sync/api/plugins/webhooks/endpointActions');
+        const account = await captureActionAccountTransport(lifetime.scope, signal);
+        try {
+            const verifier = await readHostedPushWebhookVerifier(account.request, saved.observation.webhookEndpointId, signal);
+            return readHostedPushAutomaticRefusalV1(verifier?.kind);
+        } finally { account.dispose(); }
+    } catch {
+        // The saved trigger stays editable if its endpoint cannot be read. The writer admits Automatic separately.
+        return undefined;
+    }
+}
 
 export async function readWorkflowScheduleSpendingUsage(
     input: ScheduleSpendingUsageRequest,

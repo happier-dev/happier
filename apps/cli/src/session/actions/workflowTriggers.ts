@@ -1,4 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { PLUGIN_WEBHOOK_ENDPOINT_READ_ACTION_ID_V1 } from '@happier-dev/protocol/plugins/webhooks/endpointActionIdsV1';
+import { PluginWebhookEndpointReadResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { createPluginWebhookActionExecutor } from '@/plugins/runtime/webhooks/pluginWebhookActionExecutor';
 import { createAccountHealthCheckSourceReaderV1, createAccountHealthCheckSourceSnapshotReaderV1,
   createAccountSavedCheckPresenceReaderV1, createAccountSavedEnvironmentHealthCheckDefinitionsReaderV1,
   createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
@@ -289,6 +293,15 @@ export function createCliWorkflowTriggerActions(params: Readonly<{
   const workflowRequesterCustody = params.workflowRequesterCustody ?? (params.requesterCustody
     ? createCliTriggerRequesterCustody({ ...params, options: params.requesterCustody }) : undefined);
   return createAccountWorkflowTriggerActions({
+    readHostedPushWebhookVerifier: (webhookEndpointId, signal) => onServer(async () => {
+      const result = await createPluginWebhookActionExecutor({ credentials: params.credentials })({
+        actionId: PLUGIN_WEBHOOK_ENDPOINT_READ_ACTION_ID_V1, caller: { kind: 'host' },
+        input: { webhookEndpointId, includeBrokerVerifier: true }, signal,
+      });
+      const failure = readActionFailureEnvelope(result);
+      if (failure) throw createActionExecuteFailureError(failure);
+      return PluginWebhookEndpointReadResultV1Schema.parse(result).brokerVerifier;
+    }),
     ...(params.listContributedActionDefinitions ? { listContributedActionDefinitions: params.listContributedActionDefinitions } : {}),
     ...(workflowRequesterCustody ? { workflowRequesterCustody } : {}),
     ...(params.automaticRenewal ? { automaticRenewal: params.automaticRenewal } : {}),

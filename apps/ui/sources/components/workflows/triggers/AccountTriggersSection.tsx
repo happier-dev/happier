@@ -53,6 +53,7 @@ import {
     listWorkflowTriggerSets,
     removeWorkflowTrigger,
     reviewWorkflowTriggerSet,
+    readHostedPushEditRefusal,
     updateWorkflowTrigger,
     writeAccountTriggerEnabled,
 } from '@/sync/domains/workflows/workflowTriggerActions';
@@ -242,6 +243,7 @@ export function AccountTriggerEditorPopover(props: Readonly<{
             anchorRef={open.anchor}
             workflowOptions={workflowOptions}
             refusal={open.refusal}
+            pushAskOnly={open.pushAskOnly}
             {...(open.sourceUnavailable ? { sourceUnavailable: true } : {})}
             {...actionOptions}
             onRequestClose={() => setOpen(null)}
@@ -389,6 +391,7 @@ function AccountTriggerPopover(props: Readonly<{
     anchorRef: React.RefObject<View | null>;
     workflowOptions: ReturnType<typeof useTriggerThenOptions>['workflowOptions'];
     refusal?: string;
+    pushAskOnly?: true;
     sourceUnavailable?: true;
     onRequestClose: () => void;
     onWritten: (written?: WorkflowTriggerSetV1) => void;
@@ -631,6 +634,7 @@ function AccountTriggerPopover(props: Readonly<{
             }}
             afterRows={deploymentTrigger ? when => <DeploymentPushTriggerFields branch={branch} onBranchChange={setBranch}
                 teamKey={teamKey} approval={actionApproval ?? savedActionApproval} onApprovalChange={setActionApproval}
+                askOnlyReason={props.pushAskOnly ? t('projects.deployments.overviewStatus.pushAccount.askOnly') : undefined}
                 environment={deploymentEnvironment}
                 source={when.kind === 'pluginEvent' ? when.value : undefined}
                 confirmedWebhookEndpointId={confirmedWebhookEndpointId} /> : set.observationOnly ? controllerField
@@ -753,7 +757,7 @@ function ExistingAccountEventSourceIntake(props: Omit<NewAccountTriggerPopoverPr
         | Readonly<{ kind: 'loading' }>
         | Readonly<{ kind: 'unavailable'; failure?: unknown }>
         | Readonly<{ kind: 'new' }>
-        | Readonly<{ kind: 'existing'; set: WorkflowTriggerSetV1; seed: PluginEventAutomationEditSeed }>
+        | Readonly<{ kind: 'existing'; set: WorkflowTriggerSetV1; seed: PluginEventAutomationEditSeed; pushAskOnly?: true }>
     >({ kind: 'loading' });
     const { pluginId, localId } = props.eventSeed.eventRef;
     React.useEffect(() => {
@@ -777,7 +781,10 @@ function ExistingAccountEventSourceIntake(props: Omit<NewAccountTriggerPopoverPr
             const [match] = matches;
             if (matches.length === 0) setResolution({ kind: 'new' });
             else if (matches.length === 1 && match && readWorkflowTriggerSetForm(match.set, match.seed.triggerId)) {
-                setResolution({ kind: 'existing', ...match });
+                const refusal = await readHostedPushEditRefusal(match.set, match.seed.triggerId, lifetime, controller.signal);
+                if (!controller.signal.aborted && lifetime.isCurrent()) {
+                    setResolution({ kind: 'existing', ...match, ...(refusal ? { pushAskOnly: true } : {}) });
+                }
             } else setResolution({ kind: 'unavailable' });
         })().catch(failure => {
             if (!controller.signal.aborted && lifetime.isCurrent()) setResolution({ kind: 'unavailable', failure });
@@ -805,7 +812,7 @@ function ExistingAccountEventSourceIntake(props: Omit<NewAccountTriggerPopoverPr
     };
     return <AccountTriggerPopover set={set} triggerId={seed.triggerId} anchorRef={props.anchorRef}
         accountLifetime={props.accountLifetime} workflowOptions={thenOptions.workflowOptions}
-        initialEventSeed={eventSeed} initialEventEditSeed={seed} onRequestClose={props.onRequestClose}
+        pushAskOnly={resolution.pushAskOnly} initialEventSeed={eventSeed} initialEventEditSeed={seed} onRequestClose={props.onRequestClose}
         onWritten={() => { fireAndForget(sync.refreshAutomations()); props.onRequestClose(); }} />;
 }
 

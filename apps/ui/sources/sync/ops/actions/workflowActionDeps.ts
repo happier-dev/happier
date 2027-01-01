@@ -1,5 +1,6 @@
 import { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 
+import { readHostedPushWebhookVerifier } from '@/sync/api/plugins/webhooks/endpointActions';
 import { reconcileInstalledBrokerWebhookPermissions } from './actionBrokerWebhookPermission';
 import { WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -817,6 +818,8 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     const turnOffPrivateProvisionWorkflows = (signal?: AbortSignal) => triggers.turnOffPrivateProvisionWorkflows(signal ? { signal } : undefined);
     const renewsTrigger = params.workflowTriggerArmingPreset !== undefined && 'renewal' in params.workflowTriggerArmingPreset;
     const triggers: ReturnType<typeof createAccountWorkflowTriggerActions> = createAccountWorkflowTriggerActions({
+        readHostedPushWebhookVerifier: (endpointId, signal) =>
+            readHostedPushWebhookVerifier(account.request, endpointId, signal),
         refreshServiceDatabaseFinding: async (sources, signal) =>
             (await import('@/sync/api/automations/refreshServiceDatabaseFinding')).refreshServiceDatabaseFinding(account, sources, signal),
         usesPrivateWebhookVerifier: async () => {

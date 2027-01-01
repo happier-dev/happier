@@ -17,6 +17,7 @@ import { publishWorkflowTriggerPostWriteFailure } from '@/components/workflows/p
 import {
     addWorkflowTrigger,
     listWorkflowTriggerSets,
+    readHostedPushEditRefusal,
     removeWorkflowTrigger,
     reviewWorkflowTriggerSet,
     updateWorkflowTrigger,
@@ -39,6 +40,7 @@ export type AccountWorkflowEditorOpenState = Readonly<{
     triggerId: AccountTriggerRow['triggerId'];
     anchor: React.RefObject<View | null>;
     refusal?: string;
+    pushAskOnly?: true;
     /** The refusal is that its computer, folder or file can't be used now: it can still be turned off, on and removed. */
     sourceUnavailable?: true;
     history?: boolean;
@@ -190,8 +192,11 @@ export function useAccountWorkflowEditor(props: Readonly<{
             else void remove(row);
             return;
         }
+        const refusal = await readHostedPushEditRefusal(set, row.triggerId, lifetime);
+        if (!lifetime.isCurrent()) return;
+        const approvalPresentation = refusal ? { pushAskOnly: true as const } : {};
         if (intent === 'history' && row.triggerId !== null) {
-            setOpen({ set, triggerId: row.triggerId, anchor, history: true });
+            setOpen({ set, triggerId: row.triggerId, anchor, history: true, ...approvalPresentation });
             return;
         }
         const unavailable = describeWorkflowTriggerUnavailableSource(set);
@@ -226,7 +231,7 @@ export function useAccountWorkflowEditor(props: Readonly<{
             setOpen({ set, triggerId: row.triggerId, anchor, refusal: t('workflows.triggers.legacy.changeUnavailable') });
             return;
         }
-        setOpen({ set, triggerId: row.triggerId, anchor });
+        setOpen({ set, triggerId: row.triggerId, anchor, ...approvalPresentation });
     });
     /** A trigger whose Workflow is gone offers only this; `triggerId: null` is the whole retained set. */
     const remove = useEventCallback(async (row: Pick<AccountTriggerRow, 'automationId' | 'triggerId'>) => {
