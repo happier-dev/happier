@@ -255,6 +255,7 @@ async function installFinalAccountMutationOrderingTrigger(
         sqlString(fixture.target.machineMetadata);
     const todoKey = sqlString(fixture.todo.key);
     const artifactId = sqlString(fixture.artifact.id);
+    const artifactBody = sqlString(fixture.target.artifactBody);
     const automationId =
         sqlString(fixture.automation.id);
     const automationTemplate =
@@ -309,7 +310,8 @@ async function installFinalAccountMutationOrderingTrigger(
                         SELECT 1 FROM \`Artifact\`
                         WHERE \`id\` = ${artifactId}
                             AND \`headerVersion\` = 6
-                            AND \`bodyVersion\` = 7
+                            AND \`bodyVersion\` = 6
+                            AND \`body\` = FROM_BASE64(${artifactBody})
                     )
                     AND EXISTS (
                         SELECT 1 FROM \`ServiceAccountToken\`
@@ -407,7 +409,8 @@ async function installFinalAccountMutationOrderingTrigger(
                     SELECT 1 FROM "Artifact"
                     WHERE "id" = ${artifactId}
                         AND "headerVersion" = 6
-                        AND "bodyVersion" = 7
+                        AND "bodyVersion" = 6
+                        AND "body" = decode(${artifactBody}, 'base64')
                 )
                 AND EXISTS (
                     SELECT 1 FROM "ServiceAccountToken"
@@ -1677,7 +1680,7 @@ describe(
                         fixture.target.artifactBody,
                         "base64",
                     ).toString("base64"),
-                    bodyVersion: 7,
+                    bodyVersion: 6,
                     dataEncryptionKey:
                         Buffer.from(
                             ARTIFACT_PLAIN_DATA_KEY_MARKER,
