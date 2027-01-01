@@ -3958,40 +3958,59 @@ describe('hosted Studio parity', () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         const lifetime = new AbortController();
-        const work = createPricingWork();
-        const revision = { headerVersion: 2, bodyVersion: 3 };
+        const oldWork = createPricingWork();
+        const frameId = 'pricing-page';
+        const layerId = layerIdByName(oldWork, frameId, 'Start a Team');
+        const textId = oldWork.frames[frameId]!.layerTree.nodes[layerId]!.children[0]!;
+        const work = editDesignWorkLayers(oldWork, frameId, [{ op: 'set_text', nodeId: textId, text: 'Start a Company' }], 2).work;
+        const revision = { headerVersion: 2, bodyVersion: 2 };
+        const oldCode = '<main>Start a Team</main>';
+        const newCode = '<main>Start a Company</main>';
+        const writeText = vi.fn(async (_text: string) => {});
+        vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+        const onImplement = vi.fn(async () => {});
         const ref = { serverId: 'home', artifactId: 'work' };
         const prior = { headerVersion: 2, bodyVersion: 1 };
         let refuseRestore = chrome === 'studio';
-        const executeAction = vi.fn(async (id: string) => {
+        let restored = false;
+        const executeAction = vi.fn(async (id: string, value: JsonValue) => {
             if (id === 'artifact.revisions.list') return { artifactId: 'work', retentionCount: 10,
                 historyWriters: [{ bodyVersion: 1, displayName: 'Bob' }],
-                revisions: [{ bodyVersion: 3, createdAt: 3, sizeBytes: 123 }, { bodyVersion: 1, createdAt: Date.UTC(2026, 11, 24, 12, 5), sizeBytes: 100 }] };
-            if (id === DESIGN_ACTION_IDS.read) return { artifactId: 'work', revision: prior, header: { title: 'Original pricing' }, work };
+                revisions: [{ bodyVersion: 2, createdAt: 3, sizeBytes: 123 }, { bodyVersion: 1, createdAt: Date.UTC(2026, 11, 24, 12, 5), sizeBytes: 100 }] };
+            if (id === DESIGN_ACTION_IDS.read) return { artifactId: 'work', revision: prior, header: { title: 'Original pricing' }, work: oldWork };
             if (id === DESIGN_ACTION_IDS.restore) {
                 if (refuseRestore) throw new PluginError({
                     code: 'version_mismatch',
                     message: 'The Work has changed.',
                     details: { expectedRevision: revision, actualRevision: { ...revision, bodyVersion: 4 } },
                 });
+                restored = true;
                 return { revision: { headerVersion: 2, bodyVersion: 4 } };
             }
-            if (id === DESIGN_ACTION_IDS.exportCode) return { code: '<main>Pricing</main>' };
+            if (id === DESIGN_ACTION_IDS.exportCode) {
+                const selected = (value as { revision?: typeof revision }).revision;
+                return { code: selected?.bodyVersion === prior.bodyVersion || restored && selected?.bodyVersion === 4 ? oldCode : newCode };
+            }
             return emptyDiscussions;
         });
         const opened = { artifactId: 'work', revision, title: 'Pricing', work, canEdit: true };
-        const reopen = vi.fn(async () => ({ ...opened, revision: { headerVersion: 2, bodyVersion: 4 } }));
+        const reopen = vi.fn(async () => ({ ...opened, work: restored ? oldWork : work, revision: { headerVersion: 2, bodyVersion: 4 } }));
         const openWorkShare = vi.fn(async () => undefined);
         const onStatus = vi.fn();
         let detach: (() => void) | undefined;
         onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); vi.unstubAllGlobals(); });
         await act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome, opened, reopen,
-            openWorkShare, onStatus, editorOptions: { initialSelection: { frameId: 'pricing-page',
-                layerId: layerIdByName(work, 'pricing-page', 'Start a Team') } },
+            openWorkShare, onStatus, onImplement, editorOptions: { initialSelection: { frameId, layerId } },
         }); });
         const button = (label: string, parent: ParentNode = host) => [...parent.querySelectorAll('button')]
             .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label)!;
+        const exportDialog = () => host.querySelector('[role=dialog][aria-label=Export]')!;
+        const expectCode = (code: string, bodyVersion: number) => {
+            expect(exportDialog().querySelector('pre')?.textContent).toBe(code);
+            expect(exportDialog().querySelector('[aria-label="Code facts"]')?.textContent).toContain(`version ${bodyVersion}`);
+        };
+        const showExport = () => act(async () => button('Export / Code').click());
         if (chrome === 'touch') {
             const more = () => button('More', host.querySelector('[aria-label=Selection]')!);
             await act(async () => more().click());
@@ -4001,7 +4020,8 @@ describe('hosted Studio parity', () => {
             await act(async () => more().click());
             await act(async () => button('Export / Code', menu()).click());
             expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.exportCode, expect.objectContaining({ ref }), expect.anything());
-            await act(async () => button('Close', host.querySelector('[role=dialog][aria-label=Export]')!).click());
+            expectCode(newCode, 2);
+            await act(async () => button('Close', exportDialog()).click());
             await act(async () => more().click());
             await act(async () => button('Version history', menu()).click());
         } else {
@@ -4009,7 +4029,7 @@ describe('hosted Studio parity', () => {
             await act(async () => button('Version history').click());
         }
         expect(executeAction).toHaveBeenCalledWith('artifact.revisions.list', { artifactId: 'work', projection: 'headers' }, expect.anything());
-        const history = host.querySelector('[role=dialog][aria-label=History]')!;
+        let history = host.querySelector('[role=dialog][aria-label=History]')!;
         // On a desk the versions stand in the Inspector's rail and the open one is handled over the canvas.
         if (chrome === 'studio') expect(history.closest('.dce-rail.r')).not.toBeNull();
         const version1 = () => history.querySelector<HTMLButtonElement>('button[data-version="1"]')!;
@@ -4025,9 +4045,32 @@ describe('hosted Studio parity', () => {
         const retainedCanvas = () => canvas.querySelector('[aria-label="Historical version 1"]');
         expect(retainedCanvas()?.querySelector('.dpc-host')?.shadowRoot?.textContent).toContain('Start a Team');
         expect(history.querySelector('.dpc-preview')).toBeNull();
+        if (chrome === 'studio') {
+            await showExport();
+            expectCode(oldCode, 1);
+            await act(async () => button('Copy', exportDialog()).click());
+            expect(writeText).toHaveBeenLastCalledWith(oldCode);
+            await act(async () => button('Build this', exportDialog()).click());
+            expect(onImplement).toHaveBeenLastCalledWith(expect.objectContaining({ revision: prior, work: oldWork }), frameId);
+            expect(retainedCanvas()).not.toBeNull();
+        }
         await act(async () => (chrome === 'studio' ? button('Back to current', retainedCanvas()!) : button('Current', history)).click());
         expect(retainedCanvas()).toBeNull();
-        expect(host.querySelector('[data-dce-placement]')?.shadowRoot?.textContent).toContain('Start a Team');
+        expect(host.querySelector('[data-dce-placement]')?.shadowRoot?.textContent).toContain('Start a Company');
+        if (chrome === 'studio') {
+            await showExport();
+            expectCode(newCode, 2);
+            await showExport();
+            await act(async () => version1().click());
+            await act(async () => button('Close History').click());
+            expect(retainedCanvas()).toBeNull();
+            await showExport();
+            expectCode(newCode, 2);
+            await showExport();
+            await act(async () => button('Pricing: rename or link to a Project').click());
+            await act(async () => button('Version history').click());
+            history = host.querySelector('[role=dialog][aria-label=History]')!;
+        }
         await act(async () => version1().click());
         await act(async () => button('Restore this version', chrome === 'studio' ? retainedCanvas()! : history).click());
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.restore,
@@ -4044,6 +4087,10 @@ describe('hosted Studio parity', () => {
         }
         expect(reopen).toHaveBeenCalledTimes(chrome === 'studio' ? 2 : 1);
         expect(host.querySelector('[role=dialog][aria-label=History]')).toBeNull();
+        if (chrome === 'studio') {
+            await showExport();
+            expectCode(oldCode, 4);
+        }
     });
 
     it.each([['Bob', 'Saved by agent session for Bob'], [null, 'Saved by agent session']])(

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { PluginError } from '@happier-dev/plugin-sdk';
 import { readArtifactHistoryAuthorV1, type ArtifactHistoryWriterV1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
@@ -7,11 +7,21 @@ import { DesignFramePreview, type DesignPanelPreview } from '../designPanelCard.
 import { formatDesignDateTime } from '../designIntlCache.js';
 import { refusalText } from '../designMessages.js';
 import { say } from '../designText.js';
+import type { DesignCanvasEditorProps } from './DesignCanvasEditor.js';
+import type { DesignRenderExports } from './DesignExport.js';
 import { DesignIcon } from './designIcons.js';
 import { designFramePlacements } from './designWorkProjection.js';
 
-type RetainedDesignWork = Readonly<{ title: string; preview: DesignPanelPreview;
-    savedBy?: NonNullable<Parameters<typeof readArtifactHistoryAuthorV1>[1]>['bodySavedBy'] }>;
+type RetainedDesignWork = Readonly<{
+    preview: DesignPanelPreview;
+    savedBy?: NonNullable<Parameters<typeof readArtifactHistoryAuthorV1>[1]>['bodySavedBy'];
+    rasterMedia?: DesignCanvasEditorProps['rasterMedia'];
+    readCode: DesignCanvasEditorProps['readCode'];
+    renderExports: DesignRenderExports;
+    implement?: DesignCanvasEditorProps['onImplement'];
+}>;
+
+export type DesignHistorySelection = RetainedDesignWork & Readonly<{ revision: ArtifactRevisionV1 }>;
 
 type DesignHistoryRestoreResult =
     | { kind: 'restored' }
@@ -25,7 +35,7 @@ export type DesignHistoryActions = Readonly<{
     restore(expectedRevision: ArtifactRevisionV1, bodyVersion: number): Promise<DesignHistoryRestoreResult>;
 }>;
 
-export function DesignWorkHistory({ actions, pageId, modeId, previewHost, phone = false, onRestored }: {
+export function DesignWorkHistory({ actions, pageId, modeId, previewHost, phone = false, selected, setSelected, onRestored }: {
     actions: DesignHistoryActions;
     /** The page in view, so a version opens on the same page. */
     pageId: string;
@@ -34,10 +44,12 @@ export function DesignWorkHistory({ actions, pageId, modeId, previewHost, phone 
     previewHost: HTMLElement | null;
     /** A sheet: the list says which version is shown, and its foot restores it. */
     phone?: boolean;
+    selected?: DesignHistorySelection;
+    setSelected(snapshot?: DesignHistorySelection): void;
     onRestored(): void;
 }) {
     const [history, setHistory] = useState<Awaited<ReturnType<DesignHistoryActions['list']>>>();
-    const [selected, setSelected] = useState<RetainedDesignWork & { version: number }>();
+    const lifetime = useRef<AbortSignal>(null);
     /** Who saved the versions opened so far, as each says itself. */
     const [opened, setOpened] = useState<ReadonlyMap<number, Pick<RetainedDesignWork, 'savedBy'>>>(new Map());
     const [busy, setBusy] = useState(false);
@@ -46,24 +58,31 @@ export function DesignWorkHistory({ actions, pageId, modeId, previewHost, phone 
 
     useEffect(() => {
         const request = new AbortController();
+        lifetime.current = request.signal;
         void actions.list(request.signal).then(result => {
             if (!request.signal.aborted) setHistory(result);
         }, async error => {
             const message = await refusalText(error, say('plugins.design.ui.historyCouldNotBeOpened', 'History could not be opened.'));
             if (!request.signal.aborted) setFailure(message);
         });
-        return () => request.abort();
-    }, [actions]);
+        return () => {
+            request.abort();
+            setSelected(undefined);
+        };
+    }, [actions, setSelected]);
 
     async function read(version: number) {
-        if (!history) return;
+        const signal = lifetime.current;
+        if (!history || !signal || signal.aborted) return;
         setBusy(true);
         setFailure(undefined);
         setSelected(undefined);
         setRestoreResult(undefined);
         try {
-            const snapshot = await actions.read({ ...history.current, bodyVersion: version });
-            setSelected({ version, ...snapshot });
+            const revision = { ...history.current, bodyVersion: version };
+            const snapshot = await actions.read(revision);
+            if (signal.aborted) return;
+            setSelected({ revision, ...snapshot });
             setOpened(known => new Map(known).set(version, { savedBy: snapshot.savedBy }));
         } catch (error) {
             setFailure(await refusalText(error, say('plugins.design.ui.thisVersionCouldNotBe', 'This version could not be opened.')));
@@ -77,7 +96,7 @@ export function DesignWorkHistory({ actions, pageId, modeId, previewHost, phone 
         setBusy(true);
         setFailure(undefined);
         try {
-            const result = await actions.restore(history.current, selected.version);
+            const result = await actions.restore(history.current, selected.revision.bodyVersion);
             if (result.kind === 'restored') {
                 onRestored();
                 return;
@@ -123,8 +142,8 @@ export function DesignWorkHistory({ actions, pageId, modeId, previewHost, phone 
         setRestoreResult(undefined);
         setFailure(undefined);
     };
-    const shown = selected ? history?.versions.find(({ version }) => version === selected.version) : undefined;
-    const placements = selected ? versionFrames(selected.preview.work, pageId) : [];
+    const shown = selected ? history?.versions.find(({ version }) => version === selected.revision.bodyVersion) : undefined;
+    const placements = selected ? designHistoryFrames(selected.preview.work, pageId) : [];
     const restoreButton = <button type="button" className="dce-btn primary" disabled={blocked} onClick={() => void restore()}>
         {say('plugins.design.ui.restoreThisVersion', 'Restore this version')}</button>;
 
@@ -145,7 +164,7 @@ export function DesignWorkHistory({ actions, pageId, modeId, previewHost, phone 
             </button>
             {history.versions.map(({ version, savedAt, writer }) => {
                 const author = authorOf(version, writer);
-                const on = selected?.version === version;
+                const on = selected?.revision.bodyVersion === version;
                 return <button key={version} type="button" role="radio" aria-checked={on} className={`dce-ver${on ? ' on' : ''}`} disabled={busy}
                     title={say('plugins.design.ui.version', 'Version {version}', { version })} data-version={version} onClick={() => void read(version)}>
                     <span className="dot" />
@@ -155,12 +174,12 @@ export function DesignWorkHistory({ actions, pageId, modeId, previewHost, phone 
             })}
         </div> : null}
         {selected && previewHost ? createPortal(
-            <section className="dce-history-preview" aria-label={say('plugins.design.ui.historicalVersion', 'Historical version {version}', { version: selected.version })}>
+            <section className="dce-history-preview" aria-label={say('plugins.design.ui.historicalVersion', 'Historical version {version}', { version: selected.revision.bodyVersion })}>
                 {phone ? shown?.savedAt === undefined ? null : <div className="dce-flt dce-history-at" role="status">
                     {say('plugins.design.ui.viewingVersion', 'Viewing {date}', { date: formatDesignDateTime(shown.savedAt) })}
                 </div> : <div className="dce-flt dce-history-bar" role="status">
-                    <b>{saved(selected.version, shown?.savedAt)}</b>
-                    <span className="by">{authorOf(selected.version, shown?.writer).text}</span>
+                    <b>{saved(selected.revision.bodyVersion, shown?.savedAt)}</b>
+                    <span className="by">{authorOf(selected.revision.bodyVersion, shown?.writer).text}</span>
                     <button type="button" className="dce-btn ghost" disabled={busy} onClick={current}>{say('plugins.design.ui.backToCurrent', 'Back to current')}</button>
                     {restoreButton}
                 </div>}
@@ -182,7 +201,7 @@ export function DesignWorkHistory({ actions, pageId, modeId, previewHost, phone 
 const initialsOf = (name: string) => name.trim().split(/\s+/u).slice(0, 2).map((word) => [...word][0] ?? '').join('').toUpperCase();
 
 /** The version's frames on the page in view, each once; a page the version does not have yet shows its first one. */
-function versionFrames(work: DesignWorkV1, pageId: string) {
+export function designHistoryFrames(work: DesignWorkV1, pageId: string) {
     const own = designFramePlacements(work, pageId).filter(({ primary }) => primary);
     const first = own.length ? undefined : work.roots.find((id) => id !== pageId);
     return first === undefined ? own : designFramePlacements(work, first).filter(({ primary }) => primary);

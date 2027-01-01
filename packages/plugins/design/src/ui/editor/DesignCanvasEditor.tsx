@@ -91,7 +91,7 @@ import {
 import { rasterizeMountedDesignFrame } from '../../render/mountedDesignRender.js';
 import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import { projectDesignSceneTokenModes, resolveDesignFrameModeId, resolveDesignRenderScene, resolveDesignSceneTokens } from '../../render/resolveDesignRenderScene.js';
-import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistory.js';
+import { DesignWorkHistory, designHistoryFrames, type DesignHistoryActions, type DesignHistorySelection } from './DesignWorkHistory.js';
 import { DesignFramePreview, designPreviewViewport } from '../designPanelCard.js';
 import { designBuildPictureFailureText, errorMessage } from '../designMessages.js';
 import { DesignForm } from '../DesignForm.js';
@@ -749,6 +749,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     source: Readonly<{ frameId: string; nodeId: string; name: string }>;
   }> | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historySelection, setHistorySelection] = useState<DesignHistorySelection>();
+  const historical = props.history && (chrome === 'touch' ? sheet === 'history' : historyOpen) ? historySelection : undefined;
   const [formatsOpen, setFormatsOpen] = useState(false);
   const [historyPreviewHost, setHistoryPreviewHost] = useState<HTMLDivElement | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
@@ -1651,18 +1653,26 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     frameId: exportPlacement.frameId, viewportId: exportPlacement.viewport.id,
     modeId: modeForFrame(work.frames[exportPlacement.frameId]?.modeId),
   } : undefined;
-  const exportBody = (close: () => void) => exportPlacement && (
-    <DesignExport work={work} placement={exportPlacement} readCode={props.readCode} presentFailure={props.presentExportFailure} revision={props.exportRevision}
-      modeForFrame={modeForFrame} rasterMedia={props.rasterMedia} repoTokenModes={props.repoTokenModes}
-      resolveAsset={props.resolveAsset} fonts={props.fonts}
-      nodeId={activeFrameId === exportPlacement.frameId ? selectedId ?? undefined : undefined}
-      renderExports={props.renderExports} implement={implementButton(exportPlacement.frameId, 'dce-btn primary sm', close)} onIssue={({ issue, viewportId }) => {
+  const exportWork = historical?.preview.work ?? work;
+  const retainedPlacements = historical ? designHistoryFrames(exportWork, pageId) : undefined;
+  const shownExportPlacement = retainedPlacements
+    ? retainedPlacements.find(placement => placement.frameId === activeFrameId) ?? retainedPlacements[0]
+    : exportPlacement;
+  const exportBody = (close: () => void) => shownExportPlacement && (
+    <DesignExport key={historical?.revision.bodyVersion} work={exportWork} placement={shownExportPlacement} readCode={historical?.readCode ?? props.readCode} presentFailure={props.presentExportFailure} revision={historical?.revision.bodyVersion ?? props.exportRevision}
+      modeForFrame={historical ? () => exportWork.themeModes.find(mode => mode.id === modeId)?.id ?? exportWork.themeModes[0]?.id : modeForFrame}
+      rasterMedia={historical ? historical.rasterMedia : props.rasterMedia} repoTokenModes={historical ? undefined : props.repoTokenModes}
+      resolveAsset={historical ? historical.preview.resolveAsset : props.resolveAsset} fonts={historical ? historical.preview.fonts : props.fonts}
+      nodeId={activeFrameId === shownExportPlacement.frameId && selectedId && exportWork.frames[activeFrameId]?.layerTree.nodes[selectedId] ? selectedId : undefined}
+      renderExports={historical?.renderExports ?? props.renderExports}
+      implement={implementButton(historical ? historical.implement : props.onImplement, shownExportPlacement.frameId, 'dce-btn primary sm', close)}
+      onIssue={historical ? undefined : ({ issue, viewportId }) => {
         viewPageOf(issue.frameId);
         select(issue.frameId, [issue.nodeId], viewportId);
         setInspectorTab('style');
-      }} canFixAlt={frameId => canEditWork && !readOnlyFrameIds?.has(frameId)} onFixAlt={canEditWork ? ({ issue }, alt) => {
+      }} canFixAlt={frameId => !historical && canEditWork && !readOnlyFrameIds?.has(frameId)} onFixAlt={!historical && canEditWork ? ({ issue }, alt) => {
         countedEdit(issue.frameId, [{ op: 'set_attributes', nodeId: issue.nodeId, attributes: { alt } }]);
-      } : undefined} onUndo={canEditWork && props.canUndo ? props.onUndo : undefined} />
+      } : undefined} onUndo={!historical && canEditWork && props.canUndo ? props.onUndo : undefined} />
   );
 
   const comments = showComments ? (props.comments ?? []) : [];
@@ -1936,10 +1946,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     setSheet(null);
     setImproveSetup(props.keepImproving?.setup(navFrameId));
   } : undefined;
-  const implementButton = (frameId: string, className: string, onSent?: () => void) => props.onImplement ? (
+  const implementButton = (implement: DesignCanvasEditorProps['onImplement'], frameId: string, className: string, onSent?: () => void) => implement ? (
     <button type="button" className={className} disabled={implementing} aria-busy={implementing} onClick={() => {
       setImplementing(true);
-      void props.onImplement!(frameId).then(onSent)
+      void implement(frameId).then(onSent)
         .catch(error => props.onEditError?.(errorMessage(error, say('plugins.design.ui.thisDesignFrameCouldNot', 'This Design frame could not be sent to the Session.'))))
         .finally(() => setImplementing(false));
     }}><DesignIcon name="implement" />{say('plugins.design.built.buildThis', 'Build this')}{variantInView?.frameId === frameId ? ` #${variantInView.index}` : ''}</button>
@@ -1958,7 +1968,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       {firstBuilder ? <>
         <span role="status">{say('plugins.design.built.isBuilding', '{agent} is building it', { agent: firstBuilder.agent })}</span>
         {firstBuilder.onOpen ? <button type="button" className="dce-btn secondary" onClick={firstBuilder.onOpen}>{say('plugins.design.built.seeItWork', 'See it work')}</button> : null}
-      </> : implementButton(navFrameId, 'dce-btn primary')}
+      </> : implementButton(props.onImplement, navFrameId, 'dce-btn primary')}
     </div>
   ) : null;
 
@@ -2153,7 +2163,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     const drawing = tool === 'draw';
     const quickBar = selectedId && live && !drawing;
     const lastStroke = !covered && drawing ? strokes.at(-1) : undefined;
-    const canExport = Boolean(live && exportPlacement);
+    const canExport = Boolean(live && shownExportPlacement);
     const openMore = canExport || props.onDuplicate || props.history || share || props.onRegenerate || figmaInput || libraryBehind || checkoutRefresh
       || showComments || props.checkout?.onOpenFile || undo || redo || surfaceSwitch && props.place
       ? () => setSheet('more') : undefined;
@@ -2303,7 +2313,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           <DesignShareChoices choices={share} onChosen={() => setSheet(null)} />
         </DesignSheet> : null}
         {sheet === 'history' && props.history ? <DesignSheet label={say('plugins.design.ui.history', 'History')} title={say('plugins.design.ui.versionHistory', 'Version history')} detent="medium" onClose={() => setSheet(null)}>
-          <DesignWorkHistory phone actions={props.history} pageId={pageId} modeId={modeId} previewHost={historyPreviewHost} onRestored={() => setSheet(null)} />
+          <DesignWorkHistory phone actions={props.history} pageId={pageId} modeId={modeId} previewHost={historyPreviewHost} selected={historical} setSelected={setHistorySelection} onRestored={() => setSheet(null)} />
         </DesignSheet> : null}
       </>
     );
@@ -2314,7 +2324,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       <b>{say('plugins.design.ui.versionHistory', 'Version history')}</b>
       <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.closeHistory', 'Close History')} onClick={() => setHistoryOpen(false)}><DesignIcon name="x" /></button>
     </div>
-    <DesignWorkHistory actions={props.history} pageId={pageId} modeId={modeId} previewHost={historyPreviewHost} onRestored={() => setHistoryOpen(false)} />
+    <DesignWorkHistory actions={props.history} pageId={pageId} modeId={modeId} previewHost={historyPreviewHost} selected={historical} setSelected={setHistorySelection} onRestored={() => setHistoryOpen(false)} />
   </div> : null;
   // The versions take the Inspector's rail while they are open; without that rail they float over the canvas.
   const historyInRail = historyBody !== null && showRightRail && !mainPageOpen;
@@ -2431,7 +2441,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           ) : null}
           {live && !playing && !filling && !builtOpen ? (
             <DesignMenu label={say('plugins.design.ui.export', 'Export')} triggerLabel={say('plugins.design.ui.exportCode', 'Export / Code')} role="dialog" align="end"
-              triggerClassName="dce-btn primary" menuClassName="dce-exportmenu" disabled={!exportPlacement}
+              triggerClassName="dce-btn primary" menuClassName="dce-exportmenu" disabled={!shownExportPlacement}
               trigger={<><DesignIcon name="code" />{say('plugins.design.ui.exportCode', 'Export / Code')}</>}>
               {exportBody}
             </DesignMenu>

@@ -418,9 +418,10 @@ export async function mountDesignPage(context: RenderContext) {
         scope: Pick<DesignPanelCandidateSelection, 'original' | 'round'>,
         redraw?: (revision: ArtifactRevisionV1) => Promise<unknown>): NonNullable<DesignEditorMountInput['onImplement']> {
         return async (saved, frameId, onSent) => {
-            const chosen = await changedPanelChoice(ref, saved.revision, scope, redraw ? 'displayed' : 'stored');
+            const original = saved.fromHistory ? undefined : scope.original;
+            const chosen = await changedPanelChoice(ref, saved.revision, { original, round: scope.round }, redraw ? 'displayed' : 'stored');
             if (!chosen) {
-                const handoff = await sendToAgent(saved, frameId, scope.original);
+                const handoff = await sendToAgent(saved, frameId, original);
                 if (handoff?.delivered && handoff.session && handoff.session.sessionId === sessionId) onSent?.(handoff.session.sessionId);
                 return;
             }

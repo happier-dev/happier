@@ -384,7 +384,7 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
   fonts?: DesignCanvasEditorProps['fonts'];
   renderExports?: DesignRenderExports;
   implement?: ReactNode;
-  onIssue(item: DesignExportIssue): void;
+  onIssue?(item: DesignExportIssue): void;
   canFixAlt?(frameId: string): boolean;
   onFixAlt?(item: DesignExportIssue, alt: string): void;
   onUndo?: DesignCanvasEditorProps['onUndo'];
@@ -577,10 +577,10 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
         const canFix = onFixAlt && canFixAlt?.(issue.frameId) && issue.code === 'missing_alt' && node?.kind === 'element';
         return (
           <li key={JSON.stringify([issue.frameId, viewportId, issue.nodeId, issue.code])}>
-            <button type="button" className="dce-btn ghost sm" onClick={() => onIssue(item)}>{issue.message}</button>
+            <button type="button" className="dce-btn ghost sm" disabled={!onIssue} onClick={() => onIssue?.(item)}>{issue.message}</button>
             {canFix && fix?.item !== item ? (
               <button type="button" className="dce-btn secondary sm" onClick={() => {
-                onIssue(item);
+                onIssue?.(item);
                 setFix({ item, alt: node.attributes.alt ?? '' });
               }}>{say('plugins.design.ui.editAltText', 'Edit alt text')}</button>
             ) : null}

@@ -319,7 +319,8 @@ export type DesignEditorMountInput = Readonly<{
   initialProposalRef?: DiscussionOpenedMessageV1['messageRef'];
   onInitialProposalDisposition?(result: { kind: 'accepted'; revision: ArtifactRevisionV1 } | { kind: 'declined' }): void;
   /** Implement the saved frame, or return the revision chosen elsewhere so the editor can show it first. */
-  onImplement?(saved: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work' | 'breakpointProjection'>, frameId: string, onSent?: (sessionId: string) => void): Promise<ArtifactRevisionV1 | void>;
+  onImplement?(saved: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work' | 'breakpointProjection'>
+    & Readonly<{ fromHistory?: true }>, frameId: string, onSent?: (sessionId: string) => void): Promise<ArtifactRevisionV1 | void>;
   onImplementRepo?(source: DesignRepoBuildEditorSource, frameId: string): Promise<void>;
   figmaImport?: Readonly<{
     projectKey?: string;
@@ -3111,7 +3112,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   type RenderExports = NonNullable<Parameters<typeof DesignCanvasEditor>[0]['renderExports']>;
   type PreparedExports = Awaited<ReturnType<RenderExports['prepare']>>;
-  type ExportBasis = Awaited<ReturnType<typeof exportBasis>>;
+  type ExportBasis = Pick<Awaited<ReturnType<typeof exportBasis>>, 'work' | 'exportTarget' | 'scene'>;
   type ExportTarget = Parameters<PreparedExports['preflight']>[0];
   const readCodeAtBasis = (saved: ExportBasis): PreparedExports['readCode'] => async (frameId, format, modeId, viewportId, nodeId) => {
     const frameFormat = DESIGN_CODE_EXPORT_FORMATS.some(candidate => candidate === format);
@@ -3254,26 +3255,26 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return { current, versions };
     },
     async read(selected) {
-      if (input.readHistoricalWork) {
-        const historical = await input.readHistoricalWork(selected);
-        return {
-          title: historical.title,
-          ...(historical.savedBy ? { savedBy: historical.savedBy } : {}),
-          preview: {
-            work: designWorkWithEffectiveViewports(historical.work, historical.breakpointProjection),
-            ...(historical.media ? {
-              resolveAsset: designImageResolver(() => historical.media?.assets),
-              fonts: readFonts(historical.media),
-            } : {}),
-          },
-        };
-      }
       const { ref } = artifactBasis();
-      const result = await input.executeAction(DESIGN_ACTION_IDS.read, { ref, revision: selected }, options);
-      if (!isRecord(result) || !isRecord(result.header)) throw new Error(say('plugins.design.ui.thisDesignVersionIsUnavailable', 'This Design version is unavailable.'));
-      const snapshot = DesignWorkV1Schema.parse(result.work);
-      return { title: typeof result.header.title === 'string' ? result.header.title : input.opened.title,
-        preview: { work: snapshot } };
+      const historical = input.readHistoricalWork
+        ? await input.readHistoricalWork(selected)
+        : await readHistoricalWork(ref, selected);
+      const { work, media, savedBy, breakpointProjection } = historical;
+      const scene = { work: designWorkWithEffectiveViewports(work, breakpointProjection), rasterMedia: media, repoTokenModes: undefined };
+      const saved: ExportBasis = { work, exportTarget: { ref, revision: selected }, scene };
+      return {
+        savedBy,
+        preview: {
+          work: scene.work,
+          ...(media ? { resolveAsset: designImageResolver(() => media.assets), fonts: readFonts(media) } : {}),
+        },
+        rasterMedia: scene.rasterMedia,
+        readCode: readCodeAtBasis(saved),
+        renderExports: { ...renderExports, async prepare() { return prepareExports(saved); } },
+        ...(input.onImplement ? { implement: (frameId: string) => implementArtifactFrame({
+          artifactId: ref.artifactId, revision: selected, work, breakpointProjection, fromHistory: true,
+        }, frameId) } : {}),
+      };
     },
     async restore(expectedRevision, bodyVersion) {
       let outcome: Awaited<ReturnType<DesignHistoryActions['restore']>> = {
@@ -3305,6 +3306,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return outcome;
     },
   };
+
+  async function readHistoricalWork(ref: ReturnType<typeof artifactBasis>['ref'], revision: ArtifactRevisionV1): Promise<DesignArtifactEditorOpened> {
+    const result = await input.executeAction(DESIGN_ACTION_IDS.read, { ref, revision }, options);
+    if (!isRecord(result) || !isRecord(result.header)) throw new Error(say('plugins.design.ui.thisDesignVersionIsUnavailable', 'This Design version is unavailable.'));
+    return { artifactId: ref.artifactId, revision, title: typeof result.header.title === 'string' ? result.header.title : input.opened.title,
+      work: DesignWorkV1Schema.parse(result.work) };
+  }
 
   function projectWork(snapshot: DesignWorkV1) {
     return designWorkWithEffectiveTokens(designWorkWithEffectiveViewports(snapshot, breakpointProjection), repoTokenModes);
@@ -4083,10 +4091,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const implementation = {
       artifactId: savedArtifact.ref.artifactId, revision: savedArtifact.revision, work: saved.work, breakpointProjection,
     };
+    return implementArtifactFrame(implementation, frameId);
+  }
+
+  async function implementArtifactFrame(implementation: Parameters<NonNullable<DesignEditorMountInput['onImplement']>>[0], frameId: string) {
+    if (stopped()) return;
     const chosen = input.sessionId
       ? await input.onImplement?.(implementation, frameId, sessionId => {
         if (!editable() || sessionId !== input.sessionId || stopped()) return;
-        const source = builtSource ?? startBuiltSource(savedArtifact.ref);
+        const source = builtSource ?? startBuiltSource(artifactBasis().ref);
         source.followFirstBuild(sessionId);
       })
       : await input.onImplement?.(implementation, frameId);
