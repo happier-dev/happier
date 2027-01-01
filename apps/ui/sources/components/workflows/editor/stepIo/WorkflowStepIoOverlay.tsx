@@ -254,12 +254,13 @@ export function WorkflowStepIoOverlay(
     [occurrencePath],
   );
   const occurrences = useWorkflowStepOccurrences({ runId: props.runId, definition: props.runDefinition, blockId, lifetime: props.runLifetime });
-  const [picked, setPicked] = React.useState<Readonly<{ runId: string | null; invocationId: string }> | null>(null);
+  const [picked, setPicked] = React.useState<Readonly<{ runId: string | null; pathKey: string }> | null>(null);
   const [runPickerOpen, setRunPickerOpen] = React.useState(false);
   const [outputFormat, setOutputFormat] = React.useState<WorkflowStepIoOutputFormat>('preview');
   const selectOutputResult = React.useCallback(() => setOutputFormat('result'), []);
-  const pickedId = picked?.runId === props.runId ? picked?.invocationId : undefined;
-  const found = occurrences.find(occurrence => occurrence.fact.id === pickedId) ?? occurrences[0];
+  // A retry replaces the attempt in the occurrence projection, so keep the selected item by path.
+  const pickedPathKey = picked?.runId === props.runId ? picked?.pathKey : undefined;
+  const found = occurrences.find(occurrence => occurrence.pathKey === pickedPathKey) ?? occurrences[0];
   const cut = props.debugCut && workflowEditorBlockIdForRunOccurrence(props.debugCut.fromOccurrencePath) === blockId
     ? props.debugCut : null;
   const cutPath = cut?.fromOccurrencePath;
@@ -427,12 +428,10 @@ export function WorkflowStepIoOverlay(
         invocations={occurrences.map(candidate => candidate.fact)}
         selectedInvocationId={invocationId ?? null}
         onSelectInvocation={selectedId => {
-          if (cut === null) {
-            setPicked({ runId: props.runId, invocationId: selectedId });
-            return;
-          }
           const selected = occurrences.find(candidate => candidate.fact.id === selectedId);
-          if (selected) props.onSelectDebugOccurrence?.({ fromOccurrencePath: selected.path, sourceAttemptId: selectedId });
+          if (!selected) return;
+          if (cut === null) setPicked({ runId: props.runId, pathKey: selected.pathKey });
+          else props.onSelectDebugOccurrence?.({ fromOccurrencePath: selected.path, sourceAttemptId: selectedId });
         }}
         label={invocation => occurrences.find(candidate => candidate.fact.id === invocation.id)?.label ?? t('workflows.run.selectOccurrence')}
         blockKind={kind === 'waitDate' ? 'wait' : kind}

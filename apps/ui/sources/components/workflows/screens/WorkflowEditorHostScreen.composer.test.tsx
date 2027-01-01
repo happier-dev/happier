@@ -3841,10 +3841,12 @@ describe('editor workflow composer', () => {
     it.each(['debug replay', 'Last run inputs', 'Earlier run with Debug open', 'nested Earlier run with a Review edit',
         'Earlier run with a cleared Boolean', 'reopened private test', 'compact Result fields', 'Earlier run with failed history',
         'Earlier run after a private Test', 'compact Input after a failed Run detail read',
-        'Earlier run pushed out of the recent Runs'] as const)(
+        'Earlier run pushed out of the recent Runs', 'a loop item retried before the next item starts'] as const)(
         'uses the selected step occurrence for %s', async (scenario) => {
         const useDebug = scenario === 'debug replay' || scenario === 'Earlier run with Debug open';
         const nested = scenario === 'nested Earlier run with a Review edit';
+        const retriedItem = scenario === 'a loop item retried before the next item starts';
+        if (retriedItem) viewport.width = 390;
         const cleared = scenario === 'Earlier run with a cleared Boolean';
         const failedHistory = scenario === 'Earlier run with failed history';
         const retainedRun = scenario === 'Earlier run after a private Test';
@@ -3881,13 +3883,13 @@ describe('editor workflow composer', () => {
             ? [{ name: 'notify', valueType: 'boolean', required: false }]
             : [{ name: 'branch', valueType: 'string', required: false, default: 'main' }], blocks: [
             { kind: 'wait', id: 'prepare', document: { text: 'Prepare input', references: [], attachments: [] } },
-            nested ? { kind: 'loop', id: 'items', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [reviewBlock] } : reviewBlock,
+            nested || retriedItem ? { kind: 'loop', id: 'items', repetition: { kind: 'count', count: { kind: 'literal', value: retriedItem ? 3 : 2 } }, body: [reviewBlock] } : reviewBlock,
         ] });
         await seedSavedDefinition(definitionId, definition);
         const { storeWorkflowDebugRunSeed } = await import('@/sync/domains/workflows/workflowDebugRunSeed');
         const { pinWorkflowOutput, unpinWorkflowOutput } = await import('@/sync/domains/workflows/workflowPinnedOutputs');
         const scope = { serverId: getActiveServerSnapshot().serverId, accountId: 'account-a' };
-        const occurrencePath = { blockId: 'review', scope: nested ? [{ kind: 'iteration' as const, blockId: 'items', index: 1 }] : [] };
+        const occurrencePath = { blockId: 'review', scope: nested || retriedItem ? [{ kind: 'iteration' as const, blockId: 'items', index: 1 }] : [] };
         const seed = { seededFromRunId: sourceRunId, sourceAttemptId: 'original-review' };
         const pin = { occurrencePath: { blockId: 'prepare', scope: [] }, output: 'Pinned input' };
         const historicalSeed = { seededFromRunId: earlierRunId, sourceAttemptId: `test-review-${earlierRunId}` };
@@ -3926,6 +3928,28 @@ describe('editor workflow composer', () => {
         runStart.mockImplementation(async request => ({ admission: 'created', run: detailFor(request.runId).run }));
         const unexpectedOperations: string[] = [];
         const bodyReads: unknown[] = [];
+        function iterationAttempt(iteration: number, attempt: number, sequence: number, result?: string): WorkflowInvocationDetailV1 {
+            const index = createWorkflowInvocationIndexFixture({
+                id: `review-${iteration}-${attempt}`, runId: latestRunId,
+                parentRecordId: `item-${iteration}`, memberOrdinal: '0',
+                sequence: String(sequence), attempt: String(attempt), contentRevision: '1',
+                lifecycle: result === undefined ? 'running' : 'completed',
+            });
+            const progress = WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: index.attempt,
+                logicalInvocationRecordId: `review-${iteration}-0`,
+                ...(attempt === 0 ? {} : { previousAttemptRecordId: `review-${iteration}-${attempt - 1}` }),
+                invocationPath: { blockId: 'review', scope: [{ kind: 'iteration', blockId: 'items', index: iteration }] },
+                result,
+            });
+            return { index, progress, parentRevision: sequence };
+        }
+        const itemFrame = (iteration: number, sequence: number) => createWorkflowInvocationIndexFixture({
+            id: `item-${iteration}`, runId: latestRunId, parentRecordId: 'loop', memberOrdinal: String(iteration),
+            sequence: String(sequence), lifecycle: 'running', contentRevision: '1',
+        });
+        const items = retriedItem ? [iterationAttempt(0, 0, 3, 'First item result'), iterationAttempt(1, 0, 5)] : [];
+        const frames = retriedItem ? [itemFrame(0, 2), itemFrame(1, 4)] : [];
         const recent = historyRuns.filter(runId => runId !== newestRunId).map(runId => ({
             runId, state: 'succeeded', workflowCustodyState: 'settled', attentionRequired: false,
             failureUnseen: false, invocationAttentionRequired: false,
@@ -3963,6 +3987,16 @@ describe('editor workflow composer', () => {
                 const invocationId = isOriginal ? seed.sourceAttemptId : `test-review-${request.runId}`;
                 const root = createWorkflowInvocationIndexFixture({ id: 'root', runId: request.runId, lifecycle: 'completed', contentRevision: '1' });
                 const loop = createWorkflowInvocationIndexFixture({ ...root, id: 'loop', parentRecordId: root.id, memberOrdinal: '1', sequence: '1' });
+                if (retriedItem && request.runId === latestRunId) {
+                    const ids = request.invocationIds ?? (request.invocationId === undefined ? undefined : [request.invocationId]);
+                    const selected = ids === undefined ? items : items.filter(({ index }) => ids.includes(index.id));
+                    return { body: { invocations: ids === undefined ? [root, loop, ...frames, ...selected.map(({ index }) => index)]
+                        : selected.map(({ index }) => index), parentRevision: 5, keyCensus: runKeyCensus(request.runId),
+                        ...(progressEnvelopes === true ? { progressEnvelopesByInvocationId: Object.fromEntries(
+                            selected.map(detail => [detail.index.id, storedProgress(detail, scope.accountId)]),
+                        ) } : {}),
+                    } };
+                }
                 const frame = createWorkflowInvocationIndexFixture({ ...root, id: 'iteration', parentRecordId: loop.id, memberOrdinal: '1', sequence: '2' });
                 const leaf = createWorkflowInvocationIndexFixture({
                     id: invocationId, runId: request.runId,
@@ -3990,9 +4024,31 @@ describe('editor workflow composer', () => {
             unexpectedOperations.push(String(operation));
             throw new Error(`Unexpected Test step storage request: ${String(operation)}`);
         } });
+        const wrapper = retriedItem ? await (async () => {
+            const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+            const { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } =
+                await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+            const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (!lifetime) throw new Error('Expected the mounted Account');
+            const MountedContext = await createMountedCurrentUiContextWrapper();
+            function Publication() {
+                const commands = useCurrentUiContextComposedCommands();
+                usePublishCurrentUiContext(React.useMemo(() => ({ commands }), [commands]));
+                return null;
+            }
+            return ({ children }: React.PropsWithChildren) => <MountedContext>
+                <CurrentUiContextCommandsProvider authority={lifetime}>
+                    <Publication />{children}
+                </CurrentUiContextCommandsProvider>
+            </MountedContext>;
+        })() : undefined;
         const openEditor = () => renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId, ...(useDebug ? { debugRunSeedId } : {}) }} /></AppPaneProvider>, {
+            wrapper,
             createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
         });
+        const { withPopoverWebGlobals } = await import('@/dev/testkit/harness/popoverHarness');
+        const restorePopover = retriedItem ? withPopoverWebGlobals() : () => {};
         let screen = await openEditor();
         try {
             const { WorkflowRunComposer } = await import('../run/WorkflowRunComposer');
@@ -4016,7 +4072,7 @@ describe('editor workflow composer', () => {
                     await act(async () => invokeTestInstanceHandler(input, 'onChangeText', 'my-next-branch'));
                     await dismissReview();
                 }
-                if (scenario === 'compact Result fields' || failedDetail) {
+                if (scenario === 'compact Result fields' || failedDetail || retriedItem) {
                     await screen.pressByTestIdAsync('workflow-editor-wait-review-open');
                 } else {
                     await screen.pressByTestIdAsync('workflow-editor-wait-review-summary-prompt');
@@ -4158,6 +4214,47 @@ describe('editor workflow composer', () => {
                     if (editedInput !== undefined) await act(async () => invokeTestInstanceHandler(input, 'onChangeText', editedInput));
                 }
                 return await submitTestReview(count);
+            }
+            if (retriedItem) {
+                const { readWorkflowPinnedOutputs } = await import('@/sync/domains/workflows/workflowPinnedOutputs');
+                const io = 'workflow-editor-step-io';
+                const choose = async (id: string) => {
+                    await screen.pressByTestIdAsync(`${io}-select-occurrence`);
+                    await act(async () => { reportPopoverContentLayout(screen, { width: 300, height: 320 }); });
+                    await screen.pressByTestIdAsync(`${io}-occurrence-${id}`);
+                };
+                await screen.pressByTestIdAsync(`${io}-tabs:output`);
+                await vi.waitFor(() => expect(screen.findByTestId(`${io}-select-occurrence`)).not.toBeNull());
+                await choose('review-0-0');
+                await choose('review-1-0');
+
+                const retry = iterationAttempt(1, 1, 6, 'Second item retry result');
+                const next = iterationAttempt(2, 0, 8);
+                async function publish(detail: WorkflowInvocationDetailV1, frame?: ReturnType<typeof itemFrame>) {
+                    items.push(detail);
+                    if (frame) frames.push(frame);
+                    await act(async () => getStorage().getState().applyWorkflowRunInvocationPage({
+                        runId: latestRunId, scope, mode: 'refresh', parentRevision: detail.parentRevision,
+                        nextCursor: null, invocations: [...(frame ? [frame] : []), detail.index], invocationDetails: [detail],
+                    }));
+                }
+                await publish(retry);
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain(retry.progress.result));
+                await publish(next, itemFrame(2, 7));
+                expect.soft(screen.getTextContent()).toContain(retry.progress.result);
+                const pinButton = screen.findByTestId(`${io}-output-pin`);
+                expect.soft(pinButton).not.toBeNull();
+                if (pinButton) {
+                    await screen.pressByTestIdAsync(`${io}-output-pin`);
+                    await vi.waitFor(() => expect(readWorkflowPinnedOutputs(scope, definitionId)).toContainEqual({
+                        occurrencePath, output: retry.progress.result,
+                    }));
+                }
+
+                const request = await testReview(1, 'release');
+                expect(request.source).toMatchObject({ kind: 'inline', testStep: { fromOccurrencePath: occurrencePath,
+                    seed: { seededFromRunId: latestRunId, sourceAttemptId: retry.index.id } } });
+                return;
             }
             if (cleared) {
                 const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
@@ -4344,6 +4441,8 @@ describe('editor workflow composer', () => {
             expect(startRequests()[2]?.source).not.toHaveProperty('testStep');
         } finally {
             releaseTestDetail.resolve();
+            restorePopover();
+            if (retriedItem) unpinWorkflowOutput(scope, definitionId, occurrencePath);
             unpinWorkflowOutput(scope, definitionId, pin.occurrencePath);
             await screen.unmount();
         }
