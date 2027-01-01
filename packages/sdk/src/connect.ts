@@ -872,7 +872,7 @@ function createClient(
     const self = options?.accountEncryptionMode === undefined ? await apiTokens.self(options)
       : { accountEncryptionMode: options.accountEncryptionMode, embedConfig: undefined };
     const { accountEncryptionMode } = self;
-    // An Embed's children are its visitors. It makes them through `embed.createCredential`, which signs what they need.
+    // An Embed's children are its visitors. It makes them through `embed.createCredential`, which vouches for what they need.
     const signChild = accountEncryptionMode === 'e2ee' && self.embedConfig === null ? credential.encryption?.signChildToken : undefined;
     let label: ReturnType<typeof sealPrivateLabelV1>;
     if (accountEncryptionMode === 'plain') {
@@ -884,7 +884,7 @@ function createClient(
       const unavailable = () => new HappierTransportError('This API token cannot seal an encrypted child label.', {
         code: 'private_label_unavailable',
       });
-      // The Embed path carries the already-read parent mode; an ordinary token must be able to sign for its child.
+      // The Embed path carries the already-read parent mode; an ordinary token must be able to vouch for its child.
       // Both ask Home for a purpose-specific public recipient and receive no Account secrets.
       if (options?.accountEncryptionMode === undefined && !signChild) throw unavailable();
       const {
@@ -932,7 +932,7 @@ function createClient(
       return result.data;
     };
     if (!signChild) return await create();
-    // The new token carries its own secret and what this one signed, so its calls can be proven like this one's.
+    // The new token carries its own secret and what this one stated, so its calls can be proven like this one's.
     const { grant, expiresAt } = parsedInput;
     const signed = await signChild({ tokenId, grant, expiresAt, receivesSessionKeys: true });
     try {
@@ -943,7 +943,7 @@ function createClient(
       const { serverIdentityId, accountId, contentPublicKey } = credential.encryption!.pins;
       return { ...created, token: formatAccountApiTokenCredentialV1({ bearer: created.token,
         wrappingSecret: encodeBase64(signed.secret, 'base64url'), serverIdentityId, accountId, contentPublicKey,
-        permissionPublicKey: signed.permissionPublicKey, childStatement: signed.statement }) };
+        permissionKeyHash: signed.permissionKeyHash, childStatement: signed.statement }) };
     } finally {
       signed.secret.fill(0);
     }
@@ -1157,7 +1157,7 @@ function createClient(
       const getLimitedTokenCaller = encryption?.getLimitedTokenCaller;
       const sealLimitedInvocation = encryption && getLimitedTokenCaller
         ? async (address?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionTargetV1) => {
-          const { proofSecretKey, ...statement } = await getLimitedTokenCaller(
+          const { tokenSecret, ...statement } = await getLimitedTokenCaller(
             () => readEncryptionAccess(allowAfterClose, options.signal),
           );
           let sessionDataKey: Uint8Array | undefined;
@@ -1169,7 +1169,7 @@ function createClient(
               binding: { serverIdentityId: encryption.pins.serverIdentityId, accountId: encryption.pins.accountId,
                 credentialId: encryption.pins.tokenId, actionId, requestId: requestId!,
                 ...(address === undefined ? {} : { target: address }) },
-              input: requestInput, ...statement, proofSecretKey,
+              input: requestInput, ...statement, tokenSecret,
               projectMachineRuntimeDemand: (candidate, input, candidateTarget) => candidate === actionId
                 ? projectActionSpecMachineRuntimeDemand(actionSpec, input, candidateTarget) : undefined,
               ...(address?.kind === 'session' ? { readExactSessionDataKey: async (sessionId: string) => {
@@ -1189,7 +1189,7 @@ function createClient(
               material: sealed.material, binding: sealed.binding, request: { ...sealed.envelope, ...surfaceClaim },
             };
           } finally {
-            proofSecretKey.fill(0);
+            tokenSecret.fill(0);
             sessionDataKey?.fill(0);
           }
         }

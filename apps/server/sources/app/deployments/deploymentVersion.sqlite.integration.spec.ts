@@ -22,7 +22,7 @@ import {
 import { buildApiTokenDeploymentVersionAnswerGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1 } from '@happier-dev/protocol/auth/apiTokenActionIdsV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { createApiTokenEmbedSessionRecipientV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { registerAccountApiTokenManagementRoutes } from '@/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
@@ -731,13 +731,12 @@ describe('Deployment wording versions through the Home', () => {
             const label = await prepareCurrentE2eeAccountApiTokenLabel(tester.id, tokenId, 'Answer key');
             const wrappingSecret = randomBytes(32);
             const recipient = await createApiTokenEmbedSessionRecipientV1(wrappingSecret);
-            const proof = deriveApiTokenProofKeyPairV1(wrappingSecret);
             const recipientPublicKey = encodeBase64(recipient.publicKey, 'base64url');
             const access = { v: 3, serverIdentityId: serverId, contentPublicKey: encodeBase64(tester.content.publicKey),
                 embedSessionRecipientPublicKey: recipientPublicKey,
-                embedSessionRecipientBinding: signEmbedSessionRecipientBindingV2({ contentRoot: tester.cliEncryption.contentRoot,
+                embedSessionRecipientBinding: await signEmbedSessionRecipientBindingV2({ contentRoot: tester.cliEncryption.contentRoot, randomBytes,
                     payload: { v: 2, homeId: serverId, accountId: tester.id, tokenId, recipientPublicKey,
-                        proofPublicKey: encodeBase64(proof.publicKey, 'base64url'), grant, expiresAt: null, computers: [] },
+                        grant, expiresAt: null, computers: [] },
                 }),
             };
             const create = (payload: object, bearer?: string) => request(ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, payload, bearer);

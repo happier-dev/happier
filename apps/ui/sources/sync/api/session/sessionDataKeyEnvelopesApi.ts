@@ -107,9 +107,9 @@ type StoredEmbed = SessionDataKeyEnvelopeDuePageV1['embeds'][number];
 type ProvenEmbed = Readonly<{ recipientPublicKey: string; targets: EmbedSessionTargetsV1 }>;
 
 /** What the owner's own proof says about an Embed or limited token. A limited token is given only the Sessions its owner named, an Embed also those on its computers. */
-function proveEmbed(embed: StoredEmbed, owner: Readonly<{ contentRoot: Uint8Array; homeId: string; accountId: string }>): ProvenEmbed | null {
+async function proveEmbed(embed: StoredEmbed, owner: Readonly<{ contentRoot: Uint8Array; homeId: string; accountId: string }>): Promise<ProvenEmbed | null> {
     const { contentRoot, homeId, accountId } = owner;
-    const stated = verifyEmbedSessionRecipientBindingV2({ binding: embed.binding, contentRoot, expected: { homeId, accountId, tokenId: embed.embedTokenId } });
+    const stated = await verifyEmbedSessionRecipientBindingV2({ binding: embed.binding, contentRoot, expected: { homeId, accountId, tokenId: embed.embedTokenId } });
     if (stated) return { recipientPublicKey: stated.recipientPublicKey,
         targets: isEmbedStatementV2(stated) ? stated.grant.targets : { sessions: stated.grant.targets?.sessions ?? [], machines: [] } };
     return null;
@@ -123,7 +123,7 @@ async function renewStatedComputers(bound: BoundEnvelopeAuthority, embeds: reado
     if (embeds.length === 0) return;
     const computers = await readOwnApiTokenComputers({ request: authority.request, accountId, ...owner, signal: guard.signal });
     for (const { embedTokenId: tokenId, binding } of embeds) {
-        const embedSessionRecipientBinding = renewEmbedSessionRecipientBindingV2({ binding, computers, contentRoot: owner.contentRoot,
+        const embedSessionRecipientBinding = await renewEmbedSessionRecipientBindingV2({ binding, computers, contentRoot: owner.contentRoot, randomBytes: getRandomBytes,
             expected: { homeId: owner.homeId, accountId, tokenId } });
         if (!embedSessionRecipientBinding || embedSessionRecipientBinding === binding) continue;
         // The Home refuses it when the token's rules changed meanwhile; the next pass reads the new statement.
@@ -261,10 +261,11 @@ export function deliverDueSessionDataKeyEnvelopes(
                     try {
                         check();
                         const owner = { contentRoot, homeId };
-                        const provenEmbeds = new Map(page.embeds.flatMap(embed => {
-                            const proven = proveEmbed(embed, { ...owner, accountId: authority.scope.accountId });
-                            return proven ? [[embed.embedTokenId, proven] as const] : [];
-                        }));
+                        const provenEmbeds = new Map<string, ProvenEmbed>();
+                        for (const embed of page.embeds) {
+                            const proven = await proveEmbed(embed, { ...owner, accountId: authority.scope.accountId });
+                            if (proven) provenEmbeds.set(embed.embedTokenId, proven);
+                        }
                         await renewStatedComputers(bound, page.embeds, owner);
                         check();
                         await deliver(page.items.filter(item => item.recipient.kind === 'embed'), provenEmbeds);

@@ -1,3 +1,7 @@
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import tweetnacl from 'tweetnacl';
+
 import { DiscussionParticipantLaunchReservationV1Schema, type DiscussionParticipantLaunchReservationV1 } from '../discussions/modelParticipantLaunch.js';
 import { ServiceDatabaseFindingStartV1Schema, type ServiceDatabaseFindingStartV1 } from '../automations/serviceDatabaseFindingEvidenceV1.js';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, LOCAL_SERVICE_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from './actionIds.js';
@@ -9,14 +13,14 @@ import { z } from '../zodRuntimePolicy.js';
 
 import { accountApiTokenCanonicalBytesSchema, ApiTokenChildStatementStringV1Schema } from '../auth/accountApiTokenCredentialV1.js';
 import { AccountApiTokenCredentialV1Schema } from '../auth/accountApiTokens.js';
-import { isApiTokenChildGrantWithinOwnersV1, readUnverifiedApiTokenChildStatementV1, verifyApiTokenChildStatementV1, withApiTokenApprovalSettingsV1 } from '../auth/apiTokenChildStatementV1.js';
+import { isApiTokenChildGrantWithinOwnersV1, readUnverifiedApiTokenChildStatementAboutV1, readUnverifiedApiTokenChildStatementV1, verifyApiTokenChildStatementV1, withApiTokenApprovalSettingsV1 } from '../auth/apiTokenChildStatementV1.js';
 import { readApiTokenKeylessSessionStatusTargetV1 } from '../auth/apiTokenGrant.js';
 import { SESSION_STATUS_GET_ACTION_ID_V1 } from './actionIds.js';
 import type { ApiTokenGrantV1 } from '../auth/apiTokenGrantSchemaV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { signEd25519Message, verifyEd25519Signature } from '../crypto/ed25519.js';
+import { deriveApiTokenCallProofKeyV1, deriveChildApiTokenSecretV1, deriveLimitedApiTokenSecretV1 } from '../crypto/keyDerivation.js';
 import { EmbedSessionRecipientBindingSchema } from '../embed/embedSessionRecipientBindingSchemasV1.js';
-import { isSameApiTokenGrantV1, verifyEmbedSessionRecipientBindingV2 } from '../embed/embedSessionRecipientBindingV2.js';
+import { isSameApiTokenGrantV1, readUnverifiedEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '../embed/embedSessionRecipientBindingV2.js';
 import { sealAdmittedMachineInstallationDataKeyEnvelopeV1 } from '../machines/identity/machineInstallationDataKeyV1.js';
 import {
   admitAccountWritePolicy, assertAccountScopedLegacyWriteMaterial, openAccountScopedBlobCiphertext, resolveAccountContentSecretKey, sealExternalActionTransportCiphertext,
@@ -95,17 +99,23 @@ const ApiTokenContentAccessSchema = lazyZodSchema(() => z.strictObject({
 }));
 export type ExternalActionApiTokenContentAccessV2 = Readonly<z.infer<typeof ApiTokenContentAccessSchema>>;
 
-/** A limited token's own proof: what the owner lets it do, the Session key it holds, and its signature on all of it. */
+/** A limited token's own proof: what the owner lets it do, the Session key it holds, and its keyed hash over the call. */
 const LimitedApiTokenProofSchema = lazyZodSchema(() => z.strictObject({
   binding: EmbedSessionRecipientBindingSchema,
-  /** Only on a token made by another token: what its maker signed about it. `binding` is then about the maker. */
+  /** Only on a token made by another token: what its maker stated about it. `binding` is then about the maker. */
   child: z.optional(ApiTokenChildStatementStringV1Schema),
   sessionDataKey: z.optional(accountApiTokenCanonicalBytesSchema(32, 'base64url')),
   signedAt: z.iso.datetime(),
-  signature: accountApiTokenCanonicalBytesSchema(64, 'base64url'),
+  mac: accountApiTokenCanonicalBytesSchema(32, 'base64url'),
 }));
-const limitedApiTokenSignedBytes = (payload: Readonly<Record<string, unknown>>) => new TextEncoder().encode(
-  createCanonicalJsonSigningInput({ domain: 'happier:limited-api-token-request:v1', payload }));
+/** Over the whole call without `mac` itself. */
+function computeLimitedApiTokenMac(payload: Readonly<Record<string, unknown>>, tokenSecret: Uint8Array): Uint8Array {
+  const key = deriveApiTokenCallProofKeyV1(tokenSecret);
+  try {
+    return hmac(sha256, key, new TextEncoder().encode(
+      createCanonicalJsonSigningInput({ domain: 'happier:limited-api-token-request:v1', payload })));
+  } finally { key.fill(0); }
+}
 
 /** Content that belongs to a call but not to its input. An own encrypted call seals it with the input. */
 const InvocationContentSchema = lazyZodSchema(() => z.strictObject({
@@ -328,7 +338,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   invocationContent?: ExternalActionInvocationContentV1;
   reservedDiscussionParticipantLaunch?: DiscussionParticipantLaunchReservationV1;
   serviceDatabaseFinding?: ServiceDatabaseFindingStartV1;
-  limitedApiToken?: Omit<z.infer<typeof LimitedApiTokenProofSchema>, 'signature'> & Readonly<{ proofSecretKey: Uint8Array }>;
+  limitedApiToken?: Omit<z.infer<typeof LimitedApiTokenProofSchema>, 'mac'> & Readonly<{ tokenSecret: Uint8Array }>;
   invocationKeys?: ExternalActionRequestEnvelopeV2['invocationKeys'];
   /** Sender knows the target Machine is another Account's: only then can a terminal session root exist. */
   terminalSession?: true;
@@ -344,9 +354,9 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...(params.invocationContent ? { invocationContent: params.invocationContent } : {}),
     ...(params.reservedDiscussionParticipantLaunch ? { reservedDiscussionParticipantLaunch: params.reservedDiscussionParticipantLaunch } : {}),
     ...(params.apiTokenContentAccess ? { apiTokenContentAccess: params.apiTokenContentAccess } : {}) });
-  const { proofSecretKey, ...limitedApiToken } = params.limitedApiToken ?? {};
-  const payload = proofSecretKey ? RequestSchema.parse({ ...content, limitedApiToken: { ...limitedApiToken,
-    signature: encodeBase64(signEd25519Message(limitedApiTokenSignedBytes({ ...content, limitedApiToken }), proofSecretKey), 'base64url') } }) : content;
+  const { tokenSecret, ...limitedApiToken } = params.limitedApiToken ?? {};
+  const payload = tokenSecret ? RequestSchema.parse({ ...content, limitedApiToken: { ...limitedApiToken,
+    mac: encodeBase64(computeLimitedApiTokenMac({ ...content, limitedApiToken }, tokenSecret), 'base64url') } }) : content;
   // Independently keyed invocations use their existing transport frame.
   const framing = params.writePolicy;
   const writeRule = framing === 'invocation' ? 'predecessor'
@@ -474,7 +484,7 @@ export function openExternalActionRequestV2(params: Readonly<{
     error?: unknown;
   }>) => void;
   /** The one limited-token entry supplies this check; every other opener refuses such a request. */
-  admitLimitedApiToken?: (proof: z.infer<typeof LimitedApiTokenProofSchema>, signedBytes: () => Uint8Array) => boolean;
+  admitLimitedApiToken?: (proof: z.infer<typeof LimitedApiTokenProofSchema>, isMadeWith: (tokenSecret: Uint8Array) => boolean) => boolean;
 }>): OpenedExternalActionRequestV2 | null {
   let phase: Parameters<NonNullable<typeof params.onFailure>>[0]['phase'] = 'envelope_parse';
   const refused = (error?: unknown): null => {
@@ -503,9 +513,9 @@ export function openExternalActionRequestV2(params: Readonly<{
     phase = 'limited_api_token';
     const proof = 'limitedApiToken' in decoded.data ? decoded.data.limitedApiToken : undefined;
     if (!proof !== !params.admitLimitedApiToken) return refused();
-    if (proof && !params.admitLimitedApiToken?.(proof, () => {
-      const { signature: _signature, ...limitedApiToken } = proof;
-      return limitedApiTokenSignedBytes({ ...decoded.data, limitedApiToken });
+    if (proof && !params.admitLimitedApiToken?.(proof, tokenSecret => {
+      const { mac, ...limitedApiToken } = proof;
+      return tweetnacl.verify(computeLimitedApiTokenMac({ ...decoded.data, limitedApiToken }, tokenSecret), decodeBase64(mac, 'base64url'));
     })) return refused();
     phase = 'contributed_action_admission';
     const contributedAction = projectExternalActionContributedActionV1(decoded.data.actionId, decoded.data.input);
@@ -617,35 +627,47 @@ export function openExternalActionRequestV2(params: Readonly<{
 
 /**
  * Opens a limited API token's call and checks its own evidence: the owner's statement for exactly this token, end date,
- * this computer, the rules Home applies, and the token's signature on everything it sealed. A token made by another
- * token also brings its maker's statement; the owner's is then about the maker, and must still allow the token's rules.
+ * this computer, the rules Home applies, and the token's keyed hash over everything it sealed. The computer derives the
+ * token's secret from the Account's content root. A token made by another token also brings its maker's statement; its
+ * secret comes from the maker's, and the owner's statement is then about the maker and must still allow the token's rules.
  * The Actions, targets and other rules are then enforced by the ordinary grant evaluation, on this input.
  */
-export function openLimitedApiTokenRequestV1(params: Omit<Parameters<typeof openExternalActionRequestV2>[0], 'material' | 'binding' | 'admitLimitedApiToken'> & Readonly<{
+export async function openLimitedApiTokenRequestV1(params: Omit<Parameters<typeof openExternalActionRequestV2>[0], 'material' | 'binding' | 'admitLimitedApiToken' | 'onFailure'> & Readonly<{
   binding: Extract<ExternalActionEncryptionBindingV2, { credentialId: string }>;
   invocationKey: Uint8Array;
   contentRoot: Uint8Array;
   computer: Readonly<{ machineId: string; installationId: string }>;
   homeGrant: ApiTokenGrantV1;
   nowMs: number;
-}>): Readonly<{ request: OpenedExternalActionRequestV2; sessionDataKey?: Uint8Array; verifiedChild?: true }> & LimitedApiTokenRecipientV1 | 'rules_changed' | 'maker_rules_changed' | null {
+}>): Promise<Readonly<{ request: OpenedExternalActionRequestV2; sessionDataKey?: Uint8Array; verifiedChild?: true }> & LimitedApiTokenRecipientV1 | 'rules_changed' | 'maker_rules_changed' | null> {
   let admitted: LimitedApiTokenRecipientV1 & Readonly<{ sessionDataKey?: Uint8Array; verifiedChild?: true }> | undefined;
   let rulesChanged: 'rules_changed' | 'maker_rules_changed' | undefined;
+  let ownerStatement: Pick<Parameters<typeof verifyEmbedSessionRecipientBindingV2>[0], 'binding' | 'expected'> | undefined;
   const { binding, computer } = params;
   const ended = (expiresAt: string | null) => expiresAt !== null && Date.parse(expiresAt) <= params.nowMs;
   const request = openExternalActionRequestV2({ ...params, material: { type: 'contentRoot', contentRoot: params.invocationKey },
-    admitLimitedApiToken: (proof, signedBytes) => {
+    admitLimitedApiToken: (proof, isMadeWith) => {
       const makerTokenId = proof.child === undefined ? undefined : readUnverifiedApiTokenChildStatementV1(proof.child)?.parentTokenId;
       if (proof.child !== undefined && makerTokenId === undefined) return false;
-      const allowed = verifyEmbedSessionRecipientBindingV2({ binding: proof.binding, contentRoot: params.contentRoot,
-        expected: { homeId: binding.serverIdentityId, accountId: binding.accountId, tokenId: makerTokenId ?? binding.credentialId } });
-      const child = allowed && proof.child !== undefined
-        ? verifyApiTokenChildStatementV1({ statement: proof.child, tokenId: binding.credentialId, parent: allowed }) : undefined;
-      if (!allowed || child === null || ended(allowed.expiresAt) || (child && ended(child.expiresAt))
+      const expected = { homeId: binding.serverIdentityId, accountId: binding.accountId, tokenId: makerTokenId ?? binding.credentialId };
+      // Its signature is checked below, before this function answers anything that depends on it.
+      const allowed = readUnverifiedEmbedSessionRecipientBindingV2(proof.binding);
+      if (!allowed) return false;
+      ownerStatement = { binding: proof.binding, expected };
+      const ownersSecret = deriveLimitedApiTokenSecretV1(params.contentRoot, expected);
+      const tokenSecret = proof.child === undefined ? ownersSecret : deriveChildApiTokenSecretV1(ownersSecret, binding.credentialId);
+      let child: ReturnType<typeof verifyApiTokenChildStatementV1> | undefined;
+      try {
+        child = proof.child === undefined ? undefined : verifyApiTokenChildStatementV1({ statement: proof.child,
+          tokenId: binding.credentialId, parent: expected, makerSecret: ownersSecret });
+        if (child === null || !isMadeWith(tokenSecret)) return false;
+      } finally {
+        ownersSecret.fill(0);
+        tokenSecret.fill(0);
+      }
+      if (ended(allowed.expiresAt) || (child && ended(child.expiresAt))
         || !allowed.computers.some(entry => entry.machineId === computer.machineId && entry.installationId === computer.installationId)
-        || (binding.target.kind === 'machine' && binding.target.machineId !== computer.machineId)
-        || !verifyEd25519Signature(signedBytes(), decodeBase64(proof.signature, 'base64url'),
-          decodeBase64((child ?? allowed).proofPublicKey, 'base64url'))) return false;
+        || (binding.target.kind === 'machine' && binding.target.machineId !== computer.machineId)) return false;
       if (child) {
         if (!isSameApiTokenGrantV1(withApiTokenApprovalSettingsV1(child.grant), params.homeGrant)
           || !isApiTokenChildGrantWithinOwnersV1(child.grant, allowed.grant, computer.machineId)) rulesChanged = 'maker_rules_changed';
@@ -657,6 +679,8 @@ export function openLimitedApiTokenRequestV1(params: Omit<Parameters<typeof open
         ...(proof.sessionDataKey ? { sessionDataKey: decodeBase64(proof.sessionDataKey, 'base64url') } : {}) };
       return true;
     } });
+  if (!ownerStatement || !rulesChanged && !(request && admitted)
+    || !await verifyEmbedSessionRecipientBindingV2({ ...ownerStatement, contentRoot: params.contentRoot })) return null;
   return rulesChanged ?? (request && admitted ? { request, ...admitted } : null);
 }
 
@@ -670,10 +694,10 @@ export async function sealLimitedApiTokenRequestV1(params: Omit<Parameters<typeo
   'material' | 'writePolicy' | 'binding' | 'limitedApiToken' | 'invocationKeys'> & Readonly<{
   binding: Omit<LimitedApiTokenRequestBinding, 'target'> & Partial<Pick<LimitedApiTokenRequestBinding, 'target'>>;
   recipientBinding: string;
-  /** What the maker signed, for a token made by another token. `recipientBinding` is then about the maker. */
+  /** What the maker stated, for a token made by another token. `recipientBinding` is then about the maker. */
   childStatement?: string;
-  permissionPublicKey: string;
-  proofSecretKey: Uint8Array;
+  permissionKeyHash: string;
+  tokenSecret: Uint8Array;
   sessionDataKey?: Uint8Array;
   /** Client custody lookup; verified exact Status without Transcript does not need it. */
   readExactSessionDataKey?: (sessionId: string) => Promise<Uint8Array>;
@@ -686,7 +710,7 @@ export async function sealLimitedApiTokenRequestV1(params: Omit<Parameters<typeo
   const { binding: requestedBinding, randomBytes, childStatement } = params;
   const stated = childStatement === undefined ? undefined : readUnverifiedApiTokenChildStatementV1(childStatement);
   if (stated === null) return null;
-  const allowed = verifyEmbedSessionRecipientBindingV2({ binding: params.recipientBinding, permissionPublicKey: params.permissionPublicKey,
+  const allowed = await verifyEmbedSessionRecipientBindingV2({ binding: params.recipientBinding, permissionKeyHash: params.permissionKeyHash,
     expected: { homeId: requestedBinding.serverIdentityId, accountId: requestedBinding.accountId,
       tokenId: stated?.parentTokenId ?? requestedBinding.credentialId } });
   if (!allowed) return null;
@@ -699,8 +723,10 @@ export async function sealLimitedApiTokenRequestV1(params: Omit<Parameters<typeo
   if (computers.length === 0) return null;
   let keylessStatus = false;
   if (target.kind === 'session' && binding.actionId === SESSION_STATUS_GET_ACTION_ID_V1) {
+    // The token can't check its maker's hash. This only decides whether it sends its Session key; the computer checks the
+    // hash and refuses the call when the statement isn't the maker's.
     const child = childStatement === undefined ? undefined
-      : verifyApiTokenChildStatementV1({ statement: childStatement, tokenId: binding.credentialId, parent: allowed });
+      : readUnverifiedApiTokenChildStatementAboutV1({ statement: childStatement, tokenId: binding.credentialId, parent: allowed });
     const ended = (expiresAt: string | null) => expiresAt !== null && Date.parse(expiresAt) <= params.nowMs;
     if (child === null || ended(allowed.expiresAt) || (child && ended(child.expiresAt))) return null;
     const grant = child ? withApiTokenApprovalSettingsV1(child.grant) : allowed.grant;
@@ -720,7 +746,7 @@ export async function sealLimitedApiTokenRequestV1(params: Omit<Parameters<typeo
   const material = { type: 'contentRoot' as const, contentRoot: invocationKey };
   return { material, binding, envelope: sealExternalActionRequestV2({ ...params, binding, material, invocationKeys,
     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 0 }),
-    limitedApiToken: { binding: params.recipientBinding, ...(childStatement === undefined ? {} : { child: childStatement }), signedAt: new Date(params.nowMs).toISOString(), proofSecretKey: params.proofSecretKey,
+    limitedApiToken: { binding: params.recipientBinding, ...(childStatement === undefined ? {} : { child: childStatement }), signedAt: new Date(params.nowMs).toISOString(), tokenSecret: params.tokenSecret,
       ...(sessionDataKey ? { sessionDataKey: encodeBase64(sessionDataKey, 'base64url') } : {}) } }) };
 }
 

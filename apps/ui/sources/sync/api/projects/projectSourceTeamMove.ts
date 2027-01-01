@@ -274,7 +274,7 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                                     ...(prepared.encryptionAccess.v === 2
                                         ? { accountXWingPublicKey: prepared.encryptionAccess.accountXWingPublicKey }
                                         : {}),
-                                    ...(prepared.permissionPublicKey ? { permissionPublicKey: prepared.permissionPublicKey } : {}),
+                                    ...(prepared.permissionKeyHash ? { permissionKeyHash: prepared.permissionKeyHash } : {}),
                                 })
                                 : created.token;
                         } finally {

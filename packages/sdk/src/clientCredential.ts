@@ -16,20 +16,20 @@ export type EmbedSessionRecipient = Readonly<{
   tokenId: string;
 }>;
 
-/** What a limited token needs to seal and sign a call: the owner's current statement and its own signing key. */
+/** What a limited token needs to seal and prove a call: the owner's current statement and a copy of its own secret. */
 export type LimitedApiTokenCaller = Readonly<{
   /** Its own statement, or its maker's when another token made it. */
   recipientBinding: string;
   childStatement?: string;
-  permissionPublicKey: string;
-  proofSecretKey: Uint8Array;
+  permissionKeyHash: string;
+  tokenSecret: Uint8Array;
 }>;
 
 /** A token made by this one, before the Home knows it. The caller clears `secret` after handing it over. */
 export type SignedChildToken = Readonly<{
   secret: Uint8Array;
   statement: string;
-  permissionPublicKey: string;
+  permissionKeyHash: string;
   recipientPublicKey?: string;
 }>;
 export type SignChildToken = (child: Readonly<{
@@ -67,7 +67,7 @@ export function createClientCredential(token: string) {
   const pins = { serverIdentityId: parsed.serverIdentityId, accountId: parsed.accountId,
     contentPublicKey: parsed.contentPublicKey, tokenId: identity.tokenId };
   const wrappingSecret = decodeBase64(parsed.wrappingSecret, 'base64url');
-  const { accountXWingPublicKey, permissionPublicKey, childStatement } = parsed;
+  const { accountXWingPublicKey, permissionKeyHash, childStatement } = parsed;
   let credential: OpenedCredential | undefined;
   let initialization: Promise<OpenedCredential> | undefined;
   /**
@@ -92,7 +92,7 @@ export function createClientCredential(token: string) {
     initialization ??= (async () => {
       try {
         if (childStatement !== undefined) {
-          // Its address stands in what its maker signed, so there is nothing to read from the Home.
+          // Its address stands in what its maker stated, so there is nothing to read from the Home.
           const { createApiTokenEmbedSessionRecipientV1: createRecipient } = await import('@happier-dev/protocol/crypto/apiTokenEncryptionAccess');
           if (disposed) throw new HappierClientClosedError();
           const recipient = await createRecipient(wrappingSecret);
@@ -157,7 +157,7 @@ export function createClientCredential(token: string) {
   /** Account content and calls made in the owner's name need an Account key, which an Embed never has. */
   const getMaterial = async (retrieve: () => Promise<unknown>): Promise<ProtectedActionMaterial> => {
     const opened = await openCredential(retrieve);
-    if (opened.kind === 'embed') throw new HappierTransportError(permissionPublicKey === undefined
+    if (opened.kind === 'embed') throw new HappierTransportError(permissionKeyHash === undefined
       ? EMBED_ENCRYPTED_ACCOUNT_REFUSAL : API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, { code: 'client_required' });
     return opened.material;
   };
@@ -166,11 +166,10 @@ export function createClientCredential(token: string) {
     return opened.kind === 'embed' ? opened.recipient : null;
   };
   /** Read for each call: the owner can change the rules or add a computer while this client lives. */
-  const getLimitedTokenCaller = permissionPublicKey === undefined ? undefined
+  const getLimitedTokenCaller = permissionKeyHash === undefined ? undefined
     : async (retrieve: () => Promise<unknown>): Promise<LimitedApiTokenCaller> => {
-      const [{ AccountApiTokenEncryptionAccessResponseV1Schema }, { deriveApiTokenProofKeyPairV1 }, rawResponse] = await Promise.all([
+      const [{ AccountApiTokenEncryptionAccessResponseV1Schema }, rawResponse] = await Promise.all([
         import('@happier-dev/protocol/auth/accountApiTokens'),
-        import('@happier-dev/protocol/crypto/apiTokenEncryptionAccess'),
         retrieve(),
       ]);
       if (disposed) throw new HappierClientClosedError();
@@ -178,20 +177,20 @@ export function createClientCredential(token: string) {
       const access = response.success ? response.data.encryptionAccess : undefined;
       const recipientBinding = access?.v === 3 ? access.embedSessionRecipientBinding : undefined;
       if (recipientBinding === undefined) throw new HappierTransportError(childStatement === undefined ? API_TOKEN_RULES_CHANGED_REFUSAL : API_TOKEN_MAKER_RULES_CHANGED_REFUSAL, { code: 'client_required' });
-      return { recipientBinding, ...(childStatement === undefined ? {} : { childStatement }), permissionPublicKey,
-        proofSecretKey: deriveApiTokenProofKeyPairV1(wrappingSecret).secretKey };
+      return { recipientBinding, ...(childStatement === undefined ? {} : { childStatement }), permissionKeyHash,
+        tokenSecret: wrappingSecret.slice() };
     };
-  /** Only a token its owner made can sign for another one. */
-  const signChildToken: SignChildToken | undefined = permissionPublicKey === undefined || childStatement !== undefined ? undefined
+  /** Only a token its owner made can vouch for another one. */
+  const signChildToken: SignChildToken | undefined = permissionKeyHash === undefined || childStatement !== undefined ? undefined
     : async ({ tokenId, grant, expiresAt, receivesSessionKeys }) => {
-      const [{ createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1 }, { signApiTokenChildStatementV1 }] = await Promise.all([
+      const [{ createApiTokenEmbedSessionRecipientV1 }, { createApiTokenChildStatementV1 }, { deriveChildApiTokenSecretV1 }] = await Promise.all([
         import('@happier-dev/protocol/crypto/apiTokenEncryptionAccess'),
         import('@happier-dev/protocol/auth/apiTokenChildStatementV1'),
+        import('@happier-dev/protocol/crypto/keyDerivation'),
       ]);
       if (disposed) throw new HappierClientClosedError();
-      const secret = globalThis.crypto.getRandomValues(new Uint8Array(32));
-      const own = deriveApiTokenProofKeyPairV1(wrappingSecret);
-      const child = deriveApiTokenProofKeyPairV1(secret);
+      const makerSecret = wrappingSecret.slice();
+      const secret = deriveChildApiTokenSecretV1(makerSecret, tokenId);
       try {
         let recipientPublicKey: string | undefined;
         if (receivesSessionKeys) {
@@ -199,17 +198,16 @@ export function createClientCredential(token: string) {
           recipient.secretKey.fill(0);
           recipientPublicKey = encodeBase64(recipient.publicKey, 'base64url');
         }
-        const statement = signApiTokenChildStatementV1({ parentProofSecretKey: own.secretKey, payload: {
+        const statement = createApiTokenChildStatementV1({ makerSecret, payload: {
           v: 1, homeId: pins.serverIdentityId, accountId: pins.accountId, parentTokenId: pins.tokenId, tokenId, grant, expiresAt,
-          proofPublicKey: encodeBase64(child.publicKey, 'base64url'), ...(recipientPublicKey ? { recipientPublicKey } : {}),
+          ...(recipientPublicKey ? { recipientPublicKey } : {}),
         } });
-        return { secret, statement, permissionPublicKey, ...(recipientPublicKey ? { recipientPublicKey } : {}) };
+        return { secret, statement, permissionKeyHash, ...(recipientPublicKey ? { recipientPublicKey } : {}) };
       } catch (error) {
         secret.fill(0);
         throw error;
       } finally {
-        own.secretKey.fill(0);
-        child.secretKey.fill(0);
+        makerSecret.fill(0);
       }
     };
   const getMachineMaterial = (

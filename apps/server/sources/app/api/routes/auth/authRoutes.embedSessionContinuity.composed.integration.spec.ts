@@ -19,8 +19,8 @@ import {
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { deriveApiTokenPermissionPublicKeyV1, signEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
-import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1, wrapApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { deriveApiTokenPermissionKeyHashV1, signEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
+import { createApiTokenEmbedSessionRecipientV1, wrapApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -298,16 +298,13 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
                     send: embed, approve: false, changeModel: false, models: null,
                     permissionModes: embed ? ['default'] : null, sites: ['https://embed.test'], create: null,
                 }, embedConfig);
-                const proof = deriveApiTokenProofKeyPairV1(wrappingSecret);
-                keys.push(proof.secretKey);
-                const proofPublicKey = encodeBase64(proof.publicKey, 'base64url');
                 const embedRecipient = embed ? await createApiTokenEmbedSessionRecipientV1(wrappingSecret) : null;
                 if (embedRecipient) keys.push(embedRecipient.secretKey);
                 const access = embedRecipient
                     ? { v: 3 as const, serverIdentityId, contentPublicKey: context.contentPublicKey,
                         embedSessionRecipientPublicKey: encodeBase64(embedRecipient.publicKey, 'base64url'),
-                        embedSessionRecipientBinding: signEmbedSessionRecipientBindingV2({ contentRoot: rotatedRoot, payload: {
-                            v: 2, homeId: serverIdentityId, accountId, tokenId, proofPublicKey,
+                        embedSessionRecipientBinding: await signEmbedSessionRecipientBindingV2({ contentRoot: rotatedRoot, randomBytes, payload: {
+                            v: 2, homeId: serverIdentityId, accountId, tokenId,
                             grant: { ...grant, targets: { sessions: [legacy], machines: [] }, followsApprovalSettings: true },
                             recipientPublicKey: encodeBase64(embedRecipient.publicKey, 'base64url'), expiresAt: null, computers: [] } }) }
                     : await wrapApiTokenEncryptionAccessV2({ context: currentContext, wrappingSecret,
@@ -324,11 +321,11 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
                 const { token } = AccountApiTokensCreateActionOutputV1Schema.parse(issued.json());
                 const client = connect({ endpoint, token: formatAccountApiTokenCredentialV1({
                     bearer: token, accountId, serverIdentityId, contentPublicKey: context.contentPublicKey,
-                    ...(embed ? { permissionPublicKey: deriveApiTokenPermissionPublicKeyV1(rotatedRoot) } : { accountXWingPublicKey: currentContext.accountXWingPublicKey }),
+                    ...(embed ? { permissionKeyHash: await deriveApiTokenPermissionKeyHashV1(rotatedRoot) } : { accountXWingPublicKey: currentContext.accountXWingPublicKey }),
                     wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
                 }) });
                 clients.push(client);
-                return { client, token, tokenId, recipientPublicKey: embedRecipient?.publicKey, grant, proofPublicKey };
+                return { client, token, tokenId, recipientPublicKey: embedRecipient?.publicKey, grant };
             };
 
             const { client: sdk } = await issue('current-sdk');
@@ -341,7 +338,7 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
             }
             await expect(sdk.sessions.get(predecessor).live()).rejects.toMatchObject({ code: 'session_content_locked' });
 
-            const { client: embed, token: embedBearer, tokenId: embedParentId, recipientPublicKey, grant, proofPublicKey } = await issue('embed');
+            const { client: embed, token: embedBearer, tokenId: embedParentId, recipientPublicKey, grant } = await issue('embed');
             if (!recipientPublicKey) throw new Error('Settings did not create an Embed recipient');
             const kem = await loadXWingDraft11();
             const frameSeed = randomBytes(32);
@@ -353,15 +350,16 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
             await expect(embed.embed.createCredential(input)).rejects.toMatchObject({ code: 'api_token_child_invalid' });
 
             const expected = { homeId: serverIdentityId, accountId, tokenId: embedParentId };
-            const proofTarget = (sessions: string[]) => ({ v: 2 as const, ...expected, proofPublicKey,
+            const proofTarget = (sessions: string[]) => ({ v: 2 as const, ...expected,
                 recipientPublicKey: encodeBase64(recipientPublicKey, 'base64url'),
                 grant: { ...grant, targets: { sessions, machines: [] }, followsApprovalSettings: true as const },
                 expiresAt: null, computers: [] });
-            const updateScope = async (sessions: string[], proof: Readonly<{ embedSessionRecipientBinding?: string | null }> = {
-                embedSessionRecipientBinding: signEmbedSessionRecipientBindingV2({ contentRoot: rotatedRoot, payload: proofTarget(sessions) }),
-            }) => app.inject({
+            const signScope = async (sessions: string[]): Promise<Readonly<{ embedSessionRecipientBinding?: string | null }>> => ({
+                embedSessionRecipientBinding: await signEmbedSessionRecipientBindingV2({ contentRoot: rotatedRoot, randomBytes, payload: proofTarget(sessions) }),
+            });
+            const updateScope = async (sessions: string[], proof?: Awaited<ReturnType<typeof signScope>>) => app.inject({
                 method: 'POST', url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, headers: bearer(signed),
-                payload: { tokenId: embedParentId, grant: { ...grant, targets: { sessions, machines: [] } }, ...proof },
+                payload: { tokenId: embedParentId, grant: { ...grant, targets: { sessions, machines: [] } }, ...(proof ?? await signScope(sessions)) },
             });
             const unproven = await updateScope([legacy, current], {});
             expect(unproven.statusCode, 'new targets need the owner’s proof').toBe(409);
@@ -405,7 +403,7 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
             expect(nextCursor).toBeNull();
             expect(embeds).toHaveLength(1);
             expect(embeds[0]).toMatchObject({ embedTokenId: embedParentId, targets: { sessions: [legacy, current], machines: [] } });
-            expect(verifyEmbedSessionRecipientBindingV2({ binding: embeds[0]!.binding, contentRoot: rotatedRoot,
+            expect(await verifyEmbedSessionRecipientBindingV2({ binding: embeds[0]!.binding, contentRoot: rotatedRoot,
                 expected }), 'the Home returns the owner’s proof unchanged').toEqual(proofTarget([legacy, current]));
             const pending = items[0]?.recipient;
             if (pending?.kind !== 'embed') throw new Error('Recovery omitted the active Embed recipient');

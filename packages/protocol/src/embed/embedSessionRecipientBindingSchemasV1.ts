@@ -1,9 +1,12 @@
 import { ApiTokenXWingContentPublicKeySchema } from '../auth/accountApiTokenCredentialV1.js';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65WireSizes.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-/** Version 2 is `embedSessionRecipientBindingV2`'s readable statement: `v2.<payload>.<signature>`. */
-export const EmbedSessionRecipientBindingSchema = lazyZodSchema(() => z.string().check(z.regex(/^v2\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{86}$/u)));
+const base64UrlLength = (bytes: number) => Math.ceil(bytes * 4 / 3);
+/** Version 2 is `embedSessionRecipientBindingV2`'s readable statement: `v2.<payload>.<public key>.<signature>`. */
+export const EmbedSessionRecipientBindingSchema = lazyZodSchema(() => z.string().check(z.regex(new RegExp(
+  `^v2\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]{${base64UrlLength(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES)}}\\.[A-Za-z0-9_-]{${base64UrlLength(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES)}}$`, 'u'))));
 
 const TargetIdSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
 /** An API-token grant's targets; null means everything the Account can open. */

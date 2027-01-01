@@ -1841,8 +1841,8 @@ Revocation stops future credential access; it cannot erase keys or plaintext
 already disclosed.
 
 For a new chat in the frame, the SDK returns `proof` in place of `sessionKey`: a secret
-sealed to the frame's key, what the Embed signed about this visitor, and the public key
-that checks the owner's statement. The frame seals and signs its start with them. The
+sealed to the frame's key, what the Embed stated about this visitor, and the hash of the
+public key that checks the owner's statement. The frame seals and proves its start with them. The
 computer gives the new Session's key to the Embed, whose backend passes it on when it
 exchanges the credential.
 

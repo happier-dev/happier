@@ -52,8 +52,8 @@ export function accountApiTokenCanonicalBytesSchema(length: number, variant: Bas
 export const ApiTokenHomeIdentitySchema = lazyZodSchema(() => z.string().check(z.regex(SERVER_IDENTITY_ID_PATTERN)));
 export const ApiTokenContentPublicKeySchema = accountApiTokenCanonicalBytesSchema(32, 'base64');
 export const ApiTokenXWingContentPublicKeySchema = accountApiTokenCanonicalBytesSchema(XWING_DRAFT11_PUBLIC_KEY_BYTES, 'base64url');
-/** What a maker signed about a token it made (`apiTokenChildStatementV1.ts`). */
-export const ApiTokenChildStatementStringV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^c1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{86}$/u)));
+/** What a maker stated about a token it made (`apiTokenChildStatementV1.ts`). */
+export const ApiTokenChildStatementStringV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^c1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/u)));
 export const AccountApiTokenCredentialV1Schema = lazyZodSchema(() => z.strictObject({
   bearer: AccountApiTokenBearerV1Schema.check(z.refine((value) => {
     const parsed = parseAccountApiTokenBearerV1(value);
@@ -64,9 +64,9 @@ export const AccountApiTokenCredentialV1Schema = lazyZodSchema(() => z.strictObj
   accountId: z.string().check(z.minLength(1)),
   contentPublicKey: ApiTokenContentPublicKeySchema,
   accountXWingPublicKey: z.optional(ApiTokenXWingContentPublicKeySchema),
-  /** Only a limited token has it: checks what the owner signed about this token. */
-  permissionPublicKey: z.optional(accountApiTokenCanonicalBytesSchema(32, 'base64url')),
-  /** Only a token made by a limited token has it: what its maker signed about it. */
+  /** Only a limited token has it: SHA-256 of the public key that checks what the owner signed about this token. */
+  permissionKeyHash: z.optional(accountApiTokenCanonicalBytesSchema(32, 'base64url')),
+  /** Only a token made by a limited token has it: what its maker stated about it. */
   childStatement: z.optional(ApiTokenChildStatementStringV1Schema),
 }));
 export type AccountApiTokenCredentialV1 = z.infer<typeof AccountApiTokenCredentialV1Schema>;

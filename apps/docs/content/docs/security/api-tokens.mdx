@@ -225,7 +225,8 @@ approvals work as before.
   stopped, which doesn't wake them. If its Actions allow it, it can also ask whether a Session
   runs and wait until it is idle.
 - Limited tokens created before this version keep working as they did. To use one
-  with an encrypted Account, create a new token.
+  with an encrypted Account, create a new token. This also applies to a limited token
+  you made for an encrypted Account in an earlier 0.3 development build.
 - Give the token an end date. Revoking a token takes effect at your Home; the end
   date also holds on your computer itself.
 - After you replace your recovery key, create new limited tokens.
@@ -238,7 +239,7 @@ approvals work as before.
   your computers named in the token's signed rules. If you have not selected a
   computer and the token names only one, Happier uses that one. Otherwise, choose
   a computer. It must be online to answer.
-- The token can make a child token with `client.apiTokens.createChild`. The token signs
+- The token can make a child token with `client.apiTokens.createChild`. The token vouches for
   what the child may do, so you aren't asked again. Pass on the whole returned token: it
   holds the child's own secret and opens the Sessions its grant names and those it starts.
   If you change the first token, its children end; make new ones.

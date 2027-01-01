@@ -10,10 +10,11 @@ import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, ACCOUNT_API_TOKEN_SEL
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
-import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { createApiTokenEmbedSessionRecipientV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveLimitedApiTokenSecretV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { deriveApiTokenPermissionPublicKeyV1, signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
+import { deriveApiTokenPermissionKeyHashV1, signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { sealSessionEmbedRecipientEnvelopeV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
 import { SESSION_DETAIL_EMBED_RECIPIENT_HEADER } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { withCliApiToken } from '@/auth/cliApiToken';
@@ -37,7 +38,7 @@ describe('createExternalMcpServer with an API token', () => {
     const bearer = `hap_v1_${credentialId}_${'A'.repeat(43)}`;
     const token = formatAccountApiTokenCredentialV1({
       bearer, accountId, serverIdentityId: 'srv_sdk', wrappingSecret: 'A'.repeat(43),
-      contentPublicKey: `${'A'.repeat(43)}=`, permissionPublicKey: 'A'.repeat(43),
+      contentPublicKey: `${'A'.repeat(43)}=`, permissionKeyHash: 'A'.repeat(43),
     });
     const app = Fastify();
     const paths: string[] = [];
@@ -90,7 +91,7 @@ describe('createExternalMcpServer with an API token', () => {
     const accountId = 'account-stdio';
     const homeId = 'srv_stdio';
     const contentRoot = new Uint8Array(32).fill(5);
-    const wrappingSecret = new Uint8Array(32).fill(7);
+    const wrappingSecret = deriveLimitedApiTokenSecretV1(contentRoot, { homeId, accountId, tokenId });
     const contentPublicKey = encodeBase64(new Uint8Array(32).fill(6), 'base64');
     const bearer = `hap_v1_${tokenId}_${encodeBase64(new Uint8Array(32).fill(8), 'base64url')}`;
     const recipient = await createApiTokenEmbedSessionRecipientV1(wrappingSecret);
@@ -98,15 +99,14 @@ describe('createExternalMcpServer with an API token', () => {
     const grant = { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [sessionId], machines: [] },
       actions: { families: [], ids: ['session.status.get'] } };
     const installation = await createXWingDraft11Recipient(new Uint8Array(32).fill(9));
-    const binding = signEmbedSessionRecipientBindingV2({ contentRoot, payload: {
+    const binding = await signEmbedSessionRecipientBindingV2({ contentRoot, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)), payload: {
       v: 2, homeId, accountId, tokenId, recipientPublicKey, grant, expiresAt: null,
-      proofPublicKey: encodeBase64(deriveApiTokenProofKeyPairV1(wrappingSecret).publicKey, 'base64url'),
       computers: [{ machineId: 'owner-computer', installationId: 'owner-installation',
         installationXWingPublicKey: encodeBase64(installation.publicKey, 'base64url') }],
     } });
     const token = formatAccountApiTokenCredentialV1({ bearer, accountId, serverIdentityId: homeId, contentPublicKey,
       wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
-      permissionPublicKey: deriveApiTokenPermissionPublicKeyV1(contentRoot) });
+      permissionKeyHash: await deriveApiTokenPermissionKeyHashV1(contentRoot) });
     const home = Fastify();
     const reached: string[] = [];
     const privateDetail = 'private-http-response-detail';

@@ -1267,7 +1267,6 @@ describe('Account recovery key rotation', () => {
             const issueEmbed = async (root: Uint8Array) => {
                 const tokenId = randomUUID();
                 const recipient = await createXWingDraft11Recipient(randomBytes(32));
-                const proof = tweetnacl.sign.keyPair();
                 try {
                     const recipientPublicKey = toWire(recipient.publicKey);
                     return await auth.createApiToken({
@@ -1277,15 +1276,14 @@ describe('Account recovery key rotation', () => {
                             v: 3, serverIdentityId: homeId,
                             contentPublicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(legacySecret).publicKey),
                             embedSessionRecipientPublicKey: recipientPublicKey,
-                            embedSessionRecipientBinding: signEmbedSessionRecipientBindingV2({ contentRoot: root, payload: {
+                            embedSessionRecipientBinding: await signEmbedSessionRecipientBindingV2({ contentRoot: root, randomBytes, payload: {
                                 v: 2, homeId, accountId, tokenId, recipientPublicKey,
-                                proofPublicKey: toWire(proof.publicKey), grant: embedGrant, expiresAt: embedExpiry.toISOString(), computers: [],
+                                grant: embedGrant, expiresAt: embedExpiry.toISOString(), computers: [],
                             } }),
                         } },
                     });
                 } finally {
                     recipient.secretKey.fill(0);
-                    proof.secretKey.fill(0);
                 }
             };
             const embed = await issueEmbed(contentRoot);

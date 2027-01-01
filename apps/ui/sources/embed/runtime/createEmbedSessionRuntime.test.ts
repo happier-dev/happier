@@ -4,16 +4,16 @@ import { SessionCreationKeyV1Schema} from '@happier-dev/protocol/sessions/creati
 import { SessionDraftAddressV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc';
 import type { EmbeddedNewSessionDraft } from '@/components/sessions/shell/embedded/embeddedSessionTarget';
-import { signApiTokenChildStatementV1, withApiTokenApprovalSettingsV1 } from '@happier-dev/protocol/auth/apiTokenChildStatementV1';
+import { createApiTokenChildStatementV1, withApiTokenApprovalSettingsV1 } from '@happier-dev/protocol/auth/apiTokenChildStatementV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { openLimitedApiTokenRequestV1, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { deriveApiTokenProofKeyPairV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveChildApiTokenSecretV1, deriveLimitedApiTokenSecretV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { EmbedStateV1Schema } from '@happier-dev/protocol/embed';
-import { deriveApiTokenPermissionPublicKeyV1, signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
+import { deriveApiTokenPermissionKeyHashV1, signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { getRandomBytes } from '@/platform/cryptoRandom.node';
 import { createEmbedEncryption } from '@/embed/encryption/createEmbedEncryption';
@@ -214,17 +214,18 @@ describe('frame credential authority', () => {
         const sessionDataKey = new Uint8Array(32).fill(26);
         const fixedModel = { agentTargetKey: base.grant.create!.agentTargetKey, modelId: 'owner-selected-model', providerConnectionId: null };
         if (scenario === 'fixed-model') self.grant.models = [fixedModel];
-        const [contentRoot, embedSecret, secret] = [21, 22, 23].map(fill => new Uint8Array(32).fill(fill)) as [Uint8Array, Uint8Array, Uint8Array];
+        const contentRoot = new Uint8Array(32).fill(21);
+        const embedSecret = deriveLimitedApiTokenSecretV1(contentRoot, { homeId: 'srv_home', accountId: self.accountId, tokenId: parentTokenId });
+        const secret = deriveChildApiTokenSecretV1(embedSecret, self.credentialId);
         const computer = await createXWingDraft11Recipient(new Uint8Array(32).fill(24));
         const recipient = { homeId: 'srv_home', accountId: self.accountId, machineId: 'bound-machine', installationId: 'installation' };
-        const publicKeyOf = (value: Uint8Array) => encodeBase64(deriveApiTokenProofKeyPairV1(value).publicKey, 'base64url');
         const computerKey = encodeBase64(computer.publicKey, 'base64url');
-        const ownerStatement = signEmbedSessionRecipientBindingV2({ contentRoot, payload: { v: 2, homeId: 'srv_home', accountId: self.accountId, tokenId: parentTokenId,
-            recipientPublicKey: computerKey, proofPublicKey: publicKeyOf(embedSecret), grant: withApiTokenApprovalSettingsV1({ ...self.grant, targets: null }), expiresAt: null,
+        const ownerStatement = await signEmbedSessionRecipientBindingV2({ contentRoot, randomBytes: getRandomBytes, payload: { v: 2, homeId: 'srv_home', accountId: self.accountId, tokenId: parentTokenId,
+            recipientPublicKey: computerKey, grant: withApiTokenApprovalSettingsV1({ ...self.grant, targets: null }), expiresAt: null,
             computers: [{ machineId: scenario === 'foreign-computer' ? 'different-machine' : 'bound-machine',
                 installationId: 'installation', installationXWingPublicKey: computerKey }] } });
-        const statement = signApiTokenChildStatementV1({ parentProofSecretKey: deriveApiTokenProofKeyPairV1(embedSecret).secretKey, payload: { v: 1,
-            homeId: 'srv_home', accountId: self.accountId, parentTokenId, tokenId: self.credentialId, proofPublicKey: publicKeyOf(secret),
+        const statement = createApiTokenChildStatementV1({ makerSecret: embedSecret, payload: { v: 1,
+            homeId: 'srv_home', accountId: self.accountId, parentTokenId, tokenId: self.credentialId,
             grant: self.grant, expiresAt: new Date(Date.now() + 900_000).toISOString() } });
         const opened: unknown[] = [];
         setRuntimeFetch(async (url, init) => {
@@ -242,7 +243,7 @@ describe('frame credential authority', () => {
                     : { kind: 'machine' as const, machineId: 'bound-machine' } };
             const invocationKey = await openMachineInstallationDataKeyEnvelopeV1({ envelope: decodeBase64(envelope.invocationKeys![0]!.encryptedKey, 'base64'),
                 installationXWing: computer, scope: { purpose: 'external-action-request', requestId: envelope.requestId }, recipient });
-            const call = openLimitedApiTokenRequestV1({ envelope, binding, invocationKey: invocationKey!, contentRoot,
+            const call = await openLimitedApiTokenRequestV1({ envelope, binding, invocationKey: invocationKey!, contentRoot,
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, computer: recipient,
                 homeGrant: withApiTokenApprovalSettingsV1(self.grant), nowMs: Date.now() });
             opened.push(call);
@@ -271,7 +272,7 @@ describe('frame credential authority', () => {
             await runtime.initialize({ parentOrigin: 'https://allowed.example', ...(sessionId ? { sessionId } : {}),
                 credential: { token: 'child', expiresAt: new Date(Date.now() + 900_000).toISOString(),
                     ...(sessionId ? { sessionKey: sealToFrame(sessionDataKey) } : {}),
-                    proof: { statement, permissionPublicKey: deriveApiTokenPermissionPublicKeyV1(contentRoot), secret: sealToFrame(secret) } } });
+                    proof: { statement, permissionKeyHash: await deriveApiTokenPermissionKeyHashV1(contentRoot), secret: sealToFrame(secret) } } });
             if (sessionId) {
                 expect(opened).toEqual([expect.objectContaining({ sessionDataKey,
                     request: expect.objectContaining({ input: expect.objectContaining({ actionId: 'session.model.set', sessionId }) }) })]);

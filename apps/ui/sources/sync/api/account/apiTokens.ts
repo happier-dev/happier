@@ -8,6 +8,7 @@ import type { z } from 'zod/mini';
 
 import { resolveTerminalProvisioningMaterial } from '@/auth/terminal/resolveProvisioningMaterial';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { readOwnApiTokenComputers } from '@/sync/ops/account/readOwnApiTokenComputers';
@@ -326,8 +327,8 @@ export async function isCurrentAccountEmbedSessionRecipientProven(
 ): Promise<boolean> {
     const recipient = embed.embedSessionRecipient;
     if (!recipient?.binding) return false;
-    return await withCurrentAccountContentRoot(options, ({ contentRoot, serverIdentityId: homeId, accountId }) => {
-        const stated = verifyEmbedSessionRecipientBindingV2({ binding: recipient.binding, contentRoot, expected: { homeId, accountId, tokenId: embed.tokenId } });
+    return await withCurrentAccountContentRoot(options, async ({ contentRoot, serverIdentityId: homeId, accountId }) => {
+        const stated = await verifyEmbedSessionRecipientBindingV2({ binding: recipient.binding, contentRoot, expected: { homeId, accountId, tokenId: embed.tokenId } });
         return stated?.recipientPublicKey === recipient.publicKey && isApiTokenStatementCurrentV2(embed);
     });
 }
@@ -380,7 +381,7 @@ export async function readCurrentAccountApiTokenOwnGrant(
     const binding = token.embedSessionRecipient?.binding;
     if (!binding) return null;
     return await withCurrentAccountContentRoot(options, async ({ contentRoot, serverIdentityId: homeId, accountId, scope, signal }) => {
-        const stated = verifyEmbedSessionRecipientBindingV2({ binding, contentRoot, expected: { homeId, accountId, tokenId: token.tokenId } });
+        const stated = await verifyEmbedSessionRecipientBindingV2({ binding, contentRoot, expected: { homeId, accountId, tokenId: token.tokenId } });
         return stated && await resolveOwnGrant(readChosenApiTokenGrantV2(stated), scope, signal);
     });
 }
@@ -412,7 +413,7 @@ async function prepareAccountApiTokenProfileProofs(
             if (tokenId === token.tokenId && token.grant.oauth) connectionProofUnavailable = true;
             const binding = token.embedSessionRecipient?.binding;
             const expected = { homeId, accountId, tokenId: token.tokenId };
-            const stated = verifyEmbedSessionRecipientBindingV2({ binding, contentRoot, expected });
+            const stated = await verifyEmbedSessionRecipientBindingV2({ binding, contentRoot, expected });
             if (!stated) continue;
             const grant = await resolveOwnApiTokenGrantV1({ ...readChosenApiTokenGrantV2(stated), approvalProfile: profileUpdate.binding },
                 async () => ({ ok: true, update: profileUpdate }));
@@ -420,7 +421,8 @@ async function prepareAccountApiTokenProfileProofs(
             computers ??= readOwnApiTokenComputers({ request, homeId, accountId, contentRoot, signal }).catch(() => null);
             const ownedComputers = await computers;
             if (!ownedComputers) continue;
-            const embedSessionRecipientBinding = renewEmbedSessionRecipientBindingV2({ binding, expected, contentRoot, grant, computers: ownedComputers });
+            const embedSessionRecipientBinding = await renewEmbedSessionRecipientBindingV2({ binding, expected, contentRoot, grant,
+                computers: ownedComputers, randomBytes: getRandomBytes });
             if (embedSessionRecipientBinding) proofs.push({ tokenId: token.tokenId, embedSessionRecipientBinding });
         }
         return { proofs, waitingCount: waiting.length, connectionProofUnavailable };
@@ -442,7 +444,8 @@ async function prepareEmbedSessionRecipientBinding(
     }, async ({ contentRoot, serverIdentityId: homeId, accountId, scope, request, signal }) => {
         const expected = { homeId, accountId, tokenId };
         const grant = await resolveOwnGrant(chosen ?? unavailable(), scope, signal);
-        return { grant, embedSessionRecipientBinding: renewEmbedSessionRecipientBindingV2({ binding: recipient.binding, expected, contentRoot, grant,
+        return { grant, embedSessionRecipientBinding: await renewEmbedSessionRecipientBindingV2({ binding: recipient.binding, expected, contentRoot, grant,
+            randomBytes: getRandomBytes,
             ...(chosen ? { editedFrom: embed } : {}),
             computers: await readOwnApiTokenComputers({ request, homeId, accountId, contentRoot, signal }) }) };
     });

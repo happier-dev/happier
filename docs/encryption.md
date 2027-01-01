@@ -425,9 +425,12 @@ and the Home can make neither.
 **The person's statement.** It is version 2 of the record that already gives an
 Embed key its reading address (`packages/protocol/src/embed/embedSessionRecipientBindingV2.ts`),
 stored in the same place on the token. It names the Home, the Account, the token,
-the token's two public keys, what the token may do, its end date and the person's
-computers with their public keys. A key derived from the Account's own secret signs
-it, so only a device that holds this secret can write one. The App writes it when
+the token's reading address, what the token may do, its end date and the person's
+computers with their public keys. An ML-DSA-65 key derived from the Account's own
+secret signs it, so only a device that holds this secret can write one. The
+statement carries the public key that checks it, and the token's credential carries
+that key's SHA-256 hash. A caller accepts the statement only when the two match, and
+the person's computer compares the key with the one it derives itself. The App writes it when
 the person creates the token. The App, or a CLI signed in with that secret, writes
 it again when the token's rules change. The App also does so when the person's
 confirmed computers change.
@@ -446,11 +449,15 @@ nobody picked an Embed's Actions one by one and the approval settings still ask.
 made before this version keep version 1 of the record, which signs no rules. They show
 Sessions, but can't start one.
 
-**A token made by another token.** The person signs nothing for it. Its maker does, with
-its own proof key: which token it is, what it may do, until when, and the new token's
-public keys (`packages/protocol/src/auth/apiTokenChildStatementV1.ts`). The new token's
-calls carry both statements. The computer checks the person's statement, then the
-maker's, then the call, all in `openLimitedApiTokenRequestV1`. The new rules can't go
+**A token made by another token.** The person signs nothing for it. Its maker states
+which token it is, what it may do, until when, and the new token's reading address if it
+has one, with a keyed hash (HMAC-SHA-256) over all of it
+(`packages/protocol/src/auth/apiTokenChildStatementV1.ts`). The key of that hash is
+derived from the maker's secret. The new token never receives it, so it can neither
+change its own rules nor vouch for another token. It can't check the hash either; the
+person's computer does. The new token's calls carry both statements. The computer checks
+the person's statement, the maker's and the call in `openLimitedApiTokenRequestV1`, and
+answers nothing before all three hold. The new rules can't go
 beyond the maker's. There is one level: a token made this way can't make another. When
 the Home applies other rules than the maker signed, the call is refused, and the answer
 is to make a new token. An Embed makes one for each visitor. The visitor's page receives
@@ -459,8 +466,22 @@ starts. A script's own new token receives its keys itself.
 
 **The token's proof.** The Home sees the first part of a token on every call, so
 nothing may be derived from that part. The second part (`wrappingSecret`) is never
-sent. A signing key derived from it signs each call: Home, Account, token, Action,
-input, target, request id and time.
+sent. A key derived from it makes a keyed hash (HMAC-SHA-256) over each call: Home,
+Account, token, Action, input, target, request id and time.
+
+The secrets form one chain, so the person's computer checks every hash without storing
+anything about a token (`packages/protocol/src/crypto/keyDerivation.ts`):
+
+| Secret or key | Derived from | Who can derive it |
+| --- | --- | --- |
+| Statement signing key | Account content root | the person's devices that hold the root |
+| Secret of a limited token or an Embed | Account content root, Home, Account and token id | the same devices; the token holds its own |
+| Secret of a token made by another | the maker's secret and the new token's id | the same devices and the maker; the new token holds its own |
+| Key for what a token says about one it makes | that token's secret | the same devices and that token |
+| Key for a token's calls | that token's secret | the same devices, that token and its maker |
+
+The keys in the last two rows and the token's X-Wing reading key use separate
+derivations. A full-access token's secret stays random.
 
 The caller seals the call for the computers in the statement. For a Session it adds
 that Session's key unless the call is an exact Session Status read and the verified
@@ -470,7 +491,8 @@ then checks, in one place:
 
 - its own Account's key signed the statement, for this Home, Account, token and
   computer, and the end date has not passed;
-- the token signed exactly this call;
+- when another token made this one, the maker's statement is about it and stays within the maker's rules;
+- the token made the hash for exactly this call;
 - the statement allows the Action, target, model and permission mode, and equals
   the rules the Home reports. If the two differ, the answer asks the person to open
   the token in Happier and save it again;
@@ -526,8 +548,8 @@ Not covered:
 - Limited API tokens rely on the Home to associate each stored key with the correct Session.
 - An Agent in a Session the token started works with the owner's own access on that
   computer.
-- The Ed25519 signatures are not post-quantum. The sealed keys follow the rules
-  for [key envelopes](#key-ownership).
+- A person's computer can check a call and could also have made it: the hashes show
+  that computer that the call is genuine, but prove nothing to anybody else.
 - After the person replaces the recovery key, every statement ends. Create new
   limited tokens.
 - A token that makes another one, or an Embed, vouches that a Session it names runs on
@@ -537,6 +559,8 @@ Not covered:
   [Embeds](embed.md).
 - Tokens created before this version have no second part. They keep their earlier
   behaviour, and the refusal says to create a new token.
+- Limited tokens and Embed keys made for an encrypted Account in an earlier 0.3
+  development build are refused. Create new ones.
 
 For encrypted Accounts, the Home can tell which repository Workflow Runs belong together within an Account without seeing their file, Project or branch. It can also read a Run's optional public catalog starter key. At direct admission and accepted-snapshot resolution, the Home treats an unrecognized starter key as absent and omits the Run from starter-filtered results. The Workflow definition, display summary, and results use the Run's encrypted content path. The Home can see whether the Run has a film file, its stored size, and its encryption mode. The Machine encrypts the picture, the moments marked in the film, and the reason a film was unavailable or was not kept.
 

@@ -13,10 +13,10 @@ import {
 } from '@happier-dev/protocol';
 import { accountApiTokenLabelBindingV1, type AccountApiTokenEncryptionAccess } from '@happier-dev/protocol/auth/accountApiTokens';
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createApiTokenEmbedSessionRecipientV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { deriveAccountContentRootV2, deriveLimitedApiTokenSecretV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
-import { deriveApiTokenPermissionPublicKeyV1, signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
+import { deriveApiTokenPermissionKeyHashV1, signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { sealSessionEmbedRecipientEnvelopeV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
 import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
@@ -97,18 +97,16 @@ async function mintCredential(params: {
   };
   if (!encryptFor) return { tokenId, credential: await issue() };
 
-  const wrappingSecret = randomBytes(32);
   const contentRoot = deriveAccountContentRootV2(auth.accountSigningSeed);
+  const wrappingSecret = deriveLimitedApiTokenSecretV1(contentRoot, { homeId, accountId, tokenId });
   const recipient = await createApiTokenEmbedSessionRecipientV1(wrappingSecret);
-  const proof = deriveApiTokenProofKeyPairV1(wrappingSecret);
   try {
     const recipientPublicKey = Buffer.from(recipient.publicKey).toString('base64url');
     const contentPublicKey = Buffer.from(tweetnacl.box.keyPair.fromSecretKey(encryptFor.accountMachineKey).publicKey).toString('base64');
     const computers = await readOwnApiTokenComputers({ homeId, accountId, contentRoot,
       request: (path, init) => fetch(`${baseUrl}${path}`, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers)), Authorization: `Bearer ${auth.token}` } }) });
-    const embedSessionRecipientBinding = signEmbedSessionRecipientBindingV2({ contentRoot, payload: {
-      v: 2, homeId, accountId, tokenId, recipientPublicKey, proofPublicKey: Buffer.from(proof.publicKey).toString('base64url'),
-      grant, expiresAt: null, computers,
+    const embedSessionRecipientBinding = await signEmbedSessionRecipientBindingV2({ contentRoot, randomBytes, payload: {
+      v: 2, homeId, accountId, tokenId, recipientPublicKey, grant, expiresAt: null, computers,
     } });
     const bearer = await issue({ v: 3, serverIdentityId: homeId, contentPublicKey,
       embedSessionRecipientPublicKey: recipientPublicKey, embedSessionRecipientBinding });
@@ -119,12 +117,11 @@ async function mintCredential(params: {
     });
     expect(delivery.status, delivery.data.error ?? 'deliver scoped SDK Session key').toBe(200);
     return { tokenId, credential: formatAccountApiTokenCredentialV1({ bearer, serverIdentityId: homeId, accountId,
-      contentPublicKey, permissionPublicKey: deriveApiTokenPermissionPublicKeyV1(contentRoot), wrappingSecret: wrappingSecret.toString('base64url') }) };
+      contentPublicKey, permissionKeyHash: await deriveApiTokenPermissionKeyHashV1(contentRoot), wrappingSecret: Buffer.from(wrappingSecret).toString('base64url') }) };
   } finally {
     wrappingSecret.fill(0);
     contentRoot.fill(0);
     recipient.secretKey.fill(0);
-    proof.secretKey.fill(0);
   }
 }
 

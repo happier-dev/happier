@@ -23545,7 +23545,7 @@ describe("external Action execution authorization", () => {
         { title: 'keeps the encrypted Artifact update preparation read after a Connect rules refresh', withdraw: false },
         { title: 'turns off encrypted content while added profile rules wait for renewal', withdraw: true },
     ])('$title', async ({ withdraw }) => {
-        const { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1 } = await import('@happier-dev/protocol/crypto/apiTokenEncryptionAccess');
+        const { createApiTokenEmbedSessionRecipientV1 } = await import('@happier-dev/protocol/crypto/apiTokenEncryptionAccess');
         const { isApiTokenStatementCurrentV2, signEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } =
             await import('@happier-dev/protocol/embed/embedSessionRecipientBindingV2');
         const { prepareCurrentE2eeAccountApiTokenLabel } = await import('@/testkit/privateLabelFixture');
@@ -23684,14 +23684,13 @@ describe("external Action execution authorization", () => {
             const recipientPublicKey = encodeProtocolBase64(recipient.publicKey, 'base64url');
             const limitedGrant = { ...grant, targets: { sessions: [], machines: [machineId] } };
             const limitedSubject = { homeId, accountId, tokenId: limitedTokenId };
-            const statement = { v: 2 as const, ...limitedSubject, recipientPublicKey, expiresAt: null, computers: [],
-                proofPublicKey: encodeProtocolBase64(deriveApiTokenProofKeyPairV1(wrappingSecret).publicKey, 'base64url'), grant: limitedGrant };
+            const statement = { v: 2 as const, ...limitedSubject, recipientPublicKey, expiresAt: null, computers: [], grant: limitedGrant };
             const limited = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, headers: person,
                 payload: { tokenId: limitedTokenId, grant: limitedGrant,
                     label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, limitedTokenId, 'Limited'),
                     encryption: { access: { v: 3, serverIdentityId: homeId, contentPublicKey: encodeProtocolBase64(retiredContent.publicKey, 'base64'),
                         embedSessionRecipientPublicKey: recipientPublicKey,
-                        embedSessionRecipientBinding: signEmbedSessionRecipientBindingV2({ contentRoot: rotatedRoot, payload: statement }) } } } });
+                        embedSessionRecipientBinding: await signEmbedSessionRecipientBindingV2({ contentRoot: rotatedRoot, randomBytes, payload: statement }) } } } });
             expect(limited.statusCode, limited.body).toBe(200);
             const header = { title: 'Private draft' };
             const { artifactId } = await own(() => store.create({ header, body: 'original' }));
@@ -23792,10 +23791,10 @@ describe("external Action execution authorization", () => {
             if (!proof) throw new Error('The previous connection proof did not verify');
             const listLimited = async () => AccountApiTokensListActionOutputV1Schema.parse((await app.inject({ method: 'POST',
                 url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, headers: person, payload: { tokenId: limitedTokenId } })).json()).tokens[0]!;
-            const previousLimited = verifyEmbedSessionRecipientBindingV2({ expected: limitedSubject, contentRoot: rotatedRoot,
+            const previousLimited = await verifyEmbedSessionRecipientBindingV2({ expected: limitedSubject, contentRoot: rotatedRoot,
                 binding: (await listLimited()).embedSessionRecipient?.binding });
             if (!previousLimited) throw new Error('The previous limited-token statement did not verify');
-            const limitedBinding = signEmbedSessionRecipientBindingV2({ contentRoot: rotatedRoot,
+            const limitedBinding = await signEmbedSessionRecipientBindingV2({ contentRoot: rotatedRoot, randomBytes,
                 payload: { ...previousLimited, grant: applyApiTokenApprovalProfileUpdateV1(previousLimited.grant, profileUpdate) } });
             const refreshed = await reapply({ proofs: [{ tokenId, oauthEncryptedContentProof: proof },
                 { tokenId: limitedTokenId, embedSessionRecipientBinding: limitedBinding }] });

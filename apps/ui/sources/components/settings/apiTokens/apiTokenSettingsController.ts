@@ -859,7 +859,7 @@ export function createApiTokenSettingsController(
                     bearer: created.token, wrappingSecret: encodeBase64(prepared.wrappingSecret, 'base64url'),
                     ...prepared.account, contentPublicKey: prepared.encryptionAccess.contentPublicKey,
                     ...(prepared.encryptionAccess.v === 2 ? { accountXWingPublicKey: prepared.encryptionAccess.accountXWingPublicKey } : {}),
-                    ...(prepared.permissionPublicKey ? { permissionPublicKey: prepared.permissionPublicKey } : {}),
+                    ...(prepared.permissionKeyHash ? { permissionKeyHash: prepared.permissionKeyHash } : {}),
                 }) : created.token;
                 revealCreatedToken({ token: created.token, apiToken: opened.tokens[0]! }, token);
             } catch (error) {
