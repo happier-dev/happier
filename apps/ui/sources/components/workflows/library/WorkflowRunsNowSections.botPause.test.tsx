@@ -4,12 +4,29 @@ import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { BotSetInputSchema } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowTriggerListRequestV1Schema, WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
-import { INTERNAL_TASK_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
+import { INTERNAL_TASK_SOURCE_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { PluginContributesV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 
-import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import {
+  PluginAvailabilityActionHttpPathsV1,
+  PluginAvailabilityIntentsListActionInputV1Schema,
+  PluginAvailabilityMaterializationsReadActionInputV1Schema,
+  PluginPortableReleaseManifestV1Schema,
+} from '@happier-dev/protocol/plugins/availability';
+import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
+import {
+  computePluginUiArtifactFileSetSha256DigestV1,
+  computePluginUiArtifactSha256DigestV1,
+  PluginUiArtifactsManifestEntryV2Schema,
+} from '@happier-dev/protocol/plugins/ui';
+
+import { AppShellPluginUiProjectionProvider, AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { createPluginReactNativeBundleCache } from '@/components/plugins/reactNative/bundleCache';
 import { getInstalledPluginUiClientExecutableComposition } from '@/components/plugins/reactNative/clientExecutableContributions';
+import {
+  installBundledPluginUiArtifactsForTests,
+  installBundledPluginUiDeclarationsForTests,
+} from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createExternalWorkItemsPluginFixture } from '@/dev/testkit/fixtures/workItemsPlugin';
 import { confirmBotPauseBatch, type BotPauseGroup } from '@/components/sessions/work/useBotPause';
@@ -164,11 +181,15 @@ it('prefers the latest shared pause among own roster Bots, then falls back to th
 });
 
 const LIST_FEATURES = createRootLayoutFeaturesResponse({
-  features: { sessions: { enabled: true, filteredListing: { enabled: true } } },
+  features: {
+    sessions: { enabled: true, filteredListing: { enabled: true } },
+    plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: false }, reactNativeBundles: { enabled: true } } },
+  },
 });
 const OLDER_BOTS_CURSOR = encodeV2SessionListCursorV1('older-bots');
 
-async function openPagedBotsHome(readOlderPage = () => true) {
+async function openPagedBotsHome(readOlderPage = () => true, taskAvailability?: 'installed' | 'away' | 'failed') {
+  const availabilityReads: (readonly string[] | undefined)[] = [];
   const accountId = 'account-runs';
   const recent = createSessionFixture({
     id: 'recent',
@@ -228,6 +249,23 @@ async function openPagedBotsHome(readOlderPage = () => true) {
             hasNext: false,
           });
         case '/v2/sessions/read-batch': return null;
+        case PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']:
+          PluginAvailabilityMaterializationsReadActionInputV1Schema.parse(JSON.parse(String(init?.body)));
+          return Response.json({ availabilityCursor: 1, snapshots: [], releases: [], inventoryComplete: true });
+        case PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']: {
+          const { pluginIds } = PluginAvailabilityIntentsListActionInputV1Schema.parse(JSON.parse(String(init?.body)));
+          availabilityReads.push(pluginIds);
+          if (taskAvailability === 'failed') return Response.json({}, { status: 503 });
+          const ids = pluginIds ?? [];
+          return Response.json({ availabilityCursor: 1, failedPluginIds: [], pluginIds: ids, nextCursor: null,
+            intentReads: ids.map(pluginId => ({ pluginId, response: {
+              availabilityCursor: 1, hostingCapability: { enabled: false }, release: null,
+              packageAssets: [], uiArtifacts: [],
+              intent: taskAvailability === 'installed' && pluginId === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
+                ? { pluginId, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled', writableCollections: [], revision: '1' }
+                : null,
+            } })) });
+        }
         default: return new Response('{}', { status: 404 });
       }
     },
@@ -236,20 +274,22 @@ async function openPagedBotsHome(readOlderPage = () => true) {
   primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: LIST_FEATURES } });
   const lifetime = captureActiveServerAccountScopeLifetime();
   if (!lifetime) throw new Error('Expected the Runs Account');
-  return { connection, queryCursors, serverId, lifetime, pausedAt };
+  return { connection, queryCursors, serverId, lifetime, pausedAt, availabilityReads };
+}
+
+function heldTask(serverId: string, ownerAccountId: string, taskId: string) {
+  const address = { ownerAccountId, taskId };
+  const hold = { at: 1, by: { kind: 'person' as const, accountId: ownerAccountId } };
+  return { title: 'Held separately', category: null, linkedSessions: [{ serverId, sessionId: 'older' }],
+    task: { address, state: 'unstarted' as const, savedTaskHandover: { leadSessionId: 'older', expectedVersion: 1 },
+      hold, readiness: { ready: false as const, reason: 'on_hold' as const, taskId, hold } },
+  };
 }
 
 async function prepareHeldTask(serverId: string, lifetime: NonNullable<ReturnType<typeof captureActiveServerAccountScopeLifetime>>) {
   const { pluginId } = INTERNAL_TASK_SOURCE_V1;
   const taskId = 'held-job';
-  const address = { ownerAccountId: lifetime.scope.accountId, taskId };
-  const hold = { at: 1, by: { kind: 'person' as const, accountId: address.ownerAccountId } };
-  const fixture = createExternalWorkItemsPluginFixture({
-    [taskId]: { title: 'Held separately', category: null, linkedSessions: [{ serverId, sessionId: 'older' }],
-      task: { address, state: 'unstarted', savedTaskHandover: { leadSessionId: 'older', expectedVersion: 1 },
-        hold, readiness: { ready: false, reason: 'on_hold', taskId, hold } },
-    },
-  });
+  const fixture = createExternalWorkItemsPluginFixture({ [taskId]: heldTask(serverId, lifetime.scope.accountId, taskId) });
   const contributes = PluginContributesV2Schema.parse(fixture.plugin.manifest.contributes);
   const target = { ...fixture.client, platform: 'web' as const };
   const cache = createPluginReactNativeBundleCache();
@@ -376,6 +416,96 @@ it('asks about several Bots by their number, and says once what could not be rea
   } finally {
     await screen.unmount();
     await standardCleanup();
+  }
+});
+
+async function packageHeldTask(serverId: string, accountId: string) {
+  const pluginId = TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1;
+  const taskId = 'held-job';
+  const artifactId = 'tasks';
+  const relativePath = 'react-native/tasks/entry.cjs.bundle';
+  const bytes = new TextEncoder().encode(`
+    exports.activate = api => api.workItems.register('work-items', {
+      findLinked: async ({sessionIds}) => ({itemIds: sessionIds.includes('older') ? ['held-job'] : [], complete: true}),
+      resolve: async ({itemIds}) => Object.fromEntries(itemIds.map(id => [id, ${JSON.stringify(heldTask(serverId, accountId, taskId))}])),
+      watch: () => () => {},
+    });
+  `);
+  const artifactGraph = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId, tier: 'reactNative',
+    entry: relativePath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath, bytes }]),
+    files: [{ relativePath, digest: computePluginUiArtifactSha256DigestV1(bytes), byteSize: bytes.byteLength }],
+    builtWith: { bundler: 'esbuild', version: '1.0.0' }, executable: { exports: ['activate'] }, hostUiApiRange: '^1.0.0',
+  });
+  const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: pluginId, version: '1.0.0',
+    displayName: 'Tasks', runtime: { apiVersion: 1 },
+    contributes: { workItems: [{ id: 'work-items', client: { artifactId, exportName: 'activate' }, platforms: ['web'] }] },
+  });
+  const assetId = 50;
+  const restoreDeclarations = installBundledPluginUiDeclarationsForTests([{ pluginId, pluginVersion: manifest.version,
+    displayName: 'Tasks', packageName: '@happier-dev/plugins-triage', normalizedManifest: manifest, artifactGraphs: [artifactGraph],
+    entriesById: projectPluginPortableUiDeclarationsV1(manifest),
+  }]);
+  const restoreArtifacts = installBundledPluginUiArtifactsForTests([{ pluginId, artifactId, releaseVersion: manifest.version,
+    tier: 'reactNative', digest: artifactGraph.digest, artifactGraph, files: [{ relativePath, asset: assetId }],
+  }]);
+  const [{ Asset }, { File }] = await Promise.all([import('expo-asset'), import('expo-file-system')]);
+  const uri = 'file:///bot-pause-tasks.cjs';
+  const file = new File(uri);
+  file.writeSync(bytes);
+  const fromModule = Asset.fromModule;
+  const assets = vi.spyOn(Asset, 'fromModule').mockImplementation(id => {
+    if (id !== assetId) return fromModule(id);
+    const asset = Asset.fromURI(uri);
+    asset.localUri = uri;
+    asset.downloaded = true;
+    return asset;
+  });
+  return () => {
+    assets.mockRestore();
+    file.delete();
+    restoreArtifacts();
+    restoreDeclarations();
+  };
+}
+
+it.each([
+  { availability: 'installed', expected: 'Held separately' },
+  { availability: 'away', expected: null },
+  { availability: 'failed', expected: null },
+] as const)('opens the Pause all preview with $availability Task availability and no census reader', async ({ availability, expected }) => {
+  const { connection, serverId, lifetime, availabilityReads } = await openPagedBotsHome(undefined, availability);
+  const restorePackage = availability === 'installed' ? await packageHeldTask(serverId, lifetime.scope.accountId) : undefined;
+  try {
+    const screen = await renderScreen(
+      <AppShellPluginUiProjectionProvider>
+        <ModalProvider>
+          <ListPresentationProvider value="page">
+            <WorkflowRunsNowSections now={{ ...NOW, workingCount: 0, machines: [{ machineId: 'machine-1', working: 0, parked: 1 }] }} serverId={serverId} accountLifetime={lifetime} />
+          </ListPresentationProvider>
+        </ModalProvider>
+      </AppShellPluginUiProjectionProvider>,
+    );
+    await vi.waitFor(() => expect(screen.findByTestId('workflow-runs:now:bots-pause-all')).not.toBeNull());
+    expect(availabilityReads).toEqual([]);
+    await screen.pressByTestIdAsync('workflow-runs:now:bots-pause-all');
+    await vi.waitFor(() => expect(screen.findByTestId('web-modal-confirm')).not.toBeNull());
+    const words = screen.getTextContent();
+    const unread = t('sessionWork.automationsPane.pausePreview.unread');
+    if (expected) {
+      expect(words).toContain(expected);
+      expect(words).not.toContain(unread);
+    } else {
+      expect(words).toContain(unread);
+    }
+    expect(availabilityReads[0]).toEqual([TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1]);
+    expect(words).toContain('Weekly report');
+    expect(writes()).toHaveLength(0);
+    await screen.pressByTestIdAsync('web-modal-cancel');
+    await screen.unmount();
+  } finally {
+    await standardCleanup();
+    restorePackage?.();
+    await connection.dispose();
   }
 });
 

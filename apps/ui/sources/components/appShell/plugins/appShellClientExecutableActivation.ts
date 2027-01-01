@@ -38,6 +38,7 @@ export async function reconcileAppShellProjectedClientExecutables(input: Readonl
     projection: PluginUiProjectionModel | null;
     mountedActionProjections?: readonly PluginUiClientExecutableProjectionSource[];
     consumerDemand?: ReadonlySet<string>;
+    publishPendingConsumerDemand?: (pending: ReadonlySet<string>) => void;
     platform: PluginContributionClientPlatform;
     voice: AppShellVoiceExecutableProjection | null;
     /** Current daemon Voice catalog even when interaction/runtime activation is unavailable. */
@@ -54,6 +55,7 @@ export async function reconcileAppShellProjectedClientExecutables(input: Readonl
     return await reconcileProjectedPluginUiClientExecutables({
         mountedActionProjections: input.mountedActionProjections,
         consumerDemand: input.consumerDemand,
+        publishPendingConsumerDemand: input.publishPendingConsumerDemand,
         actionProjection: input.projection
             ? Object.freeze({ projection: input.projection })
             : null,

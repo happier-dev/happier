@@ -314,6 +314,8 @@ export async function reconcileProjectedPluginUiClientExecutables(input: Readonl
     voiceProjection?: PluginUiClientExecutableProjectionSource | null;
     voiceProviderIds?: ReadonlySet<string>;
     consumerDemand?: ReadonlySet<string>;
+    /** The requested consumers with an admitted target still preparing in this reconciliation. */
+    publishPendingConsumerDemand?: (pending: ReadonlySet<string>) => void;
     platform: PluginContributionClientPlatform;
     executableHost?: PluginUiExecutableModuleHost;
     loaderBackend?: PluginReactNativeLoaderBackend;
@@ -343,7 +345,13 @@ export async function reconcileProjectedPluginUiClientExecutables(input: Readonl
         const createDerivedScope = input.prepareDerivedScope?.();
         const cache = getInstalledPluginReactNativeBundleCache();
         const backend = input.loaderBackend ?? resolveDefaultReactNativeLoaderBackend();
-        return Promise.all(targets.map(async (target) => {
+        const report = input.publishPendingConsumerDemand;
+        const pending = report && new Set(targets.flatMap(target => target.consumerDemandKeys ?? []));
+        const publishPending = () => {
+            if (report && pending && isCurrent(input)) report(new Set(pending));
+        };
+        publishPending();
+        const prepareTarget = async (target: PluginUiProjectedClientExecutableTarget) => {
             const admission = targetAdmission(target);
             // If this exact target is already committed and current in the composition under the
             // same Account lifetime, reuse it directly without acquiring a redundant artifact lease,
@@ -376,6 +384,15 @@ export async function reconcileProjectedPluginUiClientExecutables(input: Readonl
                 release(candidate.release);
                 throw error;
             }
+        };
+        return Promise.all(targets.map(target => {
+            const attempt = prepareTarget(target);
+            if (!target.consumerDemandKeys || !pending) return attempt;
+            const keys = target.consumerDemandKeys;
+            return attempt.finally(() => {
+                for (const key of keys) pending.delete(key);
+                publishPending();
+            });
         }));
     };
     const [attempts] = await Promise.all([prepare(), retention]);
