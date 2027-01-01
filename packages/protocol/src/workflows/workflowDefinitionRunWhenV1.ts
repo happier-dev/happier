@@ -3,7 +3,7 @@ import { walkWorkflowBlocks } from './workflowV1.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
 import type { WorkflowDefinitionEditabilityV1 } from './workflowValidationIssueV1.js';
 
-type DefinitionFields = Pick<WorkflowDefinitionV1, 'inputs' | 'defaults' | 'roles' | 'blocks' | 'finalOutput' | 'onRunFailure' | 'alwaysAtEnd'>;
+type DefinitionFields = Pick<WorkflowDefinitionV1, 'inputs' | 'defaults' | 'roles' | 'blocks' | 'finalOutput' | 'onRunFailure' | 'alwaysAtEnd' | 'observationFingerprint'>;
 type LegacyLocation = Readonly<{ blockId: string; path: string }>;
 
 /** Projects authored content only. Frozen execution and portable serialization use their exact readers. */
@@ -111,8 +111,8 @@ export function prepareEditableWorkflowDefinitionV1<T extends DefinitionFields>(
 
   const migrated = { ...definition, blocks, ...(onRunFailure ? { onRunFailure } : {}), ...(alwaysAtEnd ? { alwaysAtEnd } : {}) };
   if (firstMove) {
-    const { inputs, defaults, roles, finalOutput } = definition;
-    const checked = validateWorkflowDefinition({ version: 1, inputs, defaults, roles, blocks, finalOutput, onRunFailure, alwaysAtEnd });
+    const { inputs, defaults, roles, finalOutput, observationFingerprint } = definition;
+    const checked = validateWorkflowDefinition({ version: 1, inputs, defaults, roles, blocks, finalOutput, observationFingerprint, onRunFailure, alwaysAtEnd });
     const issue = checked.issues.find(entry => entry.severity === 'error');
     if (issue) {
       manual(firstMove, `The positional upgrade would invalidate ${issue.path}. ${issue.message}`);

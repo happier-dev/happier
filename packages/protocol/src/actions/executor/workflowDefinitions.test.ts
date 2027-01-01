@@ -91,6 +91,33 @@ describe('Workflow definition Save validation', () => {
       .toMatchObject({ definition: { blocks: grouped.blocks, observationFingerprint: grouped.observationFingerprint } });
   });
 
+  it.each(['check', 'fallback'] as const)('writes a moved failure step only when the compared value from %s stays readable', async producerId => {
+    const { execute, stored } = harness();
+    const context = { surface: 'ui' } as const;
+    const legacy = { version: 1, defaults: {}, blocks: [producer, { ...producer, id: 'fallback', runWhen: 'failure' }],
+      observationFingerprint: { ...fingerprint, optional: true, producer: { ...fingerprint.producer, blockId: producerId } } };
+    const create = (candidate: unknown) => execute({
+      actionId: 'workflow.definition.create', input: { definitionId, metadata, definition: candidate }, context,
+    });
+    const get = () => execute({ actionId: 'workflow.definition.get', input: { definitionId }, context });
+    if (producerId === 'fallback') {
+      const unsafe = { ok: false, errorCode: 'invalid_input', details: { issues: [{
+        code: 'legacy_run_when_requires_manual_migration', path: '/blocks/1/runWhen', blockId: 'fallback' }] } };
+      expect(await create(legacy)).toMatchObject(unsafe);
+      expect(stored()).toBeNull();
+      expect(await create({ ...legacy, blocks: [producer], observationFingerprint: fingerprint })).toMatchObject({ definitionId });
+      const before = stored();
+      expect(await execute({ actionId: 'workflow.definition.update', context, input: { definitionId, metadata, definition: legacy,
+        expectedRevision: { headerVersion: 1, bodyVersion: 1 } } })).toMatchObject(unsafe);
+      expect(stored()).toBe(before);
+      expect(await get()).toMatchObject({ definition: { blocks: [producer], observationFingerprint: fingerprint } });
+      return;
+    }
+    expect(await create(legacy)).toMatchObject({ definitionId });
+    expect(await get()).toMatchObject({ definition: { observationFingerprint: legacy.observationFingerprint,
+      blocks: [{ id: 'check', onFailure: { steps: [{ id: 'fallback' }] } }] } });
+  });
+
   it('stores authored Review options without the retired DeepSec answer', async () => {
     const { execute, stored } = harness();
     const context = { surface: 'ui' } as const;
