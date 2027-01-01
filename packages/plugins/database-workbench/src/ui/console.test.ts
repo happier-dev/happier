@@ -639,27 +639,80 @@ it.each([
     }
 });
 
+it("keeps the selected read when a different statement's default changes", async () => {
+    const console = adoptionConsole();
+    const sql = 'select @other; select @picked';
+    const picked = 'select @picked';
+    const query = (revision: number, value: string) => ({
+        ...adoptionQuery(sql, revision),
+        parameters: [{ name: 'other', defaultValue: { type: 'text' as const, value } }],
+    });
+    await console.openSaved(query(1, 'north'));
+    console.setStatementInputs(0, [undefined, { type: 'text', text: 'picked' }]);
+    console.setSelection({ start: sql.indexOf(picked), end: sql.length });
+    const run = console.run();
+    const gesture = { signal: run.signal! };
+    const operand = { sql: picked, parameters: [{ type: 'text', value: 'picked' }] };
+    expect(await run.controller.prepare(gesture)).toMatchObject({ input: { statement: operand } });
+    run.controller.onSettled({ ok: true, result: adoptionPage });
+    console.setSelection({ start: 0, end: 0 });
+
+    expect(console.adoptSaved(query(2, 'south'), sql)).toBe(true);
+    expect(console.execution.get('run').result).toMatchObject(adoptionPage);
+    expect(await console.next().controller.prepare(gesture)).toMatchObject({ input: { statement: operand } });
+});
+
+it('keeps a raw read when the Console value has a different spelling of the same float', async () => {
+    const console = adoptionConsole();
+    const sql = 'select @value as report';
+    const query = {
+        ...adoptionQuery(sql, 2), parameters: [{ name: 'value', defaultValue: { type: 'float' as const, value: 5 } }],
+    };
+    await console.openSaved({ ...adoptionQuery('select @value'), parameters: query.parameters });
+    await console.setText(sql);
+    console.setStatementInputs(0, [{ type: 'float', text: '5.0' }]);
+    const run = console.run();
+    const gesture = { signal: run.signal! };
+    const operand = { sql, parameters: [{ type: 'float', value: 5 }] };
+    expect(await run.controller.prepare(gesture)).toMatchObject({ input: { statement: operand } });
+    run.controller.onSettled({ ok: true, result: adoptionPage });
+    console.setStatementInputs(0, [{ type: 'float', text: '5' }]);
+
+    expect(console.adoptSaved(query, sql)).toBe(true);
+    expect(console.execution.get('run').result).toMatchObject(adoptionPage);
+    expect(await console.next().controller.prepare(gesture)).toMatchObject({ input: { statement: operand } });
+});
+
 it.each([
     { action: 'run', change: 'SQL' },
     { action: 'run', change: 'parameter defaults' },
+    { action: 'run', change: 'an inherited raw parameter default' },
     { action: 'explain', change: 'SQL' },
     { action: 'estimate', change: 'SQL' },
 ] as const)('drops a late $action answer after saving revised $change', async ({ action, change }) => {
     const console = adoptionConsole();
-    const defaultsChanged = change === 'parameter defaults';
+    const raw = change === 'an inherited raw parameter default';
+    const defaultsChanged = raw || change === 'parameter defaults';
     const sql = defaultsChanged ? 'select @value' : 'select 1';
     const parameters = (value: string) => defaultsChanged
         ? [{ name: 'value', defaultValue: { type: 'integer' as const, value } }]
         : [];
     const first = { ...adoptionQuery(sql), parameters: parameters('1') };
-    const second = { ...adoptionQuery(defaultsChanged ? sql : 'select 2', 2), parameters: parameters('2') };
+    const rawSql = 'select @value as report';
+    const second = { ...adoptionQuery(raw ? rawSql : defaultsChanged ? sql : 'select 2', 2), parameters: parameters('2') };
     await console.openSaved(first);
+    if (raw) await console.setText(rawSql);
     const binding = console[action]();
     const gesture = { signal: binding.signal! };
-    expect(await binding.controller.prepare(gesture)).toMatchObject({ input: action === 'explain'
-        ? { statement: { sql: first.sql }, operation: 'statement.explain' }
-        : { savedQuery: { rowId: first.rowId }, ...(action === 'estimate' ? { pricing: { kind: 'estimate' } } : {}) },
-    });
+    const prepared = await binding.controller.prepare(gesture);
+    if (raw) {
+        expect(prepared).toMatchObject({ input: { statement: { sql: rawSql, parameters: [{ type: 'integer', value: '1' }] } } });
+    } else {
+        expect(prepared).toMatchObject({ input: action === 'explain'
+            ? { statement: { sql: first.sql }, operation: 'statement.explain' }
+            : { savedQuery: { rowId: first.rowId }, ...(action === 'estimate' ? { pricing: { kind: 'estimate' } } : {}) },
+        });
+    }
 
     await console.setText(second.sql);
     expect(console.adoptSaved(second, second.sql)).toBe(true);
@@ -668,7 +721,7 @@ it.each([
         ? { ok: true, operation: 'statement.explain', format: 'text', plan: 'Plan for first revision', completeness: { complete: true } }
         : action === 'estimate'
             ? { ok: true, operation: 'statement.run', results: [], cost: { estimatedBytes: '1', preview: 'first revision' } }
-            : { ...adoptionPage, provenance: { savedQuery: { ownerAccountId: first.ownerAccountId,
+            : raw ? adoptionPage : { ...adoptionPage, provenance: { savedQuery: { ownerAccountId: first.ownerAccountId,
                 rowId: first.rowId, revision: first.revision }, status: first.status } };
     binding.controller.onSettled({ ok: true, result });
 

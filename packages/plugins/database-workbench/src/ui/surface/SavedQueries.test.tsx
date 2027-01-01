@@ -2043,6 +2043,70 @@ describe('saved queries in the Console', () => {
     expect(saved.parameters).toEqual([{ name: 'period' }, { name: 'region', defaultValue: { type: 'text', value: 'north' } }]);
   });
 
+  it.each([
+    { name: 'changed inherited default', nextDefault: 'south', override: false, keepPage: false },
+    { name: 'override across a changed default', nextDefault: 'south', override: true, keepPage: true },
+    { name: 'unchanged inherited default', nextDefault: 'north', override: false, keepPage: true },
+  ])('adopts a Save after a pageable raw Run ($name)', async ({ nextDefault, override, keepPage }) => {
+    const sql = 'SELECT id FROM items WHERE region = ?1 ORDER BY id';
+    const draft = sql.replace('SELECT id', 'SELECT id AS report_id');
+    const { page, control, remote, instance, targetKey } = await mountConsole({
+      sql, holdSqliteConnection: true,
+      setupDatabase(database) {
+        database.exec(`CREATE TABLE items (id INTEGER NOT NULL, region TEXT NOT NULL);
+          WITH RECURSIVE numbers(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM numbers WHERE i < ${CONSOLE_RESULT_PAGE_ROWS + 1})
+          INSERT INTO items SELECT i, 'north' FROM numbers UNION ALL SELECT -i, 'south' FROM numbers;`);
+      },
+    });
+    const original = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+      label: 'Report range', connectionRef, sql,
+      parameters: [{ name: 'region', defaultValue: { type: 'text', value: 'north' } }],
+    }));
+    const console = instance.console(targetKey);
+    await act(async () => { await console.openSaved({ ...original, sql }); });
+    await act(async () => { await console.setText(draft); });
+    await settle();
+    if (override) {
+      await act(async () => typeInto('Value of ?1', 'nort'));
+      await act(async () => typeInto('Value of ?1', 'north'));
+    }
+    await act(async () => control.press('Run'));
+    await settle();
+
+    const result = () => console.execution.get('run').result;
+    const expectRow = (value: string) => expect(result()).toMatchObject({
+      ok: true, results: [{ rows: expect.arrayContaining([{ cells: [{ type: 'integer', value }] }]) }],
+    });
+    expectRow('1');
+    expect(result()).not.toHaveProperty('provenance.savedQuery');
+    expect(control.presentation('Next page')).toBeDefined();
+
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
+    await act(async () => typeInto('Value of ?1', nextDefault));
+    await act(async () => control.press('Save query'));
+    await settle();
+    expect(console.saved.get('saved')).toMatchObject({
+      revision: 2, sql: draft, parameters: [{ defaultValue: { type: 'text', value: nextDefault } }],
+    });
+
+    if (keepPage) {
+      expectRow('1');
+      expect(control.presentation('Next page')).toBeDefined();
+      await act(async () => control.press('Next page'));
+      await settle();
+      expectRow(String(CONSOLE_RESULT_PAGE_ROWS + 1));
+    } else {
+      expect.soft(result()).toBeUndefined();
+      expect.soft(control.presentation('Next page')).toBeUndefined();
+      await act(async () => control.press('Run'));
+      await settle();
+      expectRow(String(-(CONSOLE_RESULT_PAGE_ROWS + 1)));
+      expect(result()).toMatchObject({ provenance: { savedQuery: { revision: 2 } } });
+    }
+  });
+
   it('detaches a paged result after saving new defaults and keeps it through a rename and Verify', async () => {
     const sql = 'SELECT ?1 AS period, i FROM items ORDER BY i';
     const { page, control, remote, instance, targetKey } = await mountConsole({
