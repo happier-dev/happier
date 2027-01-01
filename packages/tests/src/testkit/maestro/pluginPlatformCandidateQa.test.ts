@@ -278,10 +278,11 @@ describe('Plugin Platform candidate mobile QA', () => {
     await writeFile(candidateManifestPath, JSON.stringify(candidate));
 
     const materializePackedCli = vi.fn(async () => join(root, 'installed-cli/bin/happier.mjs'));
+    const inspectorArtifactDigest = 'sha256:universal';
     const attestPackedInspectorArtifacts = vi.fn(async () => ({
       artifactId: 'inspector-app-native' as const,
       artifact: {
-        artifactDigest: 'sha256:universal',
+        artifactDigest: inspectorArtifactDigest,
         builtWith: { bundler: 'esbuild' as const, version: '0.27.2' },
         hostUiApiRange: '^1.0.0',
         executableExports: ['renderSurface'],
@@ -343,8 +344,8 @@ describe('Plugin Platform candidate mobile QA', () => {
 
     expect(prepared.candidate.runId).toBe('g5-mobile-candidate');
     expect(prepared.cliEntrypoint).toContain('installed-cli/bin/happier.mjs');
-    expect(prepared.inspectorArtifacts.ios.artifactDigest).toBe('sha256:ios');
-    expect(prepared.inspectorArtifacts.android.artifactDigest).toBe('sha256:android');
+    expect(prepared.inspectorArtifacts.ios.artifactDigest).toBe(inspectorArtifactDigest);
+    expect(prepared.inspectorArtifacts.android.artifactDigest).toBe(inspectorArtifactDigest);
     expect(prepared.candidate.sdk.tarballPath).not.toBe(sdkTarballPath);
     expect(prepared.candidate.pluginUi.tarballPath).not.toBe(pluginUiTarballPath);
     expect(prepared.candidate.cli.tarballPath).not.toBe(cliTarballPath);
