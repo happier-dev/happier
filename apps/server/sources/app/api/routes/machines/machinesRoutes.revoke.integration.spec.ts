@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "@happier-dev/protocol/machines/machineStoredContent";
@@ -15,8 +16,12 @@ import { machinesRoutes } from "./machinesRoutes";
 
 describe("machinesRoutes (revoke machine)", () => {
     let harness: LightSqliteHarness;
+    let revokeStatements: string[] | undefined;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-machine-revoke-", initEncrypt: true });
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: "happier-machine-revoke-", initEncrypt: true,
+            onSqliteStatementAttempt: sql => revokeStatements?.push(sql),
+        });
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
@@ -84,7 +89,15 @@ describe("machinesRoutes (revoke machine)", () => {
                 .resolves.toMatchObject([{ status: "expired" }]);
         }
 
-        expect(await f.revoke(currentAccountStoredContentCompatibilityHeaders)).toMatchObject({ status: 200 });
+        // Retained publisher placement is authoritative even when this computer no longer holds a key.
+        if (expired) await db.accessKey.deleteMany({ where: { machineId: f.machine.id, sessionId: f.session.id } });
+        const statements: string[] = [];
+        revokeStatements = statements;
+        try {
+            expect(await f.revoke(currentAccountStoredContentCompatibilityHeaders)).toMatchObject({ status: 200 });
+        } finally {
+            revokeStatements = undefined;
+        }
         await withAuthenticatedTestApp(registerSessionListingRoutes, async app => {
             const response = await app.inject({ method: "GET", url: `/v2/sessions/${f.session.id}`,
                 headers: { "x-test-user-id": f.machine.accountId, ...currentAccountStoredContentCompatibilityHeaders } });
@@ -93,6 +106,21 @@ describe("machinesRoutes (revoke machine)", () => {
                 active: false, lifecycleStateReason: "machine_deleted",
             });
         });
+
+        const publisherDiscovery = statements.filter(sql => /^SELECT\s/i.test(sql.trimStart())
+            && sql.includes("FROM `main`.`Session`")
+            && sql.includes("runtimeMachineTarget") && sql.includes("publisherGenerationLastActiveAt")
+            && sql.includes("currentStorageState"));
+        expect(publisherDiscovery.length).toBeGreaterThan(0);
+        const connection = new DatabaseSync(harness.dbPath, { readOnly: true });
+        try {
+            const fullSessionScans = publisherDiscovery.flatMap(sql => connection.prepare(`EXPLAIN QUERY PLAN ${sql}`)
+                .all(...Array.from(sql.matchAll(/\?/g), () => null))
+                .filter(row => /^SCAN .*\bSession\b/.test(String(row.detail))));
+            expect(fullSessionScans.length).toBeLessThanOrEqual(2);
+        } finally {
+            connection.close();
+        }
     });
 
     it("does not revoke a marked Machine for a legacy caller", async () => {

@@ -536,14 +536,14 @@ export async function revokeMachineInTx(
         lifecyclePoolSelections: params.lifecyclePoolSelections,
         endsSessionsOfHomeId,
         ...(withdrawsContentReader ? { accountFenceIntent: "exclusive" as const } : {}),
-        markMachineUnavailableTx: async (fencedTx) => {
+        markMachineUnavailableTx: async (fencedTx, publishers) => {
             invalidatedSessionBindings = await readMachineAccessKeySessionBindingsInTx(fencedTx, {
                 accountId: params.accountId,
                 machineId: params.machineId,
             });
             if (endsSessionsOfHomeId !== undefined) await closeInstalledMachinePublishersInTx(fencedTx, {
                 homeId: endsSessionsOfHomeId, machineId: params.machineId, deleted: true, unfinishedOnly: true,
-                requestId: `machine-removed:${params.machineId}` });
+                requestId: `machine-removed:${params.machineId}`, publishers });
             updated = await fencedTx.machine.update({
                 where: {
                     accountId_id: {

@@ -20,7 +20,7 @@ import {
     type AccountEncryptionInconsistencyReason,
 } from "@/app/encryption/accountContentKeyAdmission";
 import { readManagedWakeControllerPublicationAccountIdsInTx } from "@/app/machines/managed/managedWakeAvailability";
-import { readInstalledMachinePublisherAudienceInTx } from "@/app/presence/sessionPublisherPresence";
+import { readInstalledMachinePublisherAudienceInTx, type InstalledMachinePublisher } from "@/app/presence/sessionPublisherPresence";
 import { cancelWorkflowRunTx, settleEndedWorkflowRunsWithoutMachineTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
 import { publishQueuedAutomationRuleMachineWakesInTx } from "@/app/workflows/workflowRunMachineRouting";
 import { resolveArtifactAudiencesInTx } from "@/app/artifacts/artifactAccessService";
@@ -76,7 +76,7 @@ export type AutomationMachineAssignmentRemovalParams = Readonly<{
      * permanently unavailable. It runs under this composition's Account
      * fence and before any definition or Run mutation.
      */
-    markMachineUnavailableTx: (tx: Tx) => Promise<void>;
+    markMachineUnavailableTx: (tx: Tx, publishers?: readonly InstalledMachinePublisher[]) => Promise<void>;
     /** This Home, when `markMachineUnavailableTx` also ends unfinished Sessions on the Machine: their audience is admitted here. */
     endsSessionsOfHomeId?: string;
     accountFenceIntent?: "exclusive";
@@ -87,7 +87,7 @@ export type AutomationMachineAssignmentRemovalParams = Readonly<{
 async function machineAssignmentRemovalPublicationScope(tx: Tx,
     params: Readonly<{ accountId: string; machineId: string; endsSessionsOfHomeId?: string }>,
 ): Promise<Readonly<{ scope: WorkflowPublicationScope; contentAccountIds: readonly string[];
-    accountFenceIntent?: 'exclusive' }>> {
+    accountFenceIntent?: 'exclusive'; publishers?: readonly InstalledMachinePublisher[] }>> {
     // Exact assigned definitions and open Runs determine their real content-fence owners.
     const definitions = await tx.automation.findMany({ where: { assignments: { some: { machineId: params.machineId } } },
         select: { id: true, accountId: true } });
@@ -98,7 +98,7 @@ async function machineAssignmentRemovalPublicationScope(tx: Tx,
     const additionalAccountIds = [...await readManagedWakeControllerPublicationAccountIdsInTx(tx, [params.machineId]),
         ...(publisherAudience?.accountIds ?? [])];
     const contentAccountIds = [...new Set([params.accountId, ...definitions.map(row => row.accountId), ...runs.map(row => row.accountId)])].sort();
-    return { contentAccountIds, accountFenceIntent: publisherAudience?.accountFenceIntent,
+    return { contentAccountIds, accountFenceIntent: publisherAudience?.accountFenceIntent, publishers: publisherAudience?.publishers,
         scope: { accountId: params.accountId, additionalAccountIds,
         automationIds: definitions.map(row => row.id), runIds: runs.map(row => row.id),
         machineTargets: contentAccountIds.map(accountId => ({ accountId, machineId: params.machineId })),
@@ -271,7 +271,10 @@ export async function removeAutomationMachineAssignmentsTx(
     // order (Account fence -> permanent machine mutation -> Automation
     // removal/settlement) through one fence owner. Any later failure rejects
     // the caller's enclosing transaction and rolls this mutation back too.
-    await params.markMachineUnavailableTx(params.tx);
+    // SQLite acquires its writer lock at BEGIN IMMEDIATE. No Session placement
+    // can change between the audience census and this writer.
+    const publishers = getDbProviderFromEnv(process.env, "postgres") === "sqlite" ? census.publishers : undefined;
+    await params.markMachineUnavailableTx(params.tx, publishers);
 
     const removedRows = await params.tx.automationAssignment.findMany({
         where: { machineId: params.machineId },
