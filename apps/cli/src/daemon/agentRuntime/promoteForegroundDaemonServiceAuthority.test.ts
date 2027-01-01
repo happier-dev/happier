@@ -175,6 +175,52 @@ const configuredAcpLaunch = () => ({ definitionId: 'alpha', material: {
   command: '/opt/requester-acp', args: ['acp'], env: {}, launchEnv: { REQUESTER_ACP_KEY: 'requester-secret' } } });
 
 describe('promoteForegroundDaemonServiceAuthority', () => {
+  it('joins only with the complete reported runner identity on the service that received its authority', async () => {
+    const fixture = await createPublishedAuthority();
+    try {
+      const tracked: TrackedSession = {
+        trackingKey: legacyPidSessionTrackingKey(4242), pid: 4242,
+        happySessionId: fixture.sessionId,
+        startedBy: 'happy directly - likely by user from terminal',
+        processStartTimeMs: 2_000,
+        processCommandHash: 'a'.repeat(64),
+      };
+      const { ConnectedServiceRuntimeRegistry } = await import('../connectedServices/runtimeRegistry/registry');
+      const input = {
+        connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(),
+        happyHomeDir: fixture.happyHomeDir,
+        publicReleaseRing: 'stable' as const,
+        trackedSessions: new Map([[tracked.trackingKey, tracked]]),
+        canonicalSessionId: fixture.sessionId,
+        foregroundPid: tracked.pid,
+        authorityFilePath: fixture.authorityFilePath,
+        capabilityDigest: fixture.published.capabilityDigest,
+        invocationContext: { cwd: '/workspace', environment: {}, providerBindingActive: false as const },
+        persistAuthorityPath: async () => true,
+        persistRunnerAgentCustody: async () => true,
+        attachRunnerRetainedPluginGenerations,
+        readPluginImmutableGenerationIntegrityCurrentness: async () => true,
+      };
+      await expect(promoteForegroundDaemonServiceAuthority({ ...input, joinedHttpPort: 3211 })).resolves.toBe(false);
+      expect(tracked.agentRuntimeDaemonServiceAuthorityFilePath).toBeUndefined();
+      delete tracked.processStartTimeMs;
+      await expect(promoteForegroundDaemonServiceAuthority({ ...input, joinedHttpPort: 3210 })).resolves.toBe(false);
+      expect(tracked.agentRuntimeDaemonServiceAuthorityFilePath).toBeUndefined();
+      tracked.processStartTimeMs = fixture.runner.processStartTimeMs;
+
+      delete tracked.processCommandHash;
+      await expect(promoteForegroundDaemonServiceAuthority({ ...input, joinedHttpPort: 3210 })).resolves.toBe(false);
+      expect(tracked.agentRuntimeDaemonServiceAuthorityFilePath).toBeUndefined();
+      tracked.processCommandHash = fixture.runner.processCommandHash;
+
+      await expect(promoteForegroundDaemonServiceAuthority({ ...input, joinedHttpPort: 3210 })).resolves.toBe(true);
+      expect(tracked.agentRuntimeDaemonServiceAuthorityFilePath).toBe(fixture.authorityFilePath);
+      expect(tracked.runnerAgentSourceCustodyV1).toEqual(fixture.retainedAgent.sourceCustody);
+    } finally {
+      await rm(fixture.happyHomeDir, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     ['reserved local/development', 'happier.agent.codex'],
     ['external', 'acme.agent.codex'],

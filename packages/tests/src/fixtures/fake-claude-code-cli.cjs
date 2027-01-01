@@ -2265,6 +2265,10 @@ if (isSdkStreamJson) {
             invocationId,
           });
         };
+        const credential = readNativeOauthAccessToken();
+        const account = credential === 'terminal-resume-account-a' ? 'a'
+          : credential === 'terminal-resume-account-b' ? 'b' : null;
+        if (account) safeAppendJsonl(logPath, { type: 'terminal_pool_input', account, input: prompt });
         await forward('UserPromptSubmit', { prompt });
         const append = (type, message, evidence = {}) => {
           const uuid = randomUUID();

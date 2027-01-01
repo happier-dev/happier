@@ -30,12 +30,12 @@ import { readEagerSourceModules } from '@/testkit/sourceModuleGraph';
 const cliRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const source = ['--conditions=happier-source', '--import', '../../packages/cli-common/registerSourceRuntime.mjs', '--input-type=module', '-e'];
 const TYPED = `
-  import { announceAgentStart, runOnWarmProcess, startServiceAhead } from './src/terminal/lent/lender.ts';
+  import { announceAgentStart, runOnWarmProcess, preloadTypedSession } from './src/terminal/lent/lender.ts';
   for (const args of [['claude', '--print', 'question'], ['claude', '--prompt=x'], ['session', 'list'], ['codex', '--json'], ['claude', 'typed-argument']]) announceAgentStart(args);
   const args = process.argv.slice(2);
   const code = await runOnWarmProcess(args, process.argv[1] === 'relay' ? 'relay' : undefined);
   if (code === null) {
-    await startServiceAhead(args, async () => { console.log('SERVICE STARTS'); });
+    await preloadTypedSession(args, async () => { console.log('SESSION PRELOAD'); });
     console.log('OWN PROCESS');
   }
   process.exit(code ?? 0);
@@ -209,11 +209,11 @@ describe.skipIf(process.platform === 'win32').each(['device', 'relay'] as const)
     { starts: false, when: 'the command names its Home', args: ['claude', '--server', 'other'] },
     { starts: false, when: 'the shell keeps the service from starting by itself', shellOnly: { HAPPIER_SESSION_AUTOSTART_DAEMON: '0' } },
     { starts: false, when: 'the shell brings its own token', shellOnly: { HAPPIER_TOKEN: 'fixture' } },
-  ])('without a service, starts it beside its own process ($starts) when $when', { timeout: 120_000 }, async ({ starts, when, shellOnly, ...input }) => {
+  ])('preloads the Session in the signed-in process ($starts) when $when', { timeout: 120_000 }, async ({ starts, when, shellOnly, ...input }) => {
     const { exit, screen } = await startTerminal(transport, shellOnly, { ...input, running: false });
     expect(await exit).toBe(0);
     expect(screen()).toContain('OWN PROCESS');
-    expect(screen().includes('SERVICE STARTS')).toBe(starts);
+    expect(screen().includes('SESSION PRELOAD')).toBe(starts);
   });
 
   it.each(['long', 'missing'])('runs in its own process when the temporary folder is %s', { timeout: 120_000 }, async kind => {

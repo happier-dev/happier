@@ -120,7 +120,7 @@ import type { PreparedPluginDevelopmentActivationGraph } from '@/plugins/authori
 import {
     BUNDLED_FIRST_PARTY_PLUGIN_METADATA,
 } from '../projection/registry/sources/generatedBundledPluginManifests';
-import { createMergedContributionRegistry, createResolvedContributionRegistry } from '../projection/registry/createResolvedContributionRegistry';
+import { bindResolvedRegistryOccurrences, createMergedContributionRegistry, createResolvedContributionRegistry } from '../projection/registry/createResolvedContributionRegistry';
 import { resolveMergedContributionRegistry } from '../projection/registry/createResolvedContributionRegistry';
 import { projectManifestAgentAcpCatalogPreflight, projectManifestAgentContribution } from '../projection/registry/projectManifestAgentContribution';
 import { projectNativeAgentCliRuntimeDescriptor } from '../projection/registry/agentCliMetadata';
@@ -136,9 +136,6 @@ import {
     projectAgentSessionStartupCatalogEntry,
     projectAgentTerminalPromptSubmitVerificationCatalogEntry,
 } from '../projection/registry/agentCatalogEntryHooks';
-import {
-    dropTargetedContributionAdmissionDiagnostics,
-} from '../projection/registry/targetedContributions';
 import { createTargetedAdmissionLifecycle } from './composition/targetedAdmissionLifecycle';
 import type {
     ResolvedCatalogEntry,
@@ -275,7 +272,7 @@ import {
 import { createUnavailablePluginServices } from './invocation/services/unavailable';
 import { projectOrdinaryPluginSessionLiveCapabilities } from './context/session/ordinaryPluginSessionLiveCapabilities';
 import {
-    createCliActionExecutorFromCredentials,
+    type createCliActionExecutorFromCredentials,
     type CliActionMachineAdmissionTransport,
 } from '@/session/actions/createCliActionExecutorFromCredentials';
 import {
@@ -288,7 +285,7 @@ import type {
 } from './invocation/services/settings';
 import { createStablePluginComposerContentOwner } from './invocation/services/composerContent';
 import { projectContributedActionExecuteResult, type InvokeContributedAction } from './invocation/services/actions';
-import { createRequesterActionsHostExecutor } from './invocation/services/requesterActions';
+import { createRegistryActions } from './invocation/services/registryActions';
 import type { StableTargetedContributionsOwner } from './invocation/services/targetedContributions';
 import { createManifestTargetedContributionsService, mergeTargetedContributionManifestDeclarations, resolveManifestTargetedContributions, type TargetedContributionManifestSnapshot } from '@happier-dev/cli-common/plugins/registration';
 import { invokeAccountMachineSourceAction, resolveAccountMachineSourceActionMachine } from './invocation/actions/accountMachineActionTransport';
@@ -629,6 +626,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
         /** The daemon's server-verified Account id, owned by its Machine connection. */
         resolveAuthenticatedAccountId?: (signal?: AbortSignal) => Promise<string>;
         pluginIds?: readonly string[];
+        /** A typed Session acquires executable contributions as its admitted readers request them. */
+        activationMode?: 'foreground';
         generationAuthority?: PluginRuntimeGenerationAuthority;
         retainedManagedGenerations?: PluginRuntimeGenerationAuthority['generations'];
         resolveDevelopmentSourceAuthority?: Parameters<
@@ -1010,14 +1009,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         registryMaterializationIdsByPluginId: contributes.materializationIdsByPluginId ?? {},
         observedAt: Date.now(),
     });
-    contributes = createResolvedContributionRegistry({
-        ...contributes,
-        // The first normalization can precede durable generation selection and
-        // immutable generation selection. Re-run every targeted admission fact
-        // only from this one committed manifest snapshot.
-        pluginDiagnosticsByPluginId: dropTargetedContributionAdmissionDiagnostics(
-            contributes.pluginDiagnosticsByPluginId,
-        ),
+    contributes = bindResolvedRegistryOccurrences(contributes, {
         immutableGenerationIdsByPluginId: Object.freeze(Object.fromEntries(
             committedImmutableGenerationIdsByPluginId,
         )),
@@ -1124,6 +1116,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ]),
         ),
         happyHomeDir: params?.happyHomeDir,
+        initialActivation: params?.activationMode,
         resolveActivationSource(target) {
             const source = resolveDaemonActivationSource(target);
             // Admission must establish custody before activate() can publish
@@ -4193,10 +4186,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ...(params?.accountExecution ? { composerAttachmentPreparationTarget: 'session' as const } : {}),
         } satisfies Parameters<typeof createCliActionExecutorFromCredentials>[0]
         : null;
-    const pluginActionExecutor = pluginActionExecutorOptions
-        ? createCliActionExecutorFromCredentials(pluginActionExecutorOptions) : null;
-    const pluginActionsHostExecutor = pluginActionExecutor
-        ? createRequesterActionsHostExecutor(pluginActionExecutorOptions!, pluginActionExecutor) : null;
+    const pluginActionExecutor = pluginActionExecutorOptions ? createRegistryActions(pluginActionExecutorOptions) : null;
+    const pluginActionsHostExecutor = !pluginActionExecutor ? null : params?.activationMode === 'foreground'
+        ? pluginActionExecutor.host
+        : (await pluginActionExecutor.load()).host;
     const resolveCurrentComposerExecutionTarget = () => {
         let machineId: string | null | undefined;
         try {
@@ -4644,11 +4637,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         // The registry can outlive a reconnect to the same Home over a new carrier.
                         // Reuse the native executor's exact-Home port for the endpoint proved by the read.
                         const actionExecutor = homeUrl === pluginActionExecutorOptions.serverApiUrl
-                            ? pluginActionsHostExecutor : (() => {
-                                const currentHomeOptions = { ...pluginActionExecutorOptions, serverApiUrl: homeUrl };
-                                return createRequesterActionsHostExecutor(currentHomeOptions,
-                                    createCliActionExecutorFromCredentials(currentHomeOptions));
-                            })();
+                            ? pluginActionsHostExecutor
+                            : createRegistryActions({ ...pluginActionExecutorOptions, serverApiUrl: homeUrl }).host;
                         const { execute } = createPluginInvocationActionsService({
                             actionExecutor,
                             invokeContributedAction,
@@ -8476,6 +8466,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 ? getDaemonServiceDatabaseFindingPublisher(input.workspace.serverId)
                 : undefined;
             return prepareServiceLaunchEnvironments({ targets: authoritativeContributes.activationTargets, registry: activatedRegistry,
+                ...(params?.activationMode === 'foreground' ? { activateContributionsOnDemand } : {}),
                 ...(admission && startContext ? {
                     bindAccountKv(pluginId, occurrenceId) {
                         return accountStorageHost.bind({

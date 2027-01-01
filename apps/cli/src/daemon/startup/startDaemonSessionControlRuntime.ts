@@ -11,18 +11,13 @@ import { createScopedConnectedAccountGrantRefusal, readScopedSessionGrants } fro
 import { continueSessionGrantUsageLimitReset } from '../connectedServices/sessionGrants/continueSessionGrantUsageLimitReset';
 import { createSessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
 import { readRestrictedSpawnConnectedServiceSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
-import { bindRawSpawnStartCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
-import { commitDaemonLaunchSession, type CommittedDaemonLaunchSession } from '../spawn/commitDaemonLaunchSession';
 import { readLentTeamModel, readLentTeamModelForRun, readRestrictedTeamModelAccess, readWithdrawnDirectResources } from '../providers/lentTeamModel';
 import { createAccountSessionFollowRuleCache } from '@/agent/runtime/session/follow/accountSessionFollowRuleCache';
 import { createScopedSessionFollowTransport } from '../agentRuntime/createScopedSessionFollowTransport';
 import { authorizeScopedSessionRuntimeCall, type createScopedSessionTeamModelReads, readScopedSessionHomeAuthority } from '../spawn/scopedSessionHomeCalls';
-import { createSessionAttachFile } from '../sessionAttachFile';
-import { archiveSessionOnceInactive } from '@/session/services/archiveSessionOnceInactive';
 import { createWorkflowSessionInputRecoveryReceiver, createWorkflowSessionInputRecoveryTransport, readWorkflowSessionMachine } from '@/daemon/workflows/sessionInputRecoveryTransport';
 import { cancelSessionInput } from '@/session/services/cancelSessionInput';
 import type { HostExternalSessionActionHandler } from '@/session/actions/externalSessions/hostExternalSessionActionTransport';
-import { mergeSessionTeamCredentialBindingIntents } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 import { stageObservedExit } from '@/daemon/sessions/stageObservedExit';
 import { createDaemonLocalSessionControl, observeExactStopExit } from '../sessions/createDaemonLocalSessionControl';
@@ -181,14 +176,8 @@ import type {
 } from '@/api/apiMachine';
 import type { Metadata, SessionCreationOutcome } from '@/api/types';
 import { fetchAccountProfile } from '@/api/accountProfile';
-import { fetchSessionById as fetchForegroundSessionById } from '@/session/transport/http/sessionsHttp';
-import { readSessionAccessProjectionRoleV1 as readForegroundSessionAccessRole } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { resolveAccountSettingsScopeKey as resolveForegroundAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
-import {
-  createSpawnConnectedServicesTeamResourceCatalogResolver as createForegroundTeamResourceCatalogResolver,
-  resolvePurposeTeamCredentialBindingIntentsFromHome as resolveForegroundTeamCredentialBindingIntents,
-} from '@/session/services/spawnConnectedServicesDefaults';
 import { createProviderErrorV1 as createForegroundProviderError } from '@happier-dev/protocol/providers/errors';
 import { createProviderCatalogAdmissionError } from '@/providers/settings/read';
 import { refreshProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
@@ -196,7 +185,6 @@ import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLo
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type {
-  AuthorizedRequesterSessionSnapshot,
   RequesterSessionRuntimeContext,
   RequesterSessionRuntimeContextPorts,
 } from '../sessionEncryption/requesterSessionCredentials';
@@ -280,7 +268,6 @@ import { parseBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
 import { isVoiceConversationCustodySessionMetadata } from '@happier-dev/protocol/voice/sessionBinding';
 import { projectProviderAccountUsageSnapshotToConnectedServiceQuotaSnapshotV1 } from '@happier-dev/protocol/connect/accountUsage';
 
-import { resolveConnectedServicesProviderStateSharingPolicyV1 } from '@happier-dev/protocol/account/settings/connected-services';
 import { writeProviderAccountUsageRecordIdToMetadata } from '@happier-dev/protocol/sessions/metadata/providerAccountUsageRefsV1';
 
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
@@ -325,7 +312,6 @@ import {
   findCatalogEntry,
   isLegacyServiceKeyedCompatibilityCatalogAgent,
   readDeclaredCatalogConnectedAccountServiceIds,
-  readDeclaredCatalogConnectedServiceIds,
 } from '@/agent/catalog/registry';
 import {
   getConnectedServiceRuntimeAuthAdapter,
@@ -672,8 +658,7 @@ import { fetchSessionByIdCompat, fetchSessionTurnsProjection } from '@/session/t
 import { observePublishedTerminalHostAttachments, readTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
-import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
-import { peekObservedAccountEncryptionCurrentness, readAccountEncryptionCurrentnessForRead, readLastAcceptedAccountEncryptionMode, readLastAcceptedAccountEncryptionCurrentness, waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 
 import {
   persistUsageLimitRecoveryFieldDurably,
@@ -695,22 +680,14 @@ import { SessionModelSelectionResolutionError } from '@happier-dev/protocol/prov
 import { isSessionModelRefSourceBound, readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { normalizeDaemonBackendTargetV2Input } from '../backendTargetRouting';
 import { createSpawnConcurrencyGate } from '../spawn/createSpawnConcurrencyGate';
-import {
-  createForegroundAgentRuntimeAdmissionOwner,
-  type PreparedForegroundAgentRuntimeAdmission,
-} from '../agentRuntime/foregroundAdmission';
-import type { BirthResult } from '../agentRuntime/foregroundAdmissionContract';
-import { readHttpStatus } from '@/api/client/httpStatusError';
+import { createForegroundAgentRuntimeAdmissionOwner } from '../agentRuntime/foregroundAdmission';
+import { prepareForegroundPreparation } from '../agentRuntime/foregroundPreparation';
 import {
   createExternalSessionHostOperationOwner,
   type ExternalSessionHostOperationOwner,
   type ExternalSessionHostOperationSet,
 } from '@/session/external/hostOperationOwner';
-import {
-  prepareForegroundAgentRuntimeAdmission,
-  type ForegroundSessionBirthFacts,
-  type PrepareForegroundAgentRuntimeAdmissionDependencies,
-} from '../agentRuntime/prepareForegroundAdmission';
+import type { PrepareForegroundAgentRuntimeAdmissionDependencies } from '../agentRuntime/prepareForegroundAdmission';
 import { isPidSafeHappySessionProcess } from '../pidSafety';
 import {
   computeDaemonSpawnRequestKey,
@@ -7968,598 +7945,25 @@ export async function startDaemonSessionControlRuntime(
     createForegroundAgentRuntimeAdmissionOwner({
       connectedServiceRuntimeRegistry,
       onSessionBirthCommitted: () => { void queueHostedWebStaticAssetSync('session_birth_committed'); },
-      prepare: async (request, signal) => {
-        let context: RequesterSessionRuntimeContext | null = null;
-        const releaseUnadoptedContext = async () => {
-          await releaseSessionAccountContext(context);
-        };
-        let committedBirth: Pick<CommittedDaemonLaunchSession, 'sessionId' | 'created' | 'starting'> | undefined;
-        let releaseUnlaunchedBirth: (() => Promise<void>) | undefined;
-        let attachFile: Awaited<ReturnType<typeof createSessionAttachFile>> | undefined;
-        let sessionCreation: Readonly<{ sessionId: string; attachFilePath: string }> | undefined;
-        let pendingBirth: PreparedForegroundAgentRuntimeAdmission['pendingBirth'];
-        let releasePreparation: (() => void | Promise<void>) | undefined;
-        let runnerClaimStarted = false;
-        let cleanupPromise: Promise<void> | undefined;
-        const cleanup = (outcome?: Readonly<{ processExited: true }>) => cleanupPromise ??= (async () => {
-          const birth = committedBirth;
-          const cleanupResults = await Promise.allSettled([
-            Promise.resolve().then(() => attachFile?.cleanup()),
-            Promise.resolve().then(() => releasePreparation?.()),
-            runnerClaimStarted && outcome?.processExited && birth ? birth.starting?.settle(birth.sessionId) : undefined,
-            !runnerClaimStarted && birth?.created
-              ? withSessionAccountHome(context, async () => {
-                try {
-                  await birth.starting?.settle(birth.sessionId);
-                  await releaseUnlaunchedBirth?.();
-                } finally {
-                  await archiveSessionOnceInactive({
-                    token: context?.bootstrap.credentials.token ?? params.credentials.token,
-                    sessionId: birth.sessionId,
-                  });
-                }
-              })
-              : undefined,
-          ]);
-          await releaseUnadoptedContext();
-          for (const result of cleanupResults) {
-            if (result.status === 'rejected') {
-              logger.warn('[DAEMON RUN] Foreground admission cleanup incomplete', { error: serializeAxiosErrorForLog(result.reason) });
-            }
-          }
-        })().catch(error => {
-          logger.warn('[DAEMON RUN] Foreground Account admission cleanup incomplete', { error: serializeAxiosErrorForLog(error) });
-        });
-        try {
-          const accountSessionId =
-            request.existingSessionId ?? request.sessionId;
-          const capturedRequesterSession: { snapshot?: AuthorizedRequesterSessionSnapshot } = {};
-          context = await resolveSessionAccountContext(accountSessionId, undefined, signal, undefined,
-            request.existingSessionId ? snapshot => { capturedRequesterSession.snapshot = snapshot; } : undefined);
-          const requester = context;
-          let capturedOrdinarySession: Awaited<ReturnType<typeof fetchForegroundSessionById>> = null;
-          const matchesForegroundAccountSettings = () => {
-            const snapshot = getActiveAccountSettingsSnapshot();
-            return (!snapshot || snapshot.scopeKey === resolveForegroundAccountSettingsScopeKey(params.credentials))
-              && (!request.accountSettingsScopeKey || snapshot?.scopeKey === request.accountSettingsScopeKey);
-          };
-          const birthRequest = request.sessionBirth;
-          const mayPrepareOfflineBirth = !requester && !request.existingSessionId && !request.vendorResumeId && !request.nativeFork
-            && Boolean(birthRequest?.sessionCreationTag) && birthRequest?.requireCommittedBirth !== true
-            && birthRequest?.sessionCreationCorrespondence === undefined && birthRequest?.initialAccess === undefined
-            && birthRequest?.primaryTeamId == null && birthRequest?.teamCredentialBindings === undefined
-            && hasStoredSessionCredentialProvenance(params.credentials)
-            && readRestrictedMachineCredentialScope(params.credentials.token) === undefined;
-          const isForegroundLocalAccountCurrent = async () => {
-            const storedSignIn = await readStoredCredentialsForServerId(params.serverId);
-            return !signal.aborted && sameStoredCredentials(params.credentials, storedSignIn) && matchesForegroundAccountSettings();
-          };
-          let acceptedOfflineAccountMode = mayPrepareOfflineBirth ? readLastAcceptedAccountEncryptionMode({
-            token: params.credentials.token, serverBaseUrl: params.serverBaseUrl, accountId: params.externalActionAccountId,
-          }) : null;
-          if (mayPrepareOfflineBirth && acceptedOfflineAccountMode === null) {
-            if (!(await isForegroundLocalAccountCurrent())) {
-              return { ok: false as const, error: createForegroundProviderError(
-                'provider_authorization_changed', { machineId: request.machineId },
-              ) };
-            }
-            try {
-              const witness = await readAccountEncryptionCurrentnessForRead({
-                token: params.credentials.token, credentials: params.credentials, serverBaseUrl: params.serverBaseUrl,
-                signal, rejectWithdrawn: true,
-              });
-              acceptedOfflineAccountMode = witness.mode;
-            } catch (error) {
-              signal.throwIfAborted();
-              const { kind } = classifyServerEndpointError(error);
-              if ((kind !== 'network' && kind !== 'timeout') || !(await isForegroundLocalAccountCurrent())) throw error;
-              return { ok: false as const, error: { kind: 'launch_error' as const, code: 'account_encryption_mode_unavailable',
-                message: 'Connect to your Home once before starting a Session offline.' } };
-            }
-          }
-          const isForegroundAccountCurrent = async (
-            canonicalSessionId?: string,
-          ): Promise<boolean> => {
-            try {
-              if (requester)
-                return (
-                  Boolean(requester.readAccountSettingsSnapshot()) &&
-                  requester.bootstrap.getBoundSessionId() ===
-                    accountSessionId &&
-                  requester.bootstrap.attribution.serverId ===
-                    params.serverId &&
-                  requester.bootstrap.attribution.machineId ===
-                    params.machineId &&
-                  (await requester.isCurrent(signal))
-                );
-              if (acceptedOfflineAccountMode !== null) {
-                return await isForegroundLocalAccountCurrent();
-              }
-              return await runWithServerHttpBaseUrl(
-                params.serverBaseUrl,
-                async () => {
-                  const profile = await fetchAccountProfile({
-                    token: params.credentials.token,
-                    projection: 'self',
-                    signal,
-                  });
-                  if (
-                    params.externalActionAccountId &&
-                    profile.id !== params.externalActionAccountId
-                  )
-                    return false;
-                  if (!matchesForegroundAccountSettings()) return false;
-                  const publishedSessionId = canonicalSessionId ?? request.existingSessionId;
-                  if (!publishedSessionId || (committedBirth?.created && publishedSessionId === committedBirth.sessionId)) return true;
-                  const session = await fetchForegroundSessionById({ reason: 'session-control',
-                    token: params.credentials.token,
-                    serverUrl: params.serverBaseUrl,
-                    sessionId: publishedSessionId,
-                    signal,
-                  });
-                  if (session?.id === publishedSessionId && readForegroundSessionAccessRole(session) === 'owner') {
-                    capturedOrdinarySession = session;
-                  }
-                  return (
-                    session?.id === publishedSessionId &&
-                    readForegroundSessionAccessRole(session) === 'owner'
-                  );
-                },
-              );
-            } catch {
-              return false;
-            }
-          };
-          // Preparation owns entry admission for a fresh local Account launch. Existing
-          // Sessions still capture their owner metadata here for the requester's context.
-          if ((requester || request.existingSessionId || request.vendorResumeId) && !(await isForegroundAccountCurrent())) {
-            await releaseUnadoptedContext();
-            return {
-              ok: false as const,
-              error: createForegroundProviderError(
-                'provider_authorization_changed',
-                { machineId: request.machineId },
-              ),
-            };
-          }
-          const resolveAccountSource = async (signal: AbortSignal): Promise<SessionAgentIsolationAccountSource | undefined> => {
-            const accountLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
-            const host = await captureFreshAgentIsolationAccountSource(signal);
-            if (host && !request.existingSessionId) return host;
-            if (host && request.existingSessionId && capturedOrdinarySession) {
-              const custody = await readOrdinaryRequesterSessionAccountCustodyForHost({
-                happyHomeDir: configuration.happyHomeDir, serverId: params.requesterSessionCustodyServerId ?? params.serverId,
-                serverHttpBaseUrl: params.serverBaseUrl, sessionId: request.existingSessionId, machineId: params.machineId,
-                hostHomeServerIdentityId: host.origin.serverIdentityId, sessionCustodianAccountId: params.externalActionAccountId,
-                credentials: params.credentials, signal,
-                isCurrent: () => {
-                  const snapshot = getActiveAccountSettingsSnapshot();
-                  return !signal.aborted && !controlRuntimeResourcesDisposed && !isRuntimePublicationQuiescing()
-                    && accountLifetime === getActiveAccountSettingsSnapshotLifetimeToken()
-                    && (!snapshot || snapshot.scopeKey === resolveForegroundAccountSettingsScopeKey(params.credentials))
-                    && (!request.accountSettingsScopeKey || snapshot?.scopeKey === request.accountSettingsScopeKey);
-                },
-                captured: { session: capturedOrdinarySession, homeServerIdentityId: host.origin.serverIdentityId,
-                  hostAccountAgent: host.hostAccountAgent },
-              });
-              if (custody) return { kind: 'ordinarySession', custody, origin: host.origin };
-            }
-            return undefined;
-          };
-          const activateSessionPurposeBindings = requester
-            ? requester.activateSessionPurposeBindings
-            : params.activateSessionPurposeBindings;
-          const activatePurposeBindings = requester
-            ? requester.activatePurposeBindings
-            : params.activatePurposeBindings;
-          const resolvePurposeSnapshot = requester
-            ? requester.resolveCurrentSessionPurposeBindingSnapshot
-            : params.resolveCurrentSessionPurposeBindingSnapshot;
-          const requesterHomeActions = requester
-            ? createAccountServerActionDeps({
-                token: requester.bootstrap.credentials.token,
-                serverId: requester.bootstrap.attribution.serverId,
-                serverHttpBaseUrl: requester.bootstrap.serverHttpBaseUrl,
-              }).homeDomainAction
-            : undefined;
-          const acceptedCurrentness = acceptedOfflineAccountMode === null ? null : readLastAcceptedAccountEncryptionCurrentness({
-            token: params.credentials.token, serverBaseUrl: params.serverBaseUrl, accountId: params.externalActionAccountId,
-          });
-          // A cold daemon joins its existing feature read. A ready retained snapshot stays usable during an outage.
-          const featureRead = acceptedCurrentness ? params.resolveServerFeaturesSnapshot?.() : undefined;
-          const acceptedHomeFeatures = featureRead ? await waitForObservation(Promise.resolve(featureRead), signal) : undefined;
-          signal.throwIfAborted();
-          const firstBirthNeedsHome = () => ({ ok: false as const, error: {
-            kind: 'launch_error' as const, code: 'account_encryption_mode_unavailable',
-            message: 'Connect to your Home once before starting a Session offline.',
-          } });
-          if (acceptedHomeFeatures?.status === 'error'
-            && (acceptedHomeFeatures.reason === 'network' || acceptedHomeFeatures.reason === 'timeout')) {
-            return firstBirthNeedsHome();
-          }
-          const acceptedBirth = acceptedHomeFeatures?.status === 'ready' && acceptedCurrentness
-            && acceptedOfflineAccountMode !== null && acceptedCurrentness.mode === acceptedOfflineAccountMode
-            ? { acceptedOfflineAccountMode, serverFeaturesSnapshot: acceptedHomeFeatures, accountEncryptionCurrentness: acceptedCurrentness }
-            : null;
-          const sessionBirth = request.sessionBirth;
-          const commitSessionBirth = sessionBirth ? async (facts: ForegroundSessionBirthFacts) => {
-            const { agentModeId, agentModeUpdatedAt, ...birthOptions } = sessionBirth;
-            const directory = request.directory;
-            const modelSelection = facts.modelSelection ?? undefined;
-            const startRecipe = facts.startRecipe;
-            const sessionCreationCorrespondence = startRecipe ? bindRawSpawnStartCorrespondence({
-              sessionCreationTag: birthOptions.sessionCreationTag,
-              execution: { machineId: params.machineId, directory: { kind: 'path', path: directory } },
-              recipe: startRecipe,
-            }) : birthOptions.sessionCreationCorrespondence;
-            const admittedRecipe = sessionCreationCorrespondence?.recipe;
-            const bindingOwner = params.prepareNativeTeamCredentialBinding;
-            const birthSignal = AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]);
-            const accountSettings = requester?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot();
-            const committed = await withSessionAccountHome(requester, () => commitDaemonLaunchSession({
-              api: requester?.api ?? params.api,
-              credentials: requester?.bootstrap.credentials ?? params.credentials,
-              directory,
-              agentId: request.agentId,
-              agentIsolation: params.agentIsolation, // Whether a guest's Direct Session could be read here.
-              signal: birthSignal,
-              initialTriggerDrafts: facts.initialTriggerDrafts,
-              ...(accountSettings && accountSettings.source !== 'none' ? { accountSettings: accountSettings.settings } : {}),
-              ...(acceptedBirth && !admittedRecipe?.managedCreation && !admittedRecipe?.inPlaceWorkspace
-                ? { preparePendingBirth: options => params.api.preparePendingSessionCreation(options, acceptedBirth) }
-                : {}),
-              onCommitted: birth => { committedBirth = birth; },
-              startingMachineId: requester && !requester.bootstrap.allowNativeAccountCredentials ? null : params.machineId,
-              agentModeId,
-              agentModeUpdatedAt,
-              options: {
-                ...birthOptions,
-                ...(requester ? { requesterSessionBootstrap: requester.bootstrap } : {}),
-                directory,
-                machineId: params.machineId,
-                backendTarget: request.backendTarget,
-                agentTarget: request.agentTarget,
-                runtimeDescriptorV1: request.runtimeDescriptorV1,
-                permissionMode: facts.permissionMode ?? request.permissionMode,
-                permissionModeUpdatedAt: facts.permissionModeUpdatedAt ?? request.permissionModeUpdatedAt,
-                profileId: request.profileId,
-                startProvenance: facts.startProvenance,
-                modelSelection,
-                approvalProfileId: admittedRecipe?.approvalProfileId,
-                initialSessionRolesV1: facts.initialSessionRolesV1,
-                ...(facts.sessionMessageCollect === undefined ? {} : { sessionMessageCollect: facts.sessionMessageCollect }),
-                workspaceWrites: facts.workspaceWrites,
-                connectedServices: admittedRecipe ? admittedRecipe.connectedServices : request.connectedServices,
-                transcriptStorage: admittedRecipe?.transcriptStorage ?? undefined,
-                capabilitySelection: admittedRecipe?.capabilitySelection ?? undefined,
-                ...(sessionCreationCorrespondence ? { sessionCreationCorrespondence,
-                  sessionCreationTag: sessionCreationCorrespondence.sessionCreationTag } : {}),
-                teamCredentialBindings: mergeSessionTeamCredentialBindingIntents({
-                  explicit: birthOptions.teamCredentialBindings,
-                  admitted: facts.teamCredentialBindings,
-                }),
-              },
-              ...(bindingOwner && modelSelection ? { prepareNativeTeamCredentialBinding: binding => bindingOwner({
-                ...binding, agentTargetKey: modelSelection.ref.agentTargetKey, modelId: modelSelection.ref.modelId, signal: birthSignal,
-              }) } : {}),
-            })).catch((error: unknown) => {
-              birthSignal.throwIfAborted();
-              if (mayPrepareOfflineBirth && isRetryableAccountEncryptionCurrentnessError(error)) return null;
-              throw error;
-            });
-            if (committed === null) return firstBirthNeedsHome();
-            if (!committed.ok) {
-              const { errorCode, errorMessage, errorDetail } = committed.result;
-              const code = errorDetail && 'code' in errorDetail && typeof errorDetail.code === 'string'
-                ? errorDetail.code : errorCode;
-              return { ok: false as const, error: errorDetail?.kind === 'launch_error'
-                ? errorDetail : { kind: 'launch_error' as const, code, message: errorMessage } };
-            }
-            releaseUnlaunchedBirth = committed.session.releaseNativeBindingOnLaunchFailure;
-            attachFile = await createSessionAttachFile({ happySessionId: committed.session.sessionId, payload: committed.session.attachPayload });
-            const attach = { sessionId: committed.session.sessionId, attachFilePath: attachFile.filePath };
-            sessionCreation = attach;
-            const preparedBirth = committed.session.pendingBirth;
-            if (preparedBirth) {
-              let unresolvedConnection: number | null | undefined;
-              pendingBirth = {
-                sessionCreationTag: preparedBirth.sessionCreationTag,
-                commit: async (requestSignal, waitForHome): Promise<BirthResult> => {
-                  const signal = AbortSignal.any([birthSignal, requestSignal]);
-                  const machine = params.getApiMachineForSessions();
-                  const refuse = (code: string, message: string): BirthResult => ({
-                    kind: 'refused', error: { kind: 'launch_error', code, message },
-                  });
-                  if (!machine) return refuse('target_unavailable', 'The computer no longer has a Home connection.');
-                  while (true) {
-                    signal.throwIfAborted();
-                    let unsubscribe: (() => void) | undefined;
-                    let onAbort: (() => void) | undefined;
-                    const connection = await new Promise<
-                      { kind: 'online'; connectedAt: number | null } | { kind: 'waiting' | 'refused' }
-                    >((resolve, reject) => {
-                      onAbort = () => reject(signal.reason);
-                      signal.addEventListener('abort', onAbort, { once: true });
-                      unsubscribe = machine.onConnectionStateChange(state => {
-                        if (state.phase === 'auth_failed' || state.phase === 'shutting_down') resolve({ kind: 'refused' });
-                        else if (state.phase === 'online' && state.lastConnectedAt !== unresolvedConnection) {
-                          resolve({ kind: 'online', connectedAt: state.lastConnectedAt });
-                        } else if (!waitForHome && (state.phase === 'offline' || state.phase === 'online'
-                          || (state.phase === 'connecting' && state.reason !== 'initial_connect'))) {
-                          resolve({ kind: 'waiting' });
-                        }
-                      });
-                    }).finally(() => {
-                      unsubscribe?.();
-                      if (onAbort) signal.removeEventListener('abort', onAbort);
-                    });
-                    if (connection.kind === 'refused') return refuse('provider_authorization_changed', 'The Home connection was closed or the sign-in was refused.');
-                    if (connection.kind !== 'online') return { kind: 'waiting_for_home' };
-                    signal.throwIfAborted();
-                    try {
-                      const receipt = await preparedBirth.submit(signal);
-                      signal.throwIfAborted();
-                      if (receipt) return { kind: 'committed', sessionCreation: attach };
-                    } catch (error) {
-                      signal.throwIfAborted();
-                      if (!(error instanceof Error && 'code' in error && error.code === 'outcome_unknown')) {
-                        const status = readHttpStatus(error);
-                        const code = readHomeRefusalCode(error)
-                          ?? (error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'target_unavailable');
-                        return refuse(code, status === 401
-                          ? 'The Home no longer accepts this sign-in.'
-                          : `The Home refused this Session (${code}).`);
-                      }
-                    }
-                    unresolvedConnection = connection.connectedAt;
-                    if (!waitForHome) return { kind: 'waiting_for_home' };
-                  }
-                },
-              };
-            }
-            return { ok: true as const, sessionId: committed.session.sessionId };
-          } : undefined;
-          const prepared = await withSessionAccountHome(requester, () =>
-            prepareForegroundAgentRuntimeAdmission(request, {
-              commitSessionBirth,
-              readMachineMetadataSnapshot: () => params.getApiMachineForSessions()?.getMachineMetadataSnapshot() ?? { status: 'unavailable' },
-              agentIsolation: params.agentIsolation,
-              prepareAgentIsolationMember: prepareSessionAgentIsolationMember(requester,
-                AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]), resolveAccountSource),
-              signal: AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]),
-              isSessionAccountCurrent: isForegroundAccountCurrent,
-              readExistingSessionMetadata: () => {
-                if (requester) {
-                  const snapshot = capturedRequesterSession.snapshot;
-                  return snapshot && snapshot.session.id === request.existingSessionId ? tryReadSessionMetadataRecord({
-                    rawSession: snapshot.session, credentials: requester.bootstrap.credentials,
-                    accountEncryptionMode: snapshot.accountEncryptionMode,
-                  }) : null;
-                }
-                if (!capturedOrdinarySession || capturedOrdinarySession.id !== request.existingSessionId) return null;
-                const observed = peekObservedAccountEncryptionCurrentness({
-                  token: params.credentials.token, serverBaseUrl: params.serverBaseUrl,
-                });
-                return observed ? tryReadSessionMetadataRecord({
-                  rawSession: capturedOrdinarySession, credentials: params.credentials, accountEncryptionMode: observed.mode,
-                }) : null;
-              },
-              daemonAccountId: externalActionAccountId,
-              connectedAccountRequestAuth: connectedAccountRequestAuthService,
-              observeConnectedAccountSourceModels: params.observeConnectedAccountSourceModels,
-              resolveManagedPurposeBindingIntentSelection: requester
-                ? requester.resolveManagedPurposeBindingIntentSelection : params.resolveManagedPurposeBindingIntentSelection,
-              resolveManagedPurposeBindingIntent: requester
-                ? requester.resolveManagedPurposeBindingIntent : params.resolveManagedPurposeBindingIntent,
-              managedProviderAccountAuthority: managedProviderAccountAuthorityFor(requester),
-              readModelProjection: requester ? createRequesterLaunchModelProjectionReader(requester, () => isForegroundAccountCurrent())
-                : createAccountScopedProviderModelProjectionReader({
-                    serverUrl: params.serverBaseUrl,
-                    readCredentials: async () => params.credentials,
-                    readAccountSettingsSnapshot: async () => getActiveAccountSettingsSnapshot(),
-                    isCurrent: isForegroundAccountCurrent,
-                  }),
-              ...(requester
-                ? {
-                    requesterSessionBootstrap: requester.bootstrap,
-                    requesterSessionRuntimeContext: requester,
-                    connectedAccountsOwner: requester.connectedAccountsOwner,
-                    subscribeAccountSettingsSnapshot:
-                      requester.subscribeAccountSettingsSnapshot,
-                  }
-                : {}),
-              ...(activateSessionPurposeBindings
-                ? {
-                    activateSessionPurposeBindings:
-                      activateSessionPurposeBindings,
-                  }
-                : {}),
-              ...(activatePurposeBindings ? { activatePurposeBindings } : {}),
-              ...(resolvePurposeSnapshot
-                ? {
-                    resolveExternalAgentSessionPurposeBindingSnapshot: async ({
-                      authorizedPurposes,
-                      signal,
-                    }) =>
-                      await resolvePurposeSnapshot({
-                        authorizedPurposes,
-                        signal,
-                      }),
-                  }
-                : {}),
-              ...(requester && requesterHomeActions
-                ? {
-                    resolveSessionTeamCredentialBindingIntents: async ({
-                      teamResourceSelections,
-                      signal,
-                    }) => {
-                      if (!(await isForegroundAccountCurrent()))
-                        throw new Error('requester_session_not_current');
-                      return await resolveForegroundTeamCredentialBindingIntents(
-                        {
-                          teamResourceSelections,
-                          signal,
-                          resolveTeamCredentialResourceCatalog:
-                            createForegroundTeamResourceCatalogResolver({
-                              homeDomainAction: requesterHomeActions,
-                              serverId:
-                                requester.bootstrap.attribution.serverId,
-                              accountId:
-                                requester.bootstrap.attribution.accountId,
-                            }),
-                        },
-                      );
-                    },
-                  }
-                : !requester &&
-                    params.resolveSessionTeamCredentialBindingIntents
-                  ? {
-                      resolveSessionTeamCredentialBindingIntents:
-                        params.resolveSessionTeamCredentialBindingIntents,
-                    }
-                  : {}),
-              resolveConnectedServiceAuthForSpawn: async (input) => {
-                const entry = findCatalogEntry(input.agentId);
-                if (
-                  !entry ||
-                  readDeclaredCatalogConnectedServiceIds(entry).length === 0
-                ) {
-                  return null;
-                }
-                if (!(await isForegroundAccountCurrent()))
-                  throw new Error('requester_session_not_current');
-                const accountSettings =
-                  (requester
-                    ? requester.readAccountSettingsSnapshot()
-                    : getActiveAccountSettingsSnapshot()
-                  )?.settings ?? null;
-                const resumeReachabilityRequired =
-                  Boolean(input.vendorResumeId) &&
-                  resolveConnectedServicesProviderStateSharingPolicyV1(
-                    (
-                      accountSettings as Readonly<
-                        Record<string, unknown>
-                      > | null
-                    )?.connectedServicesProviderStateSharingSettingsV1,
-                    input.agentId,
-                  ).stateMode === 'shared';
-                return await withSessionAccountHome(requester, () =>
-                  resolveConnectedServiceAuthForLaunch({
-                    ...input,
-                    agentId: input.agentId,
-                    activeServerDir:
-                      requester?.activeServerDir ??
-                      configuration.activeServerDir,
-                    baseDir:
-                      requester?.connectedServicesMaterializationBaseDir ??
-                      params.connectedServicesMaterializationBaseDir,
-                    credentials:
-                      requester?.bootstrap.credentials ?? params.credentials,
-                    ownMachine: requester?.bootstrap.allowNativeAccountCredentials,
-                    api: requester?.api ?? params.api,
-                    accountUsageStore:
-                      requester?.providerAccountUsageStore ??
-                      providerAccountUsageStore,
-                    nowMs: () => Date.now(),
-                    predictiveSwitchGuard: requester
-                      ? (requester.predictiveSwitchGuard ?? null)
-                      : (connectedServicePredictiveSwitchGuard ?? null),
-                    accountSettings,
-                    processEnv: params.processEnv ?? process.env,
-                    credentialRefreshService: requester
-                      ? requester.connectedServiceRefreshCoordinator
-                      : params.getConnectedServiceRefreshCoordinator(),
-                    ...(requester
-                      ? {
-                          allowNativeAccountState: false,
-                          connectedAccountsOwner:
-                            requester.connectedAccountsOwner,
-                          qualifiedConnectedAccountApi:
-                            requester.qualifiedConnectedAccountApi,
-                          accountPluginSettingsSource: createRequesterPluginSettingsSource({
-                            bootstrap: requester.bootstrap, signal: input.signal,
-                            isCurrent: isForegroundAccountCurrent,
-                          }),
-                          isAccountRuntimeCurrent: isForegroundAccountCurrent,
-                        }
-                      : {}),
-                    resumeReachabilityRequired,
-                    resumeReachabilityContext: 'session_open',
-                  }, selection => createSessionQualifiedAuthGroupSwitchCoordinator({
-                    ...selection,
-                    sessionId: input.sessionId ?? null,
-                    accountContext: requester,
-                    assertCurrent: async signal => {
-                      signal?.throwIfAborted();
-                      if (!await isForegroundAccountCurrent()) throw new Error('requester_session_not_current');
-                      signal?.throwIfAborted();
-                    },
-                  })),
-                );
-              },
-              resolveDaemonSpawnHooks: async (agentId) => {
-                const entry = findCatalogEntry(agentId);
-                const getDaemonSpawnHooks = entry?.getDaemonSpawnHooks;
-                return getDaemonSpawnHooks ? await getDaemonSpawnHooks() : null;
-              },
-              connectedAccountRequestAuthRegistry,
-              resolveConnectedAccountRequestAuthHttpPort:
-                requireConnectedAccountRequestAuthHttpPort,
-              connectedServicesMaterializationBaseDir:
-                requester?.connectedServicesMaterializationBaseDir ??
-                params.connectedServicesMaterializationBaseDir,
-            }),
-          );
-          if (!prepared.ok) {
-            await cleanup();
-            return prepared;
-          }
-          releasePreparation = prepared.prepared.cleanup;
-          if (commitSessionBirth && !sessionCreation) {
-            const birth = await commitSessionBirth(prepared.prepared);
-            if (!birth.ok) {
-              await cleanup();
-              return birth;
-            }
-          }
-          return {
-            ok: true as const,
-            prepared: {
-              ...prepared.prepared,
-              ...(pendingBirth && sessionCreation ? { sessionCreation, pendingBirth }
-                : { ...(sessionCreation ? { sessionCreation } : {}) }),
-              claim: async (claim: Parameters<typeof prepared.prepared.claim>[0]) => {
-                try {
-                  const result = await prepared.prepared.claim(claim);
-                  runnerClaimStarted = result.ok;
-                  return result;
-                } finally {
-                  if (runnerClaimStarted) committedBirth?.starting?.releasePreparation();
-                }
-              },
-              cleanup,
-            },
-          };
-        } catch (error) {
-          await cleanup();
-          if (error instanceof SessionTeamCredentialLaunchUnavailableError) {
-            return { ok: false as const, error: {
-              kind: 'launch_error' as const, code: error.code, message: error.message, failureCause: error.failureCause,
-            } };
-          }
-          logger.debug(
-            '[DAEMON RUN] Foreground Session Account admission unavailable',
-            { error: serializeAxiosErrorForLog(error) },
-          );
-          return {
-            ok: false as const,
-            error: createForegroundProviderError(
-              'provider_authorization_changed',
-              { machineId: request.machineId },
-            ),
-          };
-        }
-      },
+      prepare: (request, signal) => prepareForegroundPreparation(request, signal, params, {
+        resolveSessionAccountContext,
+        releaseSessionAccountContext,
+        withSessionAccountHome,
+        captureFreshAgentIsolationAccountSource,
+        get controlRuntimeResourcesDisposed() { return controlRuntimeResourcesDisposed; },
+        isRuntimePublicationQuiescing,
+        daemonWorkSignal: shutdownCancellationDomains.daemonWorkSignal,
+        prepareSessionAgentIsolationMember,
+        get externalActionAccountId() { return externalActionAccountId; },
+        connectedAccountRequestAuthService,
+        managedProviderAccountAuthorityFor,
+        createRequesterLaunchModelProjectionReader,
+        providerAccountUsageStore,
+        get connectedServicePredictiveSwitchGuard() { return connectedServicePredictiveSwitchGuard; },
+        createSessionQualifiedAuthGroupSwitchCoordinator,
+        connectedAccountRequestAuthRegistry,
+        requireConnectedAccountRequestAuthHttpPort,
+      }),
       getHttpPort: () => {
         if (!foregroundAgentRuntimeHttpPort) {
           throw new Error(
@@ -19200,6 +18604,54 @@ export async function startDaemonSessionControlRuntime(
       },
       foregroundAgentRuntimeAdmission: {
         ...foregroundAgentRuntimeAdmission,
+        waitForHomeConnection: async (request, signal) => {
+          const machine = params.getApiMachineForSessions();
+          if (!machine || request.accountId !== externalActionAccountId || request.machineId !== params.machineId) {
+            return { kind: 'refused' as const };
+          }
+          const { awaitForegroundHomeConnection } = await import('../agentRuntime/foregroundPreparation');
+          return await awaitForegroundHomeConnection(machine, AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]),
+            request.waitForHome, request.unresolvedConnection);
+        },
+        join: async request => {
+          const refused = () => ({ ok: false as const,
+            error: createForegroundProviderError('provider_authorization_changed', { machineId: params.machineId }) });
+          if (request.accountId !== externalActionAccountId || request.machineId !== params.machineId
+            || !foregroundAgentRuntimeHttpPort) return refused();
+          const { buildSpawnSessionOptionsFromRespawnDescriptorV1 } = await import('../processSupervision/sessionRunnerRespawnDescriptor');
+          const { projectSessionCommandSecretCustody } = await import('../sessions/sessionSecretRequests');
+          const spawnOptions = {
+            ...buildSpawnSessionOptionsFromRespawnDescriptorV1(request.respawn),
+            secretReferenceOverlay: request.secretReferenceOverlay,
+          };
+          const promoted = await promoteForegroundDaemonServiceAuthority({
+            happyHomeDir: configuration.happyHomeDir,
+            publicReleaseRing: configuration.publicReleaseRing,
+            trackedSessions: params.trackedSessionsByKey,
+            joinedHttpPort: foregroundAgentRuntimeHttpPort,
+            connectedServiceRuntimeRegistry,
+            connectedServiceRuntimeTarget: request.connectedServiceRuntimeTarget,
+            materializedStateObservationBinding: request.materializedStateObservationBinding,
+            foregroundPid: request.foregroundPid,
+            canonicalSessionId: request.canonicalSessionId,
+            authorityFilePath: request.authorityFilePath,
+            capabilityDigest: request.capabilityDigest,
+            runnerManagedDependencyRetentionV1: request.runnerManagedDependencyRetentionV1,
+            spawnOptions,
+            invocationContext: {
+              cwd: spawnOptions.directory,
+              profileId: spawnOptions.profileId,
+              secretReferenceOverlay: spawnOptions.secretReferenceOverlay,
+              agentCliLaunch: request.agentCliLaunch,
+              commandSecretCustody: projectSessionCommandSecretCustody({
+                accountId: request.accountId, daemonAccountId: externalActionAccountId,
+              }),
+              environment: {},
+              providerBindingActive: false,
+            },
+          });
+          return promoted ? { ok: true as const } : refused();
+        },
         admit: (request, signal) => {
           const admitted = foregroundAgentRuntimeAdmission.admit(request, signal);
           // Until its Agent runs, a start typed in a terminal is a launch like one from the App.
@@ -21316,12 +20768,7 @@ export async function startDaemonSessionControlRuntime(
           execute: request => withSessionAccountContext(request.sessionId, context =>
             withSessionAccountHome(context, () => operations.followOperation!.execute({
               ...request,
-              accountContext: context ? {
-                credentials: context.bootstrap.credentials,
-                pluginSettingsSource: createRequesterPluginSettingsSource({ bootstrap: context.bootstrap, signal: request.options.signal }),
-                serverId: context.bootstrap.attribution.serverId,
-                activeServerDir: context.activeServerDir,
-              } : undefined,
+              accountContext: { credentials: context?.bootstrap.credentials ?? params.credentials },
             })), undefined, request.options.signal),
         },
         followTargetOperation: operations.followTargetOperation && {

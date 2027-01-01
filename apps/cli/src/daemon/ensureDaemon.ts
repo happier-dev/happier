@@ -29,16 +29,47 @@ import {
   waitForDaemonRunningWithinBudget,
 } from '@/daemon/waitForDaemonRunningWithinBudget';
 
-let pendingStart: Promise<void> | null = null;
+type SessionServiceStart = Readonly<{
+  ready: Promise<void>;
+  starting: Promise<boolean>;
+  start: () => void;
+  onAgentOpened: () => void;
+}>;
+let pendingStart: SessionServiceStart | null = null;
 let shownConflict = '';
 
 /** One command asks early in the background and again before it needs the daemon: both wait for the same start. */
 export function ensureDaemonRunningForSessionCommand(): Promise<void> {
-  pendingStart ??= startDaemonForSessionCommand().finally(() => { pendingStart = null; });
-  return pendingStart;
+  const service = startSessionService();
+  service.start();
+  return service.ready;
 }
 
-async function startDaemonForSessionCommand(): Promise<void> {
+export function startSessionService(signal?: AbortSignal): SessionServiceStart {
+  if (pendingStart) return pendingStart;
+  let announce!: (starting: boolean) => void;
+  const starting = new Promise<boolean>(resolve => { announce = resolve; });
+  const demand = Promise.withResolvers<'required' | 'opened' | 'cancelled'>();
+  const cancel = () => demand.resolve('cancelled');
+  if (signal?.aborted) cancel();
+  else signal?.addEventListener('abort', cancel, { once: true });
+  const ready = startDaemonForSessionCommand(announce, demand.promise, signal).finally(() => {
+    signal?.removeEventListener('abort', cancel);
+    announce(false);
+    pendingStart = null;
+  });
+  return pendingStart = {
+    ready, starting,
+    start: () => demand.resolve('required'),
+    onAgentOpened: () => demand.resolve('opened'),
+  };
+}
+
+async function startDaemonForSessionCommand(
+  announce: (starting: boolean) => void,
+  demand: Promise<'required' | 'opened' | 'cancelled'>,
+  signal?: AbortSignal,
+): Promise<void> {
   const ownership = await evaluateCurrentDaemonOwner();
   if (ownership.kind === 'compatible' && ownership.owner.status === 'running') {
     return;
@@ -86,12 +117,15 @@ async function startDaemonForSessionCommand(): Promise<void> {
   const isAnyStartInProgress = async () => await readStatus() === 'starting';
   // Sign-in may have started the daemon already. A second start would only find it and end.
   const alreadyStarting = await isAnyStartInProgress();
+  announce(true);
+  const reason = await demand;
+  if (reason === 'cancelled' || signal?.aborted) return;
   const daemonProcess = alreadyStarting ? null : await spawnDetachedDaemonStartSync();
   if (daemonProcess) {
     logger.debug('Starting Happier background service...');
     daemonProcess.unref();
   }
-  if (alreadyStarting || daemonProcess) {
+  if (reason === 'required' && (alreadyStarting || daemonProcess)) {
     const { shouldShowAgentStartupProgress } = await import('@/terminal/lent/lender');
     if (shouldShowAgentStartupProgress(parseRuntimeContextPrefixArgs(readCliProcessArgs()).args)) {
       process.stderr.write('Waiting for the Happier background service…\n');
@@ -101,7 +135,7 @@ async function startDaemonForSessionCommand(): Promise<void> {
     || await isAnyStartInProgress();
   await waitForDaemonRunningWithinBudget({
     isRunning: async () => await readStatus() === 'running',
-    shouldAbort: async () => homeRoute !== undefined || !await isStillStarting(),
+    shouldAbort: async () => signal?.aborted || homeRoute !== undefined || !await isStillStarting(),
     isStillStarting,
     onStillStarting: () => { logger.debug('Daemon is still starting; waiting for it'); },
     timeoutMs: readDaemonStartWaitTimeoutMs(),

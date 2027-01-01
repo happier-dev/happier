@@ -136,6 +136,36 @@ it('keeps a timed-out Home association read in the existing retryable preparatio
     code: 'preparation_pending', reason: 'unavailable', cause: { classification: { retryable: true } },
   });
 });
+it('uses the admitted absence only while the birth is pending and Home is away', async () => {
+  const request = readRows();
+  let pending = true;
+  const startup = {
+    ...input,
+    readPendingBirthProjectPlacement: () => pending ? { projectKey: null } : undefined,
+  };
+  const away = Object.assign(new Error('Home away'), { code: 'ECONNREFUSED' });
+  request.mockRejectedValueOnce(away);
+  await expect(resolveSessionProjectKey(startup)).resolves.toEqual({ kind: 'none' });
+  await expect(resolveSessionProjectKey(startup)).resolves.toMatchObject({ kind: 'resolved', projectKey: 'project' });
+  pending = false;
+  request.mockRejectedValueOnce(away);
+  await expect(resolveSessionProjectKey(startup)).rejects.toMatchObject({ code: 'preparation_pending' });
+});
+
+it('keeps required Project context pending when Home is away and identifies the Project', async () => {
+  readRows().mockRejectedValue(Object.assign(new Error('Home away'), { code: 'ECONNREFUSED' }));
+  await expect(resolveSessionProjectKey({
+    ...input,
+    readPendingBirthProjectPlacement: () => ({ projectKey: 'required-project', workspaceId: 'checkout' }),
+  })).rejects.toMatchObject({ code: 'preparation_pending', message: expect.stringContaining('required-project') });
+});
+
+it('does not use a pending birth decision to override Home authorization', async () => {
+  readRows().mockResolvedValue({ status: 403, data: {} });
+  await expect(resolveSessionProjectKey({
+    ...input, readPendingBirthProjectPlacement: () => ({ projectKey: null }),
+  })).rejects.toMatchObject({ code: 'attachment_unavailable', reason: 'locked' });
+});
 it('preserves cancellation rather than converting it to pending', async () => {
   const controller = new AbortController();
   const reason = new Error('cancelled');

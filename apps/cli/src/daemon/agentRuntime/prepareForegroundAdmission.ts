@@ -108,7 +108,7 @@ import {
   resolveSessionRunnerEntrypointIdentityFromProcessCommand,
 } from '@/daemon/sessionRunnerRuntime/resolveRunnerEntrypointIdentity';
 import {
-  publishAgentRuntimeDaemonServiceAuthority,
+  retainForegroundDaemonServiceAuthority,
   removeAgentRuntimeDaemonServiceAuthorityIfOwned,
 } from './sessionBridgeAuthorization';
 import {
@@ -149,7 +149,7 @@ import { isLegacyServiceKeyedCompatibilityCatalogAgent } from '@/agent/catalog/r
 import {
   HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY,
 } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
-import { preflightProjectAgentLaunch } from '@/workspaces/projectSetup/projectAgentLaunch';
+import { createUnassociatedProjectAgentNativeLaunch, preflightProjectAgentLaunch, sessionBirthProjectPlacementRefusal } from '@/workspaces/projectSetup/projectAgentLaunch';
 import { resolveConnectedServiceMaterializedRootDir } from '@/daemon/connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
 import { readConnectedServiceMaterializationIdentityFromMetadata, resolveSessionMaterializationKey } from '@/daemon/connectedServices/materialization/identity';
 import { materializeQualifiedConnectedAccountLaunchUses } from '@/daemon/connectedServices/materialize/materializeQualifiedConnectedAccountLaunchUses';
@@ -260,9 +260,11 @@ function readExactForegroundProfileSnapshot(
 
 export type ForegroundSessionBirthFacts = Pick<PreparedForegroundAgentRuntimeAdmission,
   'startRecipe' | 'startProvenance' | 'initialSessionRolesV1' | 'initialTriggerDrafts' | 'workspaceWrites' | 'teamCredentialBindings'
-  | 'permissionMode' | 'permissionModeUpdatedAt' | 'modelSelection' | 'sessionMessageCollect'>;
+  | 'permissionMode' | 'permissionModeUpdatedAt' | 'modelSelection' | 'sessionMessageCollect'>
+  & Readonly<{ projectPlacement?: import('@/workspaces/resolveSessionProjectKey').SessionBirthProjectPlacement }>;
 
 export type PrepareForegroundAgentRuntimeAdmissionDependencies = Readonly<{
+  requireBirthProjectPlacement?: true;
   commitSessionBirth?: (facts: ForegroundSessionBirthFacts) => Promise<
     | Readonly<{ ok: true; sessionId: string }>
     | Readonly<{ ok: false; error: SessionSpawnLaunchErrorV1 }>
@@ -332,7 +334,7 @@ export type PrepareForegroundAgentRuntimeAdmissionDependencies = Readonly<{
     ConnectedAccountRequestAuthSubjectRegistry,
     'activate' | 'retire'
   >;
-  resolveConnectedAccountRequestAuthHttpPort?: () => number;
+  resolveConnectedAccountRequestAuthHttpPort?: () => number | Promise<number>;
   connectedServicesMaterializationBaseDir?: string;
 }>;
 
@@ -858,9 +860,11 @@ export async function prepareForegroundAgentRuntimeAdmission(
   try {
     // Refuse an unavailable Project namespace before Provider materialization
     // or Agent activation. Native setup consumes the actual child tuple later.
+    let unassociatedProject: Parameters<typeof createUnassociatedProjectAgentNativeLaunch>[0] | undefined;
+    let projectPlacement: ForegroundSessionBirthFacts['projectPlacement'];
     const projectCredentials = requester ? requester.credentials : await readStoredCredentials();
     if (projectCredentials) {
-      const project = await preflightProjectAgentLaunch({
+      const projectInput = {
         cwd: request.directory,
         machineId: request.machineId,
         serverId: requester?.attribution.serverId ?? configuration.activeServerId,
@@ -877,10 +881,20 @@ export async function prepareForegroundAgentRuntimeAdmission(
             isCurrent: isRequesterCustodyCurrent,
           } } : {}),
         },
-      });
+      };
+      const project = await preflightProjectAgentLaunch({ ...projectInput, requireBirthPlacement: dependencies.requireBirthProjectPlacement });
       if (project.kind === 'refused') {
-        return { ok: false, error: { code: 'project_agent_launch_refused', reason: project.code } };
+        return { ok: false, error: project.message ? { kind: 'launch_error', code: project.code, message: project.message }
+          : { code: 'project_agent_launch_refused', reason: project.code } };
       }
+      projectPlacement = project.projectPlacement;
+      if (ordinaryNewSession && project.kind === 'notAssociated') {
+        unassociatedProject = projectInput;
+      }
+    }
+    if (dependencies.requireBirthProjectPlacement && !projectPlacement) {
+      const { code, message } = sessionBirthProjectPlacementRefusal;
+      return { ok: false, error: { kind: 'launch_error', code, message } };
     }
     const selectedAgent = lease.registry.contributes.agentDefinitionsById.get(request.agentId);
     if (request.agentTarget && (!selectedAgent?.identity
@@ -991,6 +1005,10 @@ export async function prepareForegroundAgentRuntimeAdmission(
     const requestedPermissionMode = start?.ok ? start.fields.permissionMode
       : request.permissionMode ?? (profile && request.vendorResumeId && !request.nativeFork && !request.sessionBirth?.sessionCreationCorrespondence
         ? resolveProfilePermissionModeSeed(profile, request.backendTarget) ?? undefined : undefined);
+    const launchAccountSnapshot = readAccountSettingsSnapshot();
+    const localProject = unassociatedProject && projectCredentials
+      && launchAccountSnapshot?.scopeKey === resolveAccountSettingsScopeKey(projectCredentials)
+      ? { input: unassociatedProject, person: launchAccountSnapshot.settings.scmGitIdentity ?? null } : undefined;
     const organizationAdmission = admitOrganizationPolicyLaunch({
       policy: dependencies.organizationPolicy ?? configuration.organizationPolicy,
       agentId: selectedAgent?.id ?? null,
@@ -999,7 +1017,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
       permissionMode: requestedPermissionMode,
       permissionModeUpdatedAt: request.permissionModeUpdatedAt,
       readExistingSessionMetadata: request.existingSessionId ? () => dependencies.readExistingSessionMetadata?.() ?? null : undefined,
-      accountSettings: readAccountSettingsSnapshot()?.settings,
+      accountSettings: launchAccountSnapshot?.settings,
     });
     if (!organizationAdmission.ok) return refusal(organizationAdmission.error);
     const permissionMode = organizationAdmission.permissionMode ?? requestedPermissionMode;
@@ -1251,6 +1269,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
     }
     const birthFacts: ForegroundSessionBirthFacts = {
       ...(collection ? { sessionMessageCollect: collection } : {}),
+      ...(projectPlacement ? { projectPlacement } : {}),
       ...(start?.ok ? { startRecipe: { agentTarget: start.fields.agentTarget, profileId: request.profileId ?? null,
         modelSelection: request.selection ?? null, connectedServices: request.connectedServices ?? null,
         requestedPermissionMode: permissionMode ?? null, approvalProfileId: start.fields.approvalProfileId,
@@ -1437,12 +1456,12 @@ export async function prepareForegroundAgentRuntimeAdmission(
           connectedServiceAuth.requestAuthMaterializedRoot;
       }
     }
+    const requestAuthPurposeBindings =
+      resolveQualifiedRequestAuthPurposeBindingsFromSnapshot(sessionPurposeBindingSnapshot);
     if (
       !legacyConnectedServiceCatalogAgent
       && !agentLaunchTarget
-      && resolveQualifiedRequestAuthPurposeBindingsFromSnapshot(
-        sessionPurposeBindingSnapshot,
-      ).length > 0
+      && requestAuthPurposeBindings.length > 0
     ) {
       if (
         !dependencies.connectedServicesMaterializationBaseDir
@@ -1496,6 +1515,14 @@ export async function prepareForegroundAgentRuntimeAdmission(
       ok: true,
       prepared: {
         ...birthFacts,
+        ...(localProject ? {
+          async consumeLocalBootstrap(sessionId: string) {
+            await bridge.cleanupBootstrapFiles();
+            tokenCleanup = null;
+            return createUnassociatedProjectAgentNativeLaunch({ ...localProject.input, signal: dependencies.signal },
+              { person: localProject.person, isCustodian: true, turnsOfSessionId: sessionId });
+          },
+        } : {}),
         ...(dependencies.requesterSessionRuntimeContext
           ? { requesterSessionRuntimeContext: dependencies.requesterSessionRuntimeContext } : {}),
         authorization: bridge.authorization,
@@ -1543,6 +1570,11 @@ export async function prepareForegroundAgentRuntimeAdmission(
             if (requester && canonicalSessionId !== requester.getBoundSessionId()) {
               return { ok: false as const, error: createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }) };
             }
+            // Only a bound request-auth purpose needs a listener before launch.
+            // Observe the Account and provider after that wait, once for this claim.
+            const requestAuthHttpPort = requestAuthMaterializedRoot || requestAuthPurposeBindings.length > 0
+              ? await dependencies.resolveConnectedAccountRequestAuthHttpPort?.()
+              : undefined;
             await assertSessionAccountCurrent(canonicalSessionId);
             if (activeProviderLaunch) {
               const current =
@@ -1856,7 +1888,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
                   connectedAccountMaterializationAuthority: {
                     kind: 'qualified' as const,
                     purposeBindings: sessionPurposeBindingSnapshot.bindings,
-                    requestAuthPurposeBindings: resolveQualifiedRequestAuthPurposeBindingsFromSnapshot(sessionPurposeBindingSnapshot),
+                    requestAuthPurposeBindings,
                   },
                 } : {}),
                 processEnv: {
@@ -2009,8 +2041,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
             }
             if (
               !canonicalSessionId.trim()
-              || !Number.isInteger(httpPort)
-              || httpPort <= 0
+              || (httpPort !== null && (!Number.isInteger(httpPort) || httpPort <= 0))
               || registration.retirementSignal.aborted
               || !registration.isCurrent()
               || !connectedAccountLaunchCurrent
@@ -2040,6 +2071,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
               if (
                 !sessionPurposeBindingLease
                 || !requestAuthUses?.length
+                || requestAuthHttpPort === undefined
                 || !connectedServiceRedactionLease
               ) {
                 throw new Error(
@@ -2049,8 +2081,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
               await activateConnectedAccountRequestAuthForSpawn({
                 materializationId: request.sessionId,
                 materializedRootDir: requestAuthMaterializedRoot,
-                httpPort:
-                  dependencies.resolveConnectedAccountRequestAuthHttpPort!(),
+                httpPort: requestAuthHttpPort,
                 subject: scopeConnectedAccountSessionPurposeBindingLease({
                   lease: sessionPurposeBindingLease,
                   subjectId: sessionPurposeBindingLease.subjectId,
@@ -2104,41 +2135,29 @@ export async function prepareForegroundAgentRuntimeAdmission(
             const runnerManagedDependencyRetentionV1 =
               runnerManagedDependencyRetentionReservation
                 .retention;
-            const authorityState: {
-              authority: Awaited<ReturnType<
-                typeof publishAgentRuntimeDaemonServiceAuthority
-              >> | null;
-            } = { authority: null };
-            const custodyAttached =
-              await attachExactRunnerRetainedPluginGenerations({
-                paths: resolvePluginStorePaths({
-                  happyHomeDir: configuration.happyHomeDir,
-                }),
-                immutableGenerationIds:
-                  retainedAgent.sourceCustody.kind === 'managed'
-                    ? [retainedAgent.sourceCustody.immutableGenerationId]
-                    : [],
+            const authority = await retainForegroundDaemonServiceAuthority({
+              happyHomeDir: configuration.happyHomeDir,
+              publicReleaseRing: configuration.publicReleaseRing,
+              path: bridge.authorization.authorityFilePath,
+              sessionId: canonicalSessionId,
+              runner,
+              retainedAgent,
+            });
+            const publish = async (port: number) => {
+              const attached = await attachExactRunnerRetainedPluginGenerations({
+                paths: resolvePluginStorePaths({ happyHomeDir: configuration.happyHomeDir }),
+                immutableGenerationIds: retainedAgent.sourceCustody.kind === 'managed'
+                  ? [retainedAgent.sourceCustody.immutableGenerationId] : [],
                 attach: async () => {
-                  authorityState.authority =
-                    await publishAgentRuntimeDaemonServiceAuthority({
-                      happyHomeDir: configuration.happyHomeDir,
-                      publicReleaseRing: configuration.publicReleaseRing,
-                      path: bridge.authorization.authorityFilePath,
-                      sessionId: canonicalSessionId,
-                      runner,
-                      retainedAgent,
-                      httpPort,
-                    });
+                  publishedAuthority = await authority.publish(port);
                   return true;
                 },
               });
-            const authority = authorityState.authority;
-            if (!custodyAttached || !authority) {
-              throw new Error(
-                'Foreground Agent runtime retained generation custody is unavailable',
-              );
-            }
-            publishedAuthority = authority;
+              if (!attached) {
+                throw new Error('Foreground Agent runtime retained generation custody is unavailable');
+              }
+            };
+            if (httpPort !== null) await publish(httpPort);
             if (ownsConnectedServiceLaunchScope) {
               connectedServiceCleanupOnExit =
                 connectedServiceLaunchScope.transfer();
@@ -2241,20 +2260,15 @@ export async function prepareForegroundAgentRuntimeAdmission(
               }),
               authority: Object.freeze({
                 retainedAgent,
-                runner: authority.document.runner,
+                runner,
+                publish,
                 runnerManagedDependencyRetentionV1,
                 capabilityDigest: authority.capabilityDigest,
                 transferCleanupOwnership: () => {
                   transferProviderLaunchMaterializationCleanupOwnership?.();
                   transferProviderLaunchMaterializationCleanupOwnership =
                     null;
-                  if (
-                    publishedAuthority?.path === authority.path
-                    && publishedAuthority.capabilityDigest
-                      === authority.capabilityDigest
-                  ) {
-                    publishedAuthority = null;
-                  }
+                  publishedAuthority = null;
                   runnerManagedDependencyRetentionReservation
                     ?.release();
                   runnerManagedDependencyRetentionReservation =

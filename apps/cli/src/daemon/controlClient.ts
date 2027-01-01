@@ -26,6 +26,8 @@ import type { SpawnDaemonSessionRequest } from '@/rpc/handlers/spawnSessionOptio
 import type {
   BirthResult,
   ForegroundAgentRuntimeAdmissionRequestV1,
+  ForegroundAgentRuntimeJoinRequestV1,
+  ForegroundAgentRuntimeJoinResponseV1,
   ForegroundAgentRuntimeAdmissionResponseV1,
   ForegroundAgentRuntimeClaimRequestV1,
   ForegroundAgentRuntimeClaimResponseV1,
@@ -831,6 +833,32 @@ async function throwIfDaemonAdmissionRefused(result: unknown): Promise<void> {
   if (!code.success) return;
   const message = 'error' in result && typeof result.error === 'string' ? result.error : code.data;
   throw Object.assign(new Error(message), { code: code.data });
+}
+
+export async function waitForForegroundHomeConnection(
+  request: import('./agentRuntime/foregroundAdmissionContract').ForegroundHomeConnectionRequest,
+  options: DaemonControlRequestOptions,
+) {
+  const { FOREGROUND_HOME_CONNECTION_PATH, ForegroundHomeConnectionSchema } =
+    await import('./agentRuntime/foregroundAdmissionContract');
+  const result = await daemonPost(FOREGROUND_HOME_CONNECTION_PATH, request, {
+    ...options, timeoutMs: null, includeFailureDiagnostics: true,
+  });
+  await throwIfDaemonAdmissionRefused(result);
+  return ForegroundHomeConnectionSchema.parse(result?.httpStatus ? result.response : result);
+}
+
+export async function joinDaemonForegroundAgentRuntime(
+  request: ForegroundAgentRuntimeJoinRequestV1,
+  options: DaemonControlRequestOptions,
+): Promise<ForegroundAgentRuntimeJoinResponseV1> {
+  const { FOREGROUND_AGENT_RUNTIME_JOIN_PATH, ForegroundAgentRuntimeJoinResponseV1Schema } =
+    await import('./agentRuntime/foregroundAdmissionContract');
+  const result = await daemonPost(FOREGROUND_AGENT_RUNTIME_JOIN_PATH, request, {
+    ...options, timeoutMs: null, mutation: true, includeFailureDiagnostics: true,
+  });
+  await throwIfDaemonAdmissionRefused(result);
+  return readForegroundAdmissionAnswer(ForegroundAgentRuntimeJoinResponseV1Schema, result);
 }
 
 export async function admitDaemonForegroundAgentRuntime(

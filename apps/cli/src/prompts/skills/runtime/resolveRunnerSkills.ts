@@ -44,6 +44,7 @@ import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/wor
 export type ResolveRunnerSkillsInput = Readonly<{
   ownerKey: string; agentId: string; machineId: string; directory: string;
   sessionMetadata: unknown; credentials: StoredCredentials | null;
+  readPendingBirthProjectPlacement?: import('@/workspaces/resolveSessionProjectKey').SessionProjectPromptStackInput['readPendingBirthProjectPlacement'];
   /** Launch metadata of this Session's runner. A retained Session snapshot can describe an exited process. */
   sessionRunnerMetadata?: Metadata;
   accountSnapshot: ActiveAccountSettingsSnapshot | null;
@@ -345,6 +346,7 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
       return resolveSessionProjectPromptStack({ credentials,
         metadata: input.sessionMetadata,
         machineId: input.machineId, directory: input.directory, operationContext: input.operationContext,
+        readPendingBirthProjectPlacement: input.readPendingBirthProjectPlacement,
       });
     });
     await current();

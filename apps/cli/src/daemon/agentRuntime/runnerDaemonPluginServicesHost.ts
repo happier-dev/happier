@@ -184,10 +184,16 @@ export function projectRunnerDaemonPluginServiceOperationFailure(
     operation: RunnerDaemonPluginServiceOperationV1,
 ): Extract<AgentRuntimeDaemonServiceResponseV1, { ok: false }>['error'] {
     const preparing = operation.kind === 'plugin_services.prepare_v1';
-    return projectRunnerDaemonPluginServicesFailure(error, preparing ? 'dispatch' : undefined, {
+    const failure = projectRunnerDaemonPluginServicesFailure(error, preparing ? 'dispatch' : undefined, {
         preserveProviderError: operation.kind === 'plugin_services.managed_provider.start_v1'
             || (preparing && Boolean(operation.providerTransition)),
     });
+    if ((operation.kind === 'plugin_settings.snapshot_v1' || operation.kind === 'plugin_settings.get_v1')
+        && operation.scope === 'account'
+        && classifyServerEndpointError(error, { allowMessageHeuristics: false }).kind === 'network') {
+        return { ...failure, message: 'Could not read the Account plugin settings because its Home could not be reached.' };
+    }
+    return failure;
 }
 
 function readRetainedAgentManifestCause(error: unknown): RetainedAgentManifestError | undefined {

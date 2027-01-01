@@ -141,6 +141,8 @@ export function createSessionPromptPlanResolver(params: Readonly<{
   opts: HostSessionRuntimeRunOptions;
   session: Pick<ApiSessionClient, 'sessionId' | 'getMetadataSnapshot' | 'enqueueSessionEventCommitted'>
     & Partial<Pick<ApiSessionClient, 'getProjectKey' | 'getServerFeaturesSnapshot'>>;
+  readPendingBirthProjectPlacement?: import('@/workspaces/resolveSessionProjectKey').SessionProjectPromptStackInput['readPendingBirthProjectPlacement'];
+  readPendingBirthCodingSources?: import('./sessionPromptStack').SessionPromptStackInput['readPendingBirthCodingSources'];
   agentId: string;
   /** The Session's own Agent facts; absent → the current catalog. */
   agentCatalog?: Parameters<typeof resolveAgentToolsDelivery>[1];
@@ -327,7 +329,8 @@ export function createSessionPromptPlanResolver(params: Readonly<{
         const prepared = await prepareSessionPromptStackInputs({
           credentials: accountWithheld ? undefined : params.opts.credentials, metadata: sessionMetadata, sessionId: params.session.sessionId,
           machineId: params.machineId, directory: params.directory, signal, serverId,
-          operationContext, admittedProjectKey,
+          operationContext, admittedProjectKey, readPendingBirthProjectPlacement: params.readPendingBirthProjectPlacement,
+          readPendingBirthCodingSources: params.readPendingBirthCodingSources,
           ...(protectedProjectRead || accountWithheld ? { projectEntries: [] } : { includeProjectDesign: true, projectDesignPrompt }),
           accountContext: { ...accountContext, settings: params.opts.accountSettingsContext?.settings ?? null },
         });

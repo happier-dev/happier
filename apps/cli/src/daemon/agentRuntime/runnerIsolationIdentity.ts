@@ -28,16 +28,25 @@ export function createRunnerIsolationIdentity(input: Readonly<{
   resolveRuntime?: (signal: AbortSignal) => Promise<RequesterSessionRuntimeContext | null>;
   releaseRuntime(context: RequesterSessionRuntimeContext | null): Promise<void>;
 }>) {
+  type PendingAccount = ReturnType<NonNullable<TrackedSession['readPendingForegroundLaunch']>>;
   type Qualification = Readonly<{
     runtime: RequesterSessionRuntimeContext | null;
+    pendingAccount?: PendingAccount;
     identity: HostRequesterExecutionIdentity;
     isOrdinaryAccountSignedIn?(): Promise<boolean>;
   }>;
-  let qualification: { runtime: Qualification['runtime']; result: Promise<Qualification> } | undefined;
+  let qualification: { runtime: Qualification['runtime']; pendingAccount: PendingAccount; result: Promise<Qualification> } | undefined;
   const unavailable = (): HostRequesterExecutionIdentity => ({ kind: 'unknown', reason: 'session_requester_unavailable' });
   const readTrackedRuntime = () => input.tracked.requesterSessionRuntimeContext ?? null;
-  const stillTracks = (runtime: Qualification['runtime']) =>
-    readTrackedRuntime() === runtime && qualification?.runtime === runtime;
+  const readPendingAccount = (runtime: Qualification['runtime']) =>
+    !runtime && !input.tracked.scopedSessionRequester && input.tracked.happySessionId === input.sessionId
+      ? input.tracked.readPendingForegroundLaunch?.(input.sessionId) : undefined;
+  const stillTracks = (runtime: Qualification['runtime'], pendingAccount?: PendingAccount) => {
+    if (readTrackedRuntime() !== runtime) return false;
+    if (pendingAccount) return !input.tracked.scopedSessionRequester
+      && input.tracked.happySessionId === input.sessionId && pendingAccount.isCurrent();
+    return qualification?.runtime === runtime && !qualification.pendingAccount && !readPendingAccount(runtime);
+  };
   const attribution = input.tracked.requesterWorkAttributionV1 ?? input.tracked.spawnOptions?.requesterWorkAttributionV1;
   const isCurrent = async (signal = input.signal) => {
     signal.throwIfAborted();
@@ -47,10 +56,11 @@ export function createRunnerIsolationIdentity(input: Readonly<{
     return !input.signal.aborted && input.isCurrent() && isDeepStrictEqual(input.origin, current);
   };
   const readIdentity = (borrowed = readTrackedRuntime()): Promise<Qualification> => {
-    if (qualification?.runtime === borrowed) return qualification.result;
+    const pendingAccount = readPendingAccount(borrowed);
+    if (qualification?.runtime === borrowed && qualification.pendingAccount === pendingAccount) return qualification.result;
     // Keep the last tracked qualification on withdrawal so a later launch
     // cannot mistake withdrawn requester custody for an ordinary Session.
-    if (!borrowed && qualification) return Promise.resolve({ runtime: null, identity: unavailable() });
+    if (!borrowed && qualification?.runtime) return Promise.resolve({ runtime: null, identity: unavailable() });
     const result = (async (): Promise<Qualification> => {
       const context = {
         happyHomeDir: configuration.happyHomeDir, serverId: input.serverId,
@@ -59,7 +69,9 @@ export function createRunnerIsolationIdentity(input: Readonly<{
         admittedSessionOwnerRead: input.tracked.committedLaunchOwnerRead,
         hostHomeServerIdentityId: input.origin?.machineId === input.machineId ? input.origin.serverIdentityId : null,
         sessionCustodianAccountId: input.custodianAccountId,
-        isCurrent: () => isCurrent(), signal: input.signal,
+        ...(pendingAccount ? { pendingForegroundAccountSource: pendingAccount.accountSource } : {}),
+        isCurrent: async () => await isCurrent() && (!pendingAccount || stillTracks(null, pendingAccount)),
+        signal: input.signal,
       };
       if (borrowed) {
         return { runtime: borrowed, identity: await resolveRequesterSessionExecutionIdentityForHost(context) };
@@ -73,7 +85,7 @@ export function createRunnerIsolationIdentity(input: Readonly<{
           hostHomeServerIdentityId: context.hostHomeServerIdentityId, sessionCustodianAccountId: input.custodianAccountId }) };
       }
 
-      const acquired = await input.resolveRuntime?.(input.signal);
+      const acquired = await (pendingAccount ? undefined : input.resolveRuntime?.(input.signal));
       if (acquired) {
         try {
           // Recovery can publish the acquired runtime. Share its qualification
@@ -85,17 +97,18 @@ export function createRunnerIsolationIdentity(input: Readonly<{
         }
       }
 
-      if (!stillTracks(null)) return { runtime: null, identity: unavailable() };
+      if (!stillTracks(null, pendingAccount)) return { runtime: null, identity: unavailable() };
       const ordinaryCustody = await captureOrdinaryRequesterSessionAccountCustodyForHost(context);
-      if (!ordinaryCustody) return { runtime: null, identity: unavailable() };
+      if (!ordinaryCustody) return { runtime: null, pendingAccount, identity: unavailable() };
       return {
         runtime: null,
+        pendingAccount,
         identity: selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: context.hostHomeServerIdentityId,
           hostAccountAgent: { ...ordinaryCustody.attribution, custodianAccountId: ordinaryCustody.attribution.accountId } }),
         isOrdinaryAccountSignedIn: ordinaryCustody.isSignedIn,
       };
     })();
-    qualification = { runtime: borrowed, result };
+    qualification = { runtime: borrowed, pendingAccount, result };
     return result;
   };
   const resolve = async (launchSignal?: AbortSignal): Promise<HostRequesterExecutionIdentity> => {
@@ -110,7 +123,7 @@ export function createRunnerIsolationIdentity(input: Readonly<{
       return input.isCurrent() && installation?.installationId === admitted.requester.installationId
         ? admitted : unavailable();
     }
-    const { identity: resolved, runtime, isOrdinaryAccountSignedIn } = await waitForObservation(readIdentity(), signal);
+    const { identity: resolved, runtime, pendingAccount, isOrdinaryAccountSignedIn } = await waitForObservation(readIdentity(), signal);
     signal.throwIfAborted();
     if (!runtime && resolved.kind === 'isolated') {
       // Installation withdrawal can leave the Home/Machine binding unchanged.
@@ -119,7 +132,7 @@ export function createRunnerIsolationIdentity(input: Readonly<{
       if (installation?.installationId !== resolved.requester.installationId) return unavailable();
       if (isOrdinaryAccountSignedIn && !await waitForObservation(isOrdinaryAccountSignedIn(), signal)) return unavailable();
     }
-    if (!await isCurrent(signal) || !stillTracks(runtime)) return unavailable();
+    if (!await isCurrent(signal) || !stillTracks(runtime, pendingAccount)) return unavailable();
     if (runtime && (!await waitForObservation(runtime.isCurrent(signal), signal) || !stillTracks(runtime))) return unavailable();
     return resolved;
   };

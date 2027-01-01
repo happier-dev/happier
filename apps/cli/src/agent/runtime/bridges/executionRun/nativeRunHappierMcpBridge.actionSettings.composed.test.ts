@@ -14,10 +14,9 @@ import { connectSessionMcpClient } from '@/mcp/runtime/sessionMcpLocalClient';
 import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
 import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
 import { admitAgentNativeMcpPlacementForHost, createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
-import { createRequesterActionsHostExecutor } from '@/plugins/runtime/invocation/services/requesterActions';
+import { createRegistryActions } from '@/plugins/runtime/invocation/services/registryActions';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createManagedPluginSourceCustody } from '@/plugins/runtime/lifecycle/contributions/runtimeIdentity.testkit';
-import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
 import { registerAccountArtifactRoutes, registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -52,7 +51,7 @@ async function withRun(actionsSettings: unknown, use: (run: {
         const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
         const options = { credentials, readCredentials: async () => credentials, serverId, serverApiUrl: serverHttpBaseUrl,
             machineId: 'machine-1', pluginActionExecutionOwner: 'current_process' } as const;
-        const executor = createRequesterActionsHostExecutor(options, createCliActionExecutorFromCredentials(options));
+        const executor = createRegistryActions(options).host;
         const readApprovalProfileSelection = profile
             ? () => ({ approvalProfileId: profileId, approvalProfileTeamOrGroupDerived: false }) : undefined;
         const pluginId = 'happier.builtin.agent.codex';

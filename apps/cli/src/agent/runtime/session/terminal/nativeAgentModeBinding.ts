@@ -7,7 +7,12 @@ import type { RuntimeTurnOperations, RuntimeTurnDisposeReason, RuntimeTurnSessio
 import { logger } from '@/ui/logger';
 import { writeConsoleErrorBestEffort } from '@/utils/writeConsoleBestEffort';
 import type { HostTerminalOrchestration, HostTerminalRunResult, HostTerminalTranscriptFollowBindResult, HostTerminalTranscriptFollowBinding } from './contract';
-import { HostTerminalModelSelectionBlockedError, HostTerminalTranscriptFollowAdmissionError, TERMINAL_FOLLOW_HOME_UNAVAILABLE_CODE } from './contract';
+import {
+    HostTerminalModelSelectionBlockedError,
+    HostTerminalTranscriptFollowAdmissionError,
+    TERMINAL_FOLLOW_HOME_UNAVAILABLE_CODE,
+    TERMINAL_FOLLOW_JOIN_ENDED_CODE,
+} from './contract';
 import { waitForNativeAgentTerminalRemoteDisposition } from './providerCliAttachMode';
 
 type NativeAgentTerminalExecutionSurface = NonNullable<BackendExecutionSurfaces['terminalRuntime']>;
@@ -198,7 +203,9 @@ export function createNativeAgentTerminalModeBinding<TRuntime extends RuntimeTur
                     throw new HostTerminalTranscriptFollowAdmissionError(readTranscriptFollowFailureCode(error), 'bind');
                 }
                 if (follow.status === 'unavailable') {
-                    throw new HostTerminalTranscriptFollowAdmissionError(follow.code, 'bind', follow.retryable);
+                    throw new HostTerminalTranscriptFollowAdmissionError(
+                        follow.code, 'bind', follow.retryable, follow.foregroundJoinRefused,
+                    );
                 }
                 return follow.binding;
             };
@@ -316,14 +323,22 @@ export function createNativeAgentTerminalModeBinding<TRuntime extends RuntimeTur
                                     transcriptFollowBinding = await bindRequiredFollow(providerSessionId, launchSignal, terminalEnded.signal);
                                 }
                             } catch (error) {
-                                // The wait for Home ends only with the terminal or its Session.
-                                if (error instanceof HostTerminalTranscriptFollowAdmissionError
-                                    && error.followCode === TERMINAL_FOLLOW_HOME_UNAVAILABLE_CODE) {
-                                    const ended = await launchPromise;
-                                    reportDegradedTranscriptFollow(error.followCode, 'bind');
-                                    writeConsoleErrorBestEffort('Your Home could not be reached, so this conversation is not in the Session.'
-                                        + ` The Agent still has it under the ID ${providerSessionId}.`);
-                                    return readTerminalModeResult(ended);
+                                if (error instanceof HostTerminalTranscriptFollowAdmissionError) {
+                                    const code = error.followCode;
+                                    if (code === TERMINAL_FOLLOW_JOIN_ENDED_CODE) {
+                                        return readTerminalModeResult(await launchPromise);
+                                    }
+                                    const notice = code === TERMINAL_FOLLOW_HOME_UNAVAILABLE_CODE
+                                        ? 'Your Home could not be reached, so this conversation is not in the Session.'
+                                        : error.foregroundJoinRefused
+                                            ? 'The background service could not take this Session over, so this conversation is not in the Session.'
+                                            : null;
+                                    if (notice) {
+                                        const ended = await launchPromise;
+                                        reportDegradedTranscriptFollow(code, 'bind');
+                                        writeConsoleErrorBestEffort(notice + ` The Agent still has it under the ID ${providerSessionId}.`);
+                                        return readTerminalModeResult(ended);
+                                    }
                                 }
                                 runAbort?.abort(error);
                                 await launchPromise.catch(() => undefined);

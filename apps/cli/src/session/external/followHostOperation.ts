@@ -33,7 +33,7 @@ import { ExternalSessionFollowFailureError } from './externalSessionFollowFailur
 
 export type ExternalSessionFollowHostOperationRequest = Readonly<{
     providerSessionTarget?: Pick<HostExternalSessionFollowTarget, 'linkData'>;
-    accountContext?: ExternalSessionHostAccountContext;
+    accountContext?: Pick<ExternalSessionHostAccountContext, 'credentials'>;
     pluginId: string;
     contributionId: string;
     occurrenceId: string;

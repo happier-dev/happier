@@ -115,6 +115,8 @@ import type {
 } from '@/agent/runtime/session/terminal/contract';
 import {
     HostTerminalTranscriptFollowAdmissionError,
+    TERMINAL_FOLLOW_JOIN_ENDED_CODE,
+    TERMINAL_FOLLOW_SERVICE_TAKEOVER_FAILED_CODE,
 } from '@/agent/runtime/session/terminal/contract';
 import type {
     AgentRuntime,
@@ -2628,8 +2630,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 directory: cwd,
                 signal,
             });
-            const externalSessionHostOperations =
+            let externalSessionHostOperations =
                 params.externalSessionHostOperations?.bindSession(sessionId) ?? null;
+            const waitForJoinedAuthority = externalSessionHostOperations ? undefined : hostRuntimeParams.waitForJoinedAuthority;
+            let joinedFacets: ReturnType<typeof import('../../session/process/runnerAgentDaemonFacets').createRunnerAgentDaemonFacets> | undefined;
             let disposeExternalSessions: (() => Promise<void>) | null = null;
             let followProviderSession: Parameters<typeof createHostTerminalTranscriptFollowService>[0]['followProviderSession'] | null = null;
             const providerOps = readConfiguredExternalSessionProviderOps(params.executionSurfaces?.externalSession);
@@ -2732,10 +2736,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         });
                         return { sessionId: linked.sessionId };
                     },
-                    ...(externalSessionHostOperations
+                    ...(externalSessionHostOperations || waitForJoinedAuthority
                         ? {
                             followTranscript: async ({ ref, source, options, listener }) =>
-                                await externalSessionHostOperations.executeFollow({
+                                await externalSessionHostOperations!.executeFollow({
                                     ref,
                                     source,
                                     options,
@@ -2882,7 +2886,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             }
             if (
                 !followProviderSession
-                && externalSessionHostOperations
+                && (externalSessionHostOperations || waitForJoinedAuthority)
             ) {
                 followProviderSession = async (
                     request,
@@ -2890,7 +2894,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 ) => {
                     // This route is admitted by the stored identity as well.
                     await hostRuntimeParams.waitForProviderSessionIdPublication?.(request.providerSessionId, request.signal);
-                    return await externalSessionHostOperations.executeProviderSessionFollow({
+                    return await externalSessionHostOperations!.executeProviderSessionFollow({
                         agentId: request.agentId,
                         providerSessionId: request.providerSessionId,
                         ...(providerSessionFollowOps
@@ -3374,7 +3378,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             const readCopiedForkHistoryBeforeMs = () => openIntent.kind === 'fork'
                 ? nativeForkCopiedBeforeMs ?? Date.now()
                 : readNativeForkCopiedHistoryBeforeMs(hostRuntimeParams.session.getMetadataSnapshot?.()?.forkV1);
-            const terminalTranscriptFollowService = followProviderSession
+            const followService = followProviderSession
                 ? createHostTerminalTranscriptFollowService({
                     followProviderSession,
                     ...(fetchCommittedTranscriptLocalIdBaseline ? {
@@ -3424,6 +3428,38 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     }),
                 })
                 : null;
+            const terminalTranscriptFollowService: HostTerminalTranscriptFollowService | null = !waitForJoinedAuthority || !followService
+                ? followService
+                : {
+                    releaseActiveBindings: followService.releaseActiveBindings,
+                    async bindProviderSession(request) {
+                        if (!externalSessionHostOperations) {
+                            const lifetime = request.signal ?? signal;
+                            const join = await waitForJoinedAuthority(request.waitForHome
+                                ? AbortSignal.any([lifetime, request.waitForHome]) : lifetime);
+                            if (join.status === 'ended') {
+                                return { status: 'unavailable', code: TERMINAL_FOLLOW_JOIN_ENDED_CODE, retryable: false };
+                            }
+                            if (join.status === 'service_takeover_failed') {
+                                return {
+                                    status: 'unavailable',
+                                    code: join.code ?? TERMINAL_FOLLOW_SERVICE_TAKEOVER_FAILED_CODE,
+                                    retryable: false,
+                                    foregroundJoinRefused: true,
+                                };
+                            }
+                            const { authority } = join;
+                            joinedFacets ??= import('../../session/process/runnerAgentDaemonFacets').then(
+                                ({ createRunnerAgentDaemonFacets }) => createRunnerAgentDaemonFacets({
+                                    authority, resolveRetainedExternalSessionProviderOps: async () => providerSessionFollowOps,
+                                }),
+                            );
+                            const facets = await joinedFacets;
+                            externalSessionHostOperations ??= facets.externalSessionHostOperations.bindSession(sessionId);
+                        }
+                        return await followService.bindProviderSession(request);
+                    },
+                };
             currentTerminalTranscriptFollowService = terminalTranscriptFollowService;
             let cleanupRuntimeScopePromise: Promise<void> | null = null;
             const sanitizeBoundaryError = (error: unknown) =>
@@ -3452,6 +3488,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                                 } finally {
                                     try {
                                         await externalSessionHostOperations?.retire();
+                                        await (await joinedFacets)?.dispose();
                                     } finally {
                                         terminalHostLaunchTransformerBinding
                                             ?.dispose();
@@ -4922,6 +4959,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     },
                 };
                 const terminalProjection = createTerminalRuntimeProjectionHostService({
+                    isAwaitingSessionBirth: runtimeParams.isAwaitingSessionBirth,
                     session: runtimeParams.session,
                     ...(created.publishOwnerRuntimeFacts ? { publishOwnerRuntimeFacts: created.publishOwnerRuntimeFacts } : {}),
                 });
@@ -4960,9 +4998,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             return await terminalRuntime.launch!({
                                 ...request,
                                 preparedLaunchPlan: presentation.plan,
-                                ...(runtime.observeTerminalExecution
-                                    ? { observeTerminalExecution: (input: Parameters<NonNullable<AgentSessionRuntime['observeTerminalExecution']>>[0]) => runtime.observeTerminalExecution!(input) }
-                                    : {}),
+                                observeTerminalExecution: async (input: Parameters<NonNullable<AgentSessionRuntime['observeTerminalExecution']>>[0]) => {
+                                    if (input.kind === 'started') runtimeParams.onAgentOpened?.();
+                                    await runtime.observeTerminalExecution?.(input);
+                                },
                             });
                         },
                     },

@@ -2,6 +2,8 @@ import type { MachineWorkspaceRefV1, WorkspaceAddressV1, WorkspaceRefV1 } from '
 import type { ProjectAccountOrganizationV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { normalizeWorkspaceRootPathV1, projectWorkspaceRefV1, resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import type { SessionBirthProjectPlacement } from '@/workspaces/resolveSessionProjectKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readInstalledProjectAccountRowsSnapshot, readProjectAccountRows, type ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
@@ -33,6 +35,9 @@ type ProjectSetupAcceptedWorkspaceInput = ProjectAccountRowsInput & Readonly<{
     physicalRootPath?: string;
     /** Foreground preflight can spend the installed Account's already accepted topology. */
     useInstalledWorkspaceFacts?: true;
+    readAdmittedProjectPlacement?(): SessionBirthProjectPlacement | undefined;
+    /** Only complete rows reach the foreground birth's placement reader. */
+    receiveWorkspaceRows?: (workspaceRefs: readonly WorkspaceRefV1[], homeServerId: string) => void;
     signal?: AbortSignal;
 }>;
 
@@ -164,9 +169,10 @@ export async function resolveProjectSetupAcceptedWorkspace(input: ProjectSetupAc
     try {
         if (input.useInstalledWorkspaceFacts) {
             const installed = await readInstalledProjectAccountRowsSnapshot(input);
-            if (installed) return matchAcceptedWorkspaceFromRefs({
-                ...input, workspaceRefs: installed.workspaceRefs, homeServerId,
-            });
+            if (installed) {
+                input.receiveWorkspaceRows?.(installed.workspaceRefs, homeServerId);
+                return matchAcceptedWorkspaceFromRefs({ ...input, workspaceRefs: installed.workspaceRefs, homeServerId });
+            }
         }
         const binding = input.authorization?.binding;
         const admission = binding?.deploymentPreparationAdmission;
@@ -185,10 +191,14 @@ export async function resolveProjectSetupAcceptedWorkspace(input: ProjectSetupAc
         }))));
         workspaceRefs = snapshots.flatMap(snapshot => snapshot.workspaceRefs);
     } catch (error) {
-        if (!input.signal?.aborted && input.allowUnassociated && input.address.workspaceId === undefined
-            && error instanceof Error && 'code' in error && error.code === 'project_account_rows_unsupported') return null;
         if (input.signal?.aborted) return fail('cancelled');
+        if (input.allowUnassociated && input.address.workspaceId === undefined) {
+            if (error instanceof Error && 'code' in error && error.code === 'project_account_rows_unsupported') return null;
+            const kind = classifyServerEndpointError(error).kind;
+            if ((kind === 'network' || kind === 'timeout') && input.readAdmittedProjectPlacement?.()?.projectKey === null) return null;
+        }
         throw error;
     }
+    input.receiveWorkspaceRows?.(workspaceRefs, homeServerId);
     return matchAcceptedWorkspaceFromRefs({ ...input, workspaceRefs, homeServerId });
 }

@@ -687,6 +687,10 @@ export type HostSessionRuntimeFactoryParams = Readonly<{
   // factories are deliberately given no thinking authority.
   memoryRecallGuidanceEnabled: boolean;
   sessionState?: SessionStateSyncEngine;
+  isAwaitingSessionBirth?: () => boolean;
+  deferRuntimeIdentityUntilBirth?: (publish: () => Promise<void>) => Promise<void>;
+  onAgentOpened?: () => void;
+  waitForJoinedAuthority?: import('../process/foregroundAgentRuntimeAdmissionClient').ForegroundInvocationOwner['waitForJoinedAuthority'];
   waitForProviderSessionIdPublication?: (providerSessionId: string, signal: AbortSignal) => Promise<void>;
   /** Reports the daemon's identity write for a protected Create; every replacement runtime shares it. */
   observeDaemonIdentityPublication?: (publication: NativeSessionIdentityPublication) => void;
@@ -849,7 +853,9 @@ type TerminalDisplayController = Readonly<{
 }>;
 
 export type HostSessionRuntimeRunOptions = {
-  pendingBirthAdmission?: import('@/daemon/agentRuntime/foregroundAdmissionContract').BirthPending['capability'];
+  pendingBirthAdmission?: import('@/daemon/agentRuntime/foregroundAdmissionContract').BirthPending['capability']
+    & Pick<import('@/daemon/agentRuntime/foregroundAdmissionContract').BirthPending['birth'], 'projectPlacement' | 'codingSources'>;
+  foregroundInvocationOwner?: import('../process/foregroundAgentRuntimeAdmissionClient').ForegroundInvocationOwner;
   credentials: import('@/persistence').StoredCredentials;
   tellLeadWhenQuietAfterMs?: number | null;
   /** Machine admitted by the daemon for this Session Host launch. */
@@ -1280,9 +1286,14 @@ async function runHostedSessionRuntime(
   const runtimeOpts = runtimeAuthority.scope === 'session'
     ? { ...canonicalRuntimeOpts, accountSettingsContext: null }
     : canonicalRuntimeOpts;
+  const invocationOwner = runtimeOpts.foregroundInvocationOwner;
   const birthAdmission = runtimeOpts.pendingBirthAdmission;
   let settlePendingBirth!: (ready: boolean) => void;
   let pendingBirthUnsettled = birthAdmission !== undefined;
+  // The admitted birth owns the first local terminal launch until Home settles it.
+  const canStartAdmittedTerminalBeforeBirth = () => pendingBirthUnsettled && !startupStop.signal.aborted;
+  const readPendingBirthProjectPlacement = () => pendingBirthUnsettled ? birthAdmission?.projectPlacement : undefined;
+  const readPendingBirthCodingSources = () => pendingBirthUnsettled ? birthAdmission?.codingSources : undefined;
   const sessionBirth = birthAdmission ? {
     ready: new Promise<boolean>(resolve => { settlePendingBirth = resolve; }),
     cancel: () => { startupStop.abort(); },
@@ -1300,10 +1311,11 @@ async function runHostedSessionRuntime(
     let message: string;
     try {
       const { commitPendingBirth } = await import('../process/foregroundAgentRuntimeAdmissionClient');
-      let result = await commitPendingBirth(birthAdmission, startupStop.signal);
+      const admission = { ...birthAdmission, owner: invocationOwner };
+      let result = await commitPendingBirth(admission, startupStop.signal);
       if (result.kind === 'waiting_for_home') {
         process.stderr.write('Your Home is away. This Session will start there when it returns.\n');
-        result = await commitPendingBirth(birthAdmission, startupStop.signal, true);
+        result = await commitPendingBirth(admission, startupStop.signal, true);
       }
       if (!pendingBirthUnsettled) return;
       if (result.kind === 'committed') {
@@ -1532,7 +1544,7 @@ async function runHostedSessionRuntime(
   };
 
   const reportRuntimeActivityPublicationError = (_error: unknown, snapshot: HostRuntimeActivitySnapshot): void => {
-    logger.warn(`${config.uiLogPrefix} Runtime Activity publication failed (non-fatal)`, {
+    logger.warnLocalFile(`${config.uiLogPrefix} Runtime Activity publication failed (non-fatal)`, {
       error: 'runtime_activity_publication_failed',
       ...snapshot,
     });
@@ -1860,7 +1872,8 @@ async function runHostedSessionRuntime(
     metadata = sessionRunnerMetadata;
     config.beforeInitializeSession?.({ metadata, opts: runtimeOpts });
     const requireDaemonAckOnAttach =
-      typeof runtimeOpts.existingSessionId === 'string'
+      !invocationOwner
+      && typeof runtimeOpts.existingSessionId === 'string'
       && runtimeOpts.existingSessionId.trim().length > 0
       && String(
         sessionEnvironment[
@@ -1873,7 +1886,7 @@ async function runHostedSessionRuntime(
         ] ?? '',
       ).trim().length > 0;
 
-    const initializedSession = await initializeBackendRunSessionFn({
+    const initializeSessionOptions: InitializeBackendRunSessionOptions = {
       api: runtimeSessionApi,
       credentials: runtimeOpts.credentials,
       ...(sessionBirth ? { sessionClientOptions: { sessionBirth } } : {}),
@@ -1907,7 +1920,12 @@ async function runHostedSessionRuntime(
       ...(requireDaemonAckOnAttach
         ? { requireDaemonAckOnAttach: true }
         : {}),
-    });
+    };
+    const initializedSession = invocationOwner
+      ? await initializeBackendRunSessionFn(initializeSessionOptions, {
+          reportSessionToDaemonIfRunningFn: invocationOwner.reportSessionToDaemonIfRunning,
+        })
+      : await initializeBackendRunSessionFn(initializeSessionOptions);
 
     session = initializedSession.session;
     publishDeferredOwnerStartupMetadata = initializedSession.publishDeferredOwnerStartupMetadata;
@@ -2146,7 +2164,7 @@ async function runHostedSessionRuntime(
     return publisherAuthority;
   };
 
-  let initialMachinePolicy: Awaited<ReturnType<typeof readMachineResourcesPolicySnapshot>> | undefined;
+  let initialMachinePolicy = invocationOwner?.machineResourcesPolicy;
   const prepareClaimedSession = async (
     claimedSession: ApiSessionClient,
     publishDeferredMetadata?: () => Promise<void>,
@@ -2158,16 +2176,18 @@ async function runHostedSessionRuntime(
     }
     const preparation = establishClaimedSessionCustody(claimedSession, publishDeferredMetadata);
     claimedSessionAuthorityPreparation = preparation;
-    // Daemon launches already captured the policy. Start the Account read once the attached
-    // Session supplies its Home, alongside the independent publisher preparation.
-    const machinePolicy = runtimeOpts.startedBy !== 'daemon' && runtimeAuthority.scope === 'account'
-      ? readMachineResourcesPolicySnapshot({
-        machineId,
-        readMachine: () => runWithServerHttpBaseUrl(claimedSession.getServerBinding().serverUrl,
-          async () => (await ApiClient.create(runtimeAuthority.accountCredentials)).getMachine(machineId, { signal: startupStop.signal })),
-        isCurrent: () => claimedSessionForAuthorityPreparation === claimedSession && !startupStop.signal.aborted,
-      })
-      : undefined;
+    // A daemon launch already carries the environment overlay. The invocation
+    // supplies its opened Machine policy. A remaining Account attach reads its Home.
+    const machinePolicy = initialMachinePolicy ?? (
+      runtimeOpts.startedBy !== 'daemon' && runtimeAuthority.scope === 'account'
+        ? readMachineResourcesPolicySnapshot({
+          machineId,
+          readMachine: () => runWithServerHttpBaseUrl(claimedSession.getServerBinding().serverUrl,
+            async () => (await ApiClient.create(runtimeAuthority.accountCredentials)).getMachine(machineId, { signal: startupStop.signal })),
+          isCurrent: () => claimedSessionForAuthorityPreparation === claimedSession && !startupStop.signal.aborted,
+        })
+        : undefined
+    );
     try {
       [, initialMachinePolicy] = await Promise.all([preparation, machinePolicy]);
     } catch (error) {
@@ -2675,6 +2695,9 @@ async function runHostedSessionRuntime(
     | Readonly<{ status: 'completed'; value: T }>
     | Readonly<{ status: 'blocked' }>
   > => {
+    if (canStartAdmittedTerminalBeforeBirth()) {
+      return { status: 'completed', value: await localEffect() };
+    }
     if (!await checkCurrentModelPublisherAuthority()) {
       return { status: 'blocked' };
     }
@@ -3675,6 +3698,7 @@ async function runHostedSessionRuntime(
       agentId: policyAgentId, machineId, directory: runtimeDirectory,
       sessionMetadata: runtimeSessionMetadataSnapshot ?? runtimeMetadata,
       sessionRunnerMetadata,
+      readPendingBirthProjectPlacement,
       credentials: runtimeAuthority.accountCredentials,
       accountSnapshot: accountSnapshot?.scopeKey === mcpAccountScopeKey ? accountSnapshot : null,
       operationContext: readSessionOpenAccountOperation(),
@@ -3815,6 +3839,7 @@ async function runHostedSessionRuntime(
     const result = receivesUserMcpServers || agentToolsDelivery !== 'unsupported'
     ? await runWithServerHttpBaseUrl(sessionOpenContext.home.serverUrl, () => resolveRunnerMcpServersFn({
       session: runnerMcpSession,
+      readPendingBirthProjectPlacement,
       credentials: runtimeAuthority.sessionCredentials,
       accountCredentials: admittedManagedMcp ? null : runtimeAuthority.accountCredentials,
       accountSettings: effectiveRunnerMcpAccountSettings,
@@ -3965,6 +3990,7 @@ async function runHostedSessionRuntime(
   };
   resolveFreshSessionSystemPrompt = createSessionPromptPlanResolver({
     opts: runtimeOpts, session: currentLifecycleSession, agentId: policyAgentId,
+    readPendingBirthProjectPlacement, readPendingBirthCodingSources,
     agentCatalog: agentToolCapabilities,
     serverId: sessionOpenContext.home.serverId,
     machineId, directory: runtimeDirectory, memoryRecallGuidanceEnabled,
@@ -4100,6 +4126,19 @@ async function runHostedSessionRuntime(
     memoryRecallGuidanceEnabled,
     sessionState: sessionStateBridge.engine,
     observeDaemonIdentityPublication: publication => { daemonIdentityPublication = publication; },
+    ...(sessionBirth ? {
+      isAwaitingSessionBirth: () => pendingBirthUnsettled,
+      deferRuntimeIdentityUntilBirth: async (publish: () => Promise<void>) => {
+        if (!pendingBirthUnsettled) return await publish();
+        const previous = publishDeferredOwnerStartupMetadata;
+        publishDeferredOwnerStartupMetadata = async () => {
+          await previous?.();
+          await publish();
+        };
+      },
+    } : {}),
+    onAgentOpened: invocationOwner?.onAgentOpened,
+    waitForJoinedAuthority: invocationOwner?.waitForJoinedAuthority,
     waitForProviderSessionIdPublication: async (providerSessionId, signal) => {
       if (!runtimePublicationMetadata) {
         // A resumed runtime can bind while its factory opens.
@@ -4112,13 +4151,10 @@ async function runHostedSessionRuntime(
     runnerProcessIdentity,
     startupModelSelection: startupActiveModelRef,
     runWithTerminalModelSelection: async (effect) => {
-      if (!modelTransitionCoordinator) {
-        if (
-          !modelTransitionOwnerCurrent
-          || modelTransitionAdmissionFenced
-        ) {
-          return { status: 'blocked' };
-        }
+      if (!modelTransitionOwnerCurrent || modelTransitionAdmissionFenced) {
+        return { status: 'blocked' };
+      }
+      if (!modelTransitionCoordinator || canStartAdmittedTerminalBeforeBirth()) {
         return {
           status: 'completed',
           value: await effect(
@@ -4126,12 +4162,6 @@ async function runHostedSessionRuntime(
             runWithCurrentModelPublisherPermit,
           ),
         };
-      }
-      if (
-        !modelTransitionOwnerCurrent
-        || modelTransitionAdmissionFenced
-      ) {
-        return { status: 'blocked' };
       }
       return await modelTransitionCoordinator.runWithStableActiveTarget(
         async (target, runWithCurrentPublisherPermit) =>
@@ -4935,7 +4965,18 @@ async function runHostedSessionRuntime(
       if (!ready || startupStop.signal.aborted) return;
       const authority = establishClaimedSessionCustody(claimedSession, publishDeferredOwnerStartupMetadata);
       claimedSessionAuthorityPreparation = authority;
-      await completeClaimedSessionAuthorityPreparation(claimedSession, await authority);
+      let publisherAuthority: StartupSessionPublisherAuthorityClaimResult;
+      try {
+        publisherAuthority = await authority;
+      } catch (error) {
+        if (!startupStop.signal.aborted) {
+          logger.warnLocalFile('[session] Deferred Session publisher preparation failed', error);
+          process.stderr.write('This conversation is not in the Session on your Home. The Agent is keeping it on this computer.\n');
+        }
+        return;
+      }
+      await completeClaimedSessionAuthorityPreparation(claimedSession, publisherAuthority);
+      await runtimeActivityProjection?.reofferCurrentSnapshot();
       completeStartupAuthority();
     }).catch(error => {
       if (!startupStop.signal.aborted) logger.warn('[session] Deferred Session publisher preparation failed', error);
@@ -5383,7 +5424,7 @@ async function runHostedSessionRuntime(
   }
   // Activity publication waits for durable delivery, which takeover starts only
   // after the exact runtime binding is acknowledged.
-  await runtimeActivityProjection.reofferCurrentSnapshot();
+  if (!sessionBirth) await runtimeActivityProjection.reofferCurrentSnapshot();
   const originalOnAfterStart = config.onAfterStart;
   config.onAfterStart = async (params) => {
     await originalOnAfterStart?.(params);
@@ -5513,6 +5554,7 @@ async function runHostedSessionRuntime(
           await commitNativeForkOpen();
         }
         const presentation = await createdRuntime.prepareStartupPresentation?.();
+        if (!presentation?.terminalRemoteModeLoop) invocationOwner?.onAgentOpened?.();
         recordStartupPhase('startup_presentation');
         return presentation ?? {
           terminalRemoteModeLoop: initialTerminalRemoteModeLoop ?? null,
@@ -5690,6 +5732,7 @@ async function runHostedSessionRuntime(
         remoteOnlyTerminalDisplayComponent: deps.remoteOnlyTerminalDisplayComponent ?? deps.sessionLoopLifecycleDeps?.remoteOnlyTerminalDisplayComponent,
         onBeforeSessionClose: async (params) => {
           await runCleanupSteps([
+            () => sessionBirth?.cancel(),
             () => startupRegistrationLifetime.abort(),
             // Let the journal take custody before the Session client closes.
             () => publishStartupSkillNotices?.(),
@@ -5746,6 +5789,8 @@ async function runHostedSessionRuntime(
       && await terminalizeBeforeAgentAdmission()) return;
     modelTransitionRpc.settle(null);
     runtimeStopCompletion?.reject(error);
+    const openingFailedBeforeBirth = sessionBirth !== undefined && (pendingBirthUnsettled || !(await sessionBirth.ready));
+    if (openingFailedBeforeBirth) sessionBirth?.cancel();
     let preparationFailurePublished = false;
     let waitingInputsHeld = false;
     const metadataPublicationPending = error instanceof Error && 'code' in error
@@ -5758,7 +5803,7 @@ async function runHostedSessionRuntime(
       || isRetryableMcpServerCatalogUnavailableError(error)
       || (error instanceof Error && error.cause instanceof HomeReadPreparationError);
     if (!lifecycleOwnsConstructionResources) {
-      await publishStartupSkillNotices?.().catch(reportTeardownFailure);
+      if (!openingFailedBeforeBirth) await publishStartupSkillNotices?.().catch(reportTeardownFailure);
       if (hostOwnsSessionConstructionCleanup) {
         const startupIssue = !runtimeStopRequested ? classifyPrimarySessionRuntimeIssue({
           cause: 'session_error', error: startupInputRefusal ?? error, provider: policyAgentId, startupPhase: 'client_start',
@@ -5769,6 +5814,12 @@ async function runHostedSessionRuntime(
           ...readSessionPreparationFailureDiagnostic(error),
           ...(startupIssue?.failureCause ? { failureCause: startupIssue.failureCause } : {}),
         });
+        // A Session that has not been born cannot accept a failed turn or hand
+        // out App input. Return the original refusal to the terminal.
+        if (openingFailedBeforeBirth) {
+          await cleanupFailedConstruction(false);
+          throw error;
+        }
         // Typed Home admission refusals happen before a provider turn exists.
         // A synthetic failed turn here would replay on a later admitted start.
         const startupAdmissionRefusal = error instanceof SessionRuntimeActivitySnapshotRejectedError;
@@ -5903,6 +5954,7 @@ async function runHostedSessionRuntime(
   }
   } finally {
     await runCleanupSteps([
+      () => sessionBirth?.cancel(),
       () => disposeSessionFollowWake?.(),
       () => disposeGuestFollowSourceMaterial?.(),
       () => workerUpdatePublication?.dispose(),
@@ -5930,6 +5982,7 @@ function createCanonicalHostSessionRuntimeRunOptions(
   return {
     credentials: opts.credentials,
     ...(opts.tellLeadWhenQuietAfterMs === undefined ? {} : { tellLeadWhenQuietAfterMs: opts.tellLeadWhenQuietAfterMs }),
+    ...(opts.foregroundInvocationOwner ? { foregroundInvocationOwner: opts.foregroundInvocationOwner } : {}),
     ...(opts.pendingBirthAdmission ? { pendingBirthAdmission: opts.pendingBirthAdmission } : {}),
     ...(opts.admittedMachineId !== undefined ? { admittedMachineId: opts.admittedMachineId } : {}),
     ...(opts.initialAccess !== undefined ? { initialAccess: opts.initialAccess } : {}),

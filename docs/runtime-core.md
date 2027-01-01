@@ -3668,10 +3668,23 @@ and content key from the private attach file and queues messages in the
 durable outbox. The Machine connection's return lets the pending admission
 submit the prepared create. The host enables its first Home connection,
 publisher and snapshot reads after the create confirms its ID, key envelope
-and mode. If the Home has yet to supply the required information, the first
-start needs the Home. An ended Session or a final refusal keeps its unsent
+and mode. The Service asks the existing Account catalog to observe coding prompts in the
+background after Settings can be read. An outage start can use that observation
+through its pending birth. If the Home has yet to supply the required information,
+the first start needs the Home. An ended Session or a final refusal keeps its unsent
 messages on the computer. A daemon restart before confirmation ends the
 pending admission while the terminal continues locally.
+
+While that birth is pending, the foreground claim can carry Account coding
+prompt references from the admitted Account's opened inventory. The Session
+uses a fresh answer when the Home supplies one. A transport outage can use
+those admitted references while their birth and selection still match.
+An unobserved inventory or unavailable required prompt content still has its
+own preparation refusal. The references live in the foreground claim. The
+service keeps the App launch's existing qualified Machine and Account proof
+in memory for requester admission during the pending birth. After settlement,
+the Session uses normal prompt reads and native requester custody uses the
+committed Session owner proof.
 
 In 0.3 development source, Session awareness carries task progress from the
 compact work-state display. The work-state owner counts completed task and

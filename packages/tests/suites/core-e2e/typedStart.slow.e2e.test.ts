@@ -17,6 +17,7 @@ import { pluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/sk
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { connectUiPersonActionClient, connectUiSignedInActionClient } from '@happier-tests/ui-action-client';
 import { startPluginHostedMcpLoopbackServer } from '../../../../apps/cli/src/mcp/hosted/startPluginHostedMcpLoopbackServer';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../../../../packages/plugins/design/src/actions/designActionIds';
 import { mergeMcpServers, parseMcpConfigs } from '../../src/fixtures/fake-claude-code-cli.helpers.cjs';
@@ -66,7 +67,10 @@ describe.runIf(process.platform === 'linux')('text typed after the Agent\'s name
 
   beforeAll(async () => {
     testDir = createRunDirs({ runLabel: 'core' }).testDir(`typed-start-${randomUUID()}`);
-    fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction' });
+    fixture = await startProjectDaemonFixture({
+      testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
+      personActionClient: { connectUiPersonActionClient, connectUiSignedInActionClient },
+    });
   }, 0); // Home preparation uses the fixture's migration and startup budgets.
   afterAll(async () => {
     try { await fixture?.stop(); }

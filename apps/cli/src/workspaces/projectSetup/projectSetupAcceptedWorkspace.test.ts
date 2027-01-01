@@ -1,9 +1,12 @@
+import { mkdir, symlink } from 'node:fs/promises';
+import { dirname, join, relative } from 'node:path';
+import { withTempDir } from '@/testkit/fs/tempDir';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { configuration } from '@/configuration';
 import { readProjectAccountRows, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { readAcceptedWorkspaceRequesterRefusal, resolveProjectSetupAcceptedWorkspace } from './projectSetupAcceptedWorkspace';
-import { preflightProjectAgentLaunch } from './projectAgentLaunch';
+import { createUnassociatedProjectAgentNativeLaunch, preflightProjectAgentLaunch } from './projectAgentLaunch';
 import { createPlainProjectAccountRefRow, mockProjectAccountRowsHttpBoundary } from '../projectAccountRows.testkit';
 
 describe('preparation accepted workspace association', () => {
@@ -30,6 +33,16 @@ describe('preparation accepted workspace association', () => {
         await expect(resolveProjectSetupAcceptedWorkspace(launch)).rejects.toMatchObject({ code: 'invalid-params', response: { status: 400 } });
     });
 
+    it('refuses pending birth when an unsupported Home cannot establish Project placement', async () => {
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+        vi.spyOn(axios, 'post').mockResolvedValue({ status: 404, data: { error: 'not_found' } });
+        const launch = { machineId: address.machineId, cwd: '/ordinary-folder', serverId: input.serverId,
+            serverHttpBaseUrl: input.serverHttpBaseUrl, account: { credentials: input.credentials } };
+        await expect(preflightProjectAgentLaunch(launch)).resolves.toEqual({ kind: 'notAssociated' });
+        await expect(preflightProjectAgentLaunch({ ...launch, requireBirthPlacement: true }))
+            .resolves.toMatchObject({ kind: 'refused', code: 'project_association_unavailable' });
+    });
+
     it.each([400, 500, 503])('keeps undeclared HTTP %i body fields out of the Project failure cause', async status => {
         vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
         vi.spyOn(axios, 'post').mockResolvedValue({ status, data: { error: status === 503 ? 'private-code upstream text' : 'private-code', authorizationRefusal: 'private-phase' } });
@@ -48,6 +61,69 @@ describe('preparation accepted workspace association', () => {
         const transportFailure = Object.assign(new Error('Home transport unavailable'), { code: 'ECONNREFUSED' });
         post.mockRejectedValue(transportFailure);
         await expect(resolveProjectSetupAcceptedWorkspace(launch)).rejects.toBe(transportFailure);
+    });
+
+    it('keeps an unassociated launch from entering a child Project on the admitted Machine', async () => {
+        await withTempDir('foreground-project-child-', async folder => {
+            const child = join(folder, 'accepted');
+            const otherMachine = join(folder, 'other-machine');
+            await Promise.all([mkdir(child), mkdir(otherMachine)]);
+            mockProjectAccountRowsHttpBoundary([
+                createPlainProjectAccountRefRow({ ...workspace, rootPath: child }),
+                createPlainProjectAccountRefRow({ ...workspace, id: 'other', machineId: 'other', rootPath: otherMachine }),
+            ]);
+            const launch = { machineId: address.machineId, cwd: folder, serverId: input.serverId,
+                serverHttpBaseUrl: input.serverHttpBaseUrl, account: { credentials: input.credentials } };
+            const gitIdentity = { isCustodian: true, person: { name: 'Session person', email: 'person@example.test' } };
+            await expect(preflightProjectAgentLaunch(launch)).resolves.toEqual({ kind: 'notAssociated' });
+            const prepare = createUnassociatedProjectAgentNativeLaunch(launch, gitIdentity);
+            const signal = new AbortController().signal;
+            await expect(prepare(signal, folder)).resolves.toEqual({ gitIdentity });
+            await expect(prepare(signal, otherMachine)).resolves.toEqual({ gitIdentity });
+            await expect(prepare(signal, child)).rejects.toMatchObject({ code: 'project_finite_execution_unavailable' });
+        });
+    });
+
+    it.skipIf(process.platform === 'win32')('accepts a Unix child folder with a literal backslash', async () => {
+        await withTempDir('foreground-project-literal-', async folder => {
+            const admitted = join(folder, 'admitted');
+            const child = join(admitted, 'literal\\child');
+            const outside = join(folder, 'outside');
+            await Promise.all([mkdir(child, { recursive: true }), mkdir(outside)]);
+            await symlink(relative(dirname(join(admitted, 'literal')), outside), join(admitted, 'literal'));
+            const gitIdentity = { isCustodian: true, person: null };
+            mockProjectAccountRowsHttpBoundary([]);
+            const prepare = createUnassociatedProjectAgentNativeLaunch({
+                machineId: address.machineId, cwd: admitted, serverId: input.serverId,
+                serverHttpBaseUrl: input.serverHttpBaseUrl, account: { credentials: input.credentials },
+            }, gitIdentity);
+            const signal = new AbortController().signal;
+            await expect(prepare(signal, join(admitted, 'literal'))).rejects.toMatchObject({ code: 'outside_root' });
+            await expect(prepare(signal, child)).resolves.toEqual({ gitIdentity });
+        });
+    });
+
+    it('opens the already-admitted ordinary directory during an outage and honors changed Home rows', async () => {
+        const workspaceForLaunch = { ...workspace, rootPath: '/launch' };
+        const post = mockProjectAccountRowsHttpBoundary([createPlainProjectAccountRefRow(workspaceForLaunch)]);
+        const transport = post.getMockImplementation()!;
+        const failure = Object.assign(new Error('Home transport unavailable'), { code: 'ECONNREFUSED' });
+        post.mockRejectedValue(failure);
+        let placement: import('@/workspaces/resolveSessionProjectKey').SessionBirthProjectPlacement | undefined = { projectKey: null };
+        const launch = { ...input, address: { serverId: 'home', machineId: address.machineId, rootPath: '/launch' },
+            allowUnassociated: true as const, readAdmittedProjectPlacement: () => placement };
+        await expect(resolveProjectSetupAcceptedWorkspace(launch)).resolves.toBeNull();
+
+        placement = { projectKey: 'stable-project', workspaceId: workspace.id };
+        await expect(resolveProjectSetupAcceptedWorkspace(launch)).rejects.toBe(failure);
+        placement = undefined;
+        await expect(resolveProjectSetupAcceptedWorkspace(launch)).rejects.toBe(failure);
+
+        placement = { projectKey: null };
+        post.mockResolvedValue({ status: 403, data: { error: 'forbidden' } });
+        await expect(resolveProjectSetupAcceptedWorkspace(launch)).rejects.toMatchObject({ code: 'forbidden' });
+        post.mockImplementation(transport);
+        await expect(resolveProjectSetupAcceptedWorkspace(launch)).resolves.toMatchObject({ workspace: workspaceForLaunch });
     });
 
     it('preflights an ordinary directory from the accepted installed Account rows while Home is unavailable', async () => {

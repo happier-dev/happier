@@ -169,10 +169,19 @@ const permissionOptions = [
   { optionId: 'deny', kind: 'reject_once', name: 'Deny' },
 ];
 
+// Only callers exercising an explicit native model opt in to model controls.
+const modelIds = (process.env.HAPPIER_E2E_ACP_STUB_MODEL_IDS ?? '').split(',').filter(Boolean);
+const availableModels = modelIds.map(modelId => ({ modelId, name: modelId }));
+
+function sessionModelFields(state) {
+  return state.modelId ? { models: { currentModelId: state.modelId, availableModels } } : {};
+}
+
 function createSessionState(params) {
   return {
     cwd: params.cwd,
     mcpServers: params.mcpServers ?? [],
+    modelId: modelIds[0],
     inFlight: false,
     primary: null,
     steer: null,
@@ -203,8 +212,9 @@ class AcpStubAgent {
 
   async newSession(params) {
     const sessionId = randomUUID();
-    this.sessions.set(sessionId, createSessionState(params));
-    return { sessionId };
+    const state = createSessionState(params);
+    this.sessions.set(sessionId, state);
+    return { sessionId, ...sessionModelFields(state) };
   }
 
   async loadSession(params) {
@@ -212,7 +222,14 @@ class AcpStubAgent {
     if (!this.sessions.has(sessionId)) {
       this.sessions.set(sessionId, createSessionState(params));
     }
-    return {};
+    return sessionModelFields(this.sessions.get(sessionId));
+  }
+
+  async setSessionModel(params) {
+    const state = this.sessions.get(params?.sessionId);
+    if (!state || !modelIds.includes(params?.modelId)) throw acp.RequestError.invalidParams();
+    state.modelId = params.modelId;
+    return sessionModelFields(state);
   }
 
   async cancel(params) {
@@ -545,5 +562,8 @@ const app = acp.agent({ name: 'happier-e2e-acp-stub' })
   .onRequest('session/load', ({ params }) => currentAgent().loadSession(params))
   .onRequest('session/prompt', ({ params }) => currentAgent().prompt(params))
   .onNotification('session/cancel', ({ params }) => currentAgent().cancel(params));
+if (modelIds.length > 0) {
+  app.onRequest('session/set_model', { parse: value => value }, ({ params }) => currentAgent().setSessionModel(params));
+}
 const connection = app.connect(stream);
 await connection.closed;

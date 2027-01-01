@@ -81,7 +81,8 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                     : reason.name === 'TimeoutError' ? 'timeout' : 'error' : 'other' } : {}) };
         },
         async prepare(signal: AbortSignal, cwd?: string, environment?: Readonly<Record<string, string>>,
-            prepareMemberProjectAccess?: Parameters<HostAgentNativeLaunchPreparation>[3]) {
+            prepareMemberProjectAccess?: Parameters<HostAgentNativeLaunchPreparation>[3],
+            readAdmittedProjectPlacement?: ProjectAgentLaunchPreparationInput['readAdmittedProjectPlacement']) {
             const dotenvPreparations = new Map<string, ProjectDotenvPreparation>();
             const runtimeEnvironments = new Map<string, Readonly<Record<string, string>>>();
             const hostEnvironment = runtime.hostEnvironment ?? process.env;
@@ -101,11 +102,10 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
             // The host invocation selects the Project. A native child may use a
             // contained cwd, but cannot select another Project by changing cwd.
             if (cwd) {
-                const targetPath = cwd.replaceAll('\\', '/');
                 const validation = member
-                    ? await confineWorkspaceTargetPath({ targetPath, rootPath: input.cwd, platform: process.platform,
+                    ? await confineWorkspaceTargetPath({ targetPath: cwd, rootPath: input.cwd, platform: process.platform,
                         resolvePaths: async (target, root) => (await member()).resolvePaths(target, root) })
-                    : validatePath(targetPath, input.cwd);
+                    : validatePath(cwd, input.cwd);
                 signal.throwIfAborted();
                 if (!validation.valid) {
                     fail('outside_root', undefined, undefined, {
@@ -122,6 +122,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 cwd: input.cwd, machineId: runtime.machineId, serverId: runtime.serverId,
                 requesterIdentity: runtime.requesterIdentity,
                 serverHttpBaseUrl: runtime.serverHttpBaseUrl, account: projectRuntimeAccountRowsInput(runtime),
+                readAdmittedProjectPlacement,
                 nativeIo: runtime.nativeIo, plugins: runtime.plugins, successHomeDir: runtime.successHomeDir,
                 originalEnvironment,
                 withProjectWorkspaceSource: withMemberWorkspace,

@@ -75,6 +75,7 @@ function claimAuthority() {
     retainedAgent: retainedAgent(),
     runner,
     capabilityDigest: 'capability-digest-1',
+    publish: async () => {},
     transferCleanupOwnership: vi.fn(),
   };
 }

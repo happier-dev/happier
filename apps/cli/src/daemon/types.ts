@@ -161,6 +161,14 @@ export interface TrackedSession {
   registrationBirthRead?: import('@/daemon/sessions/registerAcceptedSessionWorkspace').AcceptedSessionWorkspaceBirthRead;
   /** Fresh birth proof for initial requester custody. Kept in memory only. */
   committedLaunchOwnerRead?: import('@/daemon/agentIsolation/agentIsolationAccountCustody').AdmittedSessionOwnerRead;
+  /** Opens a proof while this exact foreground birth is pending. An open native launch
+   * can finish across a successful receipt. A refusal or retirement withdraws the proof. */
+  readPendingForegroundLaunch?(sessionId: string): Readonly<{
+    accountSource: Extract<import('@/daemon/agentIsolation/sessionPreparation').SessionAgentIsolationAccountSource, { kind: 'freshAccount' }>;
+    projectPlacement?: import('@/workspaces/resolveSessionProjectKey').SessionBirthProjectPlacement;
+    directory: string;
+    isCurrent(): boolean;
+  }> | undefined;
   /** Selected at fresh Session birth; child requests cannot name a different Workspace. */
   launchPlacement?: import('@/daemon/spawn/commitDaemonLaunchSession').CommittedDaemonLaunchSession['launchPlacement'];
   /** Spawn options used to start the current runner process (in-memory only). */

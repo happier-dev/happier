@@ -247,8 +247,10 @@ export function withHostSessionRuntimeIdentityPublication(params: Readonly<{
               ...(capabilities ? { agentRuntimeCapabilitiesV1: capabilities } : {}),
               ...(facets ? { agentRuntimeFacetsV1: facets } : {}),
             };
-            await runtimeParams.session.updateMetadata((metadata) => applySessionOwnerRuntimeFacts(
+            const publish = () => runtimeParams.session.updateMetadata((metadata) => applySessionOwnerRuntimeFacts(
               applyRuntimeDescriptorSessionMetadata(metadata, openedRuntimeDescriptor) as Metadata, facts));
+            if (runtimeParams.deferRuntimeIdentityUntilBirth) await runtimeParams.deferRuntimeIdentityUntilBirth(publish);
+            else await publish();
           }
         } catch (error) {
           try {

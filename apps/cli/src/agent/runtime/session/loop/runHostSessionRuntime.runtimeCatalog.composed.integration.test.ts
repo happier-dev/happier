@@ -11,6 +11,7 @@ import { isDeepStrictEqual, promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createServer } from 'node:http';
+import { EventEmitter } from 'node:events';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerSessionAgentStartSelectionRpc } from '@/session/actions/agentStartSelectionRpc';
@@ -59,6 +60,8 @@ import { applySessionOwnerRuntimeFacts, createSessionModelIntentCandidate, Sessi
 import { codexNativeStartupAuthFailureCases, withCodexNativeAttachFixture } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
 import { CODEX_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../../../packages/plugins/codex/src/agent/providerBinding/adapter';
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
+import { readMachineResourcesPolicyV1SnapshotFromMetadata } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import * as daemonControl from '@/daemon/controlClient';
 import {
   HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY,
@@ -243,6 +246,7 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } 
 // permission-mode queue, so this is the production owner rather than a test double.
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
+import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
 import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { AgentPermissionIntentV1Schema } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { publishSessionFollowWakeInvalidation, readSessionFollowWakeInvalidationGeneration, waitForSessionFollowWakeInvalidation } from '@/agent/runtime/session/follow/sessionFollowWakeSignal';
@@ -1239,6 +1243,402 @@ async function runTranscriptFollowTurn(harness: ReturnType<typeof createHarness>
 }
 
 describe('runHostSessionRuntime', () => {
+  it.each([
+    'committed birth', 'exit before join', 'late receipt', 'native resume after receipt',
+    'refused birth with unsent words', 'unavailable invocation with unsent words', 'nonzero exit code',
+    'typed refusal before birth', 'typed opening failure after refused birth',
+    'ready service with default model', 'ready service with selected model', 'ready service interrupted', 'ready service online',
+  ] as const)(
+    'runs the foreground host with %s', async (scenario) => {
+      const [{ claimDaemonForegroundAgentRuntimeEnvironment }, { writePrivateBearerFile },
+        { HAPPIER_FOREGROUND_AGENT_RUNTIME_ADMISSION_FILE_ENV_KEY },
+        { createApiSessionSocketStub, createSessionTranscriptHomeStub, resolveApiSessionSocketDefaultAck },
+        { createSocketTransportAdapter }, { loadSessionClientDurableMutationOutbox }] = await Promise.all([
+        import('../process/foregroundAgentRuntimeAdmissionClient'), import('@/daemon/privateBearerFile'),
+        import('@/daemon/agentRuntime/foregroundAdmissionContract'), import('@/testkit/backends/apiSessionSocketHarness'),
+        import('@happier-dev/sync-client'), import('@/api/session/client/transport/mutations/sessionClientDurableMutationPersistence'),
+      ]);
+      type BirthResult = import('@/daemon/agentRuntime/foregroundAdmissionContract').BirthResult;
+      type BirthRequest = import('@/daemon/agentRuntime/foregroundAdmissionContract').ForegroundPendingBirthRequestV1;
+      type ClaimRequest = import('@/daemon/agentRuntime/foregroundAdmissionContract').ForegroundAgentRuntimeClaimRequestV1;
+      const home = await mkdtemp(join(tmpdir(), 'happier-invocation-birth-'));
+      const env = createEnvKeyScope(['HAPPIER_HOME_DIR', HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY,
+        HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY]);
+      env.patch({ HAPPIER_HOME_DIR: home });
+      reloadConfiguration();
+      onTestFinished(async () => {
+        env.restore();
+        reloadConfiguration();
+        await rm(home, { recursive: true, force: true });
+      });
+      const harness = createHarness('invocation-birth');
+      const admissionFilePath = join(home, 'admission.json');
+      const descriptor = { v: 1, pluginId: 'happier.agent.qwen', pluginVersion: '1.0.0', agentId: 'qwen', backendId: 'qwen',
+        occurrenceId: 'invocation-qwen', sourceCustody: { kind: 'bundled_first_party',
+          packagedRuntime: { kind: 'pinned_runner_snapshot', snapshotId: 'runner-fixture' } } };
+      await writePrivateBearerFile({ path: admissionFilePath, contents: JSON.stringify({ v: 1, descriptor, capability: 'fixture-capability' }) });
+      const bootstrapPath = join(home, 'runner-bootstrap.json');
+      await writePrivateBearerFile({ path: bootstrapPath, contents: JSON.stringify({ v: 1, descriptor }) });
+      env.patch({
+        [HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY]: bootstrapPath,
+        [HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY]: join(home, 'runner-authority.json'),
+      });
+      const warmService = scenario.startsWith('ready service');
+      const birthAlreadyCommitted = scenario === 'committed birth' || scenario === 'ready service online';
+      const warmAway = warmService && !birthAlreadyCommitted;
+      const interrupted = scenario === 'ready service interrupted';
+      const selectedModel = scenario === 'ready service with selected model' ? 'fixture-model' : null;
+      if (selectedModel) {
+        const backendTarget = { kind: 'backend' as const, backendId: 'qwen', sourceKind: 'built_in' as const };
+        harness.opts.backendTarget = backendTarget;
+        harness.opts.modelSelection = { v: 1, updatedAt: 1, ref: {
+          agentTargetKey: buildBackendTargetKeyV2(backendTarget), providerConnectionId: null, modelId: selectedModel,
+        } };
+      }
+      const serviceReady = createDeferred<void>();
+      if (warmService) serviceReady.resolve();
+      const reportStarted = createDeferred<void>();
+      const reportAtService = vi.fn(async () => { await serviceReady.promise; });
+      const receipt = createDeferred<BirthResult | null>();
+      const waiting = createDeferred<AbortSignal>();
+      const owner = {
+        machineResourcesPolicy: readMachineResourcesPolicyV1SnapshotFromMetadata({
+          metadata: { resourcesPolicyV1: { v: 1, processes: { toolIdleCloseMs: 42_000 } } },
+          metadataVersion: 3,
+          hasContentKey: true,
+        }),
+        reportSessionToDaemonIfRunning: vi.fn(async (
+          _options: Parameters<typeof import('@/agent/runtime/startupSideEffects').reportSessionToDaemonIfRunning>[0],
+        ) => {
+          reportStarted.resolve();
+          await serviceReady.promise;
+        }),
+        claimEnvironment: vi.fn(async (_request: ClaimRequest) => ({
+          ok: true as const, environment: { FROM_INVOCATION: 'owned' },
+          unsetEnvironmentVariableNames: [], sensitiveEnvironmentVariableNames: [],
+        })),
+        commitPendingBirth: vi.fn(async (request: BirthRequest, signal?: AbortSignal): Promise<BirthResult | null> => {
+          expect(request).toMatchObject({ attemptId: 'invocation-attempt', capability: 'fixture-capability' });
+          if (!request.waitForHome) return { kind: 'waiting_for_home' };
+          if (!signal) throw new Error('Pending birth requires the Host lifetime');
+          waiting.resolve(signal);
+          return await receipt.promise;
+        }),
+      };
+      const pendingBirthAdmission = { attemptId: 'invocation-attempt', admissionFilePath };
+      const claimOptions = {
+        env: { [HAPPIER_FOREGROUND_AGENT_RUNTIME_ADMISSION_FILE_ENV_KEY]: admissionFilePath },
+        provisionalSessionId: 'provisional', canonicalSessionId: harness.session.sessionId,
+        attemptId: pendingBirthAdmission.attemptId, foregroundPid: process.pid,
+        foregroundSatisfiedProfileSecretRequirementNames: [], owner,
+      };
+      const commitAtService = vi.spyOn(daemonControl, 'commitDaemonForegroundBirth').mockRejectedValue(new Error('Service is held before listen'));
+      const claimAtService = vi.spyOn(daemonControl, 'claimDaemonForegroundAgentRuntime').mockRejectedValue(new Error('Service is held before listen'));
+      if (warmService) {
+        commitAtService.mockImplementation(async (request, options) => {
+          const result = await owner.commitPendingBirth(request, options?.signal);
+          if (!result) throw new Error('The ready service lost its birth admission');
+          return result;
+        });
+        claimAtService.mockImplementation(request => owner.claimEnvironment(request));
+      }
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      onTestFinished(() => { commitAtService.mockRestore(); claimAtService.mockRestore(); stderr.mockRestore(); });
+      const terminalExitCode = scenario === 'nonzero exit code' ? 23 : 0;
+      const resumesNativeConversation = scenario === 'native resume after receipt';
+      const readResumedTitle = vi.fn(async () => ({ title: 'Previous native conversation', source: 'saved' as const }));
+      const closed = scenario === 'exit before join' || scenario === 'nonzero exit code' || interrupted;
+      const origin = 'https://invocation-birth.example';
+      const features = FeaturesResponseSchema.parse({ features: {}, capabilities: {
+        serverIdentity: { serverIdentityId: 'invocation-birth' },
+        session: { pendingInput: { protocolVersion: 3 } },
+      } });
+      let homeOnline = !warmAway;
+      const get = vi.isMockFunction(axios.get) ? axios.get.getMockImplementation() : undefined;
+      const homeGet = vi.spyOn(axios, 'get').mockImplementation(async (url, ...args) => {
+        if (url === `${origin}/v1/auth/ping`) {
+          if (!homeOnline) throw Object.assign(new Error('Home refused the connection'), { code: 'ECONNREFUSED' });
+          return { status: 200, data: { ok: true } };
+        }
+        if (get) return await get(url, ...args);
+        throw new Error('Unexpected request outside the invocation birth fixture');
+      });
+      const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async request => {
+        if (String(request instanceof Request ? request.url : request) !== `${origin}/v1/features`) {
+          throw new Error('Unexpected feature request outside the invocation birth fixture');
+        }
+        return Response.json(features);
+      });
+      onTestFinished(() => { homeGet.mockRestore(); fetch.mockRestore(); });
+      const transcript = createSessionTranscriptHomeStub();
+      const socket = createApiSessionSocketStub({
+        emitWithAck: (event, payload) => transcript.answer(event, payload) ?? resolveApiSessionSocketDefaultAck(event, payload),
+      });
+      const sessionClient: { current?: ApiSessionClient } = {};
+      const gate = createDeferred<NonNullable<ApiSessionClientOptions['sessionBirth']>>();
+      const leave = createDeferred<void>();
+      const nativeOpened = createDeferred<string | undefined>();
+      const localPrompt = 'Words before the receipt';
+      const localId = 'words-before-join';
+      const appPrompt = 'Reply to the App after reconnecting';
+      const appReply = 'The App reached the running Agent';
+      const appInput = createDeferred<string>();
+      const replyPublication = createDeferred<void>();
+      const processSignals = new EventEmitter();
+      const exit = vi.fn<(code: number) => void>();
+      if (interrupted) {
+        harness.deps.registerRunnerTerminationHandlersFn = options => registerRunnerTerminationHandlers({
+          ...options, process: processSignals, exit,
+        });
+        harness.runtime.reset.mockImplementation(async () => { leave.resolve(); });
+      }
+      const launchedTerminal = vi.fn(async (model: string | null) => {
+        await sessionClient.current!.enqueueUserTextMessageCommitted(localPrompt, {
+          localId, awaitDelivery: false, provenance: { kind: 'non_dependent', source: 'external' },
+        });
+        return model;
+      });
+      harness.deps.initializeBackendRunSessionFn = async (
+        options: InitializeBackendRunSessionOptions,
+        deps?: Parameters<typeof initializeBackendRunSession>[1],
+      ) => {
+        const sessionBirth = options.sessionClientOptions?.sessionBirth;
+        if (!birthAlreadyCommitted) {
+          if (!sessionBirth) throw new Error('The Host did not forward the birth receipt gate');
+          gate.resolve(sessionBirth);
+        }
+        const client = createTestApiSessionClient(ApiSessionClient, harness.opts.credentials.token,
+          createPlainSessionFixture({ id: harness.session.sessionId }), {
+            sessionBirth, localMachineId: 'machine-1', durableMutationDeliveryInitiallyActive: false,
+            transport: { serverId: 'invocation-birth', serverUrl: origin,
+              createAccountUpdatesSocket: () => createApiSessionSocketStub() as never,
+              createSessionSocketTransport: () => ({ socket: socket as never, transport: createSocketTransportAdapter(socket) }),
+            },
+          });
+        harness.session.activateDurableMutationDelivery.mockImplementation(client.activateDurableMutationDelivery.bind(client));
+        if (warmAway) {
+          harness.session.checkCurrentPublisherAuthority.mockImplementation(client.checkCurrentPublisherAuthority.bind(client));
+          if (!interrupted) {
+            // The test Agent consumes the decoded App update and reports a terminal handoff.
+            client.on('user-message', message => {
+              if (message.localId === 'away-app-input' && message.content.type === 'text') {
+                appInput.resolve(message.content.text);
+              }
+            });
+          }
+        }
+        sessionClient.current = client;
+        const opened = await initializeBackendRunSession({
+          ...options, api: { sessionSyncClient: () => harness.session },
+        }, {
+          reportSessionToDaemonIfRunningFn: deps?.reportSessionToDaemonIfRunningFn ?? reportAtService,
+          persistTerminalAttachmentInfoIfNeededFn: async () => undefined,
+          sendTerminalFallbackMessageIfNeededFn: () => undefined,
+        });
+        return resumesNativeConversation ? { ...opened, attachedToExistingSession: false } : opened;
+      };
+      const openingRefusal = Object.assign(new Error('Account prompt inventory is unreachable'), {
+        code: 'context_source_unavailable', contextSource: 'account_prompt_inventory', reason: 'unreachable',
+      });
+      const failOpeningAfterRefusedBirth = createDeferred<void>();
+      setSessionRuntimeFactory(harness.config, ({ offerResumedConversationTitle, runWithTerminalModelSelection }) => {
+        if (scenario === 'typed refusal before birth') throw openingRefusal;
+        if (scenario === 'typed opening failure after refused birth') {
+          return failOpeningAfterRefusedBirth.promise.then(() => { throw openingRefusal; });
+        }
+        if (resumesNativeConversation) offerResumedConversationTitle?.(readResumedTitle);
+        nativeOpened.resolve(sessionProcessEnvironment().AGENT_BROWSER_IDLE_TIMEOUT_MS);
+        return { operations: harness.runtime, nativeRuntime: harness.runtime,
+          terminalRemoteModeLoop: {
+            startingMode: 'terminal', remoteExitCode: 0, topology: 'shared', remoteWritable: true,
+            runTerminal: async () => {
+              if (warmService) {
+                const launch = await runWithTerminalModelSelection(async (model, withPermit) =>
+                  await withPermit(async () => await launchedTerminal(model?.modelId ?? null)));
+                if (launch.status !== 'completed' || launch.value.status !== 'completed') {
+                  throw new Error('Terminal model selection blocked the launch');
+                }
+              }
+              if (warmAway && !interrupted) {
+                const next = await Promise.race([appInput.promise.then(() => 'app'), leave.promise.then(() => 'exit')]);
+                if (next === 'app') return { type: 'switch' };
+              } else {
+                await leave.promise;
+              }
+              return { type: 'exit', code: terminalExitCode };
+            },
+            runRemote: async () => {
+              // Substitute the remote Agent process and publish its reply through the Session client.
+              expect(await appInput.promise).toBe(appPrompt);
+              await expect(sessionClient.current!.enqueueAgentMessageCommitted(
+                'qwen', { type: 'message', message: appReply }, {
+                  localId: 'away-app-reply', awaitDelivery: true, provenance: { kind: 'non_dependent', source: 'external' },
+                },
+              )).resolves.toMatchObject({ persisted: true, delivered: true });
+              replyPublication.resolve();
+              await leave.promise;
+              return 'exit';
+            },
+            onModeChange() {},
+          },
+        };
+      });
+      harness.deps.runPermissionModePromptLoopFn = runPermissionModePromptLoop;
+      const environment = { ...process.env, AGENT_BROWSER_IDLE_TIMEOUT_MS: undefined };
+      const running = runInHostedSessionScope({ environment }, () => runHostSessionRuntime({
+        ...harness.opts, startingMode: 'terminal', directory: home,
+        existingSessionId: harness.session.sessionId, sessionAttachSecret: { encryptionMode: 'plain' },
+        ...(warmService ? {} : { foregroundInvocationOwner: owner }),
+        ...(resumesNativeConversation ? { resume: 'previous-native-session' } : {}),
+        ...(birthAlreadyCommitted ? {} : { pendingBirthAdmission }),
+      }, harness.config, harness.deps));
+      void running.catch(() => {});
+      const committed = { kind: 'committed', sessionCreation: {
+        sessionId: harness.session.sessionId, attachFilePath: join(home, 'session-attach.json'),
+      } } as const;
+      try {
+        if (warmService) {
+          await vi.waitFor(() => expect(reportAtService).toHaveBeenCalledOnce());
+        } else {
+          await vi.waitFor(() => expect(owner.reportSessionToDaemonIfRunning).toHaveBeenCalledOnce());
+          await reportStarted.promise;
+        }
+        if (scenario === 'typed refusal before birth' || scenario === 'typed opening failure after refused birth') {
+          const signal = await waiting.promise;
+          if (scenario === 'typed opening failure after refused birth') {
+            receipt.resolve({ kind: 'refused', error: { kind: 'launch_error', code: 'daemon_unavailable', message: 'Fixture Home refused birth' } });
+            await expect((await gate.promise).ready).resolves.toBe(false);
+            failOpeningAfterRefusedBirth.resolve();
+          }
+          await expect(running).rejects.toBe(openingRefusal);
+          await expect((await gate.promise).ready).resolves.toBe(false);
+          expect(signal.aborted).toBe(true);
+          expect(harness.session.enqueueSessionTurnMutation).not.toHaveBeenCalled();
+          expect(harness.session.close).toHaveBeenCalledOnce();
+          return;
+        }
+        await expect(Promise.race([nativeOpened.promise, running.then(() => {
+          throw new Error('The Host ended before the Agent opened');
+        })])).resolves.toBe(warmService ? undefined : '42000');
+        if (!warmService) expect(reportAtService).not.toHaveBeenCalled();
+        if (birthAlreadyCommitted) {
+          if (warmService) {
+            await vi.waitFor(() => expect(launchedTerminal).toHaveBeenCalledExactlyOnceWith('default'));
+            expect(harness.session.checkCurrentPublisherAuthority).toHaveBeenCalled();
+            expect(commitAtService).not.toHaveBeenCalled();
+          }
+          expect(owner.commitPendingBirth).not.toHaveBeenCalled();
+          serviceReady.resolve();
+          leave.resolve();
+          await expect(running).resolves.toBe(terminalExitCode);
+          return;
+        }
+        await vi.waitFor(() => expect(owner.commitPendingBirth).toHaveBeenCalledWith(
+          expect.objectContaining({ waitForHome: true }), expect.any(AbortSignal)));
+        const signal = await waiting.promise;
+        const { ready } = await gate.promise;
+        const client = sessionClient.current;
+        if (!client) throw new Error('The Host ended before the Session client initialized');
+        await expect(claimDaemonForegroundAgentRuntimeEnvironment({ ...claimOptions, owner: warmService ? undefined : owner }))
+          .resolves.toMatchObject({ ok: true, environment: { FROM_INVOCATION: 'owned' } });
+        expect(owner.claimEnvironment).toHaveBeenCalledWith(expect.objectContaining({
+          attemptId: pendingBirthAdmission.attemptId, capability: 'fixture-capability', occurrenceId: 'invocation-qwen',
+        }));
+        if (warmService) {
+          expect(claimAtService).toHaveBeenCalledOnce();
+          expect(commitAtService).toHaveBeenCalledTimes(2);
+          await vi.waitFor(() => expect(launchedTerminal).toHaveBeenCalledExactlyOnceWith(selectedModel));
+          await launchedTerminal.mock.results[0]!.value;
+        } else {
+          expect(claimAtService).not.toHaveBeenCalled();
+          expect(commitAtService).not.toHaveBeenCalled();
+          await expect(client.enqueueUserTextMessageCommitted(localPrompt, {
+            localId, awaitDelivery: false, provenance: { kind: 'non_dependent', source: 'external' },
+          })).resolves.toMatchObject({ persisted: true, delivered: false });
+        }
+        expect(socket.connect).not.toHaveBeenCalled();
+        const assertWordsRetained = () => expect(loadSessionClientDurableMutationOutbox(harness.session.sessionId))
+          .resolves.toEqual(expect.arrayContaining([expect.objectContaining({
+            payload: expect.objectContaining({ localId, content: { t: 'plain',
+              v: expect.objectContaining({ content: { type: 'text', text: 'Words before the receipt' } }),
+            } }),
+          })]));
+        await assertWordsRetained();
+
+        if (!closed) serviceReady.resolve();
+        if (closed) {
+          if (interrupted) {
+            expect(processSignals.emit('SIGINT')).toBe(true);
+            await vi.waitFor(() => expect(exit).toHaveBeenCalledExactlyOnceWith(0));
+          } else {
+            leave.resolve();
+          }
+          await expect(running).resolves.toBe(terminalExitCode);
+          expect(signal.aborted).toBe(true);
+          receipt.resolve(committed);
+          await expect(ready).resolves.toBe(false);
+          expect(socket.connect).not.toHaveBeenCalled();
+          if (interrupted) await assertWordsRetained();
+        } else if (scenario === 'refused birth with unsent words' || scenario === 'unavailable invocation with unsent words') {
+          const message = 'Fixture Home refused birth';
+          receipt.resolve(scenario === 'refused birth with unsent words'
+            ? { kind: 'refused', error: { kind: 'launch_error', code: 'daemon_unavailable', message } } : null);
+          await expect(ready).resolves.toBe(false);
+          expect(stderr.mock.calls.map(([chunk]) => String(chunk)).join('')).toContain(
+            scenario === 'refused birth with unsent words' ? message : 'The start ended before your Home confirmed it.');
+          expect(commitAtService).not.toHaveBeenCalled();
+          expect(socket.connect).not.toHaveBeenCalled();
+          await assertWordsRetained();
+        } else {
+          if (resumesNativeConversation) {
+            expect(readResumedTitle).not.toHaveBeenCalled();
+            expect(harness.session.getMetadataSnapshot().summary).toBeUndefined();
+          }
+          homeOnline = true;
+          receipt.resolve(committed);
+          await expect(ready).resolves.toBe(true);
+          await vi.waitFor(() => expect(socket.connect).toHaveBeenCalled());
+          if (resumesNativeConversation) {
+            await vi.waitFor(() => expect(harness.session.getMetadataSnapshot().summary?.text).toBe('Previous native conversation'));
+            expect(readResumedTitle).toHaveBeenCalledOnce();
+          }
+          await expect.poll(() => loadSessionClientDurableMutationOutbox(harness.session.sessionId))
+            .toEqual([]);
+          const countPublications = (text: string) => socket.emitWithAck.mock.calls
+            .filter(([, payload]) => JSON.stringify(payload)?.includes(text)).length;
+          expect(countPublications(localPrompt)).toBe(1);
+          if (warmAway) {
+            expect(socket.connect).toHaveBeenCalledOnce();
+            expect(socket.getHandlers('update')).toHaveLength(1);
+            socket.trigger('update', {
+              id: 'away-app-update', seq: 2, createdAt: 2,
+              body: { t: 'new-message', delivery: 'full', sid: harness.session.sessionId,
+                message: { id: 'away-app-message', seq: 2, localId: 'away-app-input', messageRole: 'user',
+                  content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: appPrompt } } },
+                  createdAt: 2, updatedAt: 2 },
+              },
+            });
+            await expect(Promise.race([replyPublication.promise, running.then(() => {
+              throw new Error('The Host ended before the App reply was delivered');
+            })])).resolves.toBeUndefined();
+            expect(countPublications(appReply)).toBe(1);
+          }
+        }
+      } finally {
+        homeOnline = true;
+        leave.resolve();
+        serviceReady.resolve();
+        receipt.resolve(committed);
+        failOpeningAfterRefusedBirth.resolve();
+        try {
+          await running.catch(() => undefined);
+        } finally {
+          await sessionClient.current?.close();
+        }
+      }
+    },
+  );
+
   it('uses the admitted requester Machine for eager hosted startup', async () => {
     const home = await mkdtemp(join(tmpdir(), 'happier-runtime-requester-machine-'));
     const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);

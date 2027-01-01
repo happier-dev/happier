@@ -8,6 +8,7 @@ import { isRpcError } from '@happier-dev/protocol/rpcErrors';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 
+import type { ProjectAgentLaunchPreparationInput } from '@/workspaces/projectSetup/projectAgentLaunch';
 import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
 import { createProjectAgentNativeLaunchOwner, type ProjectSetupAnswers } from '@/workspaces/projectSetup/projectAgentNativeLaunch';
 import type { HostAgentNativeLaunchPreparation } from '@/plugins/runtime/invocation/services/exec';
@@ -102,6 +103,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     requester?: Pick<RequesterSessionRuntimeContext, 'bootstrap' | 'isCurrent'>;
     references?: Readonly<{ profileId?: string; secretReferenceOverlay?: SecretReferenceOverlayV1 }>;
     ingress?: RpcHandlerContext;
+    readAdmittedProjectPlacement?(): ProjectAgentLaunchPreparationInput['readAdmittedProjectPlacement'];
     /** Original startup/Run occurrence, retained by its existing lifecycle owner. */
     operation?: ProjectSetupOperationContext;
     /** The daemon's record of what people answered about setup in its Sessions. */
@@ -212,8 +214,9 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
         }
         // A guest's Git identity: the repository's own or the one their start brought, never the Machine owner's.
         if (withoutProject) return { gitIdentity: await resolveLaunchGitIdentity({ person: input.scopedSession?.gitIdentity ?? null, isCustodian: false }) };
+        const installedAccount = !ingress.requesterSessionBootstrap && !authorization && !ingress.machineAdmission;
+        const readAdmittedProjectPlacement = installedAccount ? input.readAdmittedProjectPlacement?.() : undefined;
         if (!owner) {
-            const installedAccount = !ingress.requesterSessionBootstrap && !authorization && !ingress.machineAdmission;
             const runtime = await observe('runtime_resolution', () => installedAccount
                 ? input.resolveInstalledAccountRuntime?.(signal) ?? Promise.resolve(null) : input.resolveRuntime(ingress)).catch((error: unknown) => {
                 // The runtime builder's custody refusal (a grantee without requester custody) keeps its own code.
@@ -336,7 +339,8 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
                 },
             });
         }
-        const prepared = await observe('project_preparation', () => owner!.prepare(signal, cwd, environment, prepareMemberProjectAccess));
+        const prepared = await observe('project_preparation', () =>
+            owner!.prepare(signal, cwd, environment, prepareMemberProjectAccess, readAdmittedProjectPlacement));
         return { ...prepared, gitIdentity: await resolveLaunchGitIdentity(readGitIdentity?.()) };
     };
     // One original occurrence owns one setup reservation and review producer.

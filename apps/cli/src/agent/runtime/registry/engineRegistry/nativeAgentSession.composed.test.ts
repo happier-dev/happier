@@ -30,6 +30,7 @@ import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/pe
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { bindRequesterSessionCredentialScope } from '@/persistence';
 import { createDeferred } from '@/testkit/async/deferred';
+import type { ForegroundInvocationOwner } from '@/agent/runtime/session/process/foregroundAgentRuntimeAdmissionClient';
 import { createFxConfigOptionsFixture } from '@/agent/acp/testkit/fxConfigOptionsFixture';
 import { applyRegisteredSessionStateFieldMutationToMetadata } from '@/api/session/client/transport/mutations/applyRegisteredSessionStateFieldMutation';
 import { resolveAgentSessionMcpLaunchConfigs, toAgentSessionMcpLaunchConfigs } from './nativeAgentSession';
@@ -17154,6 +17155,7 @@ describe('native Agent terminal transcript follow admission (ES-PEP-03/ES-PEP-05
         providerSessionId?: string;
         openSession?: (request: AgentSessionOpenRequest, context: AgentSessionRuntimeContext) => AgentSessionRuntime | Promise<AgentSessionRuntime>;
         declaresTerminalFollow?: boolean;
+        waitForJoinedAuthority?: ForegroundInvocationOwner['waitForJoinedAuthority'];
         loadCommittedBaseline?: (input?: Parameters<NonNullable<SessionClientPort['fetchCommittedTranscriptLocalIdBaseline']>>[0]) => Promise<Readonly<{
             localIds: Set<string>;
             complete: boolean;
@@ -17291,7 +17293,7 @@ describe('native Agent terminal transcript follow admission (ES-PEP-03/ES-PEP-05
                 exec: createStablePluginExecService({ signal, isOccurrenceCurrent: () => !signal.aborted,
                     resolveExecutable: async () => { throw new Error('The terminal transport is substituted'); },
                     resolvePath: async () => `/tmp/${options.agentId}` }) }),
-            externalSessionHostOperations: { bindSession },
+            ...(options.waitForJoinedAuthority ? {} : { externalSessionHostOperations: { bindSession } }),
             sessionInput: buildPluginSessionBindingInput({
                 credentials,
                 directory: `/tmp/${options.agentId}`,
@@ -17361,6 +17363,7 @@ describe('native Agent terminal transcript follow admission (ES-PEP-03/ES-PEP-05
             setThinking: () => undefined,
             memoryRecallGuidanceEnabled: false,
             runWithTerminalModelSelection,
+            ...(options.waitForJoinedAuthority ? { waitForJoinedAuthority: options.waitForJoinedAuthority } : {}),
             ...(options.waitForSavedIdentity ? { waitForProviderSessionIdPublication: options.waitForSavedIdentity } : {}),
         } as never);
         const modeLoop = (await created.prepareStartupPresentation?.())?.terminalRemoteModeLoop
@@ -17374,6 +17377,7 @@ describe('native Agent terminal transcript follow admission (ES-PEP-03/ES-PEP-05
     async function createFreshClaudeTerminalHarness(options: Readonly<{
         launch: (request: HostTerminalLaunchRequest, publishIdentity: () => Promise<void>, followedIds: readonly string[]) => Promise<unknown>;
         followUnavailableCode?: string;
+        waitForJoinedAuthority?: ForegroundInvocationOwner['waitForJoinedAuthority'];
         loadCommittedBaseline?: NonNullable<SessionClientPort['fetchCommittedTranscriptLocalIdBaseline']>;
         /** Recorded by the Agent before the follow starts; the follow replays it. */
         recordedReply?: string;
@@ -17398,6 +17402,7 @@ describe('native Agent terminal transcript follow admission (ES-PEP-03/ES-PEP-05
         harness = await createTerminalFollowHarness({
             agentId: 'claude-fresh-required-follow',
             declaresTerminalFollow: true,
+            ...(options.waitForJoinedAuthority ? { waitForJoinedAuthority: options.waitForJoinedAuthority } : {}),
             ...(options.loadCommittedBaseline ? { loadCommittedBaseline: options.loadCommittedBaseline } : {}),
             ...(options.enqueueAgentMessageCommitted
                 ? { enqueueAgentMessageCommitted: options.enqueueAgentMessageCommitted } : {}),
@@ -17493,6 +17498,44 @@ describe('native Agent terminal transcript follow admission (ES-PEP-03/ES-PEP-05
         expect(launchSignal?.aborted).toBe(true);
         expect(harness.followedIds).toEqual([]);
     });
+
+    it.each(['service_takeover_failed', 'ended'] as const)(
+        'preserves the terminal exit when foreground join returns %s',
+        async (status) => {
+            const code = 'requester_unavailable';
+            const waitingForJoin = createDeferred<void>();
+            const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            const warn = vi.spyOn(logger, 'warn');
+            onTestFinished(() => { consoleError.mockRestore(); warn.mockRestore(); });
+            const harness = await createFreshClaudeTerminalHarness({
+                waitForJoinedAuthority: async (signal) => {
+                    waitingForJoin.resolve();
+                    if (status === 'ended' && !signal.aborted) {
+                        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+                    }
+                    return status === 'ended' ? { status } : { status, code };
+                },
+                launch: async (_request, publishIdentity) => {
+                    await publishIdentity();
+                    await waitingForJoin.promise;
+                    return { type: 'process_exited', exitCode: 23 };
+                },
+            });
+            await expect(harness.modeLoop.runTerminal({ entry: 'initial' })).resolves.toEqual({ type: 'exit', code: 23 });
+            const output = consoleError.mock.calls.flat().join('\n');
+            if (status === 'service_takeover_failed') {
+                expect(warn).toHaveBeenCalledWith(
+                    expect.any(String),
+                    expect.objectContaining({ code }),
+                );
+                expect(output).toContain('The background service could not take this Session over');
+                expect(output).toContain(harness.providerSessionId);
+            } else {
+                expect(output).toBe('');
+                expect(warn).not.toHaveBeenCalled();
+            }
+        },
+    );
 
     it('stops a fresh Claude terminal when required follow refuses its published identity', async () => {
         let launchSignal: AbortSignal | undefined;

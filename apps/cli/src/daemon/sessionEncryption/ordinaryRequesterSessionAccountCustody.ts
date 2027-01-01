@@ -9,7 +9,8 @@ import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptio
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { selectHostAccountExecutionIdentityForSession, type AdmittedSessionOwnerRead } from '../agentIsolation/agentIsolationAccountCustody';
-import type { HostRequesterExecutionIdentityInput } from '../agentIsolation/agentIsolationLaunchPolicy';
+import { selectHostRequesterExecutionIdentity, type HostRequesterExecutionIdentityInput } from '../agentIsolation/agentIsolationLaunchPolicy';
+import type { SessionAgentIsolationAccountSource } from '../agentIsolation/sessionPreparation';
 import type { RequesterAccountActionCustody } from './requesterAccountActionProjection';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -59,25 +60,39 @@ export async function captureOrdinaryRequesterSessionAccountCustodyForHost(
  * Failed retained recovery never becomes ordinary global sign-in. */
 export async function readOrdinaryRequesterSessionAccountCustodyForHost(
   input: Omit<Parameters<typeof resolveRequesterSessionExecutionIdentityForHost>[0], 'runtimeContext'> & Readonly<{
-    /** Already-fetched exact owner row and admitted physical host facts. Never
-     * a caller DTO, metadata inference, or permission to replace private birth. */
+    /** The App's already-qualified physical owner for this pending foreground Session. */
+    pendingForegroundAccountSource?: Extract<SessionAgentIsolationAccountSource, { kind: 'freshAccount' }>;
+    /** Already-fetched exact owner row and admitted physical host facts. */
     captured?: Readonly<{ session: AdmittedSessionOwnerRead['session']; homeServerIdentityId: string;
       hostAccountAgent: NonNullable<HostRequesterExecutionIdentityInput['hostAccountAgent']> }>;
   }>,
 ): Promise<OrdinaryRequesterSessionAccountCustody | null> {
   input.signal?.throwIfAborted();
-  const captured = input.captured;
-  if (captured && ('requesterSessionCredentialScope' in input.credentials
+  const { captured, pendingForegroundAccountSource: pending } = input;
+  const physicalHost = captured ?? (pending && {
+    homeServerIdentityId: pending.origin.serverIdentityId, hostAccountAgent: pending.hostAccountAgent,
+  });
+  if (physicalHost && ('requesterSessionCredentialScope' in input.credentials
     || !hasStoredSessionCredentialProvenance(input.credentials)
-    || captured.homeServerIdentityId !== input.hostHomeServerIdentityId
-    || captured.hostAccountAgent.machineId !== input.machineId
-    || captured.hostAccountAgent.custodianAccountId !== input.sessionCustodianAccountId
-    || readAccountIdFromToken(input.credentials.token) !== captured.hostAccountAgent.accountId
+    || physicalHost.homeServerIdentityId !== input.hostHomeServerIdentityId
+    || physicalHost.hostAccountAgent.machineId !== input.machineId
+    || physicalHost.hostAccountAgent.custodianAccountId !== input.sessionCustodianAccountId
+    || readAccountIdFromToken(input.credentials.token) !== physicalHost.hostAccountAgent.accountId
     || !await input.isCurrent())) return null;
-  const identity = captured ? selectHostAccountExecutionIdentityForSession({ kind: 'agent', token: input.credentials.token,
-    hostAccount: captured.hostAccountAgent, hostHomeServerIdentityId: input.hostHomeServerIdentityId,
-    sessionId: input.sessionId, session: captured.session })
-    : await resolveRequesterSessionExecutionIdentityForHost({ ...input, runtimeContext: null });
+
+  let identity;
+  if (captured) {
+    identity = selectHostAccountExecutionIdentityForSession({ kind: 'agent', token: input.credentials.token,
+      hostAccount: captured.hostAccountAgent, hostHomeServerIdentityId: input.hostHomeServerIdentityId,
+      sessionId: input.sessionId, session: captured.session });
+  } else if (pending) {
+    if (pending.origin.machineId !== input.machineId) return null;
+    identity = selectHostRequesterExecutionIdentity({
+      hostAccountAgent: pending.hostAccountAgent, hostHomeServerIdentityId: input.hostHomeServerIdentityId,
+    });
+  } else {
+    identity = await resolveRequesterSessionExecutionIdentityForHost({ ...input, runtimeContext: null });
+  }
   if (identity.kind !== 'isolated' || identity.separationRequired || !input.hostHomeServerIdentityId) return null;
   const attribution = { ...identity.requester, serverId: input.serverId };
   if (input.attribution && !isDeepStrictEqual(input.attribution, attribution)) return null;

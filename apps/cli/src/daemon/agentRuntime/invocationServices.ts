@@ -1747,6 +1747,11 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   // The runner keeps the admitted launch before any process of the Run starts.
                   readRunRequest: async () => (await readRetainedExecutionRunRecord(correlationId))?.state.launch?.actionRequestAttributionV1,
                   } : { followsSessionTurns: true,
+                    readAdmittedProjectPlacement: () => {
+                      const birth = tracked.readPendingForegroundLaunch?.(sessionId);
+                      if (!birth || birth.directory !== invocationContext.cwd) return undefined;
+                      return () => birth.isCurrent() ? birth.projectPlacement : undefined;
+                    },
                     // The operation goes when the Agent opened. From then on, and in a Session that starts again by itself, nobody waits for a question.
                     reopensUnasked: () => !tracked.projectSetupOperation
                       && Boolean(tracked.agentRuntimeDaemonServiceSessionOpenAttestation || tracked.reopensSession) }),

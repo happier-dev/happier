@@ -12,6 +12,7 @@ import {
 } from '@happier-dev/protocol';
 
 import type { StoredCredentials } from '@/persistence';
+import { projectRunnerDaemonPluginServiceOperationFailure } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
 import { projectExecutionRunError, sanitizeExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import {
     clearActiveAccountSettingsSnapshot,
@@ -67,6 +68,28 @@ const settingsModel = createStablePluginSettingsModel({ pluginId: 'example.tasks
 
 describe('Account plugin Settings record storage', () => {
     afterEach(() => clearActiveAccountSettingsSnapshot());
+
+    it('names the unread Account settings when the Session process cannot connect to its Home', async () => {
+        const store = createAccountSettingsBackedSettingsRecordStore(createAccountPluginSettingsRecordStorage({
+            readCredentials: async () => plainCredentials,
+            isCurrentAccount: () => true,
+            resolveBaseUrl: () => 'https://server.example',
+            http: {
+                get: async () => {
+                    throw Object.assign(new Error('PRIVATE_REQUEST_CONTENT'), { code: 'ECONNREFUSED' });
+                },
+                post: vi.fn(),
+            },
+        }));
+        const error: unknown = await store.read(settingsModel).catch((failure: unknown) => failure);
+        const failure = projectRunnerDaemonPluginServiceOperationFailure(error, {
+            requestId: 'snapshot-request', invocationId: 'session-invocation',
+            kind: 'plugin_settings.snapshot_v1', scope: 'account',
+        });
+        expect(failure.cause).toMatchObject({ stage: 'dispatch', code: 'ECONNREFUSED' });
+        expect(failure.message).toMatch(/Account plugin settings.*Home/i);
+        expect(JSON.stringify(failure)).not.toContain('PRIVATE_REQUEST_CONTENT');
+    });
 
     it('updates and reads back the reserved record after rotating a recovery key', async () => {
         const secret = new Uint8Array(32).fill(28);

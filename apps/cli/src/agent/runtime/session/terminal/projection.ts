@@ -21,6 +21,8 @@ type TerminalProjectionSession = Readonly<{
     sessionId: string;
     enqueueSessionEventCommitted: (
         event: SessionEventMessage,
+        id?: string,
+        options?: Readonly<{ awaitDelivery?: boolean }>,
     ) => Promise<Readonly<{ persisted: boolean; delivered: boolean }>>;
     updateMetadata: (updater: (metadata: Metadata) => Metadata) => Promise<void> | void;
     updateAgentState: (updater: (state: AgentState) => AgentState) => Promise<void> | void;
@@ -30,6 +32,7 @@ type TerminalProjectionSession = Readonly<{
 
 type CreateTerminalRuntimeProjectionHostServiceParams = Readonly<{
     session: TerminalProjectionSession;
+    isAwaitingSessionBirth?: () => boolean;
     /** A protected runner's owner facts go to its daemon, which seals them with the person's key. */
     publishOwnerRuntimeFacts?: PublishSessionOwnerRuntimeFacts;
     subagents?: HostSubagentStore;
@@ -57,15 +60,17 @@ function normalizeCompletionStatus(
 async function publishSwitchEvent(
     session: TerminalProjectionSession,
     projection: HostTerminalControlProjection,
+    pendingBirth: boolean,
 ): Promise<Readonly<{ persisted: boolean; delivered: boolean }> | null> {
     if (projection.localControl === 'unsupported') return null;
     if (projection.target !== 'local' && projection.target !== 'remote') {
         return null;
     }
-    return await session.enqueueSessionEventCommitted({
-        type: 'switch',
-        mode: projection.target,
-    });
+    const event = { type: 'switch', mode: projection.target } as const;
+    // Persist the initial switch even when the Home cannot yet receive it.
+    return pendingBirth
+        ? await session.enqueueSessionEventCommitted(event, undefined, { awaitDelivery: false })
+        : await session.enqueueSessionEventCommitted(event);
 }
 
 function publishAgentControlState(
@@ -185,7 +190,7 @@ export function createTerminalRuntimeProjectionHostService(
         publishControlState: async (projection) => {
             let admission: Awaited<ReturnType<typeof publishSwitchEvent>>;
             try {
-                admission = await publishSwitchEvent(params.session, projection);
+                admission = await publishSwitchEvent(params.session, projection, params.isAwaitingSessionBirth?.() === true);
             } catch (error) {
                 await publishAgentControlState(params.session, projection, logPrefix);
                 throw error;

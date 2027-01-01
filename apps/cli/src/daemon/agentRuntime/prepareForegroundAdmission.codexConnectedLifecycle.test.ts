@@ -4,6 +4,7 @@ import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListRe
 import { parseConnectedAccountRequestAuthCapabilityDocument } from '@happier-dev/agents/request-auth';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 import { createConnectedAccountRequestAuthService } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService';
+import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { createForegroundAdmissionError } from '@/cli/foregroundAdmissionFailure';
 import { admitDaemonForegroundAgentRuntime } from '@/daemon/controlClient';
 import { readFile, stat } from 'node:fs/promises';
@@ -13,7 +14,7 @@ import { z } from 'zod/mini';
 import { configuration } from '@/configuration';
 import type { TrackedSession } from '@/daemon/types';
 import { createForegroundAgentRuntimeAdmissionOwner as createForegroundAdmission,
-  type PreparedForegroundAgentRuntimeAdmission } from './foregroundAdmission';
+  type ForegroundRetainedRunner, type PreparedForegroundAgentRuntimeAdmission } from './foregroundAdmission';
 import { withRealForegroundAdmissionFixture } from './foregroundAdmission.testkit';
 import { createCodexForegroundConnectedAccountFixture } from './prepareForegroundAdmission.codexConnectedServices.testkit';
 import { promoteForegroundDaemonServiceAuthority as promoteForegroundAuthority } from './promoteForegroundDaemonServiceAuthority';
@@ -30,6 +31,8 @@ import { spawnTestProcess, waitForProcessExit } from '@/testkit/process/spawn';
 import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
 import {
   FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH,
+  foregroundJoinConnectedState,
+  ForegroundJoinConnectedStateSchema,
   ForegroundAgentRuntimeAdmissionRequestV1Schema,
   ForegroundAgentRuntimeAdmissionResponseV1Schema,
   HAPPIER_FOREGROUND_AGENT_RUNTIME_ADMISSION_FILE_ENV_KEY,
@@ -187,7 +190,8 @@ describe('foreground Codex Connected Account lifecycle through real materializat
     }
   });
 
-  it('refreshes promoted foreground Sessions and retires exact authority without deleting their shared Account home', async () => {
+  it.each([false, true])('refreshes the selected OAuth home and retires only that Session (held service: %s)', async held => {
+    let retained: import('./foregroundAdmission').ForegroundRetainedRunner | undefined;
     const registry = new ConnectedServiceRuntimeRegistry();
     let account!: Awaited<ReturnType<typeof createQualifiedNativeRefreshHarness>>;
     await withRealForegroundAdmissionFixture({
@@ -204,7 +208,7 @@ describe('foreground Codex Connected Account lifecycle through real materializat
         'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' },
       } };
       const admission = createForegroundAdmission({
-        connectedServiceRuntimeRegistry: registry,
+        ...(held ? { onRetained(runner) { retained = runner; } } : { connectedServiceRuntimeRegistry: registry }),
         prepare: async (request) => {
           const result = await fixture.prepare({ connectedServices, sessionId: request.sessionId,
             attemptId: request.attemptId, foregroundPid: request.foregroundPid }, {
@@ -238,8 +242,16 @@ describe('foreground Codex Connected Account lifecycle through real materializat
             happySessionId: input.canonicalSessionId,
             createdAt: markerTime, updatedAt: markerTime, processStartTimeMs: input.runner.processStartTimeMs,
             processCommandHash: input.runner.processCommandHash });
-          const promoted = await promoteForegroundAuthority({ ...input, trackedSessions, happyHomeDir: fixture.home,
-            publicReleaseRing: configuration.publicReleaseRing });
+          const scope = { trackedSessions, happyHomeDir: fixture.home, publicReleaseRing: configuration.publicReleaseRing };
+          const promoted = held
+            ? await promoteForegroundAuthority({
+                ...scope, joinedHttpPort: claimInput.httpPort, connectedServiceRuntimeRegistry: registry,
+                canonicalSessionId: input.canonicalSessionId, foregroundPid: input.foregroundPid,
+                authorityFilePath: input.authorityFilePath, capabilityDigest: input.capabilityDigest,
+                invocationContext: input.invocationContext, spawnOptions: input.spawnOptions,
+                ...ForegroundJoinConnectedStateSchema.parse(JSON.parse(JSON.stringify(foregroundJoinConnectedState(input)))),
+              })
+            : await promoteForegroundAuthority({ ...input, ...scope });
           if (promoted) {
             const authority = await readForegroundAuthority({ happyHomeDir: fixture.home,
               publicReleaseRing: configuration.publicReleaseRing, path: input.authorityFilePath,
@@ -270,6 +282,12 @@ describe('foreground Codex Connected Account lifecycle through real materializat
             foregroundSatisfiedProfileSecretRequirementNames: [] });
           expect(claimed.ok, claimed.ok ? undefined : claimed.error.code).toBe(true);
           if (!claimed.ok) throw new Error(claimed.error.code);
+          if (held) {
+            expect(registry.getBySessionId(sessionId)).toBeNull();
+            if (!retained) throw new Error('Foreground claim did not retain the runner');
+            await retained.publish(claimInput.httpPort);
+            retained = undefined;
+          }
           // Real materialization and the foreground claim must carry the same
           // admitted Account into native open, not only credential-bearing env.
           writeDaemonState({ pid: foregroundPid, httpPort: 40123, controlToken: 'synthetic-control',
@@ -297,7 +315,7 @@ describe('foreground Codex Connected Account lifecycle through real materializat
         expect(registry.getBySessionId(claimInput.canonicalSessionId)).toMatchObject({
           pid: fixture.foregroundPid, agentId: 'codex',
           materializationKey: provisionalSessionId,
-          exactPurposeBindingSubjectId: `agent-session:${claimInput.canonicalSessionId}`,
+          ...(!held ? { exactPurposeBindingSubjectId: `agent-session:${claimInput.canonicalSessionId}` } : {}),
         });
         secondForeground = spawnTestProcess(process.execPath, fixture.foregroundProcessArgs);
         await once(secondForeground, 'spawn');
@@ -372,6 +390,7 @@ describe('foreground Codex Connected Account lifecycle through real materializat
         await expect(account.purposeRuntime.owner.getBinding(secondExactPurpose)).resolves.toMatchObject({ account: account.account });
         expect(JSON.parse(await readFile(join(secondNativeHome, 'auth.json'), 'utf8'))).toMatchObject({ access_token: 'access-fresh' });
         await admission.releaseSession(secondSessionId);
+        if (held) registry.unregisterPid(secondForeground.pid);
         expect(registry.getBySessionId(secondSessionId)).toBeNull();
         await expect(account.purposeRuntime.owner.getBinding(secondExactPurpose)).resolves.toBeNull();
         await expect(account.purposeRuntime.owner.materialize({ ...secondExactPurpose,
@@ -381,6 +400,7 @@ describe('foreground Codex Connected Account lifecycle through real materializat
         expect(registry.getBySessionId(claimInput.canonicalSessionId)).not.toBeNull();
         await expect(account.purposeRuntime.owner.getBinding(exactPurpose)).resolves.toMatchObject({ account: account.account });
         await admission.releaseSession(claimInput.canonicalSessionId);
+        if (held) registry.unregisterPid(fixture.foregroundPid);
         expect(registry.getBySessionId(claimInput.canonicalSessionId)).toBeNull();
         await expect(account.purposeRuntime.owner.getBinding(exactPurpose)).resolves.toBeNull();
         await expect(account.purposeRuntime.owner.materialize({ ...exactPurpose,
@@ -551,6 +571,128 @@ describe('foreground Codex Connected Account lifecycle through real materializat
       await account.cleanup();
     }
   });
+
+  it('refuses direct Team material before opening credentials when Session birth fails', async () => {
+    const account = await createCodexForegroundConnectedAccountFixture();
+    try {
+      await withRealForegroundAdmissionFixture({ runtimeOptions: account.runtimeOptions }, async fixture => {
+        const error = { kind: 'launch_error', code: 'session_creation_failed', message: 'Home refused creation' } as const;
+        const result = await fixture.prepare({ sessionBirth: {}, connectedServices: { v: 2, bindingsByServiceId: {
+          'happier.agent.codex/openai-codex': { source: 'team_resource', resourceId: 'team-share', deliveryMode: 'direct',
+            disclosedMember: { service: account.service, accountId: 'work' } },
+        } } }, {
+          ...await account.dependenciesFor(fixture.runtime.registry, fixture.directory),
+          commitSessionBirth: async () => ({ ok: false, error }),
+        });
+        expect(result).toMatchObject({ ok: false, error });
+        expect(account.requestPaths).not.toContain('/v4/connect/qualified/credential');
+        expect(account.materializations).toHaveLength(0);
+      });
+    } finally {
+      await account.cleanup();
+    }
+  });
+
+  it.each(['attach', 'exit', 'publication refusal', 'promotion refusal', 'claim failure'] as const)(
+    'keeps one foreground claim and pending birth through %s', async outcome => {
+      const account = await createCodexForegroundConnectedAccountFixture();
+      try {
+        await withRealForegroundAdmissionFixture({ runtimeOptions: account.runtimeOptions }, async fixture => {
+          const dependencies = await account.dependenciesFor(fixture.runtime.registry, fixture.directory);
+          const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'account', creationKey: 'foreground' });
+          const sessionCreation = { sessionId: claimInput.canonicalSessionId, attachFilePath: join(fixture.home, 'attach') };
+          const request = fixture.request({ connectedServices: account.connectedServices, sessionBirth: { sessionCreationTag } });
+          const retained: ForegroundRetainedRunner[] = [];
+          const counts = { activation: 0, claim: 0, cleanup: 0, birth: 0, promotion: 0 };
+          const owner = createForegroundAdmission({
+            prepare: async (input, signal) => {
+              const result = await fixture.prepare(input, {
+                ...dependencies, signal,
+                activateSessionPurposeBindings: binding => {
+                  counts.activation++;
+                  return account.owner.activateSessionPurposeBindings(binding);
+                },
+              });
+              if (!result.ok) return result;
+              const { prepared } = result;
+              return { ok: true, prepared: {
+                ...prepared, sessionCreation, pendingBirth: { sessionCreationTag, commit: async () => {
+                  counts.birth++;
+                  return { kind: 'committed', sessionCreation };
+                } },
+                claim: async claim => { counts.claim++; return await prepared.claim(claim); },
+                cleanup: async () => { counts.cleanup++; await prepared.cleanup(); },
+              } };
+            },
+            onRetained: runner => {
+              if (outcome === 'claim failure') throw new Error('Foreground invocation closed');
+              retained.push(runner);
+            },
+            promoteDaemonServiceAuthority: async input => {
+              counts.promotion++;
+              const document = JSON.parse(await readFile(input.authorityFilePath, 'utf8'));
+              expect(document.httpPort).toBe(43127);
+              expect(document.sessionId).toBe(sessionCreation.sessionId);
+              expect(document.runner).toEqual(input.runner);
+              expect(document.retainedAgent).toEqual(input.retainedAgent);
+              return outcome !== 'promotion refusal';
+            },
+          });
+          try {
+            const admitted = await owner.admit(request);
+            if (!admitted.ok) throw new Error(admitted.error.code);
+            const { descriptor, admissionFilePath, authorityFilePath } = admitted.capability;
+            const capability = z.looseObject({ capability: z.string() }).parse(JSON.parse(await readFile(admissionFilePath, 'utf8'))).capability;
+            const claim = () => owner.claimEnvironment({
+              v: 1, attemptId: request.attemptId, provisionalSessionId: request.sessionId,
+              canonicalSessionId: sessionCreation.sessionId, foregroundPid: fixture.foregroundPid, capability,
+              pluginId: descriptor.pluginId, agentId: descriptor.agentId, occurrenceId: descriptor.occurrenceId,
+              sourceCustody: descriptor.sourceCustody, foregroundSatisfiedProfileSecretRequirementNames: [],
+              nativeHomeSourceEnvironmentValue: null,
+            });
+            if (outcome === 'claim failure') {
+              await expect(claim()).rejects.toThrow('Foreground invocation closed');
+              await vi.waitFor(() => expect(stat(admissionFilePath)).rejects.toMatchObject({ code: 'ENOENT' }));
+            } else {
+              const claimed = await claim();
+              if (!claimed.ok) throw new Error(claimed.error.code);
+              expect(claimed.environment.CODEX_HOME).toBe(account.materializations[0]?.env[HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY]);
+              await expect(stat(authorityFilePath)).rejects.toMatchObject({ code: 'ENOENT' });
+              expect(counts.promotion).toBe(0);
+              expect(retained).toHaveLength(1);
+              await expect(claim()).rejects.toThrow();
+              await expect(owner.admit({ ...request, attemptId: 'second', sessionId: sessionCreation.sessionId })).rejects.toThrow();
+              const runner = retained[0]!;
+              if (outcome === 'exit') {
+                await owner.releaseSession(sessionCreation.sessionId);
+                await expect(runner.publish(43127)).rejects.toThrow();
+              } else if (outcome === 'publication refusal') {
+                await expect(runner.publish(0)).rejects.toThrow();
+              } else if (outcome === 'promotion refusal') {
+                await expect(runner.publish(43127)).rejects.toThrow();
+              } else {
+                await runner.publish(43127);
+                await expect(runner.publish(43128)).rejects.toThrow();
+                await expect(owner.commitPendingBirth({ attemptId: request.attemptId, capability }))
+                  .resolves.toEqual({ kind: 'committed', sessionCreation });
+              }
+            }
+            await owner.release(request.attemptId, request.sessionId);
+            if (outcome === 'attach') await expect(stat(authorityFilePath)).resolves.toBeDefined();
+            else await expect(stat(authorityFilePath)).rejects.toMatchObject({ code: 'ENOENT' });
+            await expect(stat(admissionFilePath)).rejects.toMatchObject({ code: 'ENOENT' });
+            expect(account.materializations).toHaveLength(1);
+            expect(counts).toEqual({ activation: 1, claim: 1, cleanup: 1,
+              birth: outcome === 'attach' ? 1 : 0, promotion: outcome === 'attach' || outcome === 'promotion refusal' ? 1 : 0 });
+          } finally {
+            await owner.dispose();
+          }
+        });
+      } finally {
+        await account.cleanup();
+      }
+    },
+  );
 
   it('retires a failed foreground claim and its bootstrap files without deleting the Account home', async () => {
     const account = await createCodexForegroundConnectedAccountFixture();

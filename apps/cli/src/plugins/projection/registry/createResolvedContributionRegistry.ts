@@ -54,7 +54,7 @@ import type {
     ResolvedPluginContributionPointDeclaration,
     ResolvedTargetedPluginContributionDeclaration,
 } from './types';
-import { resolveAdmittedTargetedContributions } from './targetedContributions';
+import { dropTargetedContributionAdmissionDiagnostics, resolveAdmittedTargetedContributions } from './targetedContributions';
 import { isPluginAdmissionExclusion } from './normalize/admission';
 import {
     isExecutableManagedDependency,
@@ -126,14 +126,15 @@ function freezeQualifiedContributions<T extends ResolvedQualifiedContribution>(
     return Object.freeze(sorted);
 }
 
-export function createResolvedContributionRegistry(inputs: ResolvedContributionInputs): ResolvedContributionRegistry {
-    const materializationIdsByPluginId = Object.freeze(Object.fromEntries(
-        Object.entries(inputs.materializationIdsByPluginId ?? {}).flatMap(([pluginId, materializationId]) => (
-            typeof materializationId === 'string' && materializationId.trim().length > 0
-                ? [[pluginId, materializationId] as const]
-                : []
-        )),
-    ));
+type GenerationSelection = Pick<ResolvedContributionInputs, 'immutableGenerationIdsByPluginId' | 'occurrenceIdsByPluginId'>;
+
+function resolveOccurrenceBindings(inputs: GenerationSelection & Pick<ResolvedContributionRegistry,
+    'actions' | 'events' | 'pluginDeclarations' | 'unavailablePlugins' | 'pluginDiagnosticsByPluginId'
+    | 'pluginContributionPoints' | 'targetedPluginContributions' | 'uiRenderersV2'> & Readonly<{
+        actionsById: ReadonlyMap<string, ResolvedActionContribution>;
+    }>) {
+    const { actions, actionsById, events = [], pluginContributionPoints = [],
+        targetedPluginContributions = [], uiRenderersV2 = [] } = inputs;
     const immutableGenerationIdsByPluginId = Object.freeze(Object.fromEntries(
         Object.entries(inputs.immutableGenerationIdsByPluginId ?? {}).flatMap(([pluginId, immutableGenerationId]) => (
             typeof immutableGenerationId === 'string' && immutableGenerationId.trim().length > 0
@@ -145,6 +146,37 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
         Object.entries(inputs.occurrenceIdsByPluginId ?? {}).flatMap(([pluginId, occurrenceId]) => (
             typeof occurrenceId === 'string' && occurrenceId.trim().length > 0
                 ? [[pluginId, occurrenceId] as const]
+                : []
+        )),
+    ));
+    const targetedAdmission = resolveAdmittedTargetedContributions({
+        unavailablePlugins: inputs.unavailablePlugins,
+        pluginContributionPoints,
+        targetedPluginContributions,
+        actions,
+        uiRenderersV2,
+        occurrenceIdsByPluginId,
+    });
+    const pluginDiagnosticsByPluginId = mergePluginDiagnostics(
+        inputs.pluginDiagnosticsByPluginId,
+        targetedAdmission.diagnosticsByPluginId,
+    );
+    const automationEligibleEvents = deriveAutomationEligibleEvents({
+        events,
+        actionsById,
+        occurrenceIdsByPluginId,
+        pluginDeclarations: inputs.pluginDeclarations,
+    });
+
+    return { immutableGenerationIdsByPluginId, occurrenceIdsByPluginId, targetedAdmission,
+        pluginDiagnosticsByPluginId, automationEligibleEvents };
+}
+
+export function createResolvedContributionRegistry(inputs: ResolvedContributionInputs): ResolvedContributionRegistry {
+    const materializationIdsByPluginId = Object.freeze(Object.fromEntries(
+        Object.entries(inputs.materializationIdsByPluginId ?? {}).flatMap(([pluginId, materializationId]) => (
+            typeof materializationId === 'string' && materializationId.trim().length > 0
+                ? [[pluginId, materializationId] as const]
                 : []
         )),
     ));
@@ -287,18 +319,6 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
     const targetedPluginContributions: readonly ResolvedTargetedPluginContributionDeclaration[] = Object.freeze([
         ...(inputs.targetedPluginContributions ?? []),
     ]);
-    const targetedAdmission = resolveAdmittedTargetedContributions({
-        unavailablePlugins: inputs.unavailablePlugins,
-        pluginContributionPoints,
-        targetedPluginContributions,
-        actions,
-        uiRenderersV2,
-        occurrenceIdsByPluginId,
-    });
-    const pluginDiagnosticsByPluginId = mergePluginDiagnostics(
-        scmBackendsResult.pluginDiagnosticsByPluginId,
-        targetedAdmission.diagnosticsByPluginId,
-    );
     const accountCollectionKeys = new Set<string>();
     for (const accountCollection of accountCollections) {
         const key = resolveAccountCollectionContributionRegistryKey(accountCollection);
@@ -449,11 +469,13 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
         eventsById.set(eventRegistryId, event);
     }
 
-    const automationEligibleEvents = deriveAutomationEligibleEvents({
-        events,
-        actionsById,
-        occurrenceIdsByPluginId,
-        pluginDeclarations: inputs.pluginDeclarations,
+    const { immutableGenerationIdsByPluginId, occurrenceIdsByPluginId, targetedAdmission,
+        pluginDiagnosticsByPluginId, automationEligibleEvents } = resolveOccurrenceBindings({
+        actions, actionsById, events, pluginContributionPoints, targetedPluginContributions, uiRenderersV2,
+        pluginDeclarations: inputs.pluginDeclarations, unavailablePlugins: inputs.unavailablePlugins,
+        pluginDiagnosticsByPluginId: scmBackendsResult.pluginDiagnosticsByPluginId,
+        immutableGenerationIdsByPluginId: inputs.immutableGenerationIdsByPluginId,
+        occurrenceIdsByPluginId: inputs.occurrenceIdsByPluginId,
     });
 
     for (const profile of executionRunProfiles) {
@@ -603,6 +625,24 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
         providersByContributionKey: Object.freeze(providersByContributionKey),
         pluginDiagnosticsByPluginId,
     });
+}
+
+/** Only occurrences changed. Keep the already resolved declaration tables and
+ * rebuild every binding that names a live occurrence from the committed set. */
+export function bindResolvedRegistryOccurrences(
+    registry: ResolvedContributionRegistry,
+    selection: GenerationSelection,
+): ResolvedContributionRegistry {
+    const pluginDiagnosticsByPluginId = dropTargetedContributionAdmissionDiagnostics(registry.pluginDiagnosticsByPluginId);
+    // Partial caller projections without the resolved Action index need the normal merge.
+    if (!registry.actionsById) return createResolvedContributionRegistry({ ...registry, ...selection, pluginDiagnosticsByPluginId });
+    const { targetedAdmission, ...bindings } = resolveOccurrenceBindings({
+        ...selection, pluginDiagnosticsByPluginId, actions: registry.actions, actionsById: registry.actionsById,
+        events: registry.events, pluginDeclarations: registry.pluginDeclarations, unavailablePlugins: registry.unavailablePlugins,
+        pluginContributionPoints: registry.pluginContributionPoints, targetedPluginContributions: registry.targetedPluginContributions,
+        uiRenderersV2: registry.uiRenderersV2,
+    });
+    return Object.freeze({ ...registry, ...bindings, readAdmittedTargetedContributions: targetedAdmission.read });
 }
 
 function readEventRegistryId(event: ResolvedEventContribution): string {

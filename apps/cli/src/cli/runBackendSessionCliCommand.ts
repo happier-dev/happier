@@ -174,6 +174,14 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
     if (hostedScope) hostedScope.runnerBootstrapStartedAt ??= startupStartedAt;
     const terminalExecutionTarget = sessionEnvironment[TERMINAL_SESSION_EXECUTION_TARGET_ENV_KEY];
     delete sessionEnvironment[TERMINAL_SESSION_EXECUTION_TARGET_ENV_KEY];
+    const lifetime = new AbortController();
+    const invocationSignal = params.context.signal ? AbortSignal.any([lifetime.signal, params.context.signal]) : lifetime.signal;
+    let invocation: Awaited<ReturnType<typeof import('@/daemon/agentRuntime/foregroundPreparation').createForegroundInvocation>> = null;
+    const currentInvocation = () => invocation;
+    const releaseAttempt = async (request: import('@/daemon/agentRuntime/foregroundAdmissionContract').ForegroundAgentRuntimeReleaseRequestV1) => {
+      if (invocation) return await invocation.release(request.attemptId, request.sessionId);
+      return await (await import('@/daemon/controlClient')).releaseDaemonForegroundAgentRuntime(request);
+    };
     let releaseForegroundAdmission: (() => void | Promise<void>) | null = null;
     let restoreForegroundRuntimeEnvironment: (() => void) | null = null;
     const foregroundHandoffComplete = Symbol('foregroundHandoffComplete');
@@ -203,7 +211,12 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
       const cleanup = releaseForegroundAdmission;
       releaseForegroundAdmission = null;
       try {
-        await cleanup?.();
+        lifetime.abort();
+        try { await cleanup?.(); } finally {
+          const local = currentInvocation();
+          invocation = null;
+          await local?.dispose();
+        }
       } catch (error) {
         void error;
         logger.warn('[session] Foreground admission cleanup failed', {
@@ -350,14 +363,14 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         ?? await readStoredCredentials().catch(returnNullOnCliReloginRequired);
       let machineId: string;
       if (!credentials) {
-        const auth = await (await import('@/ui/auth')).authAndSetupMachineIfNeeded();
+        const auth = await (await import('@/ui/auth')).authAndSetupMachineIfNeeded({ deferDaemonAutostart: Boolean(params.runtimeAuthorityAgentId) });
         credentials = auth.credentials;
         machineId = auth.machineId;
       } else {
         machineId = sessionStart?.machineId
           ?? (await (await import('@/ui/auth')).ensureMachineIdForCredentials(credentials)).machineId;
         if (
-          shouldAutoStartDaemonAfterAuth({
+          !params.runtimeAuthorityAgentId && shouldAutoStartDaemonAfterAuth({
             env: sessionEnvironment,
             isDaemonProcess: configuration.isDaemonProcess,
             startedBy,
@@ -369,6 +382,22 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         }
       }
 
+      const service = startedBy !== 'daemon' && params.runtimeAuthorityAgentId
+        ? (await import('@/daemon/ensureDaemon')).startSessionService(invocationSignal) : null;
+      void service?.ready.catch(() => undefined);
+      const localStart = service && !normalizedExistingSessionId && !resume && !parsed.nativeForkSource
+        && !parsed.typedText && !parsed.sessionCreationCorrespondence && !params.context.explicitServerSelection
+        && terminalExecutionTarget === undefined && process.stdin.isTTY && process.stdout.isTTY
+        && !credentials.requesterSessionCredentialScope && credentials.credentialProvenance !== 'api_token'
+        ? service.starting.then(async starting => {
+            if (!starting) return null;
+            const preparation = await import('@/daemon/agentRuntime/foregroundPreparation');
+            return await preparation.readForegroundInvocation({
+              credentials, machineId, signal: invocationSignal, service, processEnv: sessionEnvironment,
+            });
+          }) : null;
+      if (!localStart) service?.start();
+      void localStart?.catch(() => undefined);
       let accountSettingsContext: AccountSettingsContext | null = sessionStart?.accountSettingsContext ?? null;
       recordStartupPhase('credentials_and_machine');
       const profileAgentId = params.agentIdForAccountSettings;
@@ -402,7 +431,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         }
       } else if (!accountWithheld && !accountSettingsContext && (params.agentIdForAccountSettings || params.loadAccountSettings || profileQuery)) {
         const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
-        const accountSettingsBootstrapMode = profileQuery ? 'blocking' : 'fast';
+        const accountSettingsBootstrapMode = profileQuery || (localStart && await service?.starting) ? 'blocking' : 'fast';
         const snapshot = await bootstrapAccountSettingsContext({
           ...(profileAgentId ? { agentId: profileAgentId } : {}),
           credentials,
@@ -505,7 +534,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         occurrenceId: string;
         sourceCustody: PluginSourceCustodyV1;
         withheldHostEnvironmentNames: readonly string[];
-        pendingBirthAdmission?: BirthPending['capability'];
+        pendingBirthAdmission?: BirthPending['capability'] & Pick<BirthPending['birth'], 'projectPlacement' | 'codingSources'>;
       }> | null = null;
       let admittedPermission: Readonly<{ mode: PermissionMode; updatedAt?: number }> | undefined = bootstrap?.admittedPermission;
       let admitForegroundRuntime:
@@ -533,14 +562,15 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             'Foreground Profile admission requires an exact account settings scope',
           );
         }
-        const [{ ensureDaemonRunningForSessionCommand }, { admitDaemonForegroundAgentRuntime, releaseDaemonForegroundAgentRuntime }, { projectResolvedAgentBackendTarget }] = await Promise.all([
-          import('@/daemon/ensureDaemon'),
+        const [{ admitDaemonForegroundAgentRuntime }, { projectResolvedAgentBackendTarget }] = await Promise.all([
           import('@/daemon/controlClient'),
           import('@/session/creation/resolveSessionCreationAgentTarget'),
         ]);
-        await ensureDaemonRunningForSessionCommand();
+
 
         const spawnAndAttach = async (executionTarget: SessionExecutionTargetV1, attemptId: string): Promise<never> => {
+          service?.start();
+          await service?.ready;
           const [{ requestDaemonSignedRootActionExecution }, { readAgentCatalogSnapshot },
             { SessionSpawnNewActionInputV2Schema }, { SessionSpawnNewMachineActionResultV1Schema }, { handleAttachCommand }] = await Promise.all([
             import('@/daemon/controlClient'), import('@/agent/catalog/snapshot'),
@@ -612,7 +642,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             || params.context.explicitServerSelection
             || !process.stdin.isTTY || !process.stdout.isTTY,
           );
-          const admission = await admitDaemonForegroundAgentRuntime({
+          const request: import('@/daemon/agentRuntime/foregroundAdmissionContract').ForegroundAgentRuntimeAdmissionRequestV1 = {
             v: 1,
             attemptId,
             sessionId: providerSessionId,
@@ -665,9 +695,33 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
               : {}),
             ...(resume ? { vendorResumeId: resume } : {}),
             ...(parsed.nativeForkSource ? { nativeFork: true as const } : {}),
-          }, {
-            ...(params.context.signal ? { signal: params.context.signal } : {}),
-          });
+          };
+          if (!requireCommittedBirth && localStart && !request.sessionBirth?.initialAccess
+            && !request.sessionBirth?.primaryTeamId && !request.sessionBirth?.teamCredentialBindings) {
+            try {
+              const facts = await localStart;
+              if (facts) {
+                const preparation = await import('@/daemon/agentRuntime/foregroundPreparation');
+                invocation = await preparation.createForegroundInvocation(facts, request);
+              }
+            } catch (error) {
+              if (error instanceof Error) throw error;
+              const { ProviderErrorV1Schema } = await import('@happier-dev/protocol/providers/errors');
+              const refusal = ProviderErrorV1Schema.safeParse(error);
+              if (!refusal.success) throw error;
+              throw Object.assign(createForegroundAdmissionError(refusal.data), { code: refusal.data.code });
+            }
+          }
+          if (!invocation) {
+            service?.start();
+            await service?.ready;
+          }
+          const admission = invocation
+            ? await invocation.admit({
+                ...(await import('@/daemon/agentRuntime/foregroundAdmissionContract')).ForegroundAgentRuntimeAdmissionRequestV1Schema.parse(request),
+                machineId,
+              }, invocationSignal)
+            : await admitDaemonForegroundAgentRuntime(request, { signal: params.context.signal });
           if (!admission.ok) {
             if (admission.sessionSpawnRequired) {
               return await spawnAndAttach({
@@ -678,7 +732,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             throw createForegroundAdmissionError(admission.error);
           }
           if (admission.birth && requireCommittedBirth) {
-            await releaseDaemonForegroundAgentRuntime({
+            await releaseAttempt({
               v: 1, attemptId, sessionId: providerSessionId,
             }).catch(() => undefined);
             if (parsed.typedText) {
@@ -712,7 +766,8 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
               occurrenceId: admission.capability.descriptor.occurrenceId,
               sourceCustody: admission.capability.descriptor.sourceCustody,
               withheldHostEnvironmentNames,
-              ...(admission.birth ? { pendingBirthAdmission: admission.capability } : {}),
+              ...(admission.birth ? { pendingBirthAdmission: { ...admission.capability,
+                projectPlacement: admission.birth.projectPlacement, codingSources: admission.birth.codingSources } } : {}),
             }),
             reservedEnvironmentVariableNames:
               admission.launchPolicy.reservedEnvironmentVariableNames,
@@ -748,7 +803,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           const activeClaim = foregroundAdmissionClaim;
           foregroundAdmissionClaim = null;
           if (!activeClaim) return;
-          await releaseDaemonForegroundAgentRuntime({
+          await releaseAttempt({
             v: 1,
             attemptId: activeClaim.attemptId,
             sessionId: activeClaim.sessionId,
@@ -815,7 +870,9 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             });
             if (foregroundAdmissionClaim) {
               const { resolveDaemonForegroundAgentRuntimeSessionOptions } = await import('@/daemon/controlClient');
-              const resolved = await resolveDaemonForegroundAgentRuntimeSessionOptions({
+              const resolveOptions: typeof resolveDaemonForegroundAgentRuntimeSessionOptions =
+                currentInvocation()?.resolveSessionRuntimePreferences ?? resolveDaemonForegroundAgentRuntimeSessionOptions;
+              const resolved = await resolveOptions({
                 v: 1,
                 attemptId: foregroundAdmissionClaim.attemptId,
                 sessionId: foregroundAdmissionClaim.sessionId,
@@ -982,6 +1039,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             }
             const { claimDaemonForegroundAgentRuntimeEnvironment } = await import('@/agent/runtime/session/process/foregroundAgentRuntimeAdmissionClient');
             return await claimDaemonForegroundAgentRuntimeEnvironment({
+              owner: currentInvocation() ?? undefined,
               env: {
                 [HAPPIER_FOREGROUND_AGENT_RUNTIME_ADMISSION_FILE_ENV_KEY]:
                   activeClaim.admissionFilePath,
@@ -1056,7 +1114,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             const staleClaim = foregroundAdmissionClaim;
             foregroundAdmissionClaim = null;
             if (staleClaim) {
-              await (await import('@/daemon/controlClient')).releaseDaemonForegroundAgentRuntime({
+              await releaseAttempt({
                 v: 1,
                 attemptId: staleClaim.attemptId,
                 sessionId: staleClaim.sessionId,
@@ -1085,7 +1143,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
                 retryAdmission.claim.sourceCustody,
               )
             ) {
-              await (await import('@/daemon/controlClient')).releaseDaemonForegroundAgentRuntime({
+              await releaseAttempt({
                 v: 1,
                 attemptId: retryAdmission.claim.attemptId,
                 sessionId: retryAdmission.claim.sessionId,
@@ -1179,7 +1237,10 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
       const { getSessionHostBridge } = await import('@/agent/runtime/bridges/session/SessionHostBridge');
       const sessionHostBridge = getSessionHostBridge();
       recordStartupPhase('launch_options');
+      const activeInvocation = currentInvocation();
       const hostOptions = {
+        ...(activeInvocation ? { admittedMachineId: machineId, foregroundInvocationOwner: activeInvocation } : {}),
+        ...(activeInvocation?.lease ? { pluginRuntimeRegistryLease: activeInvocation.lease } : {}),
         localWorkflow: !bootstrap && startedBy !== 'daemon' && !normalizedExistingSessionId,
         ...(sessionStart?.daemonAdmitted ? { admittedMachineId: sessionStart.machineId } : {}),
       };
@@ -1199,11 +1260,14 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             ...(foregroundAdmissionClaim.pendingBirthAdmission ? {
               pendingBirthAdmission: foregroundAdmissionClaim.pendingBirthAdmission,
             } : {}),
-            agentRuntimeRunnerBootstrapFilePath:
-              foregroundAdmissionClaim.bootstrapFilePath,
-            get agentRuntimeDaemonServiceAuthorityFilePath() {
-              return foregroundAdmissionClaim?.authorityFilePath;
-            },
+            // The admitting process already holds the executable registry.
+            // Only a runner borrowing it from a service needs its published endpoint.
+            ...(!activeInvocation?.lease ? {
+              agentRuntimeRunnerBootstrapFilePath: foregroundAdmissionClaim.bootstrapFilePath,
+              get agentRuntimeDaemonServiceAuthorityFilePath() {
+                return foregroundAdmissionClaim?.authorityFilePath;
+              },
+            } : {}),
           },
         );
       } else {

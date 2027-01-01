@@ -255,6 +255,7 @@ type RunnerMcpServersParams = Readonly<{
   unlistedTools?: import('@happier-dev/protocol/runtime/agentSessionV1').AgentSessionConfigurationSnapshotV1['unlistedTools'];
   mcpToolCallIdMetaKey?: PluginAgentToolsCapabilityV2['mcpToolCallIdMetaKey'];
   sessionMetadata?: Readonly<Record<string, unknown>> | null;
+  readPendingBirthProjectPlacement?: import('@/workspaces/resolveSessionProjectKey').SessionProjectPromptStackInput['readPendingBirthProjectPlacement'];
   /** Exact Run selection when a Session-owned Run overrides its parent. */
   capabilitySelection?: SessionCapabilitySelectionV1;
   /** Exact admitted Project association; never infer a replacement from cwd. */
@@ -990,6 +991,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
     const admittedProjectKey = params.projectContext?.projectRef?.projectKey;
     const serverBinding = params.session.getServerBinding();
     const projectInput = { credentials: accountCredentials, metadata: params.sessionMetadata ?? null,
+      readPendingBirthProjectPlacement: params.readPendingBirthProjectPlacement,
       serverId: serverBinding.serverId, signal: run?.signal ?? params.session.getRuntimeLifetimeSignal?.() ?? undefined,
       ...(operationContext ? { operationContext } : {}) };
     let selectionNativeNames = nativeServerNames;

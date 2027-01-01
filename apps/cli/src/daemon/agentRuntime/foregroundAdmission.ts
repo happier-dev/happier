@@ -28,10 +28,11 @@ import type {
 } from '@/plugins/runtime/runner/runnerManagedDependencyRetention';
 import type { AgentRuntimeDaemonServiceRequestV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import type {
-  RunnerAgentInvocationContext,
+  RunnerAgentInvocationContext, TrackedSession,
 } from '@/daemon/types';
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
 import type { SessionInitialTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import type { SessionAgentIsolationAccountSource } from '@/daemon/agentIsolation/sessionPreparation';
 import type { RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import type { AgentCliSessionCommandBuildInputV1, AgentSessionConnectedAccountSelection } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ProviderSessionRuntimePreferences } from '@/agent/catalog/types';
@@ -44,7 +45,21 @@ import { nativeRealtimeInputAdmissionV1Equal, type NativeRealtimeInputAdmissionV
 
 type Cleanup = (outcome?: Readonly<{ processExited: true }>) => void | Promise<void>;
 
+export type ForegroundConnectedServiceRuntimeTarget = Pick<ConnectedServiceRuntimeTargetInput,
+  | 'materializationKey'
+  | 'connectedServicesBindingsRaw'
+  | 'connectedServiceSelectionsEnvRaw'
+  | 'sessionDirectory'
+  | 'exactPurposeBindingSubjectId'
+>;
+
+export type ForegroundRetainedRunner = Readonly<{
+  publish(httpPort: number): Promise<void>;
+}>;
+
 export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
+  /** Present only when this Account positively identified an unassociated folder. */
+  consumeLocalBootstrap?(sessionId: string): Promise<import('@/plugins/runtime/invocation/services/exec').HostAgentNativeLaunchPreparation>;
   /** Host-only custody transferred to the existing tracked Session on promotion. */
   requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
   authorization: ForegroundAgentRuntimeBootstrapAuthorization;
@@ -71,7 +86,7 @@ export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
   ): ProviderSessionRuntimePreferences | Promise<ProviderSessionRuntimePreferences>;
   claim(input: Readonly<{
     canonicalSessionId: string;
-    httpPort: number;
+    httpPort: number | null;
     foregroundSatisfiedProfileSecretRequirementNames: readonly string[];
     nativeHomeSourceEnvironmentValue?: string | null;
   }>): Promise<
@@ -87,19 +102,14 @@ export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
         invocationContext: RunnerAgentInvocationContext;
         spawnOptions?: SpawnSessionOptions;
         materializedStateObservationBinding?: ConnectedServiceMaterializedStateObservationBinding;
-        connectedServiceRuntimeTarget?: Pick<ConnectedServiceRuntimeTargetInput,
-          | 'materializationKey'
-          | 'connectedServicesBindingsRaw'
-          | 'connectedServiceSelectionsEnvRaw'
-          | 'sessionDirectory'
-          | 'exactPurposeBindingSubjectId'
-        >;
+        connectedServiceRuntimeTarget?: ForegroundConnectedServiceRuntimeTarget;
         authority: Readonly<{
           retainedAgent: AgentSessionRunnerBindingV1;
           runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity;
           runnerManagedDependencyRetentionV1?:
             RunnerManagedDependencyRetentionV1;
           capabilityDigest: string;
+          publish(httpPort: number): Promise<void>;
           transferCleanupOwnership(): void;
         }>;
       }>
@@ -121,6 +131,9 @@ export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
       sessionCreation: BirthPending['sessionCreation'];
       pendingBirth: Readonly<{
         sessionCreationTag: BirthPending['birth']['sessionCreationTag'];
+        projectPlacement?: BirthPending['birth']['projectPlacement'];
+        codingSources?: BirthPending['birth']['codingSources'];
+        accountSource?: Extract<SessionAgentIsolationAccountSource, { kind: 'freshAccount' }>;
         commit(signal: AbortSignal, waitForHome?: true): Promise<BirthResult>;
       }>;
     }>
@@ -131,7 +144,8 @@ type Admission = {
   request: ForegroundAgentRuntimeAdmissionOwnerRequestV1;
   authorization: ForegroundAgentRuntimeBootstrapAuthorization;
   readonly admittedSessionId?: string;
-  pendingBirth?: PreparedForegroundAgentRuntimeAdmission['pendingBirth'];
+  pendingBirth?: Omit<NonNullable<PreparedForegroundAgentRuntimeAdmission['pendingBirth']>, 'accountSource'>;
+  pendingBirthAccountSource?: { source: NonNullable<NonNullable<PreparedForegroundAgentRuntimeAdmission['pendingBirth']>['accountSource']>; refused: boolean };
   birthPromise?: Promise<BirthResult | null>;
   runtimeSessionId: string | null;
   reservedEnvironmentVariableNames: readonly string[];
@@ -142,9 +156,7 @@ type Admission = {
   claim: PreparedForegroundAgentRuntimeAdmission['claim'];
   resolveSessionRuntimePreferences?: PreparedForegroundAgentRuntimeAdmission['resolveSessionRuntimePreferences'];
   claimState: 'available' | 'claiming' | 'claimed';
-  claimPromise: ReturnType<
-    PreparedForegroundAgentRuntimeAdmission['claim']
-  > | null;
+  claimPromise: ReturnType<PreparedForegroundAgentRuntimeAdmission['claim']> | Promise<void> | null;
   cleanup: Cleanup;
   detachRetirementListener: () => void;
   cancellation: AbortController;
@@ -201,10 +213,14 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
   isProcessAlive?(pid: number): boolean;
   getHttpPort?(): number;
   onSessionBirthCommitted?(sessionId: string): void;
+  /** An invocation with no listener yet takes the one publication for this attempt. */
+  onRetained?(runner: ForegroundRetainedRunner): void;
   promoteDaemonServiceAuthority?(input: Readonly<{
+    readPendingForegroundLaunch?: TrackedSession['readPendingForegroundLaunch'];
     spawnOptions?: SpawnSessionOptions;
     requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
     materializedStateObservationBinding?: ConnectedServiceMaterializedStateObservationBinding;
+    connectedServiceRuntimeTarget?: ForegroundConnectedServiceRuntimeTarget;
     canonicalSessionId: string;
     foregroundPid: number;
     authorityFilePath: string;
@@ -266,6 +282,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
     }
     if (admission.released) return;
     admission.released = true;
+    delete admission.pendingBirthAccountSource;
     if (admission.daemonServiceAuthority) admission.daemonServiceAuthority.nativeRealtimeAdmission = null;
     admission.cancellation.abort();
     admission.detachRetirementListener();
@@ -380,7 +397,15 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
           request,
           authorization: prepared.authorization,
           admittedSessionId: prepared.sessionCreation?.sessionId,
-          pendingBirth: prepared.pendingBirth,
+          pendingBirth: prepared.pendingBirth && {
+            sessionCreationTag: prepared.pendingBirth.sessionCreationTag,
+            projectPlacement: prepared.pendingBirth.projectPlacement,
+            codingSources: prepared.pendingBirth.codingSources,
+            commit: prepared.pendingBirth.commit,
+          },
+          ...(prepared.pendingBirth?.accountSource ? {
+            pendingBirthAccountSource: { source: prepared.pendingBirth.accountSource, refused: false },
+          } : {}),
           runtimeSessionId: null,
           reservedEnvironmentVariableNames: Object.freeze([
             ...prepared.reservedEnvironmentVariableNames,
@@ -439,6 +464,8 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
           ...(prepared.sessionCreation ? { sessionCreation: prepared.sessionCreation } : {}),
           ...(prepared.pendingBirth ? { birth: {
             kind: 'pending' as const, sessionCreationTag: prepared.pendingBirth.sessionCreationTag,
+            ...(prepared.pendingBirth.projectPlacement ? { projectPlacement: prepared.pendingBirth.projectPlacement } : {}),
+            ...(prepared.pendingBirth.codingSources ? { codingSources: prepared.pendingBirth.codingSources } : {}),
           } } : {}),
           launchPolicy: {
             ...(prepared.modelSelection === undefined ? {} : { modelSelection: prepared.modelSelection }),
@@ -537,9 +564,15 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
       const birthPromise = pending.commit(signal, request.waitForHome).then(result => {
         if (signal.aborted || result.kind === 'waiting_for_home') {
           admission.birthPromise = undefined;
-        } else if (result.kind === 'committed') {
-          admission.pendingBirth = undefined;
-          dependencies.onSessionBirthCommitted?.(result.sessionCreation.sessionId);
+        } else {
+          if (result.kind === 'refused' && admission.pendingBirthAccountSource) {
+            admission.pendingBirthAccountSource.refused = true;
+          }
+          delete admission.pendingBirthAccountSource;
+          if (result.kind === 'committed') {
+            admission.pendingBirth = undefined;
+            dependencies.onSessionBirthCommitted?.(result.sessionCreation.sessionId);
+          }
         }
         return signal.aborted ? null : result;
       }, (error: unknown) => {
@@ -602,7 +635,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
       try {
         const claimPromise = admission.claim({
           canonicalSessionId: claimRequest.canonicalSessionId,
-          httpPort: dependencies.getHttpPort?.() ?? 0,
+          httpPort: dependencies.onRetained ? null : dependencies.getHttpPort?.() ?? 0,
           foregroundSatisfiedProfileSecretRequirementNames:
             claimRequest
               .foregroundSatisfiedProfileSecretRequirementNames,
@@ -697,49 +730,58 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
           claimRequest.canonicalSessionId,
           claimRequest.attemptId,
         );
-        if (dependencies.promoteDaemonServiceAuthority) {
-          const promoted =
-            await dependencies.promoteDaemonServiceAuthority({
+        const { authority, materializedStateObservationBinding, spawnOptions } = claimed;
+        const { runner, capabilityDigest, runnerManagedDependencyRetentionV1 } = authority;
+        const promote = async () => {
+          if (dependencies.promoteDaemonServiceAuthority) {
+            const pendingAccount = admission.pendingBirthAccountSource;
+            const sessionId = claimRequest.canonicalSessionId;
+            const proof = pendingAccount && {
+              accountSource: pendingAccount.source,
+              projectPlacement: admission.pendingBirth?.projectPlacement,
+              directory: admission.request.directory,
+              isCurrent: () =>
+                sessionId === admission.admittedSessionId && sessionId === admission.runtimeSessionId
+                && !pendingAccount.refused && !admission.released && !admission.retirementSignal.aborted
+                && admission.isCurrent(),
+            };
+            const promoted = await dependencies.promoteDaemonServiceAuthority({
+              ...(proof ? {
+                readPendingForegroundLaunch: id =>
+                  id === sessionId && admission.pendingBirthAccountSource === pendingAccount
+                    && proof.isCurrent() ? proof : undefined,
+              } : {}),
               ...(admission.requesterSessionRuntimeContext
                 ? { requesterSessionRuntimeContext: admission.requesterSessionRuntimeContext } : {}),
-              ...(claimed.materializedStateObservationBinding
-                ? { materializedStateObservationBinding: claimed.materializedStateObservationBinding } : {}),
+              ...(materializedStateObservationBinding ? { materializedStateObservationBinding } : {}),
+              ...(claimed.connectedServiceRuntimeTarget ? { connectedServiceRuntimeTarget: claimed.connectedServiceRuntimeTarget } : {}),
               canonicalSessionId: claimRequest.canonicalSessionId,
               foregroundPid: claimRequest.foregroundPid,
-              authorityFilePath:
-                admission.authorization.authorityFilePath,
+              authorityFilePath: admission.authorization.authorityFilePath,
               retainedAgent,
-              runner: claimed.authority.runner,
-              ...(claimed.authority
-                .runnerManagedDependencyRetentionV1
-                ? {
-                    runnerManagedDependencyRetentionV1:
-                      claimed.authority
-                        .runnerManagedDependencyRetentionV1,
-                  }
-                : {}),
-              capabilityDigest:
-                claimed.authority.capabilityDigest,
+              runner,
+              ...(runnerManagedDependencyRetentionV1 ? { runnerManagedDependencyRetentionV1 } : {}),
+              capabilityDigest,
               invocationContext,
-              ...(claimed.spawnOptions ? { spawnOptions: claimed.spawnOptions } : {}),
+              ...(spawnOptions ? { spawnOptions } : {}),
             });
-          if (!promoted) {
-            throw new Error(
-              'Foreground Agent runtime authority promotion is unavailable',
-            );
+            if (!promoted) {
+              throw new Error('Foreground Agent runtime authority promotion is unavailable');
+            }
+            authority.transferCleanupOwnership();
+            admission.daemonServiceAuthority = null;
+          } else {
+            admission.daemonServiceAuthority = {
+              retainedAgent,
+              runner,
+              capabilityDigest,
+              invocationContext,
+              admission: null,
+              nativeRealtimeAdmission: null,
+            };
           }
-          claimed.authority.transferCleanupOwnership();
-          admission.daemonServiceAuthority = null;
-        } else {
-          admission.daemonServiceAuthority = {
-            retainedAgent,
-            runner: claimed.authority.runner,
-            capabilityDigest: claimed.authority.capabilityDigest,
-            invocationContext,
-            admission: null,
-            nativeRealtimeAdmission: null,
-          };
-        }
+        };
+        if (!dependencies.onRetained) await promote();
         if (admission.released || admission.retirementSignal.aborted || !admission.isCurrent()) {
           throw new Error('Foreground Agent runtime admission is unavailable');
         }
@@ -755,6 +797,23 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
             pid: claimRequest.foregroundPid,
             sessionId: claimRequest.canonicalSessionId,
             agentId: retainedAgent.agentId,
+          });
+        }
+        if (dependencies.onRetained) {
+          const { publish } = authority;
+          dependencies.onRetained({
+            async publish(httpPort) {
+              if (admission.released || admission.claimPromise) {
+                throw new Error('Foreground Agent runtime admission is unavailable');
+              }
+              const publication = publish(httpPort).then(async () => {
+                admission.cancellation.signal.throwIfAborted();
+                await promote();
+              });
+              // Release joins this one publication before cleaning up its file.
+              admission.claimPromise = publication;
+              await publication;
+            },
           });
         }
         return {

@@ -203,6 +203,15 @@ export function shouldActivateTargetAtStartup(target: ActivationTarget): boolean
     ));
 }
 
+/** Foreground admission leaves daemon-only startup work for the daemon. */
+export function shouldActivateTargetAtForegroundAdmission(target: ActivationTarget): boolean {
+    if (!shouldActivateTargetAtStartup(target)) return false;
+    return target.registrationRights.some(({ family }) => (
+        // A typed Session owns neither daemon subscriptions nor background services.
+        family !== 'backgroundServices' && family !== 'events' && !PRODUCT_DEMAND_READY_REGISTRATION_FAMILIES.has(family)
+    ));
+}
+
 /**
  * Machine roles (P03-MACHINE-ROLES §4.2): a target whose automatic activation exists only for
  * background services of roles that are off is not activated automatically (startup, reload of a

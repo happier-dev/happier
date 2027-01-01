@@ -206,6 +206,28 @@ export async function createAgentRuntimeDaemonServiceAuthorityPath(
   return join(authorityDir, `${process.pid}-${randomUUID()}.json`);
 }
 
+function createDaemonServiceCapability(): string {
+  return randomBytes(32).toString('base64url');
+}
+
+// Capture the revocation revision at claim, after the registry lease was taken.
+// Publication on a later listener still checks that claim-time revision.
+export async function retainForegroundDaemonServiceAuthority(
+  input: AgentRuntimeDaemonServiceAuthorityExpectedInput,
+) {
+  const expectedPluginHardRevocationRevision = await readCurrentPluginHardRevocationRevision({
+    paths: resolvePluginStorePaths({ happyHomeDir: input.happyHomeDir }),
+    pluginId: input.retainedAgent.pluginId,
+  });
+  const capability = createDaemonServiceCapability();
+  return Object.freeze({
+    capabilityDigest: hashPrivateBearer(capability),
+    publish: (httpPort: number) => publishAgentRuntimeDaemonServiceAuthority({
+      ...input, httpPort, capability, expectedPluginHardRevocationRevision,
+    }),
+  });
+}
+
 export async function publishAgentRuntimeDaemonServiceAuthority(
   input: AgentRuntimeDaemonServiceAuthorityExpectedInput & Readonly<{
     httpPort: number;
@@ -256,7 +278,7 @@ export async function publishAgentRuntimeDaemonServiceAuthority(
       retainedAgent: input.retainedAgent,
       httpPort: input.httpPort,
       capability:
-        input.capability ?? randomBytes(32).toString('base64url'),
+        input.capability ?? createDaemonServiceCapability(),
     });
   const { retainedAgentSourceMatchesRunner } = await import('@/plugins/runtime/retainedPluginSourceAttestation');
   if (!retainedAgentSourceMatchesRunner(document.runner.snapshotIdentity, document.retainedAgent)) {

@@ -53,6 +53,7 @@ import {
     type ActivationTarget,
     type PluginContributionActivationDemand,
     collectActivationTargets,
+    shouldActivateTargetAtForegroundAdmission,
     shouldActivateTargetAtStartup,
     isAutomaticActivationSuppressedByMachineRoles,
     activationTargetMatchesContributionDemand,
@@ -306,6 +307,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
     serviceHostManagedEndpointRead?: import('@/session/external/agentExternalSessionsInvocation').AgentExternalSessionsManagedEndpointReadHost;
     happyHomeDir?: string;
     pluginIds?: readonly string[];
+    initialActivation?: 'foreground';
     retainedRegistries?: readonly ActivatedPluginRuntimeRegistry[];
     occurrenceIdsByPluginId?: ReadonlyMap<string, PluginRuntimeOccurrenceId>;
     admittedPluginSourceCustodiesByPluginId?: ReadonlyMap<string, PluginSourceCustody>;
@@ -348,12 +350,15 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
             }
         }
     }
+    const shouldActivateInitially = params.initialActivation === 'foreground'
+        ? shouldActivateTargetAtForegroundAdmission
+        : shouldActivateTargetAtStartup;
     if (params.adoptActivationComponent && !params.activationComponentMode) {
         const startupTargets = params.accountActivationTargets ?? collectActivationTargets(params.contributes);
         const requestedPluginIds = params.pluginIds === undefined
             ? [
                 ...startupTargets
-                    .filter(shouldActivateTargetAtStartup)
+                    .filter(shouldActivateInitially)
                     .map((target) => target.pluginId),
                 ...(params.activationAdmissionFailuresByPluginId?.keys() ?? []),
             ]
@@ -420,7 +425,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
         if (allowedPluginIds && !allowedPluginIds.has(target.pluginId)) {
             continue;
         }
-        if (!allowedPluginIds && !shouldActivateTargetAtStartup(target)) {
+        if (!allowedPluginIds && !shouldActivateInitially(target)) {
             continue;
         }
         diagnosticsByPluginId[target.pluginId] = diagnosticsByPluginId[target.pluginId] ?? [];

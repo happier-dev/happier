@@ -349,9 +349,7 @@ import { createDaemonAgentIsolationEffects } from './agentIsolation/createDaemon
 import { resolveAgentIsolationSharedLaunchCli } from './agentIsolation/memberCliRuntime';
 import { createDaemonPluginDevelopmentReviewApprovalPublisher } from '@/plugins/daemon/developmentReviewApproval';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
-import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { startBackgroundRegistryUpdateCheck } from '@/registries/updates/startBackgroundRegistryUpdateCheck';
-import { createRequiredPluginInstaller } from '@/plugins/daemon/requiredPlugins';
 import { createCliRegistryUpdateCheck } from '@/registries/updates/createCliRegistryUpdateCheck';
 import { createClientActionMachineRpcExecutor } from '@/plugins/runtime/invocation/actions/clientActionMachineRpc';
 import { createMachinePluginDaemonDatabaseLimitsPolicy } from '@/plugins/runtime/context/daemonDatabaseLimitsPolicy';
@@ -361,7 +359,11 @@ import { readTrackedSessionRequester } from './sessionEncryption/requesterSessio
 import { readLiveTrackedSessionRpcContext, withTrackedSessionRpc, withTrackedSessionRpcContext } from './sessionEncryption/withTrackedSessionRpc';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createExternalSessionHostOperationOwner } from '@/session/external/hostOperationOwner';
-import { createDaemonConnectedAccountPurposeBindingRuntime } from './connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
+import {
+  createAgentStartConnectedAccountPurposes,
+  createAgentStartPluginRegistryInputs,
+  createAgentStartRequiredPluginInstaller,
+} from './agentRuntime/foregroundPlugins';
 import { createConnectedAccountActionTeamResourceCatalogReader } from './connectedServices/purposeBindings/actionTeamResourceCatalog';
 import { createTeamCredentialBrokerActionExecutor } from '@/providers/broker/teamCredentialActionExecution';
 import { createTeamCredentialBrokerWatcherRead } from '@/providers/broker/teamCredentialBrokerWatcherRead';
@@ -456,7 +458,6 @@ import {
   reconcileConnectedServicesProjectionForPluginConsumers as reconcileProjectionAndInvalidateConnectedAccounts,
 } from './connectedServices/purposeBindings/reconcileConnectedServicesProjectionForPluginConsumers';
 import {
-  listQualifiedConnectedAccountGroupsV4,
   listQualifiedConnectedAccountsV4,
   readQualifiedConnectedAccountGroupV4,
   resolveQualifiedConnectedAccountAtomicV4Negotiation,
@@ -2091,7 +2092,8 @@ export async function startDaemon(
         })(request);
       },
     });
-    const connectedAccountPurposeBindingRuntime = createDaemonConnectedAccountPurposeBindingRuntime({
+    const connectedAccountPurposeBindingRuntime = createAgentStartConnectedAccountPurposes({
+      credentials,
       credentialOwnerAccountId: readAccountIdFromToken(credentials.token) ?? undefined,
       coordinatorInventoryIsObserved: () => apiMachine?.hasCurrentAccountChangesObserver() === true,
       readQuotaRuntime: () => {
@@ -2101,7 +2103,7 @@ export async function startDaemon(
             () => quotaRuntime.probeGroupQuotaSnapshots(request)),
         } : null;
       },
-      get workerMachineId() { return machineId; },
+      readWorkerMachineId: () => machineId,
       establishedRuntimeOwner: establishedConnectedAccountRuntimeOwner,
       openTeamDirect: teamCredentialDirectMaterialClient.open,
       executeTeamCredentialBrokerAction,
@@ -2119,46 +2121,6 @@ export async function startDaemon(
           account,
           signal,
         }),
-      qualifiedApi: {
-        async listAccountsForServices(services, signal) {
-          signal.throwIfAborted();
-          const result = await listQualifiedConnectedAccountsV4({ token: credentials.token, services, signal,
-            requestPurpose: 'connected-accounts:daemon-coordinator' });
-          signal.throwIfAborted();
-          return result;
-        },
-        async listAccounts(service, signal) {
-          signal.throwIfAborted();
-          const result = await listQualifiedConnectedAccountsV4({
-            token: credentials.token,
-            service,
-            signal,
-            requestPurpose: 'connected-accounts:purpose-binding',
-          });
-          signal.throwIfAborted();
-          return result;
-        },
-        async listGroups(service, signal) {
-          signal.throwIfAborted();
-          const result = await listQualifiedConnectedAccountGroupsV4({
-            token: credentials.token,
-            service,
-            signal,
-          });
-          signal.throwIfAborted();
-          return result;
-        },
-        async readGroup(group, signal) {
-          signal.throwIfAborted();
-          const result = await readQualifiedConnectedAccountGroupV4({
-            token: credentials.token,
-            group,
-            signal,
-          });
-          signal.throwIfAborted();
-          return result;
-        },
-      },
       reloadController: pluginReloadController,
     });
     const connectedAccountRequestAuthRegistry =
@@ -2280,7 +2242,6 @@ export async function startDaemon(
     confidentialActionInputs = api.createConfidentialActionInputsExecutor({ secretSources: authoritativeSecretSources,
       machineId: () => machineId, readHostIdentity: resolveCurrentMachineExecutionOriginContext });
     const readPluginRegistrySourceHome = captureServerHttpBaseUrl();
-    const pluginRegistrySourceHost = createCliRegistryHostV1({ credentials, secretSources: authoritativeSecretSources });
     const isolationWorkspaceScope = `${requesterRuntimeServerId}:${resolveAccountSettingsScopeKey(credentials)}`;
     const readIsolationRoots = () => {
       const workspaces = getActiveProjectAccountRowsSnapshot();
@@ -2433,6 +2394,23 @@ export async function startDaemon(
     const readDaemonRequesterWorkAttribution = () => projectDaemonRequesterWorkAttribution(
       machineResourceTarget(), resolveBoundHomeServerIdentityId());
     const pluginRuntimeOwner = createDaemonPluginRuntimeOwner({
+      ...createAgentStartPluginRegistryInputs({
+        happyHomeDir: configuration.happyHomeDir,
+        credentials,
+        secretSources: authoritativeSecretSources,
+        readRegistrySourceHome: readPluginRegistrySourceHome,
+        reloadController: pluginReloadController,
+        connectedAccountPurposes: connectedAccountPurposeBindingRuntime,
+        // Collection and plugin feature decisions use the same live daemon snapshot.
+        resolveServerFeaturesSnapshot: () => serverFeaturesSnapshotStore.getSnapshot(),
+        // The plugin census owns admission if the Home warmup is unavailable.
+        awaitAccountSettingsReadiness: async () => { await accountCatalogReadiness; },
+        accountStorageDependencies: {
+          resolveBaseUrl: readDaemonHomeServerHttpBaseUrl,
+          readTransportIdentity: () => apiMachine?.readServerTransportIdentity() ?? null,
+          isAccountChangesCurrent: () => apiMachine?.hasCurrentAccountChangesFeed() === true,
+        },
+      }),
       connectMcpEventServer,
       localInference: {
         status: async (request) => (await loadLocalInference()).status(request),
@@ -2486,11 +2464,6 @@ export async function startDaemon(
       ensureEnvironmentServices: async scope => {
         if (!apiMachineForSessions) throw new Error('Machine service recovery is unavailable');
         await apiMachineForSessions.ensureEnvironmentServices(scope);
-      },
-      happyHomeDir: configuration.happyHomeDir,
-      marketplaceRegistryHost: {
-        withSource: (sourceId, use, signal) => runWithServerHttpBaseUrl(readPluginRegistrySourceHome(), () => (signal
-          ? createCliRegistryHostV1({ credentials, secretSources: authoritativeSecretSources, signal }) : pluginRegistrySourceHost).withSource(sourceId, use)),
       },
       ...(managedResourcePreflight ? { managedResourcePreflight } : {}),
       daemonDatabaseLimits: createMachinePluginDaemonDatabaseLimitsPolicy(),
@@ -2571,12 +2544,7 @@ export async function startDaemon(
         if (!accountId) throw new Error('account_identity_unavailable');
         return accountId;
       },
-      // Account Collection client preflight and plugin-facing feature decisions are
-      // both advisory reads of this existing daemon-owned snapshot. Supplying it once
-      // here keeps a single cache/currentness path; the resolved runtime fans it out.
-      resolveServerFeaturesSnapshot: () => serverFeaturesSnapshotStore.getSnapshot(),
       staleCandidateCleanup: 'exclusiveHome',
-      reloadController: pluginReloadController,
       availabilityReporter: createDaemonPluginAvailabilityReporter({
         credentials,
         getHomeServerIdentityId: resolveBoundHomeServerIdentityId,
@@ -2584,26 +2552,7 @@ export async function startDaemon(
         resolveServerUrl: readDaemonHomeServerHttpBaseUrl,
         signal: homeTransportCancellation.signal,
       }),
-      connectedAccounts: connectedAccountPurposeBindingRuntime.owner,
-      actionFormConnectedAccounts: Object.freeze({
-        admitActionPurposeBindings:
-          connectedAccountPurposeBindingRuntime.admitActionPurposeBindings,
-        resolveBindingIntent:
-          connectedAccountPurposeBindingRuntime.resolveBindingIntent,
-        resolveBindingIntentSelection:
-          connectedAccountPurposeBindingRuntime.resolveBindingIntentSelection,
-        activatePurposeBindings:
-          connectedAccountPurposeBindingRuntime.activatePurposeBindings,
-      }),
       providers: providerOperationsSource,
-      // Wait for the Account warmup attempt so healthy startup sees its hydrated
-      // settings. The plugin census owns admission when Home is unavailable.
-      awaitAccountSettingsReadiness: async () => { await accountCatalogReadiness; },
-      accountStorageDependencies: {
-        resolveBaseUrl: readDaemonHomeServerHttpBaseUrl,
-        readTransportIdentity: () => apiMachine?.readServerTransportIdentity() ?? null,
-        isAccountChangesCurrent: () => apiMachine?.hasCurrentAccountChangesFeed() === true,
-      },
       onInitialRegistryPublished: resolveInitialPluginRegistryPublished,
       awaitInitialRuntimeActivation: async () => {
         await Promise.race([
@@ -2717,13 +2666,15 @@ export async function startDaemon(
     };
     await accountCatalogReadiness;
     const registryUpdateCheck = createCliRegistryUpdateCheck({ credentials, secretSources: authoritativeSecretSources, signal: homeTransportCancellation.signal });
-    const installRequiredPlugins = createRequiredPluginInstaller({
-      happyHomeDir: configuration.happyHomeDir, changeService: pluginRuntimeOwner.changeService,
+    const installRequiredPlugins = createAgentStartRequiredPluginInstaller({
+      happyHomeDir: configuration.happyHomeDir,
+      readRegistrySourceHome: readPluginRegistrySourceHome,
+      changeService: pluginRuntimeOwner.changeService,
     });
     // A Session start tries again what an unreachable catalogue left missing.
     const checkRegistryUpdates = async () => {
       await pluginRuntimeInitialization;
-      await runWithServerHttpBaseUrl(readPluginRegistrySourceHome(), installRequiredPlugins);
+      await installRequiredPlugins();
       await startBackgroundRegistryUpdateCheck(registryUpdateCheck);
     };
     void checkRegistryUpdates()

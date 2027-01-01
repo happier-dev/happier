@@ -1,3 +1,6 @@
+import { ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import * as fs from 'node:fs';
@@ -7,8 +10,12 @@ import { join } from 'node:path';
 import { PLUGIN_MANIFEST as PI_MANIFEST } from '@happier-dev/plugins-pi/manifest';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { configuration } from '@/configuration';
+import { DAEMON_CONTROL_TOKEN_HEADER } from '@/daemon/controlTokenHeader';
+import { resolveComparableCliVersion } from '@/daemon/resolveComparableCliVersion';
+import { projectPath } from '@/projectPath';
 import { projectBuiltInAgents } from '@/plugins/projection/registry/builtIn/agents';
 import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
 
@@ -27,7 +34,7 @@ const foregroundAdmissionMocks = vi.hoisted(() => ({
   release: vi.fn(),
   resolveSessionOptions: vi.fn(),
 }));
-const ensureDaemonRunningForSessionCommandMock = vi.hoisted(() => vi.fn());
+const spawnDetachedDaemonStartSyncMock = vi.hoisted(() => vi.fn());
 const terminalPromptMocks = vi.hoisted(() => ({
   isInteractiveTerminal: vi.fn(() => false),
   promptSecret: vi.fn(),
@@ -72,14 +79,9 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => {
   };
 });
 
-vi.mock('@/daemon/ensureDaemon', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/daemon/ensureDaemon')>();
-  return {
-    ...actual,
-    ensureDaemonRunningForSessionCommand:
-      ensureDaemonRunningForSessionCommandMock,
-  };
-});
+vi.mock('@/daemon/runtime/spawnDetachedDaemonStartSync', () => ({
+  spawnDetachedDaemonStartSync: spawnDetachedDaemonStartSyncMock,
+}));
 
 vi.mock('@/terminal/prompts/promptInput', () => ({
   isInteractiveTerminal: terminalPromptMocks.isInteractiveTerminal,
@@ -182,7 +184,49 @@ async function resolveLateSessionCommandOptions(options: any): Promise<any> {
   };
 }
 
-afterEach(() => {
+const controlToken = 'terminal-start-fixture-token';
+const daemonControl = createServer((request, response) => {
+  request.resume();
+  if (request.method !== 'POST' || request.url !== '/ping') {
+    response.writeHead(404).end();
+    return;
+  }
+  if (request.headers[DAEMON_CONTROL_TOKEN_HEADER] !== controlToken) {
+    response.writeHead(401).end();
+    return;
+  }
+  response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ status: 'ok' }));
+});
+
+function publishReadyDaemon() {
+  const address = daemonControl.address();
+  if (!address || typeof address === 'string') throw new Error('Missing daemon fixture address');
+  persistenceModule.writeDaemonState({
+    pid: process.pid,
+    httpPort: address.port,
+    controlToken,
+    startedAt: Date.now(),
+    startedWithCliVersion: resolveComparableCliVersion({
+      fallbackVersion: configuration.currentCliVersion,
+      projectRootPath: projectPath(),
+      readFileSyncImpl: fs.readFileSync,
+    }),
+  });
+}
+
+beforeAll(async () => {
+  const listening = once(daemonControl, 'listening');
+  daemonControl.listen(0, '127.0.0.1');
+  await listening;
+});
+
+afterAll(async () => {
+  daemonControl.closeAllConnections();
+  await new Promise<void>(resolve => daemonControl.close(() => resolve()));
+});
+
+afterEach(async () => {
+  await persistenceModule.clearDaemonStateForTestTeardown();
   vi.restoreAllMocks();
   resetActiveAccountSettingsSnapshotForTests();
   savedPurposeBindings = [];
@@ -193,7 +237,7 @@ afterEach(() => {
   delete process.env.HAPPIER_CODEX_PATH;
   delete process.env.HAPPIER_OPENCODE_PATH;
   delete process.env.PI_CODING_AGENT_DIR;
-  ensureDaemonRunningForSessionCommandMock.mockReset();
+  spawnDetachedDaemonStartSyncMock.mockReset();
   terminalPromptMocks.isInteractiveTerminal.mockReset();
   terminalPromptMocks.isInteractiveTerminal.mockReturnValue(false);
   terminalPromptMocks.promptSecret.mockReset();
@@ -296,7 +340,8 @@ beforeEach(() => {
       request.input,
     ),
   }));
-  ensureDaemonRunningForSessionCommandMock.mockResolvedValue(undefined);
+  spawnDetachedDaemonStartSyncMock.mockRejectedValue(new Error('Unexpected detached daemon launch in the terminal fixture'));
+  publishReadyDaemon();
 });
 
 describe('runBackendSessionCliCommand', () => {
@@ -327,7 +372,7 @@ describe('runBackendSessionCliCommand', () => {
   }
 
   it('fast-paths terminal starts by avoiding auth/setup and using fast account settings bootstrap', async () => {
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
 
     const authSpy = vi.spyOn(authModule, 'authAndSetupMachineIfNeeded').mockResolvedValue({ credentials } as any);
     const readStoredCredentialsSpy = vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
@@ -370,7 +415,7 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('passes host-resolved Session preference facts through the daemon foreground admission owner', async () => {
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
     const profile = AIBackendProfileSchema.parse({
       id: 'own-work',
       name: 'Own work setup',
@@ -447,7 +492,7 @@ describe('runBackendSessionCliCommand', () => {
     { agentId: 'claude', environmentKey: 'CLAUDE_CONFIG_DIR', providedKey: 'HAPPIER_CLAUDE_CONFIG_DIR' },
     { agentId: 'claude', environmentKey: 'CLAUDE_CONFIG_DIR', providedKey: null },
   ] as const)('claims the effective native home for a terminal $agentId Session', async ({ agentId, environmentKey, providedKey }) => {
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
     const nativeHome = join(homedir(), 'isolated', agentId);
     vi.spyOn(catalogHooksModule, 'resolveProviderSessionRuntimePreferences').mockResolvedValue(
       agentId === 'pi' ? { environmentVariables: { [environmentKey]: nativeHome } } : {},
@@ -517,7 +562,7 @@ describe('runBackendSessionCliCommand', () => {
         },
       },
     };
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(
       credentials,
     );
@@ -581,8 +626,8 @@ describe('runBackendSessionCliCommand', () => {
     expect(foregroundAdmissionMocks.release).toHaveBeenCalledTimes(1);
   });
 
-  it('uses a runtime-authority Agent id without selecting account-settings identity', async () => {
-    const credentials = { token: 'x', encryption: null };
+  it('uses a runtime-authority Agent id without defaulting account-settings or deprecated-alias identities', async () => {
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(
       credentials,
     );
@@ -633,7 +678,7 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('sends the saved Connected Account choice through foreground admission', async () => {
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
@@ -707,7 +752,7 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('passes explicit terminal-mode intent from the CLI owner to the host session runtime', async () => {
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
     runSessionCommandSpy.mockResolvedValue(undefined);
@@ -727,7 +772,7 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('preserves daemon-spawned provider model identity to the host runtime without legacy dual writes', async () => {
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
     const modelSelection = SessionModelSelectionV1Schema.parse({
       v: 1,
       updatedAt: 123,
@@ -760,7 +805,7 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('passes the daemon native fork source into host session runtime params', async () => {
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
     const nativeForkSource: NativeForkSource = {
       sessionId: 'source-session',
       providerSessionId: 'provider-session',
@@ -797,7 +842,7 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('passes a daemon-owned session creation tag into the host runtime without provider passthrough', async () => {
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
     const sessionCreationTag = 'create:v1:9Qf8pTqHIQxEYXv3sHohC0y7sD2pRqclZxY_V_GKcJ0';
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
@@ -824,7 +869,7 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('uses the cached fast account settings snapshot without waiting for refresh', async () => {
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
 
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
@@ -859,7 +904,7 @@ describe('runBackendSessionCliCommand', () => {
   it('does not force a second account-settings network refresh before daemon-started child startup', async () => {
     const opens = vi.mocked(fs.openSync);
     opens.mockClear();
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
 
     const authSpy = vi.spyOn(authModule, 'authAndSetupMachineIfNeeded').mockResolvedValue({ credentials } as any);
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
@@ -897,7 +942,7 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('starts Codex on the refreshed account settings when a refresh is asked for', async () => {
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
 
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
@@ -933,7 +978,7 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('passes parsed provider-native arguments to provider extra option resolvers', async () => {
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
 
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
@@ -967,7 +1012,7 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('binds machine id selection to decoded token sub when credentials already exist', async () => {
-    const credentials = { token: makeJwtWithSub('acct-b'), encryption: null };
+    const credentials: StoredCredentials = { token: makeJwtWithSub('acct-b'), encryption: null };
 
     const authSpy = vi.spyOn(authModule, 'authAndSetupMachineIfNeeded').mockResolvedValue({ credentials } as any);
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
@@ -993,7 +1038,7 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('passes provider spawn extras from account settings into the backend run', async () => {
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
 
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
@@ -1053,7 +1098,7 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('passes plugin-owned Kimi runtime preference environment into the backend run', async () => {
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
 
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
@@ -1089,7 +1134,7 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('forwards canonical session-mode fields to the session bridge for direct CLI starts', async () => {
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
 
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
@@ -1123,7 +1168,7 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('can force account settings loading without a built-in agent id', async () => {
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
 
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
@@ -1167,7 +1212,7 @@ describe('runBackendSessionCliCommand', () => {
     process.env.HAPPIER_EXPERIMENTAL_CODEX_ACP = '0';
 
     try {
-      const credentials = { token: 'x', encryption: null };
+      const credentials: StoredCredentials = { token: 'x', encryption: null };
 
       vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
       vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
@@ -1204,7 +1249,7 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('does not let provider spawn extras override core session start fields', async () => {
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
 
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
@@ -1243,7 +1288,7 @@ describe('runBackendSessionCliCommand', () => {
     process.env.HAPPIER_EXPERIMENTAL_CODEX_ACP = '1';
 
     try {
-      const credentials = { token: 'x', encryption: null };
+      const credentials: StoredCredentials = { token: 'x', encryption: null };
 
       vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
       vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
@@ -1456,25 +1501,27 @@ describe('runBackendSessionCliCommand', () => {
     });
 
     try {
-      let markDaemonReady!: () => void;
-      ensureDaemonRunningForSessionCommandMock.mockImplementationOnce(
-        () => new Promise<void>((resolve) => {
-          markDaemonReady = resolve;
-        }),
-      );
+      await persistenceModule.clearDaemonStateForTestTeardown();
+      const daemon = Object.assign(new ChildProcess(), { pid: process.pid, detachedDaemonPid: process.pid });
+      vi.spyOn(daemon, 'unref').mockImplementation(() => {});
+      spawnDetachedDaemonStartSyncMock.mockResolvedValueOnce(daemon);
+      const controller = new AbortController();
+      const args = ['codex', '--profile', 'own-work'];
       const running = runBackendSessionCliCommand({
-        context: { args: ['codex', '--profile', 'own-work'], terminalRuntime: null } as any,
+        context: { args, rawArgv: args, terminalRuntime: null, signal: controller.signal },
         backendIdForSessionRuntime: 'codex',
-        agentIdForAccountSettings: 'codex' as any,
+        agentIdForAccountSettings: 'codex',
       });
-      await vi.waitFor(() => {
-        expect(
-          ensureDaemonRunningForSessionCommandMock,
-        ).toHaveBeenCalled();
-      });
-      expect(foregroundAdmissionMocks.admit).not.toHaveBeenCalled();
-      markDaemonReady();
-      await running;
+      void running.catch(() => undefined);
+      try {
+        await vi.waitFor(() => expect(spawnDetachedDaemonStartSyncMock).toHaveBeenCalledOnce());
+        expect(foregroundAdmissionMocks.admit).not.toHaveBeenCalled();
+        publishReadyDaemon();
+        await running;
+      } finally {
+        controller.abort();
+        await running.catch(() => undefined);
+      }
       expect(process.env.HAPPIER_SESSION_PROFILE_ID).toBe('ambient-profile');
       expect(process.env.FOO).toBe('ambient-foo');
     } finally {
@@ -1962,7 +2009,7 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('applies an in-memory scoped environment without mutating the parent process', async () => {
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
     const previous = process.env.PROVIDER_SCOPED_SECRET;
@@ -1989,7 +2036,7 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('releases foreground admission before a fatal command exit', async () => {
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
     runSessionCommandSpy.mockRejectedValue(new Error('runtime failed after foreground admission'));
@@ -2015,7 +2062,7 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('reports a daemon-started host rejection after session creation and before its webhook', async () => {
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
     const startupError = Object.assign(
@@ -2052,7 +2099,7 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('uses the terminal continuation exit code for a required continuation refusal', async () => {
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
     const continuationError = new Error('Agent session continuation is unreachable.');
@@ -2076,7 +2123,7 @@ describe('runBackendSessionCliCommand', () => {
   });
 
   it('presents a typed Provider refusal with bounded recovery context before a nonzero direct-start exit', async () => {
-    const credentials = { token: 'x', encryption: null };
+    const credentials: StoredCredentials = { token: 'x', encryption: null };
     const modelSelection = SessionModelSelectionV1Schema.parse({
       v: 1,
       updatedAt: 123,
@@ -2154,7 +2201,7 @@ describe('runBackendSessionCliCommand', () => {
     });
 
     async function runClaude(rootPrompt?: CommandContext['rootPrompt'], terminal = true, profileRecovery = false) {
-      const credentials = { token: 'x', encryption: null };
+      const credentials: StoredCredentials = { token: 'x', encryption: null };
       vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
       await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
       serveSignedInAccount({
@@ -2268,7 +2315,7 @@ describe('runBackendSessionCliCommand', () => {
     spawnSyncSpy.mockReturnValue({ status: 0, signal: null, error: undefined } as any);
 
     const readStoredCredentialsSpy = vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue({ token: 'x', encryption: null });
-    const authSpy = vi.spyOn(authModule, 'authAndSetupMachineIfNeeded').mockResolvedValue({ credentials: { token: 'x', encryption: null } } as any);
+    const authSpy = vi.spyOn(authModule, 'authAndSetupMachineIfNeeded').mockResolvedValue({ credentials: { token: 'x', encryption: null }, machineId: 'machine-1' });
     const exitSpy = mockProcessExit();
     try {
       await runBackendSessionCliCommand({
@@ -2304,7 +2351,7 @@ describe('runBackendSessionCliCommand', () => {
     spawnSyncSpy.mockReturnValue({ status: 0, signal: null, error: undefined } as any);
 
     const readStoredCredentialsSpy = vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue({ token: 'x', encryption: null });
-    const authSpy = vi.spyOn(authModule, 'authAndSetupMachineIfNeeded').mockResolvedValue({ credentials: { token: 'x', encryption: null } } as any);
+    const authSpy = vi.spyOn(authModule, 'authAndSetupMachineIfNeeded').mockResolvedValue({ credentials: { token: 'x', encryption: null }, machineId: 'machine-1' });
     const exitSpy = mockProcessExit();
     try {
       await runBackendSessionCliCommand({
@@ -2340,7 +2387,7 @@ describe('runBackendSessionCliCommand', () => {
     spawnSyncSpy.mockReturnValue({ status: 0, signal: null, error: undefined } as any);
 
     const readStoredCredentialsSpy = vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue({ token: 'x', encryption: null });
-    const authSpy = vi.spyOn(authModule, 'authAndSetupMachineIfNeeded').mockResolvedValue({ credentials: { token: 'x', encryption: null } } as any);
+    const authSpy = vi.spyOn(authModule, 'authAndSetupMachineIfNeeded').mockResolvedValue({ credentials: { token: 'x', encryption: null }, machineId: 'machine-1' });
     const exitSpy = mockProcessExit();
     try {
       await runBackendSessionCliCommand({

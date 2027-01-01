@@ -15396,6 +15396,12 @@ existing Account Artifact feed. This projection reads the Home's Build summary
 route and requires a matching App, Design bundle, and Home. The existing
 Artifact revision observation and full Build list retain their wire shapes.
 
+In unreleased 0.3, the local foreground admission reply can include the
+pending Session's admitted coding prompt references. Use matching daemon and
+terminal CLI builds for this optional field because earlier strict foreground
+readers reject it. A reply that omits it retains the existing preparation
+rules. Persisted Session and Account formats keep their shape.
+
 In unreleased 0.3, a host Composer attachment resolver can return an optional
 `instruction` alongside reference data. Only the host resolver and dispatch
 preparation supply the instruction. The prompt renderer keeps it separate from

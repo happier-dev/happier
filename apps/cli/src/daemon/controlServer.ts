@@ -228,8 +228,27 @@ import {
   type AgentRuntimeDaemonServiceResponseV1,
 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import type { ForegroundAgentRuntimeAdmissionOwner, ForegroundDaemonServiceSubject } from './agentRuntime/foregroundAdmission';
+import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { SessionRunnerRespawnDescriptorV1Schema } from './processSupervision/sessionRunnerRespawnDescriptor';
+import { RunnerManagedDependencyRetentionV1Schema } from '@/plugins/runtime/runner/runnerManagedDependencyRetention';
+
+type ForegroundControlOwner = ForegroundAgentRuntimeAdmissionOwner & Readonly<{
+  waitForHomeConnection?(request: ForegroundHomeConnectionRequest, signal: AbortSignal): Promise<ForegroundHomeConnection>;
+  join?(request: ForegroundAgentRuntimeJoinRequestV1): Promise<ForegroundAgentRuntimeJoinResponseV1>;
+}>;
+
 import {
   FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH,
+  FOREGROUND_AGENT_RUNTIME_JOIN_PATH,
+  ForegroundJoinConnectedStateSchema,
+  FOREGROUND_HOME_CONNECTION_PATH,
+  ForegroundHomeConnectionRequestSchema,
+  ForegroundHomeConnectionSchema,
+  type ForegroundHomeConnectionRequest,
+  type ForegroundHomeConnection,
+  ForegroundAgentRuntimeJoinResponseV1Schema,
+  type ForegroundAgentRuntimeJoinRequestV1,
+  type ForegroundAgentRuntimeJoinResponseV1,
   FOREGROUND_AGENT_RUNTIME_CLAIM_PATH,
   FOREGROUND_AGENT_RUNTIME_COMMIT_BIRTH_PATH,
   FOREGROUND_AGENT_RUNTIME_RELEASE_PATH,
@@ -1045,7 +1064,7 @@ export function createDaemonControlApp({
     tracked: TrackedSession,
     admission: AgentRuntimeDaemonServiceAdmission,
   ) => Promise<boolean>;
-  foregroundAgentRuntimeAdmission?: ForegroundAgentRuntimeAdmissionOwner;
+  foregroundAgentRuntimeAdmission?: ForegroundControlOwner;
   /** The active `devices` role's simulator preview; null while the role is off. */
   resolveSimulatorPreview?: () => SimulatorPreviewRoutes | null;
   requestSelfRestart?: (request?: DaemonSelfRestartRequest) => Promise<unknown>;
@@ -4395,6 +4414,68 @@ export function createDaemonControlApp({
     }
   });
 
+  typed.post(FOREGROUND_HOME_CONNECTION_PATH, {
+    schema: {
+      body: ForegroundHomeConnectionRequestSchema,
+      response: { 200: ForegroundHomeConnectionSchema, 401: authSchema401, 503: daemonAdmissionRefusedRouteResponseSchema },
+    },
+    preHandler: requireAuth,
+  }, async (request, reply) => {
+    if (isDaemonQuiescing()) {
+      reply.code(503);
+      return daemonAdmissionRefusedResponse();
+    }
+    const lifetime = createDaemonControlRequestLifetime(request, reply);
+    try {
+      return await foregroundAgentRuntimeAdmission?.waitForHomeConnection?.(request.body, lifetime.signal)
+        ?? { kind: 'refused' as const };
+    } finally {
+      lifetime.dispose();
+    }
+  });
+
+  typed.post(FOREGROUND_AGENT_RUNTIME_JOIN_PATH, {
+    serializerCompiler: serializeProjectedResponse,
+    schema: {
+      body: z.strictObject({
+        v: z.literal(1),
+        accountId: z.string().check(z.minLength(1)),
+        machineId: z.string().check(z.minLength(1)),
+        canonicalSessionId: z.string().check(z.minLength(1)),
+        foregroundPid: z.number().check(z.int(), z.positive()),
+        authorityFilePath: z.string().check(z.minLength(1)),
+        capabilityDigest: z.string().check(z.minLength(1)),
+        runnerManagedDependencyRetentionV1: z.optional(RunnerManagedDependencyRetentionV1Schema),
+        ...ForegroundJoinConnectedStateSchema.shape,
+        respawn: SessionRunnerRespawnDescriptorV1Schema,
+        secretReferenceOverlay: z.optional(SecretReferenceOverlayV1Schema),
+        agentCliLaunch: z.optional(z.strictObject({
+          localAgentId: z.string().check(z.minLength(1)),
+          spec: z.strictObject({
+            source: z.enum(['override', 'system', 'managed']),
+            resolvedPath: z.string(),
+            command: z.string(),
+            args: z.array(z.string()),
+            selectedByLaunchEnvironment: z.optional(z.literal(true)),
+            providerExitOwnership: z.optional(z.literal('direct')),
+            memberGithubCliExecutable: z.optional(z.string()),
+          }),
+        })),
+      }),
+      response: { 200: ForegroundAgentRuntimeJoinResponseV1Schema, 401: authSchema401, 503: daemonAdmissionRefusedRouteResponseSchema },
+    },
+    preHandler: requireAuth,
+  }, async (request, reply) => {
+    if (isDaemonQuiescing()) {
+      reply.code(503);
+      return daemonAdmissionRefusedResponse();
+    }
+    if (!foregroundAgentRuntimeAdmission?.join) {
+      return { ok: false as const, error: createProviderErrorV1('provider_agent_runtime_unsupported', { machineId }) };
+    }
+    return await foregroundAgentRuntimeAdmission.join(request.body);
+  });
+
   typed.post(FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH, {
     serializerCompiler: serializeProjectedResponse,
     schema: {
@@ -5561,7 +5642,7 @@ export function startDaemonControlServer({
     tracked: TrackedSession,
     admission: AgentRuntimeDaemonServiceAdmission,
   ) => Promise<boolean>;
-  foregroundAgentRuntimeAdmission?: ForegroundAgentRuntimeAdmissionOwner;
+  foregroundAgentRuntimeAdmission?: ForegroundControlOwner;
   /** The active `devices` role's simulator preview; null while the role is off. */
   resolveSimulatorPreview?: () => SimulatorPreviewRoutes | null;
   handleConnectedServiceRuntimeAuthFailure?: (input: Readonly<{

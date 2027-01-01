@@ -395,7 +395,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
    */
   rewriteResponseBody?: Readonly<{
     when: (request: RecordedHttpProxyRequest) => boolean;
-    rewrite: (request: RecordedHttpProxyRequest, upstreamBody: string) => string;
+    rewrite: (request: RecordedHttpProxyRequest, upstreamBody: string) => string | Promise<string>;
     /** Model a typed HTTP refusal while retaining the real upstream evidence. */
     statusCode?: number;
     maxBufferedBytes?: number;
@@ -589,17 +589,21 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
       chunks.push(bytes);
     });
     upstreamRes.once('error', (error) => finish(entry, { error: error.message }));
-    upstreamRes.once('end', () => {
+    upstreamRes.once('end', async () => {
       if (overflowed) return;
       const upstreamBody = Buffer.concat(chunks).toString('utf8');
       let forwarded = upstreamBody;
       try {
-        forwarded = rewriter.rewrite(snapshot(entry), upstreamBody);
+        forwarded = await rewriter.rewrite(snapshot(entry), upstreamBody);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (!res.headersSent) res.statusCode = 502;
         res.end('proxy response rewrite failed');
         finish(entry, { statusCode: res.statusCode, error: message });
+        return;
+      }
+      if (res.destroyed) {
+        finish(entry, { statusCode });
         return;
       }
       const forwardedBytes = Buffer.from(forwarded, 'utf8');
@@ -631,6 +635,10 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
     let captureRequestBody = false;
     try {
       await notifyRequestStart(req, entry);
+      if (res.destroyed) {
+        finish(entry, { error: 'client disconnected before forwarding' });
+        return;
+      }
       const delayMs = normalizeDelayMs(await params.delayRequestMs?.(entry));
       if (delayMs > 0) await sleep(delayMs);
       captureRequestBody = params.captureRequestBody === true
