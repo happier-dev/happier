@@ -229,9 +229,11 @@ export const WorkflowRunAvailabilityV1Schema = lazyZodSchema(() => z.strictObjec
 }));
 export type WorkflowRunAvailabilityV1 = z.infer<typeof WorkflowRunAvailabilityV1Schema>;
 
+export const WORKFLOW_INVOCATION_NOT_RECOVERABLE = 'invocation_not_recoverable';
+
 export const WorkflowInvocationRecoveryUnavailableReasonV1Schema = lazyZodSchema(() => z.enum([
   'run_not_interrupted',
-  'invocation_not_recoverable',
+  WORKFLOW_INVOCATION_NOT_RECOVERABLE,
   'execution_not_admitted',
   'workspace_unavailable',
   'stop_pending',
@@ -1299,6 +1301,7 @@ export const WorkflowInvocationFactV1Schema = lazyZodSchema(() => z.strictObject
 export type WorkflowInvocationFactV1 = z.infer<typeof WorkflowInvocationFactV1Schema>;
 
 export const WORKFLOW_STEP_STOPPED_BY_PERSON = 'stopped_by_person';
+export const WORKFLOW_STEP_STOPPED_WITH_DAEMON = 'workflow_step_stopped_with_daemon';
 
 export const WORKFLOW_SESSION_QUOTA_WAIT_REASON = 'usage_limit_recovery_waiting';
 
@@ -1603,7 +1606,7 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     details: z.object({ machineId: z.string(), recovery: z.literal('restart_daemon') }),
   }),
   z.extend(envelope, {
-    errorCode: z.enum(['cancelled', 'server_unreachable', 'plugin_account_execution_artifact_unavailable', 'session_data_key_unavailable']),
+    errorCode: z.enum(['cancelled', 'server_unreachable', 'plugin_account_execution_artifact_unavailable', 'session_data_key_unavailable', WORKFLOW_INVOCATION_NOT_RECOVERABLE]),
   }),
   z.extend(envelope, {
     errorCode: z.literal('plugin_host_access_resource_not_selected'),

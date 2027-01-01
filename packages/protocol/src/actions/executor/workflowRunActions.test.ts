@@ -9935,6 +9935,11 @@ definition:
     { activity: 'not_active', lifecycle: 'failed', same: false, fresh: true, reattach: false, continuation: false },
     { activity: 'not_active', lifecycle: 'failed', same: false, fresh: true, reattach: false, continuation: true, noExecution: true, largeHistory: true },
     { activity: 'unknown', lifecycle: 'needs_attention', same: false, fresh: false, reattach: true, continuation: true },
+    { activity: 'not_active', lifecycle: 'needs_attention', same: false, fresh: false, reattach: true, continuation: false, unsettledResult: true },
+    { activity: 'unknown', lifecycle: 'running', same: false, fresh: false, reattach: false, continuation: true, stopReason: 'workflow_step_stopped_with_daemon' },
+    { activity: 'unknown', lifecycle: 'running', same: false, fresh: false, reattach: false, continuation: true, stopReason: 'session_host_lost' },
+    { activity: 'unknown', lifecycle: 'running', same: false, fresh: false, reattach: false, continuation: true, stopReason: 'stopped_by_person' },
+    { activity: 'not_active', lifecycle: 'needs_attention', same: true, fresh: true, reattach: false, continuation: true, stopped: true, recordedExit: true },
     { activity: 'active', lifecycle: 'cancel_requested', same: false, fresh: false, reattach: true, continuation: true },
     { activity: 'unknown', lifecycle: 'failed', same: false, fresh: false, reattach: false, continuation: false },
     { activity: 'unobserved', lifecycle: 'failed', same: false, fresh: false, reattach: false, continuation: false, noExecution: true },
@@ -9956,6 +9961,8 @@ definition:
     // These are initially stored envelope snapshots, matching the persisted
     // WorkflowRunInvocation default and canonical storage testkit admission.
     const root = storedRootInvocation(snapshot);
+    const stopReason = 'stopReason' in scenario ? scenario.stopReason : undefined;
+    const stopped = stopReason !== undefined || 'recordedExit' in scenario;
     const index = { id: recordId, runId, sequence: '1', parentRecordId: root.index.id, memberOrdinal: '0', attempt: '0', contentRevision: '0',
       lifecycle: scenario.lifecycle, createdAt: snapshot.run.createdAt, updatedAt: snapshot.run.updatedAt };
     const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
@@ -9970,7 +9977,9 @@ definition:
         } } : {}),
         ...('usageLimit' in scenario ? { reason: { code: 'usage_limit', runtimeIssueV1: { v: 1 as const, scope: 'primary_session' as const,
           status: 'failed' as const, code: 'usage_limit', source: 'usage_limit' as const, occurredAt: 100 } } } : {}),
-        ...(('stopped' in scenario || (scenario.activity === 'not_active' && scenario.lifecycle === 'needs_attention' && !('usageLimit' in scenario)))
+        ...(stopReason === undefined ? {} : { reason: { code: stopReason } }),
+        ...(('stopped' in scenario || (scenario.activity === 'not_active' && scenario.lifecycle === 'needs_attention'
+          && !('usageLimit' in scenario) && !('unsettledResult' in scenario)))
           ? { uncertainPriorEffects: { activity: 'stopped' as const } } : {}),
         recovery: { conversation: 'same_conversation', input: { kind: 'replacement', value: { document: { text: 'prepared', references: [], attachments: [] }, input: [] } } } },
     }));
@@ -10028,14 +10037,18 @@ definition:
         throw new Error('unexpected_replacement');
       } }),
       ...(scenario.activity === 'unobserved' ? {} : {
-        observeRecovery: async () => { observations++; return { activity: scenario.activity, canReattach: scenario.reattach, canContinueConversation: scenario.continuation }; },
+        observeRecovery: async () => {
+          observations++;
+          return { activity: scenario.activity, canReattach: scenario.reattach || stopped, canContinueConversation: scenario.continuation };
+        },
       }),
       reattachInvocation: async () => { reattachments += 1; },
       restoreWorkspace: async () => { restorations++; return { ok: false, code: 'workflow_workspace_restore_failed' }; },
     });
     const detail = await owner.execute({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: recordId }, context: {} });
-    expect(detail).toMatchObject({ invocation: { recoveryAvailability: {
-      reattach: { kind: scenario.reattach ? 'available' : 'unavailable' },
+    expect.soft(detail).toMatchObject({ invocation: { recoveryAvailability: {
+      reattach: stopped ? { kind: 'unavailable', reason: 'invocation_not_recoverable' }
+        : { kind: scenario.reattach ? 'available' : 'unavailable' },
       continueSameConversation: { kind: scenario.same ? 'available' : 'unavailable' },
       continueFreshAgent: { kind: scenario.fresh ? 'available' : 'unavailable' },
       retry: { kind: scenario.fresh ? 'available' : 'unavailable' },
@@ -10079,7 +10092,8 @@ definition:
         invocations: [{ kind: 'continue', invocation: { recordId }, conversation: 'fresh_agent', document: { text: 'new', references: [], attachments: [] }, input: [] }] },
         context: { authority: 'present_user', callerPermissionMode: 'safe-yolo' } })).rejects.toMatchObject({ code: 'ineligible_state' });
     }
-    if (scenario.activity === 'not_active' && scenario.lifecycle === 'needs_attention' && !('usageLimit' in scenario)) {
+    if (scenario.activity === 'not_active' && scenario.lifecycle === 'needs_attention'
+      && !('usageLimit' in scenario) && !('unsettledResult' in scenario)) {
       await expect(owner.execute({ actionId: 'workflow.run.resume', input: { mode: 'recover', runId, expectedRevision: 2,
         invocations: [{ kind: 'continue', invocation: { recordId }, conversation: 'fresh_agent', input: { document: { text: 'new', references: [], attachments: [] }, input: [] } }] },
         context: { authority: 'present_user', callerPermissionMode: 'safe-yolo' } })).rejects.toMatchObject({ code: 'workflow_outcome_unresolved' });
@@ -10089,6 +10103,15 @@ definition:
         invocations: [{ kind: 'reattach', invocation: { recordId } }] }, context: {} });
       expect(reattachments).toBe(1);
       expect(result).toMatchObject({ run: reattachedRun, intent: 'recovery_required' });
+    }
+    if (stopped) {
+      const executor = createActionExecutor({
+        workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: owner }),
+      });
+      await expect.soft(executor.execute('workflow.run.resume', {
+        mode: 'recover', runId, expectedRevision: 2, invocations: [{ kind: 'reattach', invocation: { recordId } }],
+      }, { surface: 'cli', authority: 'present_user' })).resolves.toMatchObject({ ok: false, errorCode: 'invocation_not_recoverable' });
+      expect(reattachments).toBe(0);
     }
     expect(replacements).toBe(0);
   });

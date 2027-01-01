@@ -78,7 +78,7 @@ import { workflowBlockOrdinalV1 } from '../../workflows/workflowStepLabel.js';
 import { readWorkflowJudgedGoalRevisionV1 } from '../../workflows/workflowSessionContextV1.js';
 import { walkWorkflowBlocks } from '../../workflows/workflowDefinitionEditV1.js';
 import { isMorningDigestWorkflowV1 } from '../../workflows/builtins/morningDigest.js';
-import { WORKFLOW_STEP_STOPPED_BY_PERSON, workflowWaitDateSettlementReasonV1, readWorkflowInvocationDefinitionPinV1 } from '../../workflows/workflowProgressV1.js';
+import { WORKFLOW_INVOCATION_NOT_RECOVERABLE, WORKFLOW_STEP_STOPPED_BY_PERSON, WORKFLOW_STEP_STOPPED_WITH_DAEMON, workflowWaitDateSettlementReasonV1, readWorkflowInvocationDefinitionPinV1 } from '../../workflows/workflowProgressV1.js';
 import { isWorkflowDecisionPromptStatic, workflowChildLists, workflowDefinitionInvocationBlocksV1, workflowWaitAsksForAnswerV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowInvocationPathV1 } from '../../workflows/workflowProgressV1.js';
 import { WorkflowRunAddressedSummariesResultV1Schema, WorkflowRunRepositorySummariesResultV1Schema, type RepositoryWorkflowRunSummariesResultV1,
@@ -147,6 +147,7 @@ import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../
 import { readWorkflowActionOutputSchemaV1 } from '../actionCatalog.js';
 import { AgentPermissionIntentV1Schema } from '../../runtime/permissionIntentV1.js';
 import { SessionInputCausalPermissionAuthorityV1Schema } from '../../sessions/messages/sessionInputAdmission.js';
+import { isSessionTurnEndNoticeIssueCode } from '../../sessions/turns/sessionTurnMutationV1.js';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '../externalActionLimits.js';
 import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode } from '../permissionPrivilege.js';
 import { answerReader, exactAnswerPart } from '../../json/storedReadSchema.js';
@@ -277,6 +278,15 @@ function isPersonStoppedStep(progress: WorkflowProgressEnvelopeV1): boolean {
   return progress.blockKind === 'step' && progress.reason?.code === WORKFLOW_STEP_STOPPED_BY_PERSON;
 }
 
+function hasRecordedEndedStepWork(progress: WorkflowProgressEnvelopeV1): boolean {
+  return progress.blockKind === 'step' && (
+    progress.uncertainPriorEffects?.activity === 'stopped'
+    || progress.reason?.code === WORKFLOW_STEP_STOPPED_WITH_DAEMON
+    || isPersonStoppedStep(progress)
+    || (progress.execution?.kind === 'session' && isSessionTurnEndNoticeIssueCode(progress.reason?.code))
+  );
+}
+
 function isRetryableInvocationState(index: WorkflowRunInvocationIndexV1, progress: WorkflowProgressEnvelopeV1): boolean {
   return EXACT_RECOVERY_RETRY_LIFECYCLES.has(index.lifecycle)
     || (index.lifecycle === 'needs_attention'
@@ -315,9 +325,11 @@ function deriveExactInvocationRecoveryAvailability(params: Readonly<{
     ? unavailable('workspace_unavailable')
     : params.progress.execution === undefined
       ? unavailable('execution_not_admitted')
-      : EXACT_RECOVERY_ACTIVE_LIFECYCLES.has(params.index.lifecycle) && !isPersonStoppedStep(params.progress) && params.evidence.canReattach
-        ? available
-        : unavailable(stopPending ? 'stop_pending' : 'invocation_not_recoverable');
+      : hasRecordedEndedStepWork(params.progress)
+        ? unavailable(WORKFLOW_INVOCATION_NOT_RECOVERABLE)
+        : EXACT_RECOVERY_ACTIVE_LIFECYCLES.has(params.index.lifecycle) && params.evidence.canReattach
+          ? available
+          : unavailable(stopPending ? 'stop_pending' : WORKFLOW_INVOCATION_NOT_RECOVERABLE);
   const retryable = isRetryableInvocationState(params.index, params.progress)
     && params.evidence.activity === 'not_active';
   const retry = workspaceUnavailable
@@ -5338,8 +5350,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const choice = args.input.invocations[index]!;
       const prior = priors[index]!;
       if (choice.kind === 'reattach') {
-        const availability = await recoveryAvailability(openedAccepted.snapshot.run, prior, signal, undefined, restoreGraph, undefined, observeCache);
-        if (availability.reattach.kind !== 'available' || !deps.reattachInvocation) throw workflowError('ineligible_state');
+        const { reattach } = await recoveryAvailability(openedAccepted.snapshot.run, prior, signal, undefined, restoreGraph, undefined, observeCache);
+        if (reattach.kind === 'unavailable' && reattach.reason === WORKFLOW_INVOCATION_NOT_RECOVERABLE) {
+          throw workflowError(reattach.reason);
+        }
+        if (reattach.kind !== 'available' || !deps.reattachInvocation) throw workflowError('ineligible_state');
         deps.assertCurrent?.();
         await deps.reattachInvocation({ run: openedAccepted.snapshot.run, index: prior.index, progress: prior.progress, ...(signal ? { signal } : {}) });
         deps.assertCurrent?.();
