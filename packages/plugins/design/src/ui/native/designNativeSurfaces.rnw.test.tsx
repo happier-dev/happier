@@ -725,6 +725,47 @@ describe('Design Home (native)', () => {
     expect(revokeUrl).toHaveBeenCalledWith(after);
   });
 
+  it('draws a packaged cover when the browser reports hidden and visible together on return', async () => {
+    const observed = new Map<Element, IntersectionObserverCallback>();
+    vi.stubGlobal('IntersectionObserver', class {
+      private target?: Element;
+      constructor(private readonly callback: IntersectionObserverCallback) {}
+      observe(target: Element) { this.target = target; observed.set(target, this.callback); }
+      disconnect() { if (this.target) observed.delete(this.target); }
+    });
+    coverObjectUrls();
+    const bytes = picturePackage('Reopened cover');
+    const read = vi.fn(async () => bytes);
+    const tab = keptTab(withCoverBinary(renderHome, read));
+    const view = await mount(tab.surface, (id, input) => {
+      if (id === 'artifact.list') return list(input.kind === DESIGN_WORK_ARTIFACT_KIND_V1 ? [pictureRow(1)] : []);
+      if (id === 'artifact.get') return packageReply('packaged', DESIGN_WORK_ARTIFACT_KIND_V1, 'Packaged pricing', bytes, 1);
+      return catalog(id, input);
+    }, { platform: 'web' });
+    const card = document.querySelector('[data-testid="design.home.work.packaged:card"]');
+    expect(card).not.toBeNull();
+    const watcher = [...observed].find(([target]) => card?.contains(target));
+    expect(watcher).toBeDefined();
+    const [target, report] = watcher!;
+    const reads = () => view.calls.filter(call => call.id === 'artifact.get');
+    expect(reads()).toHaveLength(0);
+
+    act(() => tab.present(false));
+    await view.settle();
+    act(() => tab.present(true));
+    await view.settle();
+    await act(async () => report([
+      { target, isIntersecting: false } as IntersectionObserverEntry,
+      { target, isIntersecting: true } as IntersectionObserverEntry,
+    ], {} as IntersectionObserver));
+    await view.settle();
+
+    expect(reads()).toHaveLength(1);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-testid="design.home.cover.packaged.frame"] .dpc-host')
+      ?.shadowRoot?.querySelector('img[alt="Reopened cover"]')).toBeTruthy();
+  });
+
   it.each(['grid', 'list'] as const)('shows each cover as its own read ends, redrawing only that design (%s)', async (layout) => {
     const pricing = Promise.withResolvers<unknown>();
     let waiting = false;
