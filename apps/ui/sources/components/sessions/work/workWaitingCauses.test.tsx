@@ -18,7 +18,7 @@ import { NO_SESSION_AGENT_ACTIVITY_ATTENTION } from '@/sync/domains/session/agen
 import { setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import '@/sync/syncEngine';
+import { sync } from '@/sync/syncEngine';
 import { t } from '@/text';
 
 import { SessionWorkBoard, WorkAskingCauses } from './SessionWorkBoard';
@@ -251,6 +251,19 @@ describe('pieces that wait for one and the same thing', () => {
             expect(sharedAccountCard()).toContain('Work login');
             expect(sharedAccountCard()).toContain(t('connectedServices.detail.profiles.connected'));
             await screen.unmount();
+
+            // A helper that was never opened here is read for its card.
+            setStatus('needs_reauth');
+            const unopened = onAccount('unopened', 'work');
+            const read = vi.spyOn(sync, 'ensureSessionVisibleForMessageRoute').mockImplementation(async sessionId => {
+                storage.getState().applySessions([unopened]);
+                return { kind: 'available', sessionId, serverId: HOME };
+            });
+            const fresh = await open(project({ sessions: [unopened], tasks: [{ id: 'a', on: 'unopened' }] }));
+            await vi.waitFor(() => expect(fresh.cards()[0]).toContain('Work login'));
+            expect(fresh.screen.findByTestId('session-work-cause-repair')).not.toBeNull();
+            await fresh.screen.unmount();
+            read.mockRestore();
 
             // Whoever reads somebody else's Session can't sign its account in, named or withheld.
             setStatus('needs_reauth');

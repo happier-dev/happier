@@ -6,6 +6,7 @@ import { PieceMark } from '@happier-dev/plugin-ui/presentation';
 import { useConnectedAccountReconnect, type SessionConnectedAccount } from '@/components/sessions/transcript/events/ConnectedAccountReconnect';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { useHydrateSession } from '@/hooks/session/useHydrateSessionForRoute';
 import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
 import { Text } from '@/components/ui/text/Text';
 import { useWorkTheme } from '@/components/work/workTheme';
@@ -92,6 +93,8 @@ type WaitCardProps = Readonly<{ first: boolean; workers: readonly WorkItem[]; gr
 
 /** Names the connected account they wait for, and signs it in from here while it still needs that. */
 function WorkAccountWaitCard({ account, ...card }: WaitCardProps & Readonly<{ account: SessionConnectedAccount }>) {
+    // Whose account it is stands in the helper's own Session, which may never have been opened here.
+    useHydrateSession(account.sessionId, 'session-work.reconnect', { serverId: account.serverId ?? undefined, hydrateMessages: false, includeTurnsProjection: false });
     return <WorkWaitCard {...card} signIn={useConnectedAccountReconnect(account)} />;
 }
 
