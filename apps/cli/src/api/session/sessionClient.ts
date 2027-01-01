@@ -6416,7 +6416,7 @@ export class ApiSessionClient extends EventEmitter {
             turnId = session.latestTurnId ?? null;
         }
         if (!turnId) return;
-        await this.enqueueSessionTurnMutation({
+        await this.publishSessionTurnMutation({
             v: 1, sessionId: this.sessionId, mutationId: randomUUID(), observedAt,
             action: 'cancel', turnId, reason: 'explicit_stop',
         }, options);
@@ -6430,7 +6430,11 @@ export class ApiSessionClient extends EventEmitter {
         return update;
     }
 
-    enqueueSessionTurnMutation(
+    enqueueSessionTurnMutation(mutation: RuntimeSessionTurnMutationV1): Promise<void> {
+        return this.publishSessionTurnMutation(mutation);
+    }
+
+    private publishSessionTurnMutation(
         mutation: RuntimeSessionTurnMutationV1, options?: Readonly<{ awaitDelivery: true }>,
     ): Promise<void> {
         if (mutation.action === 'cancel' && mutation.reason === 'question_withdrawn') {
