@@ -201,20 +201,17 @@ describe('capability preflight with a cold Agent plugin', () => {
           installationId: 'installation', role: 'use' as const, encryptionMode: 'plain' as const },
         verifyMachineAdmissionCurrent: async () => true,
       };
-      // Manage grants full control of this Machine; Use members still require
-      // their own native execution identity instead of the custodian's process.
-      for (const allowedContext of [admittedContext,
-        { ...admittedContext, machineAdmission: { ...admittedContext.machineAdmission, actorAccountId: 'member', role: 'manage' as const } },
-      ]) {
-        const registeredResult = await registeredExecutor.execute('agents.models.list', input, allowedContext);
-        expect(registeredResult.ok ? undefined : { code: registeredResult.errorCode, message: registeredResult.error }).toBeUndefined();
-        expect(registeredResult).toMatchObject({
-          ok: true, result: { source: 'dynamic', items: expectedItems },
-        });
-      }
+      const registeredResult = await registeredExecutor.execute('agents.models.list', input, admittedContext);
+      expect(registeredResult.ok ? undefined : registeredResult.errorCode, 'custodian catalog lookup').toBeUndefined();
+      expect(registeredResult).toMatchObject({
+        ok: true, result: { source: 'dynamic', items: expectedItems },
+      });
       const admittedLaunches = await readFile(nativeLaunchMarker, 'utf8');
       expect(admittedLaunches.length).toBeGreaterThan(0);
       for (const { deniedContext, errorCode } of [
+        // Manage controls this Machine. A configured Agent is private to its Account.
+        { deniedContext: { ...admittedContext, machineAdmission: { ...admittedContext.machineAdmission, actorAccountId: 'member', role: 'manage' as const } },
+          errorCode: 'ACP_CATALOG_UNAVAILABLE' },
         { deniedContext: { ...admittedContext, machineAdmission: { ...admittedContext.machineAdmission, actorAccountId: 'member', role: 'use' as const } },
           errorCode: 'filesystem_identity_custody_unavailable' },
         { deniedContext: { ...admittedContext, actionCaller: { kind: 'session' as const, sessionId: 'copied-owner', starterDepth: 0, turnDepth: 0 } },
