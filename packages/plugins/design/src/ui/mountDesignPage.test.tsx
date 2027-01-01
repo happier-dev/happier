@@ -4,7 +4,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { computeSha256HexDigest, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import { DiscussionCreateInputV1Schema, type ActionExecutionOptions, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { DiscussionCreateInputV1Schema, DiscussionReadResultV1Schema, type ActionExecutionOptions, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginHostedWebArtifactBinaryOperationV1, ResourceSubscriptionEvent } from '@happier-dev/plugin-sdk/ui';
@@ -567,6 +567,86 @@ it.each([
     expect(focused.root.textContent).toContain("This Design isn't encrypted");
 });
 
+it('lets signed-in readers toggle a System comment reaction and reopen its count', async () => {
+    const home = await createDesignMixFixture();
+    onTestFinished(() => home.dispose());
+    const owner = studioFixture(1440);
+    const ref = { serverId: 'home', artifactId: 'system' };
+    const thread = await home.executeNative('discussion.create', {
+        creationLocalId: 'system-thread', title: 'Accent colours',
+        anchor: { kind: 'canvas', canvas: { ref, revision: owner.artifact.revision } },
+        firstMessage: { localId: 'first', content: { v: 1, parts: [{ t: 'text', text: 'Can we soften the accent?' }] } },
+    }) as { discussion: { id: string }; firstMessage: { id: string } };
+    const system = {
+        v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '# Studio kit',
+        tokenModes: [], provenance: [], assets: [], specimens: [],
+    };
+    const facts = new Set<string>();
+    const emoji = { kind: 'unicode', emoji: '👍' } as const;
+    const reactions = () => [...facts].map(actorId => ({ actorId, equalityToken: 'A'.repeat(43), reaction: emoji }));
+    async function mount(person: ReturnType<typeof studioFixture>, accountId: string) {
+        const mutateDiscussionReaction: NonNullable<PluginUiHostApi['mutateDiscussionReaction']> = async request => {
+            expect(request).toMatchObject({ discussionId: thread.discussion.id, messageId: thread.firstMessage.id });
+            if (request.change.operation === 'add') {
+                expect(request.change.reaction).toEqual(emoji);
+                facts.add(accountId);
+            } else {
+                facts.delete(accountId);
+            }
+            return { ok: true, reactions: reactions() };
+        };
+        await act(() => mountDesignPageFixture({
+            ...person.context, subPath: 'system/system',
+            surface: { ...person.context.surface, accountScope: { serverId: 'home', accountId } },
+            hostApi: {
+                version: () => ({ methods: ['mutateDiscussionReaction'] }),
+                mutateDiscussionReaction,
+                async executeAction(id: string, input: Parameters<typeof home.executeNative>[1]) {
+                    if (id === 'artifact.get') return { artifact: { ...person.artifact, artifactId: 'system', storageMode: 'plain',
+                        header: { kind: system.kind, title: 'Studio kit' }, body: JSON.stringify(system) } };
+                    const response = await home.executeNative(id, input);
+                    if (id !== 'discussion.read') return response;
+                    const page = DiscussionReadResultV1Schema.parse(response);
+                    return { ...page, messages: page.messages.map(row => ({ ...row, reactions: reactions() })) };
+                },
+            },
+        }));
+        await act(async () => person.root.querySelector<HTMLButtonElement>('button[aria-label="Comment"]')!.click());
+    }
+    const openThread = async ({ root }: typeof owner) => {
+        const row = [...root.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('Can we soften the accent?'));
+        expect(row).toBeDefined();
+        const sheet = row!.closest('.dce');
+        if (!sheet) throw new Error('Expected the System comments sheet');
+        await act(async () => row!.click());
+        expect(sheet.querySelector('.dce-thread .msgs')?.textContent).toContain('Can we soften the accent?');
+        return sheet;
+    };
+    const press = async (sheet: Element, label: string) => {
+        const button = sheet.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+        expect(button, label).not.toBeNull();
+        await act(async () => button!.click());
+    };
+    await mount(owner, 'owner');
+    const ownerSheet = await openThread(owner);
+    await press(ownerSheet, 'Add reaction');
+    await press(ownerSheet, '👍');
+    expect(ownerSheet.querySelector('button[aria-label="Remove reaction 👍, 1"]')).not.toBeNull();
+
+    await act(async () => owner.lifetime.abort());
+    owner.root.remove();
+    const reader = studioFixture(1440);
+    await mount(reader, 'reader');
+    const readerSheet = await openThread(reader);
+    await press(readerSheet, 'Add reaction 👍, 1');
+    expect(readerSheet.querySelector('button[aria-label="Remove reaction 👍, 2"]')).not.toBeNull();
+    await press(readerSheet, 'Back');
+    await openThread(reader);
+    await press(readerSheet, 'Remove reaction 👍, 2');
+    expect(readerSheet.querySelector('button[aria-label="Add reaction 👍, 1"]')).not.toBeNull();
+    expect([...facts]).toEqual(['owner']);
+});
+
 it.each(['open thread', 'list push', 'archive before open', 'failed refresh'] as const)('follows System discussion changes (%s)', async scenario => {
     const { root, artifact, context } = studioFixture(390);
     const home = await createDesignMixFixture();
@@ -587,6 +667,8 @@ it.each(['open thread', 'list push', 'archive before open', 'failed refresh'] as
     let refuseRefresh = false;
     const { DiscussionDetailsResultV1Schema } = await import('@happier-dev/plugin-sdk/actions');
     await act(() => mountDesignPageFixture({ ...context, subPath: 'system/system', surface: { ...context.surface, accountEncryptionMode: 'e2ee' }, hostApi: {
+        version: () => ({ methods: ['mutateDiscussionReaction'] }),
+        mutateDiscussionReaction: vi.fn(),
         async executeAction(id: string, input: Parameters<typeof home.executeNative>[1]) {
             if (id === 'artifact.get') return { artifact: { ...artifact, artifactId: 'system', access: 'owner', storageMode: 'plain',
                 header: { kind: system.kind, title: 'Studio kit' }, body: JSON.stringify(system) } };
@@ -625,6 +707,7 @@ it.each(['open thread', 'list push', 'archive before open', 'failed refresh'] as
     if (scenario === 'archive before open') {
         expect(sheet.querySelector('.dce-thread .msgs')?.textContent).toContain('Can we soften the accent?');
         expect(sheet.querySelector('textarea[aria-label="Comment"]')).toBeNull();
+        expect(sheet.querySelector('button[aria-label="Add reaction"]')).toBeNull();
         return;
     }
     const draft = sheet.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')!;

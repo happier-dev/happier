@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { DiscussionDetailsResultV1Schema, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import { projectDesignDiscussionMessage, readDesignCanvasDiscussions, readDesignDiscussionMessages } from '../../actions/designCommentProjection.js';
 import { DesignCommentComposer, DesignFeedbackFlowSheet } from '../designFeedback.js';
 import { failureText } from '../designMessages.js';
 import { say } from '../designText.js';
-import { DesignCommentsList, DesignDiscussionDemand, type DesignCommentThread } from '../editor/designCollaboration.js';
+import { DesignCommentsList, DesignDiscussionDemand, type DesignCommentThread, type DesignReactionChange } from '../editor/designCollaboration.js';
 import type { DesignStudioProposal } from '../designStudioRoutes.js';
 import type { DesignEditorMountInput } from '../mountDesignEditor.js';
 
@@ -146,6 +147,24 @@ export function DesignSystemComments(props: Props) {
     parent: first.messageRef, encryptionMode: opened.source.encryptionMode, messageCount: opened.messages.length, startedAt: first.createdAt,
     messages: opened.messages.flatMap(message => projectDesignDiscussionMessage(message, accountId).comment ?? []),
   } : null;
+  const mutateReaction = props.presentation.expressionHost.mutateDiscussionReaction;
+  const changeReaction = accountId && opened?.source.resolved === false && mutateReaction
+    ? async (discussionId: string, messageId: string, change: DesignReactionChange) => {
+        setError(undefined);
+        try {
+          const result = await mutateReaction({ discussionId, messageId, change }, { signal });
+          if (signal.aborted) return;
+          if (!result.ok) throw new PluginError({ code: result.errorCode });
+          setOpened(current => current?.source.id === discussionId ? {
+            ...current, messages: current.messages.map(message => message.id === messageId
+              ? { ...message, reactions: result.reactions } : message),
+          } : current);
+        } catch (error) {
+          const text = await failureText(error, say('plugins.design.ui.theReactionCouldNotBe', 'The reaction could not be changed.'), presentFailure, signal);
+          if (!signal.aborted) setError(text);
+        }
+      }
+    : undefined;
   const retryRead = () => retry(previous => previous + 1);
   const retryNotice = error ? <div className="dce-empty" role="alert">{error}
     <button type="button" className="dce-btn ghost" onClick={retryRead}>{say('plugins.design.ui.retry', 'Retry')}</button>
@@ -156,8 +175,9 @@ export function DesignSystemComments(props: Props) {
         {say('plugins.design.ui.back', 'Back')}
       </button> : null}
       {!showingList && (posting || thread) ? retryNotice : null}
-      {showingList ? <DesignDiscussionDemand.Provider value={{
+      <DesignDiscussionDemand.Provider value={{
         openThread: noThreadDemand, state, loading, error, locked: page?.locked, retry: retryRead,
+        viewerAccountId: accountId, changeReaction,
         selectState(next) {
           if (state === next) return;
           selectState(next);
@@ -166,11 +186,12 @@ export function DesignSystemComments(props: Props) {
         },
         loadMore: !loading && page?.next ? () => setCursor(page.next!) : undefined,
       }}>
+      {showingList ? <>
         <DesignCommentsList threads={threads} touch onOpen={id => select({ id })} />
         {state === 'active' ? <button type="button" className="dce-btn secondary" onClick={() => select('new')}>
           {say('plugins.design.ui.addAComment', 'Add a comment')}
         </button> : null}
-      </DesignDiscussionDemand.Provider> : posting || thread ? (
+      </> : posting || thread ? (
         <DesignCommentComposer key={thread?.id ?? 'new'} {...props} thread={thread}
           canComment={!opened || opened.source.canReply} focusedMessageId={focused?.messageId}
           onCommitted={committed => {
@@ -197,6 +218,7 @@ export function DesignSystemComments(props: Props) {
           }}
           onClose={showList} />
       ) : retryNotice ?? <div className="dce-empty" role="status">{say('plugins.design.ui.loadingDiscussions', 'Loading discussions…')}</div>}
+      </DesignDiscussionDemand.Provider>
     </DesignFeedbackFlowSheet>
   );
 }
