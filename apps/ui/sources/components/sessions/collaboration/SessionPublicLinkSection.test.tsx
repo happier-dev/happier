@@ -169,8 +169,17 @@ describe('SessionPublicLinkSection', () => {
                     // bearer for each request, including a lost response.
                     const issued = 'generated-by-transport-' + (publication.issuedTokens.length + 1);
                     publication.issuedTokens.push(issued);
-                    await options.onPublicLinkIssued?.({ lookupId: issued, secret: 'fragment-' + issued });
-                    return withViewerFormat(await publication.createPublicLink(input));
+                    const settings = withViewerFormat(await publication.createPublicLink(input));
+                    const secret = 'fragment-' + issued;
+                    await options.onPublicLinkIssued?.({
+                        lookupId: issued,
+                        secret,
+                        shareId: settings.id,
+                        url: `${settings.viewerOrigin}/s/${issued}#k=${secret}`,
+                        audience: 'anonymous',
+                        subject: 'session',
+                    });
+                    return settings;
                 },
                 removePublicLink: publication.removePublicLink,
             };

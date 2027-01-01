@@ -564,12 +564,12 @@ describe('trusted token UI encryption lifecycle', () => {
         const reveal = controller.getState().reveal;
         expect(reveal?.token).toMatch(/^hapc_v1_/);
         const parsed = parseAccountApiTokenCredentialV1(reveal!.token);
-        expect(parsed).not.toBeNull();
+        if (!parsed?.contentPublicKey) throw new Error('Expected the encrypted API token to identify its Account content key');
         expect(JSON.stringify(requests)).not.toContain(reveal!.token);
         expect(JSON.stringify(requests)).not.toContain(parsed!.wrappingSecret);
         const encryptionAccess = AccountApiTokenEncryptionAccessSchema.parse(Reflect.get(created!.body.encryption as object, 'access'));
-        const context = { serverIdentityId: parsed!.serverIdentityId, accountId: parsed!.accountId,
-            tokenId: String(created!.body.tokenId), contentPublicKey: parsed!.contentPublicKey };
+        const context = { serverIdentityId: parsed.serverIdentityId, accountId: parsed.accountId,
+            tokenId: String(created!.body.tokenId), contentPublicKey: parsed.contentPublicKey };
         const wrappingSecret = decodeBase64(parsed!.wrappingSecret, 'base64url');
         expect(encryptionAccess.v).toBe(accountScopedWriteV2At === undefined ? 1 : 2);
         if (encryptionAccess.v === 2) {
