@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { Client } from 'pg';
+import type { DriverStatement } from '@/storage/prismaDriverAdapters';
+import { SessionTranscriptMessagePageResponseSchema } from './sessionMessagePageProjection';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SessionReadBatchResponseV1Schema, type SessionReadBatchRequestV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 
@@ -18,6 +21,8 @@ import { SESSION_BATCH_MESSAGE_ROLES, SESSION_MESSAGE_PAGE_DEFAULT_LIMIT } from 
 describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
     'PostgreSQL Session read-batch and message-page cost',
     () => {
+        let captureMessageReads: DriverStatement[] | undefined;
+
         beforeAll(async () => {
             if (!process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL
                 || process.env.DATABASE_URL !== process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL) {
@@ -29,13 +34,63 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
             vi.stubEnv('HAPPIER_SQL_TELEMETRY_FINGERPRINTS', '1');
             vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
             vi.stubEnv('HAPPIER_FEATURE_SESSIONS__CONVERSATIONS_ENABLED', '1');
-            initDbPostgres();
+            initDbPostgres({ onDriverStatement: statement => {
+                if (statement.query.includes('"SessionMessage"')) captureMessageReads?.push(statement);
+            } });
             await db.$connect();
         });
 
         afterAll(async () => {
             await shutdownDbClient();
             vi.unstubAllEnvs();
+        });
+
+        it('reads only a page and its lookahead when opening a long Session', async () => {
+            const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+            const size = 200_000;
+            const limit = 100;
+            const session = await db.session.create({ data: {
+                accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', seq: size,
+            } });
+            const client = new Client({ connectionString: process.env.DATABASE_URL });
+            try {
+                await client.connect();
+                await client.query(`
+                    INSERT INTO "SessionMessage" ("id", "sessionId", "seq", "messageRole", "content", "updatedAt")
+                    SELECT $1 || ':' || seq, $1, seq, 'user', $3::jsonb, now()
+                    FROM generate_series(1, $2::integer) AS seq`,
+                [session.id, size, JSON.stringify({
+                    t: 'plain', v: { role: 'user', content: { type: 'text', text: 'message' } },
+                })]);
+                await client.query('ANALYZE "SessionMessage"');
+                await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+                    const reads: DriverStatement[] = [];
+                    captureMessageReads = reads;
+                    const response = await app.inject({
+                        method: 'GET', url: `/v1/sessions/${session.id}/messages?scope=main&limit=${limit}`,
+                        headers: { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' },
+                    });
+                    captureMessageReads = undefined;
+                    expect(response.statusCode, response.body).toBe(200);
+                    const page = SessionTranscriptMessagePageResponseSchema.parse(response.json());
+                    expect(page.messages.map(message => message.seq)).toEqual(Array.from({ length: limit }, (_, index) => size - index));
+                    expect(page.hasMore).toBe(true);
+                    let visited = 0;
+                    for (const { query, params } of reads) {
+                        const { rows } = await client.query<{ 'QUERY PLAN': [{ Plan: PlanNode }] }>(
+                            `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${query}`, [...params],
+                        );
+                        visited += countMessageRowsVisited(rows[0]!['QUERY PLAN'][0].Plan);
+                    }
+                    expect(visited).toBe(limit + 1);
+                });
+            } finally {
+                captureMessageReads = undefined;
+                await client.end();
+                await db.sessionMessage.deleteMany({ where: { sessionId: session.id } });
+                await db.session.delete({ where: { id: session.id } });
+                await db.account.delete({ where: { id: owner.id } });
+            }
         });
 
         it('serves the returned transcript reactions in the PostgreSQL message-page statement', async () => {
@@ -288,3 +343,20 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
 
     },
 );
+
+type PlanNode = Readonly<{
+    'Relation Name'?: string;
+    'Actual Rows': number;
+    'Actual Loops': number;
+    'Rows Removed by Filter'?: number;
+    'Rows Removed by Index Recheck'?: number;
+    Plans?: PlanNode[];
+}>;
+
+function countMessageRowsVisited(node: PlanNode): number {
+    const visited = node['Relation Name'] === 'SessionMessage'
+        ? (node['Actual Rows'] + (node['Rows Removed by Filter'] ?? 0)
+            + (node['Rows Removed by Index Recheck'] ?? 0)) * node['Actual Loops']
+        : 0;
+    return (node.Plans ?? []).reduce((total, child) => total + countMessageRowsVisited(child), visited);
+}
