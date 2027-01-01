@@ -42,7 +42,6 @@ import axios from '@/api/client/credentialAxios';
 import { MachineEnrollmentCorrelationV1Schema, isDeploymentAppEnrollmentCorrelationV1, type MachineEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { deriveManagedDevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { ManagedEnrollmentFullCorrelationV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { readSessionCreationInitialTriggerError } from './session/sessionCreationInitialTriggerError';
 import { pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOrigin';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionBirthLaunchWitnessV1Schema } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
@@ -158,19 +157,17 @@ import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { readAccountEncryptionModeOnce } from './client/accountEncryptionMode';
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { resolveConnectedServicesServerApiTimeoutMs } from './client/connectedServicesServerApiTimeout';
-import { SessionCreationPlacementError } from './session/sessionCreationPlacementError';
 import {
   addSessionInitialAccessShareStatement,
   buildSessionInitialAccessCreateFields,
   materializeSessionInitialAccessCreateFields,
   prepareSessionInitialAccessDataKeyEnvelopes,
-  readSessionInitialAccessServerError,
   SessionTeamCredentialBindingUpdateRequiredError,
 } from './session/sessionCreationInitialAccess';
 import {
   SessionCreationCorrespondenceConflictError,
 } from './session/sessionCreationCorrespondenceConflictError';
-import { readSessionCreationTerminalSpawnErrorDetail } from './session/sessionCreationTerminalSpawnErrorDetail';
+import { readSessionCreationTerminalSpawnErrorDetail, SessionCreationHomeRefusalError } from './session/sessionCreationTerminalSpawnErrorDetail';
 import { SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol/spawnSession';
 import { transformSessionInputThroughPluginHooks } from '@/plugins/runtime/hooks/execution/dispatchAgentTurnHooks';
 import { publishSessionFollowWakeInvalidation } from '@/agent/runtime/session/follow/sessionFollowWakeSignal';
@@ -183,8 +180,7 @@ import {
   type ConnectedServiceProfileListResult,
 } from './client/connectedServiceCredentialApi';
 export { ConnectedServiceCredentialUnsupportedFormatError } from './client/connectedServiceCredentialApi';
-import { createAuthenticationHttpStatusError, createHttpStatusError, HttpStatusError, readHomeRefusalCode, readHttpStatus, readServerRefusalCode } from './client/httpStatusError';
-import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import { createAuthenticationHttpStatusError, createHttpStatusError, HttpStatusError, readHttpStatus } from './client/httpStatusError';
 import {
   createConnectedServiceQuotaApiError,
   createConnectedServiceQuotaHttpStatusError,
@@ -734,6 +730,7 @@ export class ApiClient {
       // The canonical status reader: the currentness preflight's cause is an
       // HttpStatusError (a minimal Axios-like carrier, not an Axios error), so
       // branding is not a reliable discriminator here.
+      if (error instanceof SessionCreationHomeRefusalError) throw error;
       const terminalAuthStatus = readHttpStatus(error);
       if (terminalAuthStatus === 401 || terminalAuthStatus === 403) {
         // The creation transport and currentness preflight already classified this refusal.
@@ -743,48 +740,19 @@ export class ApiClient {
           axios.isAxiosError(error) ? error.response?.data : undefined);
       }
 
-      if (
-        axios.isAxiosError(error)
-        && error.response?.status === 400
-        && error.response.data
-        && typeof error.response.data === 'object'
-        && !Array.isArray(error.response.data)
-        && (error.response.data as Readonly<Record<string, unknown>>).error === 'invalid-params'
-        && (error.response.data as Readonly<Record<string, unknown>>).code
-          === 'invalid-session-organization-placement'
-      ) {
-        // This is the sole server-originated creation-placement result. Do
-        // not broaden it to generic 4xx/network failures: callers use the
-        // bounded code as an actionable final outcome.
-        throw new SessionCreationPlacementError();
-      }
-
       if (shouldTreatGetOrCreateSessionErrorAsOffline(error, { url: sessionsUrl })) {
         return null;
       }
 
+      // The creation transport has already classified and sanitized this error.
+      if (error instanceof HttpStatusError) throw error;
       if (terminalAuthStatus !== null && terminalAuthStatus >= 500) {
-        // The creation transport has already classified and sanitized this error.
-        if (error instanceof HttpStatusError) throw error;
-        const rollback = axios.isAxiosError(error)
-          ? readHomeDomainConfirmedRollbackV1(terminalAuthStatus, error.response?.data)
-          : null;
-        // A responding Home is a server failure. Preserve only its bounded
-        // rollback receipt and status, never Axios request credentials.
         throw createHttpStatusError(terminalAuthStatus,
-          'Failed to get or create session: Happier server could not complete Session creation', rollback?.code);
+          'Failed to get or create session: Happier server could not complete Session creation');
       }
 
       const message = `Failed to get or create session: ${error instanceof Error ? error.message : 'Unknown error'}`;
-      // Home answered with a refusal: keep its status and its reason, so the failed start can say why.
-      if (terminalAuthStatus !== null) {
-        const refusal: unknown = axios.isAxiosError(error) ? error.response?.data : undefined;
-        const reason = refusal && typeof refusal === 'object' && 'code' in refusal
-          ? readServerRefusalCode({ error: refusal.code }) : readServerRefusalCode(refusal);
-        // A bare `invalid-params` names no reason. Other requests use the same word, so name this one here.
-        throw createHttpStatusError(terminalAuthStatus, message,
-          (reason === 'invalid-params' ? 'home_refused_session_request' : reason) ?? readHomeRefusalCode(error) ?? undefined);
-      }
+      if (terminalAuthStatus !== null) throw createHttpStatusError(terminalAuthStatus, message);
       throw new Error(message);
     };
 
@@ -1277,7 +1245,10 @@ export class ApiClient {
           }
           if (error instanceof SessionTeamCredentialBindingUpdateRequiredError
             || terminalCreationDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGER_REFUSED
-            || terminalCreationDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED) {
+            || terminalCreationDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED
+            || terminalCreationDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_ORGANIZATION_INVALID
+            || terminalCreationDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_INITIAL_TRIGGER_REFUSED
+            || terminalCreationDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_ACCESS_REFUSED) {
             throw unresolvedCreationError ?? error;
           }
           const upgradeRequired = readCliClientUpgradeRequired(error);
@@ -1299,16 +1270,7 @@ export class ApiClient {
               },
             );
           }
-          const status = axios.isAxiosError(error) ? error.response?.status : undefined;
-          const initialTriggerError = axios.isAxiosError(error) && typeof status === 'number'
-            ? readSessionCreationInitialTriggerError(error.response?.data, status)
-            : null;
-          if (initialTriggerError) throw unresolvedCreationError ?? initialTriggerError;
-          const initialAccessServerError = axios.isAxiosError(error) && typeof status === 'number'
-            ? readSessionInitialAccessServerError(error.response?.data, status)
-            : null;
-          if (initialAccessServerError) throw unresolvedCreationError ?? initialAccessServerError;
-          const isRetryable5xx = typeof status === 'number' && status >= 500 && status < 600;
+          const isRetryable5xx = homeStatus !== null && homeStatus >= 500 && homeStatus < 600;
           // A Session already exists when access-key preparation starts.
           // Reconcile it by replaying the same creation tag.
           const retryableSessionAccessFailure = preparingSessionAccess && classifyServerEndpointError(error).retryable;

@@ -22,9 +22,10 @@ import { pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOri
 import { readSessionCreationInitialTriggerError } from '@/api/session/sessionCreationInitialTriggerError';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { SessionManagerRefusalV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
-import { SessionCreationManagerRefusedError } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
-import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
-import { readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
+import { SessionCreationPlacementError } from '@/api/session/sessionCreationPlacementError';
+import { SessionCreationHomeRefusalError, SessionCreationManagerRefusedError } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
+import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, isHomeHttpRefusal, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
+import { classifyServerEndpointError, readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders, readCliClientUpgradeRequired } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveSessionCreateEncryptionMode } from '@/api/session/resolveSessionCreateEncryptionMode';
@@ -120,6 +121,7 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
   const bindings = params.body.teamCredentialBindings;
   const hasTeamCredentialBindings = Array.isArray(bindings) && bindings.length > 0;
   const refuseConfirmedCreationFailure = (status: number, data: unknown): void => {
+    if (status < 400) return;
     if (params.body.manager !== undefined && (status === 400 || status === 403 || status === 409)) {
       const refusal = SessionManagerRefusalV1Schema.safeParse(data);
       if (refusal.success) throw new SessionCreationManagerRefusedError(refusal.data);
@@ -144,13 +146,32 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
     // Home names this refusal in `code`; its `error` is a sentence.
     if (status === 409 && typeof data === 'object' && data !== null
       && (data as Readonly<Record<string, unknown>>).code === SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE) {
-      throw createHttpStatusError(status, 'Home refused this Session format for the Account', SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE);
+      throw new SessionCreationHomeRefusalError(status, SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE, 'Home refused this Session format for the Account');
     }
     if (status === 409 && readServerRefusalCode(data) === SESSION_MANAGED_TARGET_BUSY_CODE) {
       throw createHttpStatusError(status, 'The shared sandbox already has a Session', SESSION_MANAGED_TARGET_BUSY_CODE);
     }
+    const initialTrigger = readSessionCreationInitialTriggerError(data, status);
+    if (initialTrigger) throw initialTrigger;
+    const initialAccess = readSessionInitialAccessServerError(data, status);
+    if (initialAccess) throw initialAccess;
+
     const rollback = readHomeDomainConfirmedRollbackV1(status, data);
     if (rollback) throw createHttpStatusError(status, 'Session creation transaction rolled back', rollback.code);
+    // Availability failures and compatibility negotiation have their own recovery paths.
+    if (!isHomeHttpRefusal(status) || status === 426 || classifyServerEndpointError({ status }).kind === 'server_error') return;
+
+    const errorCode = readServerRefusalCode(data);
+    const reason = data && typeof data === 'object' && 'code' in data
+      ? readServerRefusalCode({ error: data.code })
+      : null;
+    if (status === 400 && errorCode === 'invalid-params' && reason === 'invalid-session-organization-placement') {
+      throw new SessionCreationPlacementError();
+    }
+    // A bare `invalid-params` names no reason. Other requests use the same word, so name this one here.
+    const refusal = reason ?? errorCode;
+    const code = refusal === 'invalid-params' ? 'home_refused_session_request' : refusal;
+    if (code) throw new SessionCreationHomeRefusalError(status, code);
   };
   const authorizationHeaders = params.authorizeRequest
     ? await params.authorizeRequest({ method: 'POST', path: '/v1/sessions', body })
@@ -360,12 +381,6 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
     return await getOrCreateSessionByTag({ ...params, accountEncryptionCurrentness: undefined }, formatRefusal);
   }
 
-  const initialTriggerError = readSessionCreationInitialTriggerError(response.data, response.status);
-  if (initialTriggerError) throw initialTriggerError;
-  const initialAccessServerError = response.status === 200
-    ? null
-    : readSessionInitialAccessServerError(response.data, response.status);
-  if (initialAccessServerError) throw initialAccessServerError;
   if (isAuthenticationStatus(response.status)) {
     throw createAuthenticationHttpStatusError(response.status, `Unauthorized (${response.status})`, response.data, {
       preserveUnauthorizedRefusal: params.prepareCreationAuthorizationProof !== undefined,

@@ -702,13 +702,16 @@ for (const owner of ['api', 'http'] as const) {
       expect(axios.post).toHaveBeenCalledTimes(1);
     });
 
-    it('does not reinterpret a generic bad request as an update requirement', async () => {
+    it('keeps the Home’s generic bad request code in the terminal refusal', async () => {
       const response = { status: 400, data: { error: 'invalid-params' } };
       if (owner === 'api') vi.mocked(axios.post).mockRejectedValueOnce({ isAxiosError: true, response });
       else vi.mocked(axios.post).mockResolvedValueOnce(response);
-      const result = await create({ initialAccess }).catch((error: unknown) => error);
-      expect(result).not.toMatchObject({ kind: 'update_required' });
-      if (owner === 'api') expect(result).toMatchObject({ code: 'home_refused_session_request', response: { status: 400 } });
+      const refusal = await create({ initialAccess }).catch((error: unknown) => error);
+      expect(readSessionCreationTerminalSpawnErrorDetail(refusal)).toMatchObject({
+        kind: 'launch_error',
+        code: 'home_refused_session_request',
+        failureCause: { httpStatus: 400, retryable: false },
+      });
       expect(axios.post).toHaveBeenCalledTimes(1);
     });
 

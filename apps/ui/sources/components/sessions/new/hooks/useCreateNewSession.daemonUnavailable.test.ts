@@ -1373,6 +1373,29 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     await hook.unmount();
   });
 
+  it.each([
+    ['storage_policy_requires_plaintext', 'settingsAccount.encryptionPlainOnlyHome'],
+    ['storage_policy_requires_e2ee', 'settingsAccount.encryptionRequiredByHome'],
+  ] as const)('shows the Home policy %s without offering Retry', async (code, key) => {
+    const context = await setupCurrentAccountSessionActionHarness(undefined, () => ({
+      type: 'error', code: 'spawn_failed', retryable: false,
+      launchError: { kind: 'launch_error', code, message: code,
+        failureCause: { phase: 'client_start', failureReason: 'unknown', code, httpStatus: 400, retryable: false } },
+    }));
+    const params = createRetryParams(context.storageState.settings, { draftScope: context.scope,
+      targetServerId: context.scope.serverId, allowedTargetServerIds: [context.scope.serverId], permissionMode: 'read-only' });
+    const hook = await renderHook(() => context.useCreateNewSession(params));
+    try {
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+      const failure = readStartFailure(hook.getCurrent());
+      expect(failure.text).toBe(key);
+      const line = hook.getCurrent().startFailureLine;
+      expect([line?.action?.label, line?.secondaryAction?.label]).not.toContain('common.retry');
+      await act(async () => { failure.openDetails(); });
+      expect(context.modalAlertSpy.mock.calls.at(-1)?.[1]).toContain(code);
+    } finally { await hook.unmount(); }
+  });
+
   it('explains an unavailable Agent before any Session creation', async () => {
     const { useCreateNewSession, storageState, sessionSpawnNewActionBoundarySpy } = await setupHarness();
     const params = createRetryParams(storageState.settings, {

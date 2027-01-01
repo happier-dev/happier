@@ -150,13 +150,14 @@ describe('installed Restricted Session birth', () => {
     const received: Array<Readonly<{ body: unknown; method: string | undefined; path: string | undefined }>> = [];
     let status = 200;
     const refusal = { ok: false, error: 'manager_forbidden', reason: 'input' } as const;
+    const policyRefusal = { error: 'invalid-params', code: 'storage_policy_requires_e2ee' } as const;
     const server = createServer(async (req, res) => {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       received.push({ body: JSON.parse(Buffer.concat(chunks).toString()), method: req.method, path: req.url });
       res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(status === 200
         ? { created: true, session: { id: 'born-session', encryptionMode: 'plain' } }
-        : refusal));
+        : status === 400 ? policyRefusal : refusal));
     }).listen(0, '127.0.0.1');
     try {
       await once(server, 'listening');
@@ -214,6 +215,12 @@ describe('installed Restricted Session birth', () => {
       expect(SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure(buildSessionCreationTerminalSpawnErrorResult(result))))
         .toEqual({ type: 'error', code: refusal.error, details: refusal, retryable: false, effectAttempted: false });
       expect(decodeExternalActionHttpBodyV1(received[1]?.body)?.body).toEqual(frame.body);
+
+      status = 400;
+      const policyError = await commitRestrictedDaemonSessionBirth(request).catch(readSessionCreationTerminalSpawnErrorDetail);
+      if (!policyError || !('kind' in policyError)) throw new Error('Expected the Home policy refusal');
+      expect(SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure(buildSessionCreationTerminalSpawnErrorResult(policyError))))
+        .toMatchObject({ type: 'error', code: 'spawn_failed', retryable: false, launchError: { code: policyRefusal.code } });
     } finally {
       server.close();
       server.closeAllConnections();

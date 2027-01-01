@@ -1,3 +1,4 @@
+import { SessionCreationHomeRefusalError } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { presetNamesAgentProgram, readAiLaunchProfileEnabledV1 } from '@happier-dev/protocol/profiles/read';
 import { readLaunchValuesPresetIdV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
@@ -1958,7 +1959,10 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         if (capacityWait) {
           return { type: 'error', code: 'waiting_for_capacity', retryable: true, details: capacityWait, effectAttempted: false };
         }
-        if (birthContext?.projectCreationFailure && !launchUncertain) return birthContext.projectCreationFailure(error);
+        const receivedHomeCreationRefusal = error instanceof SessionCreationHomeRefusalError;
+        if (birthContext?.projectCreationFailure && !launchUncertain && !receivedHomeCreationRefusal) {
+          return birthContext.projectCreationFailure(error);
+        }
         // A proven pre-persistence failure creates no Session, but does not
         // establish that the checkout still has no other consumer.
         if (error instanceof PromptStackPreparationError) throw error;
@@ -1990,10 +1994,14 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         }
         const sessionId = details.sessionId ?? spawnResponse.sessionId;
         const [{ readSessionCreationTerminalSpawnErrorDetail }, { projectSessionSpawnFailure }] = await Promise.all([import("@/api/session/sessionCreationTerminalSpawnErrorDetail"), import("@/session/creation/projectSessionSpawnFailure")]);
-        const spawnErrorDetails = [readSessionCreationTerminalSpawnErrorDetail(error), details, details.errorDetail, spawnResponse.errorDetail]
+        const creationRefusal = readSessionCreationTerminalSpawnErrorDetail(error);
+        const spawnErrorDetails = [creationRefusal, details, details.errorDetail, spawnResponse.errorDetail]
           .map(normalizeSpawnSessionErrorDetail);
         if (spawnErrorDetails.some(detail => SessionCreationTerminalSpawnErrorDetailSchema.safeParse(detail).success)) {
           await cleanupInitialTriggerCustody?.();
+        }
+        if (receivedHomeCreationRefusal && creationRefusal) {
+          return projectSessionSpawnFailure({ errorCode: code, errorMessage: error.message, errorDetail: creationRefusal });
         }
         const managerRefusal = spawnErrorDetails.find(detail => detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGER_REFUSED);
         if (managerRefusal) {

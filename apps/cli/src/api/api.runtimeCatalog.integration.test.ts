@@ -6,6 +6,12 @@ import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, SESSION_CREATION_AUTHORIZATION_HEADER_V1 } from '@happier-dev/protocol';
 import { ApiClient } from './api';
+import { isSessionCreationTerminalSpawnErrorDetail } from '@happier-dev/protocol/spawnSession';
+import { readSessionCreationTerminalSpawnErrorDetail } from './session/sessionCreationTerminalSpawnErrorDetail';
+import { buildSessionCreationTerminalSpawnErrorResult } from '@/daemon/sessions/onHappySessionWebhook';
+import { SpawnSessionControlErrorResponseSchema, projectSpawnSessionControlErrorResponse } from '@/session/shared/spawnSessionContract';
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { encodeBase64 } from './encryption';
 import { connectionState } from '@/api/offline/serverConnectionErrors';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -610,6 +616,39 @@ describe('Api server error handling', () => {
                 code: 'another-invalid-parameter', response: { status: 400 },
             });
             expect(connectionState.isOffline()).toBe(false);
+        });
+
+        it.each([
+            { status: 400, data: { error: 'invalid-params', code: 'storage_policy_requires_plaintext' }, code: 'storage_policy_requires_plaintext' },
+            { status: 403, data: { error: 'session-origin-forbidden' }, code: 'session-origin-forbidden' },
+            { status: 409, data: { error: 'encryption_material_unavailable' }, code: 'encryption_material_unavailable' },
+        ])('keeps the Home refusal $code in the start Action result', async ({ status, data, code }) => {
+            mockPost.mockRejectedValue({
+                isAxiosError: true,
+                response: { status, data: { ...data, message: 'A private server diagnostic' } },
+            });
+
+            const error = await api.getOrCreateSession({
+                tag: 'test-tag', metadata: testMetadata, state: null,
+            }).catch((failure: unknown) => failure);
+
+            const detail = readSessionCreationTerminalSpawnErrorDetail(error);
+            if (!detail) throw new Error('Expected the Home refusal to settle the start');
+            expect(isSessionCreationTerminalSpawnErrorDetail(detail)).toBe(true);
+            const control = SpawnSessionControlErrorResponseSchema.parse(
+                projectSpawnSessionControlErrorResponse(buildSessionCreationTerminalSpawnErrorResult(detail)),
+            );
+            const result = SessionSpawnNewActionResultV1Schema.parse(projectSessionSpawnNewActionResultV1(
+                projectSessionSpawnFailure({ errorCode: control.errorCode!, errorMessage: control.error, errorDetail: control.errorDetail }),
+            ));
+            expect(result).toMatchObject({
+                type: 'error', code: 'spawn_failed', retryable: false,
+                launchError: { code, failureCause: { code, httpStatus: status, retryable: false } },
+            });
+            expect(JSON.stringify(result)).not.toContain('A private server diagnostic');
+            if (detail.kind !== 'launch_error') throw new Error('Expected a launch error');
+            const { actionCause: _homeResponse, ...otherCause } = detail.failureCause ?? {};
+            expect(isSessionCreationTerminalSpawnErrorDetail({ ...detail, failureCause: otherCause })).toBe(false);
         });
 
         it('keeps an unclassified response loss uncertain rather than inventing an authentication refusal', async () => {

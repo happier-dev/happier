@@ -180,6 +180,9 @@ export type SessionCreationAccessRefusedSpawnErrorDetail = z.infer<
   typeof SessionCreationAccessRefusedSpawnErrorDetailSchema
 >;
 
+/** The Home answered the Session creation request with a definite refusal. */
+export const SESSION_CREATION_HOME_REFUSAL_PHASE = 'session.creation.home';
+
 /** Exact no-effect creation refusals carried to a daemon spawn waiter. */
 export const SessionCreationTerminalSpawnErrorDetailSchema = lazyZodSchema(() => z.union([
   z.strictObject({
@@ -187,6 +190,9 @@ export const SessionCreationTerminalSpawnErrorDetailSchema = lazyZodSchema(() =>
     refusal: SessionManagerRefusalV1Schema,
   }),
   z.extend(SessionSpawnLaunchErrorV1Schema, { code: z.enum([SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, 'recipient_key_unavailable', 'discussion_participant_launch_unavailable']) }),
+  SessionSpawnLaunchErrorV1Schema.check(z.refine(
+    detail => detail.failureCause?.actionCause?.phase === SESSION_CREATION_HOME_REFUSAL_PHASE,
+  )),
   z.strictObject({
     kind: z.literal(SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_CURRENTNESS_UNAVAILABLE),
     code: z.literal('currentness_unavailable'),

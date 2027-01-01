@@ -71,7 +71,7 @@ it('commits each admitted Session profile in the daemon birth request', async ()
                 await expect(commitDaemonLaunchSession({
                     api: await ApiClient.create(credentials), credentials, options,
                     directory: options.directory, accountSettings: {},
-                })).rejects.toMatchObject({ response: { status: 403 } });
+                })).resolves.toMatchObject({ ok: false, result: { errorDetail: { code: 'forbidden', failureCause: { httpStatus: 403 } } } });
             }))));
         for (const { id, tag } of sessions) {
             const request = requests.get(tag);

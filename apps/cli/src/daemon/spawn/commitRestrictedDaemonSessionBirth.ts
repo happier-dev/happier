@@ -9,7 +9,6 @@ import { projectSessionSharedMetadataV1, SESSION_METADATA_LAYOUT_VERSION_V1 } fr
 import { decodeBase64, encodeBase64, encrypt } from '@/api/encryption';
 import type { SessionManagerV1, SessionMetadata } from '@happier-dev/protocol';
 import { readRestrictedSessionBirthCarrier, readRestrictedSessionWorkflowStep, retainRestrictedSessionBirthRequest, type SessionStartApprovalProfile } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
-import { readSessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { postSessionCreationRequest } from '@/session/transport/http/sessionCreation';
 
@@ -103,8 +102,6 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
     validateStatus: () => true,
   });
   if (response.status !== 200) input.onHttpRefusal?.(response.status);
-  const refusal = workflowStep && response.status !== 200 ? readSessionInitialAccessServerError(response.data, response.status) : null;
-  if (refusal) throw refusal;
   const result = restrictedBirthResponse.safeParse(response.data);
   if (response.status !== 200 || !result.success || result.data.session.encryptionMode !== mode) return null;
   // This computer publishes the admitted material for the Session it started for the Run.

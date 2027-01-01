@@ -1,3 +1,4 @@
+import { EncryptionPolicyRejectionCodeSchema } from '@happier-dev/protocol/features/payload/capabilities/encryptionCapabilities';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isUnreadableAccountPluginIntentCauseV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
@@ -38,7 +39,7 @@ import {
 import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 
 import { readVisitorFailureCode, VISITOR_FAILURE_COPY } from './visitorRuntimeIssue';
-import { getTerminalInputFailureLabelKey } from '../pending/sessionInputFailureLabel';
+import { getSessionInputFailureLabelKey, getTerminalInputFailureLabelKey } from '../pending/sessionInputFailureLabel';
 import { presentSessionAgentAuthRequired } from './sessionAgentAuthRequiredPresentation';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { t } from '@/text';
@@ -270,6 +271,11 @@ function resolveSessionStartupFailureCause(
     if (code === 'database_transaction_timeout') return t('session.startFailure.cause.database_transaction_timeout');
     // The Home refused the create request itself, so no Agent ran. The code stays for Details.
     if (code === 'home_refused_session_request') return t('session.startFailure.cause.home_refused_session_request');
+    const policy = EncryptionPolicyRejectionCodeSchema.safeParse(code);
+    if (policy.success && policy.data !== 'session_encryption_mode_mismatch') {
+        const key = getSessionInputFailureLabelKey({ code: policy.data });
+        if (key) return t(key);
+    }
     if (code === 'agent_startup_model_reconciliation_failed'
         && failureCause?.failureReason === 'model_selection_required') return t('session.startFailure.modelSelectionRequired');
     const agentAvailability = readSessionAgentAvailabilityFailure(code);
