@@ -354,11 +354,17 @@ describe('useSessionAgentActivity', () => {
         }
     }, 120_000);
 
-    it('opens a second reader with the inventory a mounted one already loaded, and forgets it with the last', async () => {
+    it('opens with the shared inventory, publishes a later reader’s refresh to all readers, and forgets it with the last', async () => {
         const { apiSocket } = await import('@/sync/api/session/apiSocket');
         const { useSessionBackgroundTaskActivity } = await import('./useSessionBackgroundTaskActivity');
         const request = vi.spyOn(apiSocket, 'request');
         const pendingRequest = () => new Promise<Response>(() => {});
+        const page = (status: 'running' | 'succeeded') => new Response(JSON.stringify({ records: [{
+            id: 'background', sessionId: SESSION_ID, namespace: 'activity', kind: 'background_task.v1',
+            localId: 'activity:background_task:v1:background',
+            content: { t: 'plain', v: { v: 1, taskId: 'background', kind: 'command', status, updatedAt: 1_000 } },
+            createdAt: '2026-10-08T00:00:00.000Z', updatedAt: '2026-10-08T00:00:00.000Z',
+        }], nextCursor: null, hasNext: false }));
         const renderReader = async () => {
             const recordCounts: number[] = [];
             const hook = await testkit.renderHook(() => {
@@ -369,22 +375,21 @@ describe('useSessionAgentActivity', () => {
             return { hook, recordCounts };
         };
         try {
-            request.mockResolvedValueOnce(new Response(JSON.stringify({ records: [{
-                id: 'background', sessionId: SESSION_ID, namespace: 'activity', kind: 'background_task.v1',
-                localId: 'activity:background_task:v1:background',
-                content: { t: 'plain', v: { v: 1, taskId: 'background', kind: 'command', status: 'running', updatedAt: 1_000 } },
-                createdAt: '2026-10-08T00:00:00.000Z', updatedAt: '2026-10-08T00:00:00.000Z',
-            }], nextCursor: null, hasNext: false })));
+            request.mockResolvedValueOnce(page('running'));
             const badge = await renderReader();
             await vi.waitFor(() => expect(badge.hook.getCurrent().records).toHaveLength(1));
 
-            // The composer chip already counts the task; the popover it opens reads its own page.
-            request.mockImplementation(pendingRequest);
+            // The first read saw the old record. The open-triggered refresh sees the completed write
+            // at the same activity revision, and must update the composer count as well as the roster.
+            request.mockResolvedValueOnce(page('succeeded'));
             const popover = await renderReader();
             expect(popover.recordCounts[0]).toBe(1);
+            await vi.waitFor(() => expect(popover.hook.getCurrent().records[0]?.status).toBe('succeeded'));
+            expect(badge.hook.getCurrent().records[0]?.status).toBe('succeeded');
 
             await popover.hook.unmount();
             await badge.hook.unmount();
+            request.mockImplementation(pendingRequest);
             const reopened = await renderReader();
             expect(reopened.recordCounts).not.toContain(1);
         } finally {
@@ -419,11 +424,18 @@ describe('useSessionAgentActivity', () => {
             await badge.rerender({ activityRevision: 2 });
             await popover.rerender({ activityRevision: 2 });
             await vi.waitFor(() => expect(pending).toHaveLength(2));
-            pending[1]!(page('succeeded'));
+            await act(async () => {
+                pending[1]!(page('succeeded'));
+                await testkit.flushHookEffects();
+            });
             await vi.waitFor(() => expect(badge.getCurrent().records[0]?.status).toBe('succeeded'));
             expect(popover.getCurrent().records[0]?.status).toBe('succeeded');
-            pending[0]!(page('running'));
-            await testkit.flushHookEffects();
+            await act(async () => {
+                pending[0]!(page('running'));
+                await testkit.flushHookEffects();
+            });
+            expect(badge.getCurrent().records[0]?.status).toBe('succeeded');
+            expect(popover.getCurrent().records[0]?.status).toBe('succeeded');
 
             const later = await renderReader(2);
             expect(later.getCurrent().records[0]?.status).toBe('succeeded');
