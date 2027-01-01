@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { chooseDropdownMenuItem, dismissDropdownMenu, openDropdownMenu } from '@/dev/testkit/harness/dropdownMenuHarness';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
 import { isSessionListRowVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
@@ -53,13 +54,16 @@ describe('Board body facts', () => {
                 linkedSessions: [{ serverId: 'home-a', sessionId: row.id }] }),
         })[0]!;
         const screen = await renderScreen(<BoardCardView card={card} />);
+        const offered = async () => (await openDropdownMenu(screen, 'board-card:task:menu')).items;
         try {
-            expect(screen.getTextContent()).toContain('Secret invoices');
+            expect(await offered()).toEqual([expect.objectContaining({ title: expect.stringContaining('Secret invoices') })]);
             await act(async () => setScreenSharingPrivacyActive(true));
-            expect(screen.getTextContent()).not.toContain('Secret invoices');
-            expect(screen.findHostByTestId('board-card:task:session:home-a:secret-worker')).not.toBeNull();
+            const hidden = await offered();
+            expect(hidden).toEqual([expect.objectContaining({ id: 'board-card:task:session:home-a:secret-worker' })]);
+            expect(hidden[0]!.title).not.toContain('Secret invoices');
             await act(async () => setScreenSharingPrivacyActive(false));
-            expect(screen.getTextContent()).toContain('Secret invoices');
+            expect((await offered())[0]!.title).toContain('Secret invoices');
+            await dismissDropdownMenu(screen, 'board-card:task:menu');
         } finally { await screen.unmount(); setScreenSharingPrivacyActive(false); }
     });
     it('keeps N task cards rendered when an unrelated work item changes, and updates only the changed card', async () => {
@@ -109,7 +113,7 @@ describe('Board body facts', () => {
             expect(screen.getTextContent()).toContain('Changed task');
         } finally { controller.abort(); await scope.unwind(); }
     });
-    it('renders live task context and opens a qualified linked Session from its own control', async () => {
+    it('leads with the title and one facts line, and opens a qualified linked Session from its menu', async () => {
         const card = buildBoardCards([{ key: 'task', ref: { kind: 'task', pluginId: 'com.acme.tasks',
             qualifiedId: { serverId: 'home-a', id: 'task' } }, picked: true, sourced: false, available: true }], {
             nowMs: Date.now(), session: () => createSessionListRenderableSessionFixture({ id: 'worker' }),
@@ -123,11 +127,11 @@ describe('Board body facts', () => {
         const screen = await renderScreen(<BoardCardView card={card} onAction={(selected, action) => {
             resolveTarget(selected, action);
         }} />);
-        expect(screen.getTextContent()).toContain('In progress');
-        expect(screen.getTextContent()).toContain('Payments');
-        const open = screen.findHostByTestId('board-card:task:session:home-b:worker');
-        expect(open).not.toBeNull();
-        await act(async () => open!.props.onPress());
+        expect(screen.getTextContent()).toContain('Fix checkout');
+        expect(screen.getTextContent()).toContain('In progress · Payments');
+        // At rest the card says what it is; what can be done with it waits in its menu.
+        expect(screen.findHostByTestId('board-card:task:session:home-b:worker')).toBeNull();
+        await chooseDropdownMenuItem(screen, 'board-card:task:menu', 'board-card:task:session:home-b:worker');
         expect(resolveTarget).toHaveReturnedWith({ kind: 'item', ref: { kind: 'session',
             qualifiedId: { serverId: 'home-b', id: 'worker' } } });
     });

@@ -3,7 +3,7 @@ import { expect } from 'vitest';
 
 import type { renderScreen } from '@/dev/testkit/render/renderScreen';
 
-type MenuItem = Readonly<{ id: string; submenu?: Readonly<{ items: readonly MenuItem[] }> }>;
+type MenuItem = Readonly<{ id: string; title?: string; submenu?: Readonly<{ items: readonly MenuItem[] }> }>;
 type MenuNode = Readonly<{ props: Readonly<{
     items: readonly MenuItem[];
     onOpenChange: (open: boolean) => void;
@@ -24,10 +24,11 @@ async function withBrowserWindow(run: () => Promise<void>) {
     }
 }
 
-/** Opens the menu without choosing a row, so a test can observe demand while it is open. */
-export async function openDropdownMenu(screen: Screen, triggerTestID: string) {
+/** Opens the menu without choosing a row, so a test can observe demand while it is open and read what it offers. */
+export async function openDropdownMenu(screen: Screen, triggerTestID: string): Promise<MenuNode['props']> {
     expect(menuOwning(screen, triggerTestID), triggerTestID).toBeTruthy();
     await withBrowserWindow(() => act(async () => { menuOwning(screen, triggerTestID)!.props.onOpenChange(true); }));
+    return menuOwning(screen, triggerTestID)!.props;
 }
 
 /** Closes the menu owning `triggerTestID` without a choice, for one that opened by itself. */

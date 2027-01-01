@@ -14,6 +14,7 @@ import {
     renderScreen,
     standardCleanup,
 } from '@/dev/testkit';
+import { dismissDropdownMenu, openDropdownMenu } from '@/dev/testkit/harness/dropdownMenuHarness';
 import { observeStorageSubscriptionDeliveries } from '@/dev/testkit/performance/storageSubscriptionCensus';
 import { getActiveServerSnapshot, removeServerProfile, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
@@ -526,7 +527,7 @@ describe('W17 UI session leaf subscription locality cost contracts', () => {
     );
 
     it.each([1, 20])(
-        'keeps BoardCardView SessionContext and BoardTaskSessionButton at 0 deliveries and 0 renders for %i cards on unrelated same-Home row writes while updating target cards',
+        'keeps BoardCardView SessionContext and an open Task card menu at 0 deliveries and 0 renders for %i cards on unrelated same-Home row writes while updating target cards',
         async (cardCount) => {
             const home = await upsertAndActivateServer({ serverUrl: `https://w17-board-${cardCount}.example.test` });
             createdServerIds.push(home.id);
@@ -570,6 +571,7 @@ describe('W17 UI session leaf subscription locality cost contracts', () => {
 
             let commits = 0;
             const delivery = observeStorageSubscriptionDeliveries();
+            const menuId = `board-card:${taskCard.key}:menu`;
             const screen = await renderScreen(
                 <React.Profiler id="w17-board-cards" onRender={() => { commits += 1; }}>
                     <>
@@ -583,7 +585,8 @@ describe('W17 UI session leaf subscription locality cost contracts', () => {
 
             try {
                 expect(screen.getTextContent()).toContain('host-card-0');
-                expect(screen.getTextContent()).toContain('Linked Worker Initial');
+                // The linked Session is named in the Task's menu, which reads that name only while it is open.
+                expect((await openDropdownMenu(screen, menuId)).items[0]!.title).toContain('Linked Worker Initial');
 
                 delivery.reset();
                 commits = 0;
@@ -646,7 +649,8 @@ describe('W17 UI session leaf subscription locality cost contracts', () => {
                 });
 
                 expect(screen.getTextContent()).toContain('host-card-updated');
-                expect(screen.getTextContent()).toContain('Linked Worker Updated');
+                expect((await openDropdownMenu(screen, menuId)).items[0]!.title).toContain('Linked Worker Updated');
+                await dismissDropdownMenu(screen, menuId);
             } finally {
                 delivery.restore();
                 await screen.unmount();

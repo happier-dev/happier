@@ -1,11 +1,14 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { shallow } from 'zustand/shallow';
 import { HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
 
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { formatRelativeTimeShort, readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -14,7 +17,9 @@ import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { Typography } from '@/constants/Typography';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { useSessionListRowSelector } from '@/sync/domains/state/storage';
+import { buildSessionListRowLeafSubscriptionPaths, useStoragePathsSelector } from '@/sync/store/hooks';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { getSessionName, getSessionWorkContext } from '@/utils/sessions/sessionUtils';
 import { t } from '@/text';
@@ -61,6 +66,8 @@ function readBodyRefreshAtMs(body: BoardCardBody, nowMs: number): number | null 
 }
 
 const NO_SESSION_ADDRESSES: readonly SessionAddress[] = Object.freeze([]);
+const NO_NAMES: readonly string[] = Object.freeze([]);
+const NO_LINKED_SESSIONS: Extract<BoardCardBody, { kind: 'task' }>['item']['linkedSessions'] = [];
 
 /** The session's context line, read from its own row by this card only. */
 const SessionContext = React.memo(function SessionContext(props: Readonly<{ serverId: string; sessionId: string }>) {
@@ -86,11 +93,6 @@ function runAttentionLine(body: Extract<BoardCardBody, { kind: 'workflow_run' }>
 /** `shownWord`: the state word on screen, which the body never says again. */
 function describeBody(body: BoardCardBody, nowMs: number, shownWord: string | null): string | null {
     switch (body.kind) {
-        case 'task': {
-            const category = resolveWorkStatusTone({ kind: 'task', facts: { category: body.item.category,
-                word: body.item.categoryLabel, linkedStatuses: [] } }).word;
-            return [category === shownWord ? null : category, body.item.parentTitle].filter(Boolean).join(' · ') || null;
-        }
         case 'workflow_run': {
             const age = ageOf(body.startedAt, nowMs);
             const state = runAttentionLine(body) ?? (age ? t('boards.card.run.started', { age }) : null);
@@ -115,6 +117,9 @@ function describeBody(body: BoardCardBody, nowMs: number, shownWord: string | nu
         }
         case 'session':
             return body.statusDetail ?? null;
+        // Its own status and parent are quiet facts beside its kind (`describeTaskFacts`).
+        case 'task':
+            return null;
         case 'none':
             return null;
     }
@@ -158,10 +163,21 @@ export function BoardCardStatus(props: Readonly<{ card: BoardCard; showStatusWor
     </View>;
 }
 
+/** A Task's one facts line: its kind, its own status unless the card's word already says it, and its parent. */
+function describeTaskFacts(item: Extract<BoardCardBody, { kind: 'task' }>['item'], kindLabel: string | null, shownWord: string | null): string {
+    const category = resolveWorkStatusTone({ kind: 'task', facts: { category: item.category,
+        word: item.categoryLabel, linkedStatuses: [] } }).word;
+    return [kindLabel, category === shownWord ? null : category, item.parentTitle].filter(Boolean).join(' · ');
+}
+
 /** Domain context stays live only while its rendered card demands it. */
-export function BoardCardFacts(props: Readonly<{ card: BoardCard }>) {
+export function BoardCardFacts(props: Readonly<{ card: BoardCard; showStatusWord?: boolean }>) {
     const { card } = props;
     const kindLabel = t(`boards.kinds.${card.ref.kind}`);
+    if (card.availability === 'ready' && card.body.kind === 'task') {
+        const facts = describeTaskFacts(card.body.item, card.title === kindLabel ? null : kindLabel, shownBoardCardWord(card, props.showStatusWord));
+        return facts ? <Text numberOfLines={1} style={styles.kind}>{facts}</Text> : null;
+    }
     if ((card.availability !== 'ready' && card.availability !== 'not_loaded')
         || (card.body.kind === 'session' && card.body.statusDetail !== undefined)
         || (card.body.kind !== 'session' && card.title === kindLabel)) return null;
@@ -210,7 +226,7 @@ export const BoardCardBodyContent = React.memo(function BoardCardBodyContent(pro
     );
 });
 
-/** Native task controls or the card's secondary Run/Review action; `null` when it has none. */
+/** A Task's menu or the card's secondary Run/Review action; `null` when it has none. */
 export function BoardCardActionButton(props: Readonly<{
     card: BoardCard;
     onAction?: BoardCardActionHandler;
@@ -219,7 +235,7 @@ export function BoardCardActionButton(props: Readonly<{
 }>) {
     const { card, onAction } = props;
     if (card.ref.kind === 'task' && card.body.kind === 'task' && card.availability === 'ready') {
-        return <BoardTaskCardActions card={card} onAction={onAction} disabled={props.disabled} />;
+        return <BoardTaskCardMenu card={card} onAction={onAction} disabled={props.disabled} />;
     }
     const action = resolveBoardCardAction(card);
     if (!action || !onAction) return null;
@@ -235,21 +251,22 @@ export function BoardCardActionButton(props: Readonly<{
     </View>;
 }
 
-function BoardTaskSessionButton(props: Readonly<{ cardKey: string; serverId: string; sessionId: string; onOpen: () => void; disabled?: boolean }>) {
-    const isSessionVisible = useSessionRecordingVisibility();
-    const visible = isSessionVisible(props);
-    const name = useSessionListRowSelector(
-        visible ? props.serverId : null,
-        visible ? props.sessionId : '',
-        (row) => (!visible ? t('boards.kinds.session') : row ? getSessionName(row) : props.sessionId),
-    );
-    return <RoundButton testID={`board-card:${props.cardKey}:session:${props.serverId}:${props.sessionId}`} size="small" display="secondary"
-        disabled={props.disabled} title={t('inbox.openSession', { session: name })}
-        onPress={props.onOpen} />;
+/** The linked Sessions' names, read only while the menu that says them is open. */
+function useLinkedSessionNames(links: readonly Readonly<{ serverId: string; sessionId: string }>[], open: boolean): readonly string[] {
+    const isSessionVisible = useSessionRecordingVisibility(open);
+    const paths = React.useMemo(() => buildSessionListRowLeafSubscriptionPaths(open ? links : NO_LINKED_SESSIONS, undefined, false), [links, open]);
+    return useStoragePathsSelector(paths, state => !open ? NO_NAMES : links.map(link => {
+        if (!isSessionVisible(link)) return t('boards.kinds.session');
+        const row = readSessionListRowForServerId(state.sessionListRowsByServerId, link.serverId, link.sessionId);
+        return row ? getSessionName(row) : link.sessionId;
+    }), shallow);
 }
 
-/** Transient invocation state only; live task facts stay with the public reader. */
-function BoardTaskCardActions(props: Readonly<{ card: BoardCard; onAction?: BoardCardActionHandler; disabled?: boolean }>) {
+/**
+ * A Task card's "…": its linked Sessions and the statuses it can take, as the App's other work cards hold theirs.
+ * Transient invocation state only; live task facts stay with the public reader.
+ */
+function BoardTaskCardMenu(props: Readonly<{ card: BoardCard; onAction?: BoardCardActionHandler; disabled?: boolean }>) {
     const refreshTaskItems = React.useContext(BoardTaskRefreshContext);
     const readCurrentView = useAppShellPluginUiProjectionReader();
     const selected = useAppShellPluginUiProjection(view => ({
@@ -258,24 +275,27 @@ function BoardTaskCardActions(props: Readonly<{ card: BoardCard; onAction?: Boar
     }));
     const controller = React.useRef<AbortController | null>(null);
     const inFlight = React.useRef(false);
-    const [pending, setPending] = React.useState<string | null>(null);
+    const [pending, setPending] = React.useState(false);
+    const [open, setOpen] = React.useState(false);
+    const linkedSessions = props.card.body.kind === 'task' ? props.card.body.item.linkedSessions : NO_LINKED_SESSIONS;
+    const sessionNames = useLinkedSessionNames(linkedSessions, open);
     React.useEffect(() => {
         const lifetime = new AbortController();
         controller.current = lifetime;
         inFlight.current = false;
-        setPending(null);
+        setPending(false);
         const retirement = selected.accountLifetime?.onRetire(() => lifetime.abort());
         return () => { lifetime.abort(); retirement?.dispose(); if (controller.current === lifetime) controller.current = null; };
     }, [props.card.key, selected.accountLifetime]);
     if (props.card.body.kind !== 'task') return null;
     const item = props.card.body.item;
     const transitions = selected.action ? item.transitions ?? [] : [];
-    if (item.linkedSessions.length === 0 && transitions.length === 0) return null;
+    if (linkedSessions.length === 0 && transitions.length === 0) return null;
     const transition = async (transitionId: string) => {
         const lifetime = controller.current;
         if (props.disabled || inFlight.current || !lifetime || lifetime.signal.aborted) return;
         inFlight.current = true;
-        setPending(transitionId);
+        setPending(true);
         try {
             const outcome = await dispatchBoardTaskTransition({ card: props.card, transitionId,
                 readCurrentView, signal: lifetime.signal });
@@ -291,18 +311,27 @@ function BoardTaskCardActions(props: Readonly<{ card: BoardCard; onAction?: Boar
         } finally {
             if (controller.current === lifetime) {
                 inFlight.current = false;
-                if (!lifetime.signal.aborted) setPending(null);
+                if (!lifetime.signal.aborted) setPending(false);
             }
         }
     };
-    return <View style={styles.action}>
-        {item.linkedSessions.map(link => <BoardTaskSessionButton key={`${link.serverId.length}:${link.serverId}:${link.sessionId}`}
-            cardKey={props.card.key} {...link} disabled={props.disabled}
-            onOpen={() => props.onAction?.(props.card, { session: { serverId: link.serverId, sessionId: link.sessionId } })} />)}
-        {transitions.map(option => <RoundButton key={option.id} testID={`board-card:${props.card.key}:transition:${option.id}`}
-            size="small" display="secondary" title={option.label} loading={pending === option.id}
-            disabled={props.disabled || pending !== null} onPress={() => transition(option.id)} />)}
-    </View>;
+    const choices: readonly (DropdownMenuItem & Readonly<{ choose: () => void }>)[] = !open ? [] : [
+        ...linkedSessions.map(({ serverId, sessionId }, index) => {
+            const id = `board-card:${props.card.key}:session:${serverId}:${sessionId}`;
+            return { id, testID: id, category: 'session', title: t('inbox.openSession', { session: sessionNames[index] ?? sessionId }),
+                choose: () => { void props.onAction?.(props.card, { session: { serverId, sessionId } }); } };
+        }),
+        ...transitions.map(option => {
+            const id = `board-card:${props.card.key}:transition:${option.id}`;
+            return { id, testID: id, category: 'status', title: option.label, choose: () => { void transition(option.id); } };
+        }),
+    ];
+    return <DropdownMenu open={open} onOpenChange={setOpen} matchTriggerWidth={false} popoverAnchorAlign="end" selectedId={null}
+        separateCategories categoryTitles={{ status: t('common.status') }} items={choices}
+        onSelect={id => { setOpen(false); choices.find(choice => choice.id === id)?.choose(); }}
+        trigger={({ toggle }) => <IconButton testID={`board-card:${props.card.key}:menu`} iconName="dots-three" variant="plain"
+            accessibilityLabel={t('common.moreActionsFor', { title: props.card.title })} hasPopup="menu" expanded={open}
+            disabled={props.disabled} busy={pending} onPress={toggle} />} />;
 }
 
 /**
@@ -337,7 +366,7 @@ export const BoardCardView = React.memo(function BoardCardView(props: Readonly<{
             menu={<BoardCardActionButton card={props.card} onAction={props.onAction} disabled={props.actionsDisabled} />}
             grip={props.grip} openTarget={props.renderTarget?.(null)}
             accessibilityLabel={`${props.card.title}, ${props.card.status.word}`}
-            facts={<BoardCardFacts card={props.card} />}
+            facts={<BoardCardFacts card={props.card} showStatusWord={props.showStatusWord} />}
             // The live domain line is the card's description, 2 under its title (lab store `y:card`); the
             // card has no body room of its own between them.
             source={<View testID={`board-card:${props.card.key}.description`} style={props.gridInsetPx ? { paddingBottom: props.gridInsetPx } : null}>

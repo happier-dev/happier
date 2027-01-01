@@ -73,6 +73,7 @@ import {
 import { act } from 'react-test-renderer';
 import * as React from 'react';
 import { renderHook, renderScreen } from '@/dev/testkit';
+import { chooseDropdownMenuItem, dismissDropdownMenu, openDropdownMenu } from '@/dev/testkit/harness/dropdownMenuHarness';
 import type { AppShellPluginUiProjectionValue } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
@@ -3544,8 +3545,15 @@ describe('Board task controls through the contributed Action front door', () => 
         const said = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
         try {
             const screen = await renderScreen(render());
-            const transitionId = `board-card:${key}:transition:start`;
-            await vi.waitFor(() => expect(screen.findHostByTestId(transitionId)).not.toBeNull());
+            const transitionId = `board-card:${key}:transition:start`, menuId = `board-card:${key}:menu`;
+            /** What the card's menu offered; the menu is closed again, as it is once a row is pressed. */
+            const offered = async () => {
+                const menu = await openDropdownMenu(screen, menuId);
+                await dismissDropdownMenu(screen, menuId);
+                return menu;
+            };
+            const offers = async () => (await offered()).items.map(item => item.id);
+            await vi.waitFor(async () => expect(await offers()).toContain(transitionId));
             expect(screen.getTextContent()).toContain('Check the logs');
             holdDiscovery = true;
             await screen.update(render(owner, [lead, helper]));
@@ -3566,24 +3574,25 @@ describe('Board task controls through the contributed Action front door', () => 
             expect(screen.getTextContent()).not.toContain('Compare traces');
             holdDiscovery = false;
             await act(async () => finishDiscovery?.());
-            await vi.waitFor(() => expect(screen.findHostByTestId(transitionId)).not.toBeNull());
-            await act(async () => screen.findHostByTestId(transitionId)!.props.onPress());
+            await vi.waitFor(async () => expect(await offers()).toContain(transitionId));
+            await chooseDropdownMenuItem(screen, menuId, transitionId);
             await vi.waitFor(() => expect(requests).toHaveLength(1));
             expect(requests[0]).toEqual({ action: { pluginId, localId: 'transition' }, expectedContributorOccurrenceId: 'current',
                 input: { serverId, itemId: 'issue', transitionId: 'start' } });
             expect(network.requests.map(request => request.method)).not.toContain(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE);
             expect(screen.findHostByTestId(`board-card:${key}:word`)?.props.children).toBe('Start work');
-            expect(screen.findHostByTestId(transitionId)?.props.disabled).toBe(false);
+            expect(screen.findHostByTestId(menuId)?.props.disabled).not.toBe(true);
             const { transitionAction: _transitionAction, ...readOnly } = source.definition;
             await screen.update(render({ ...owner, pluginUiProjection: { ...projection,
                 workItemsById: { [source.id]: { ...source, definition: readOnly } } } }));
-            expect(screen.findHostByTestId(transitionId)).toBeNull();
+            // Without a Session or a move there is nothing to offer, so the card has no menu.
+            expect(screen.findHostByTestId(menuId)).toBeNull();
             expect(screen.getTextContent()).toContain('Fix checkout');
             await screen.update(render());
             getStorage().setState(state => ({ settings: { ...state.settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
                 actions: { [`${pluginId}/actions/transition`]: { approvalRequiredSurfaces: ['ui'] } } }) } }));
             // The existing native confirmation boundary cancels; no provider write follows.
-            await act(async () => screen.findHostByTestId(transitionId)!.props.onPress());
+            await chooseDropdownMenuItem(screen, menuId, transitionId);
             expect(requests).toHaveLength(1);
             // The question names the Task and the state as the card does, never by their ids.
             expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0]).toMatchObject({ props: { description: 'Item: Fix checkout\nNew status: Start work' } });
@@ -3611,11 +3620,11 @@ describe('Board task controls through the contributed Action front door', () => 
                 await vi.waitFor(() => expect(shown).toEqual(words));
                 await review.unmount();
             }
-            expect(screen.findHostByTestId(transitionId)?.props.disabled).toBe(false);
+            expect(screen.findHostByTestId(menuId)?.props.disabled).not.toBe(true);
             getStorage().setState(state => ({ settings: { ...state.settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
                 actions: { [`${pluginId}/actions/transition`]: { enabled: false } } }) } }));
             said.mockClear();
-            await act(async () => screen.findHostByTestId(transitionId)!.props.onPress());
+            await chooseDropdownMenuItem(screen, menuId, transitionId);
             expect(requests).toHaveLength(1);
             // The refusal says who can change it and where; a change that still waits for approval says that, not nothing.
             await vi.waitFor(() => expect(said).toHaveBeenCalledWith(t('actionConfirmations.turnedOffTitle', { action: t('workflows.page.blocks.menuAction') }),
@@ -3624,21 +3633,21 @@ describe('Board task controls through the contributed Action front door', () => 
             getStorage().setState(state => ({ settings: { ...state.settings,
                 actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {} }) } }));
             answer = { kind: 'approval_request_created', artifactId: 'board-review', actionId: 'action.invoke' };
-            await act(async () => screen.findHostByTestId(transitionId)!.props.onPress());
+            await chooseDropdownMenuItem(screen, menuId, transitionId);
             await vi.waitFor(() => expect(requests).toHaveLength(2));
             await vi.waitFor(() => expect(said).toHaveBeenCalledWith(t('toolView.approvalRequested.title'), t('toolView.approvalRequested.description')));
             // The plugin listing is read again while a press is on its way: the same Action, so the press goes through.
-            await vi.waitFor(() => expect(screen.findHostByTestId(transitionId)?.props.disabled).toBe(false));
+            await vi.waitFor(() => expect(screen.findHostByTestId(menuId)?.props.disabled).not.toBe(true));
             said.mockClear();
-            const pressed: unknown = screen.findHostByTestId(transitionId)!.props.onPress();
+            const pressing = await offered();
+            pressing.onSelect(transitionId);
             await screen.update(render({ ...owner, pluginUiProjection: { ...projection,
                 actionsById: { [`${pluginId}/transition`]: { ...action } } } }));
-            await act(async () => { await pressed; });
             await vi.waitFor(() => expect(said).toHaveBeenCalledOnce());
             expect(said).toHaveBeenCalledWith(t('toolView.approvalRequested.title'), t('toolView.approvalRequested.description'));
             expect(requests).toHaveLength(3);
             lifetime.retire();
-            await act(async () => screen.findHostByTestId(transitionId)?.props.onPress());
+            await act(async () => pressing.onSelect(transitionId));
             expect(requests).toHaveLength(3);
             const nextLifetime = clientAccountLifetime(serverId, 'different-account');
             onTestFinished(nextLifetime.retire);

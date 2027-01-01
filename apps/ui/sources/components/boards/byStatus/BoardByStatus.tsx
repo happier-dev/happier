@@ -54,7 +54,7 @@ export const BoardByStatus = React.memo(function BoardByStatus(props: Readonly<{
     const anatomy = React.useMemo((): CollectionAnatomy<BoardCard> => ({
         card: {
             headerRight: item => <BoardCardActionButton card={item} onAction={onAction} />,
-            facts: item => <BoardCardFacts card={item} />,
+            facts: item => <BoardCardFacts card={item} showStatusWord={false} />,
             description: item => <BoardCardBodyContent card={item} showStatusWord={false} />,
         },
         // The column names the bucket; a qualifying word ("Outcome uncertain") leads the card's facts line, so a
