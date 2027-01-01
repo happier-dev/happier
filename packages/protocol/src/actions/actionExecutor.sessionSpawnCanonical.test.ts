@@ -38,6 +38,9 @@ import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { openPersonSessionStartV1 } from './executor/agentStartAdmission.js';
 import { SessionSetupBodyV1Schema } from '../sessions/creation/sessionSetupBodyV1.js';
 import { buildCrewArtifactHeaderV1, type CrewArtifactV1 } from '../sessions/crews/crewArtifactV1.js';
+import { resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
+import { sessionProjectFilesOpenChildrenV1 } from '../sessions/creation/sessionProjectFilesOpenV1.js';
+import { projectRequesterSessionCredentialDisclosure } from '../sessions/creation/sessionRequesterBootstrapV1.js';
 import { projectSessionSpawnStartV1 } from '../sessions/creation/projectSessionSpawnStartV1.js';
 
 const canonicalInput = {
@@ -108,6 +111,108 @@ function createExternalSpawnApprovalContext(requestId: string) {
 }
 
 describe('session.spawn_new canonical execution', () => {
+  it.each(['different local id', 'same local id', 'changed folder', 'changed Machine', 'other Home'] as const)(
+    'replays the App-owned Agent start with reviewed Project files (%s)',
+    async scenario => {
+      const accountId = 'requester';
+      const agentHome = canonicalInput.executionTarget.serverId;
+      const appHome = scenario === 'same local id' ? agentHome : 'app-home';
+      const serverIdentityId = 'stable-home';
+      const filesSource = {
+        target: { serverId: agentHome, machineId: 'source-machine' },
+        directory: '/workspace/source',
+      };
+      const spawn = { ...canonicalInput, sessionPlacement: {
+        kind: 'machine' as const, target: canonicalInput.executionTarget,
+        projectFiles: { kind: 'copy_once' as const }, projectFilesSource: filesSource,
+      } };
+      const reviewedSource = {
+        directory: scenario === 'changed folder' ? '/workspace/different' : filesSource.directory,
+        target: {
+          serverId: scenario === 'other Home' ? 'different-home' : agentHome,
+          machineId: scenario === 'changed Machine' ? 'different-machine' : filesSource.target.machineId,
+        },
+      };
+      const changed = scenario === 'changed folder' || scenario === 'changed Machine' || scenario === 'other Home';
+      const actionsSettings = normalizeActionsSettingsV1({ v: 1 });
+      let stored: ApprovalRequestV2 | null = null;
+      const agent = createActionExecutor({
+        buildApprovalPreview: ({ defaultPreview }) => ({ ...defaultPreview,
+          requesterCredentialDisclosure: projectRequesterSessionCredentialDisclosure({
+            disposition: 'ordinary_requester', accountId, machineId: canonicalInput.executionTarget.machineId,
+            custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+          }),
+        }),
+        // A host can supply a prior Project Files placement from the Session birth it is carrying.
+        ...(changed ? { prepareSessionSpawnProjectFilesReview: async input => ({
+          children: sessionProjectFilesOpenChildrenV1({ ...input, sessionPlacement: {
+            ...spawn.sessionPlacement, projectFilesSource: reviewedSource,
+          } }),
+        }) } satisfies Partial<ActionExecutorDeps> : {}),
+        approvalsCreate: async ({ request }) => {
+          stored = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(request)));
+          return { artifactId: 'project-files-review' };
+        },
+      });
+      const agentContext = {
+        surface: 'agent', authority: 'account_automation', serverId: agentHome, serverIdentityId, runtimeAccountId: accountId,
+        machineId: canonicalInput.executionTarget.machineId, actionRequestId: 'project-files-start',
+        defaultSessionId: agentStartContext.caller.sessionId, actionCaller: agentStartContext.caller,
+        agentStartContext: { ...agentStartContext, baseline: { ...agentStartContext.baseline,
+          machineId: canonicalInput.executionTarget.machineId } },
+        callerPermissionMode: 'default',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+        sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+        actionsSettings, requesterReviewRequired: true, externalActionTarget: { kind: 'machine', machineId: canonicalInput.executionTarget.machineId },
+      } as const;
+      const proposed = await agent.execute('session.spawn_new', spawn, agentContext);
+      expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      if (!stored) throw new Error('Missing Agent proposal');
+      const proposal = ApprovalRequestV2Schema.parse(stored);
+      expect(resolveApprovalExecutor(proposal)).toMatchObject({ kind: 'app' });
+      expect(proposal.preview).toMatchObject({ hostReviewedChildren: { children: [
+        { action: 'projects.open', input: { ...reviewedSource.target, source: { kind: 'folder', path: reviewedSource.directory } } },
+        { action: 'projects.open', scopeInput: canonicalInput.executionTarget },
+      ] } });
+
+      const sessionSpawnNew = vi.fn<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>(async () => ({
+        type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',
+      }));
+      const app = createActionExecutor({
+        approvalsGet: async () => stored,
+        approvalsUpdate: async ({ request, expectedStatus }) => {
+          if (!stored) throw new Error('Missing Agent proposal');
+          const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
+          if (!transition.ok) return transition;
+          stored = ApprovalRequestV2Schema.parse(request);
+          return { ok: true };
+        },
+        // The App's verified Home profile and signed-in Account are host facts.
+        isApprovalExecutionOriginCurrent: async ({ origin }) =>
+          origin.serverIdentityId === serverIdentityId && origin.accountId === accountId,
+        sessionSpawnNew,
+        sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId }),
+      });
+      const decided = await app.execute('approval.request.decide', { artifactId: 'project-files-review', decision: 'approve' },
+        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+          serverId: appHome, serverIdentityId, runtimeAccountId: accountId, actionsSettings });
+      if (changed) {
+        expect(decided, JSON.stringify(decided)).toMatchObject({
+          ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'approval_stale' } },
+        });
+        expect(sessionSpawnNew).not.toHaveBeenCalled();
+      } else {
+        expect(decided, JSON.stringify(decided)).toMatchObject({
+          ok: true, result: { status: 'executed', execution: { ok: true } },
+        });
+        expect(sessionSpawnNew.mock.calls[0]?.[0]).toMatchObject({
+          executionTarget: { ...canonicalInput.executionTarget, serverId: appHome },
+          sessionPlacement: { projectFilesSource: { ...filesSource, target: { ...filesSource.target, serverId: appHome } } },
+        });
+      }
+    },
+  );
+
   it('carries the place admitted by the lead to Session birth', async () => {
     const sessionSpawnNew = vi.fn<ActionExecutorDeps['sessionSpawnNew']>(async () => ({
       type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',

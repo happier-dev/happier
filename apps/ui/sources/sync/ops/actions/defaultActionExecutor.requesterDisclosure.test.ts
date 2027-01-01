@@ -30,6 +30,7 @@ import { createEmptyActionAutomationPortV1 } from '../../../../../../packages/pr
 import { buildApprovalOriginFailure, type ApprovalStaleReason } from '@happier-dev/protocol/approvals/approvalStaleReason';
 import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readSpawnSessionRpcTimeoutMsFromEnv } from '@/sync/domains/session/spawn/spawnSessionRpcTimeout';
+import { sessionProjectFilesOpenChildrenV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionSpawnNewInputV2Schema, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -1434,7 +1435,7 @@ describe('requester credential disclosure at the human Action front door', () =>
     });
 
     // On an encrypted scoped start, the person's Before rules are settled here and the Home signs the result. Full can also send a sign-in. `[]` means no rule holds this start; rules nobody could read hold it no more than on the person's own computer.
-    it.each(['restricted', 'own-restricted', 'answers-restrict', 'rules-unreadable', 'full-post-quantum', 'agent-ask', 'agent-reject'] as const)('sends the checked Before rules with an encrypted scoped start (%s)', async scenario => {
+    it.each(['restricted', 'own-restricted', 'answers-restrict', 'rules-unreadable', 'full-post-quantum', 'agent-ask', 'agent-ask-with-files', 'agent-reject'] as const)('sends the checked Before rules with an encrypted scoped start (%s)', async scenario => {
         // The start reads the Machine list through the app's Sync runtime, which the app always has loaded.
         await loadSyncSingletonForTests();
         // One Home per case: an Action index already read for this Account would answer the unreadable case.
@@ -1452,7 +1453,8 @@ describe('requester credential disclosure at the human Action front door', () =>
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
         harness.answer(serverId, '/v1/features', { body: features });
         harness.answer(serverId, '/v1/features/authenticated', { body: features });
-        const agentApproval = scenario === 'agent-ask' || scenario === 'agent-reject';
+        const agentWithFiles = scenario === 'agent-ask-with-files';
+        const agentApproval = agentWithFiles || scenario === 'agent-ask' || scenario === 'agent-reject';
         answerNoDefaultAccounts(serverId);
         harness.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
         harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
@@ -1544,11 +1546,18 @@ describe('requester credential disclosure at the human Action front door', () =>
         if (agentApproval) {
             const target = { kind: 'machine', machineId: 'alice-machine' } as const;
             const initialInput = { text: 'Start with the approved text.' };
-            const actionArgs = { ...input, creationKey: 'agent-approved-start', permissionMode: 'read-only', initialInput };
+            expect(serverId).not.toBe(homeId);
+            const actionArgs = { ...input, ...(agentWithFiles ? { sessionPlacement: {
+                kind: 'machine' as const, target: input.executionTarget,
+                projectFiles: { kind: 'copy_once' as const },
+                projectFilesSource: { target: { serverId: homeId, machineId: 'source-machine' }, directory: '/workspace/source' },
+            } } : {}), creationKey: 'agent-approved-start', permissionMode: 'read-only', initialInput };
             const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
                 createdBy: { surface: 'agent', sessionId: 'asking-session' }, requestedSurface: 'agent',
                 actionId: 'session.spawn_new', actionArgs, approval: { result: 'optional', flow: 'deferred' }, summary: 'Start a Session',
-                preview: { actionId: 'session.spawn_new', actionArgs, summary: 'Start a Session', requesterCredentialDisclosure: {
+                preview: { actionId: 'session.spawn_new', actionArgs, summary: 'Start a Session',
+                    ...(agentWithFiles ? { hostReviewedChildren: { children: sessionProjectFilesOpenChildrenV1(actionArgs) } } : {}),
+                    requesterCredentialDisclosure: {
                     disposition: 'ordinary_requester', accountId: 'bob', machineId: target.machineId, custodian,
                     effectiveAccessClass: accessClass, fullSignIn: false,
                     selectedPurposeRuntimeAuth: false, hostCanInspectLocalProcess: true,
@@ -1584,7 +1593,8 @@ describe('requester credential disclosure at the human Action front door', () =>
             expect(sent[0]).not.toHaveProperty('installationProof');
             expect(received, trace).toEqual([{
                 depth: 2,
-                input: expect.objectContaining({ permissionMode: 'read-only', initialInput }),
+                input: expect.objectContaining({ permissionMode: 'read-only', initialInput,
+                    ...(agentWithFiles ? { sessionPlacement: actionArgs.sessionPlacement } : {}) }),
                 caller: { kind: 'host' },
                 surface: 'agent',
                 authority: 'present_user',

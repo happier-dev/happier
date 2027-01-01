@@ -14,6 +14,8 @@ import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 import type { ActionExecutorContext } from './executor/types.js';
 import type { ActionId } from './actionIds.js';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
+import { resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
+import { createEmptyActionAutomationPortV1 } from './executor/actionAutomationAdmission.testkit.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import { ActionDefinitionSummaryV1Schema } from './actionDefinitionV1.js';
 import {
@@ -236,6 +238,70 @@ describe('generic reviewed host children', () => {
     }) }]);
     expect(effects).toEqual(accept ? ['setup', 'spawn'] : []);
     expect(artifacts).toBe(0);
+  });
+
+  it('replays a host MCP managed acquisition with its reviewed folder on another Home profile', async () => {
+    const sourceTarget = { serverId: 'original-profile', machineId: 'source-machine' };
+    const sourceDirectory = '/repo';
+    const acquisition = {
+      selection: { kind: 'preset', homeId: 'stable-home', id: 'preset', revision: 1 },
+      agentStart: {
+        creationKey: 'start-on-new-computer',
+        directory: { kind: 'managed' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        sessionPlacement: { kind: 'managed', projectFiles: { kind: 'copy_once' },
+          projectFilesSource: { target: sourceTarget, directory: sourceDirectory } },
+      },
+    };
+    const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      'machines.managed.acquire': { approvalRequiredSurfaces: ['mcp'] },
+    } });
+    const requester = { serverIdentityId: 'stable-home', runtimeAccountId: 'owner', actionsSettings,
+      actionCaller: { kind: 'host' } } as const;
+    let stored: ApprovalRequest | null = null;
+    const acquired: unknown[] = [];
+    const executor = createActionExecutor({
+      approvalsCreate: async ({ request }) => {
+        stored = ApprovalRequestV2Schema.parse(request);
+        return { artifactId: 'acquire-review' };
+      },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request, expectedStatus }) => {
+        if (!stored) throw new Error('Missing acquisition approval');
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
+        if (!transition.ok) return transition;
+        stored = ApprovalRequestV2Schema.parse(request);
+        return { ok: true };
+      },
+      isApprovalExecutionOriginCurrent: async ({ origin }) =>
+        origin.serverIdentityId === requester.serverIdentityId && origin.accountId === requester.runtimeAccountId,
+      actionAutomations: createEmptyActionAutomationPortV1('owner'),
+      managedMachineAction: async ({ input }) => {
+        acquired.push(input);
+        return { managedId: 'new-computer', operation: { operationId: 'acquire-operation' } };
+      },
+    });
+
+    const proposed = await executor.execute('machines.managed.acquire', acquisition, {
+      ...requester, surface: 'mcp', authority: 'account_automation', serverId: sourceTarget.serverId,
+      actionRequestId: 'ask-to-acquire',
+    });
+    expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(resolveApprovalExecutor(ApprovalRequestV2Schema.parse(stored))).toMatchObject({ kind: 'app' });
+    expect(stored).toMatchObject({ preview: { hostReviewedChildren: { children: [
+      expect.objectContaining({ action: 'session.spawn_new' }),
+      expect.objectContaining({ action: 'projects.open', input: {
+        ...sourceTarget, source: { kind: 'folder', path: sourceDirectory }, materialization: { kind: 'attach' },
+      } }),
+      expect.objectContaining({ action: 'projects.open' }),
+    ] } } });
+    expect(acquired).toEqual([]);
+
+    const decided = await executor.execute('approval.request.decide', { artifactId: 'acquire-review', decision: 'approve' }, {
+      ...requester, surface: 'ui', authority: 'present_user', serverId: 'app-profile',
+    });
+    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    expect(acquired).toMatchObject([acquisition]);
   });
 
   it.each(['kept', 'dropped'] as const)('opens the Project folder a Start names when the reviewed creation of its computer carries that Start (port %s)', async parentPort => {

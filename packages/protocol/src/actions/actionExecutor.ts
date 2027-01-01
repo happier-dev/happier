@@ -3141,10 +3141,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // Home operands authored with the creator's local profile follow this
     // already-verified Account replay Home. Never rewrite the stored/signed
     // proposal, another target, or exact-daemon/external replay custody.
+    const replayHomeAlias = appOwnedReplay && origin?.success
+      && replayServerId && replayServerId !== origin.data.serverId
+      ? { from: origin.data.serverId, to: replayServerId } : undefined;
+    const replayTopLevelHome = <T>(input: T): T => replayHomeAlias && readRecord(input).serverId === replayHomeAlias.from
+      ? { ...input, serverId: replayHomeAlias.to } : input;
     const replayHomeInput = <T>(replayedActionId: string | null, input: T): T => {
-      if (!appOwnedReplay || !origin?.success || !replayServerId
-        || replayServerId === origin.data.serverId || !replayedActionId) return input;
-      const originServerId = origin.data.serverId;
+      if (!replayHomeAlias || !replayedActionId) return input;
+      const { from: originServerId, to: replayServerId } = replayHomeAlias;
       const operands = readRecord(input);
       const replayAddress = <T extends Readonly<{ serverId: string }>>(address: T) => ({ ...address, serverId: replayServerId });
       if (replayedActionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1) {
@@ -3168,7 +3172,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (replayedActionId.startsWith('machines.') || replayedActionId === 'deployments.bindings.set'
         || (replayedActionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && Object.hasOwn(operands, 'pushApproval'))
         || isProjectSourceActionIdV1(replayedActionId)) {
-        return operands.serverId === originServerId ? { ...input, serverId: replayServerId } : input;
+        return replayTopLevelHome(input);
       }
       if (isActionFamilyId(replayedActionId, WidgetDefinitionActionIdV1Schema)
         || isActionFamilyId(replayedActionId, WidgetLayoutFragmentActionIdV1Schema)) {
@@ -3208,27 +3212,23 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     };
     const executionInput = replayHomeInput(actionId, replayInput);
     const reviewedChildren = readHostReviewedChildrenPlanV1(readRecord(request.preview).hostReviewedChildren);
-    // Source moves compare their freshly prepared child plan with the reviewed
-    // plan. Project the same verified Home operands in that private comparison;
-    // keep every other reviewed operand and the Artifact itself unchanged.
-    const replayReviewedChildren = reviewedChildren && isProjectSourceActionIdV1(actionId)
-      ? { ...reviewedChildren, children: reviewedChildren.children.map(child => {
-          const childActionId = typeof child.action === 'string' ? child.action : null;
-          return { ...child,
-            ...(child.input === undefined ? {} : { input: replayHomeInput(childActionId, child.input) }),
-            ...(child.scopeInput === undefined ? {} : { scopeInput: replayHomeInput(childActionId, child.scopeInput) }),
-          };
+    // Project built-in child routing only when replay moved the parent to the
+    // verified local Home profile. The Artifact retains the original review
+    // and plugin child operands belong to their plugins.
+    const replayReviewedChildren = reviewedChildren && executionInput !== replayInput
+      ? { ...reviewedChildren, children: reviewedChildren.children.map(child => typeof child.action !== 'string' ? child : {
+          ...child,
+          ...(child.input === undefined ? {} : { input: replayTopLevelHome(child.input) }),
+          ...(child.scopeInput === undefined ? {} : { scopeInput: replayTopLevelHome(child.scopeInput) }),
         }) }
       : reviewedChildren;
     const reviewedSessionTargets = origin?.success ? origin.data.sessionTargetsV1 : undefined;
     // Reuse the verified Home-profile mapping above without changing the
     // reviewed Session ids or moving targets belonging to a different Home.
-    const replaySessionTargets = reviewedSessionTargets && appOwnedReplay && origin?.success
-      && replayServerId && replayServerId !== origin.data.serverId
-      ? { ...reviewedSessionTargets, targets: reviewedSessionTargets.targets.map(target => (
-          target.serverId === origin.data.serverId ? { ...target, serverId: replayServerId } : target
-        )), ...(reviewedSessionTargets.operands ? { operands: reviewedSessionTargets.operands.map(operand => ({ ...operand,
-          target: operand.target.serverId === origin.data.serverId ? { ...operand.target, serverId: replayServerId } : operand.target,
+    const replaySessionTargets = reviewedSessionTargets && replayHomeAlias
+      ? { ...reviewedSessionTargets, targets: reviewedSessionTargets.targets.map(replayTopLevelHome),
+        ...(reviewedSessionTargets.operands ? { operands: reviewedSessionTargets.operands.map(operand => ({ ...operand,
+          target: replayTopLevelHome(operand.target),
         })) } : {}) }
       : reviewedSessionTargets;
     const retainedLogsContext = resolveRetainedLogsReplayContext({ retainsHostInvocation,
