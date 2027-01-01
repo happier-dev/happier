@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { WORKFLOW_RUN_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunUpdateRequestV1Schema, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { projectWorkflowRunOmissionsV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
+import { withoutWorkflowRunSteps } from '@/sync/domains/workflows/workflowRunStepEdits';
 import { walkWorkflowBlocks, WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { WorkflowRunStepsEditor } from '@/components/workflows/screens/WorkflowRunStepsEditor';
@@ -40,7 +40,7 @@ export function WorkflowRunStepsSpecimen(props: Readonly<{ scene: WorkflowRunSte
     const execute = React.useMemo((): WorkflowActionExecute => {
         let revision = 4;
         const authored = catalogue('Compare each price with the price list and mark what differs.', props.scene === 'stillUses');
-        const without = (from: WorkflowDefinitionV1, blockIds: readonly string[]) => projectWorkflowRunOmissionsV1(from, new Set(blockIds));
+        const without = (from: WorkflowDefinitionV1, blockIds: readonly string[]) => withoutWorkflowRunSteps(from, new Set(blockIds));
         const idsOf = (from: WorkflowDefinitionV1) => walkWorkflowBlocks(from.blocks).map(({ id }) => id);
         const remaining: Record<string, number | null> = { collect: 0, describe: 14, check: null, approve: 1, correct: null, tell: 3 };
         let leftOut = props.scene === 'leftOutSaved' ? ['describe', 'approve'] : [];

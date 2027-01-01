@@ -8185,6 +8185,12 @@ history page at the current Run revision also supplies Attention and the selecte
 invocation's progress on terminal Runs. A failed step outside that page can still
 be opened through its exact invocation read.
 
+When a revision inserts a step, `workflow.run.get` can return `revisedDefinition`
+for detail readers, including viewers and completed Runs. It projects the accepted
+definition through the Run's stored revisions so readers can place the new step and
+match it to its invocation. `definition` still describes the Run as it started.
+Use matching 0.3 development builds for the optional response field.
+
 The Events column and editor companion acquire one UI-local source per active
 Home Account. It observes existing Session, Machine and Run sync facts only while
 one host is open, records when listening began, and starts with a baseline rather

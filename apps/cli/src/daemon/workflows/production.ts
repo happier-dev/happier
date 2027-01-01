@@ -24,7 +24,7 @@ import type { WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows
 import type { WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
-import { canReplaceWorkflowRunLeafEngineV1, compareWorkflowRunDefinitionRevisionV1, createWorkflowRunHeldEngineChoicesV1, createWorkflowRunRevisionHistoryV1, projectWorkflowRunOmissionsV1, projectWorkflowRunStepLimitsV1, projectWorkflowRunStepSettingsV1, readWorkflowRunEditedLeafV1, readWorkflowRunStarterAccountIdV1, readWorkflowRunStepSettingsV1, type WorkflowRunEditedLeafV1, type WorkflowRunRevisionV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
+import { canReplaceWorkflowRunLeafEngineV1, compareWorkflowRunDefinitionRevisionV1, createWorkflowRunHeldEngineChoicesV1, createWorkflowRunRevisionHistoryV1, projectWorkflowRunStructureV1, projectWorkflowRunStepLimitsV1, projectWorkflowRunStepSettingsV1, projectWorkflowRunEditedLeafV1, readWorkflowRunEditedLeafV1, readWorkflowRunStarterAccountIdV1, readWorkflowRunStepSettingsV1, type WorkflowRunEditedLeafV1, type WorkflowRunRevisionV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { WorkflowPaidWorkMonthV1Schema, workflowRunRevisionRecordIdV1, type WorkflowRunRevisionAdmittedSubmissionV1, type WorkflowRunRevisionRecordV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AnalyticsViewReadInputV1Schema, AnalyticsViewSeriesInputV1Schema, AnalyticsViewSourceEstimateV1Schema, DatabaseStatementReadSavedQueryInputV1Schema,
   type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
@@ -177,6 +177,8 @@ import { readManagedMachineReads } from '@/machines/managed/readManagedMachine';
 import { isManagedOpaquePresetReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
+import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { readWorkflowContextConsumerV1 } from '@happier-dev/protocol/workflows/workflowSessionContentPlacementV1';
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { readSessionWorkSuggestionRecipeV1, readSessionWorkSuggestionSelectionV1 } from '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion';
@@ -424,7 +426,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
   private discussionRoundDirty: boolean;
   private pendingDiscussionRoundPublication = false;
   private pendingStepProgressSync = false;
-  private readonly definitionRevisions: ReturnType<typeof createWorkflowRunRevisionHistoryV1>;
+  readonly definitionRevisions: ReturnType<typeof createWorkflowRunRevisionHistoryV1>;
   private readonly records = new Map<string, WorkflowCoordinatorInvocation>();
   private readonly recordsById = new Map<string, WorkflowCoordinatorInvocation>();
   private readonly currentSlots = new Map<string, WorkflowCoordinatorInvocation>();
@@ -479,6 +481,9 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       destinations?: NonNullable<WorkflowRunStepProgressV1['destinations']>;
       projectionExpectedRevision?: number;
       definitionRevisions?: ReturnType<typeof createWorkflowRunRevisionHistoryV1>;
+      materializeInsertion?: (definition: WorkflowDefinitionV1,
+        insertion: NonNullable<MaterializeWorkflowAcceptedSnapshotV1Input['insertion']>, signal?: AbortSignal,
+      ) => ReturnType<typeof materializeWorkflowAcceptedSnapshotV1>;
       discussionRound?: WorkflowDiscussionRoundBindingV1;
       /** The root row this executor just created: opened as the starting row; it has no members yet. */
       createdRoot?:
@@ -1040,9 +1045,11 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       const existing = this.records.get(invocation.key);
       if (existing) {
         if (invocation.definitionRevision === undefined || readPinnedWorkflowStepRevision(existing) !== undefined) return existing;
-        this.assertSelectedDefinitionRevision(invocation.definitionRevision);
+        this.assertSelectedDefinitionRevision(invocation.expectedDefinitionRevision ?? invocation.definitionRevision);
         return await this.commitFirstAdmissionFact({ key: existing.key, lifecycle: existing.lifecycle,
           definitionRevision: invocation.definitionRevision,
+          ...(invocation.expectedDefinitionRevision === undefined ? {}
+            : { expectedDefinitionRevision: invocation.expectedDefinitionRevision }),
           ...(invocation.input !== undefined ? { input: invocation.input } : {}),
           ...(invocation.resultContract !== undefined ? { resultContract: invocation.resultContract } : {}),
         });
@@ -1068,7 +1075,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     if (fresh.length === 0) return records;
     const firstSequence = BigInt(this.params.checkpoint.nextSequence);
     const prepared = fresh.map((invocation, offset) => {
-      this.assertSelectedDefinitionRevision(invocation.definitionRevision);
+      this.assertSelectedDefinitionRevision(invocation.expectedDefinitionRevision ?? invocation.definitionRevision);
       const sequence = (firstSequence + BigInt(offset)).toString();
       const parentRecordId = invocation.parentKey
         ? this.records.get(invocation.parentKey)?.recordId
@@ -1169,7 +1176,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         if ((snapshot.run.state !== 'running' && snapshot.run.state !== 'claimed') || snapshot.run.revision <= expectedRevision) throw error;
         const before = this.params.checkpoint;
         await this.adoptCheckpointSnapshot(snapshot);
-        for (const invocation of fresh) this.assertSelectedDefinitionRevision(invocation.definitionRevision);
+        for (const invocation of fresh) this.assertSelectedDefinitionRevision(invocation.expectedDefinitionRevision ?? invocation.definitionRevision);
         if (!sameStrictJsonValue(before, this.params.checkpoint)) {
           return await this.admitNewIntents(intents);
         }
@@ -1280,7 +1287,8 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     if (fact.runtimeIssueV1) {
       fact = { ...fact, ...projectWorkflowRuntimeIssueFact(fact.runtimeIssueV1, fact.reasonMessage) };
     }
-    const { key: _key, lifecycle: _lifecycle, review, advanceFrontierTo, retainStoppedActionSettlement, definitionRevision, ...ownedFact } = fact;
+    const { key: _key, lifecycle: _lifecycle, review, advanceFrontierTo, retainStoppedActionSettlement,
+      definitionRevision, expectedDefinitionRevision: _expectedDefinitionRevision, ...ownedFact } = fact;
     const { reason: _reason, reasonMessage: _reasonMessage, reasonDetails: _reasonDetails, failureCause: _failureCause, runtimeIssueV1: _runtimeIssueV1, ...withoutInvalidResultReason } = ownedFact;
     const publishedResultWins = fact.lifecycle === 'waiting_for_review' && fact.reason === 'invalid_result_contract'
       && persisted.progress.review?.resultSource?.kind === 'published' && persisted.progress.result !== undefined;
@@ -1730,7 +1738,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     const current = this.records.get(fact.key);
     if (!current) throw new Error('workflow_invocation_intent_missing');
     while (true) {
-      this.assertSelectedDefinitionRevision(fact.definitionRevision);
+      this.assertSelectedDefinitionRevision(fact.expectedDefinitionRevision ?? fact.definitionRevision);
       const revision = this.params.revision;
       try {
         return await this.serializedInvocation(fact.key, () => this.commitFactNow(fact));
@@ -2152,10 +2160,12 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
 
   readFrontier = () => this.params.checkpoint.frontier;
 
-  commitFrontier = async ({ nextBlockOrdinal }: Readonly<{ nextBlockOrdinal: number }>): Promise<void> => {
-    if (this.params.checkpoint.frontier.nextBlockOrdinal >= nextBlockOrdinal) return;
+  commitFrontier = async ({ nextBlockOrdinal, ordered }: Readonly<{ nextBlockOrdinal: number; ordered?: true }>): Promise<void> => {
+    const reached = (current: number) => current === nextBlockOrdinal
+      || (!ordered && current > nextBlockOrdinal);
+    if (reached(this.params.checkpoint.frontier.nextBlockOrdinal)) return;
     await this.serialized(async () => {
-      if (this.params.checkpoint.frontier.nextBlockOrdinal >= nextBlockOrdinal) return;
+      if (reached(this.params.checkpoint.frontier.nextBlockOrdinal)) return;
       // A completed leaf may have advanced our parent token after Pause was
       // requested. That fresh token authorizes checkpoint progress, not Resume.
       const control = await this.readControl();
@@ -2179,7 +2189,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         if (!confirmed) throw error;
         const { snapshot, checkpoint: current } = confirmed;
         await this.adoptCheckpointSnapshot(snapshot);
-        if (current.frontier.nextBlockOrdinal >= nextBlockOrdinal) return;
+        if (reached(current.frontier.nextBlockOrdinal)) return;
         if (snapshot.run.state === 'cancelled') throw new WorkflowControlBoundary('cancelled');
         if (snapshot.run.state !== 'pause_requested') throw error;
         const pausedCheckpoint = WorkflowCheckpointEnvelopeV1Schema.parse({
@@ -2517,10 +2527,15 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     }
   }
 
+  readEditedSequence: NonNullable<WorkflowCoordinatorStore['readEditedSequence']> = (key, blocks, offset) =>
+    this.definitionRevisions.readEditedSequence(Number(this.definitionRevision), key, blocks, offset);
+
   selectDefinitionRevision: NonNullable<WorkflowCoordinatorStore['selectDefinitionRevision']> = async ({
-    sourceKey, blockId, invocation,
+    sourceKey, blockId, invocation, sequenceRevision, expectedDefinitionRevision,
   }) => {
-    const revision = readPinnedWorkflowStepRevision(invocation) ?? this.definitionRevision;
+    const pinned = readPinnedWorkflowStepRevision(invocation);
+    if (pinned === undefined) this.assertSelectedDefinitionRevision(expectedDefinitionRevision);
+    const revision = pinned ?? sequenceRevision ?? this.definitionRevision;
     return { revision, ...this.definitionRevisions.readChanges(Number(revision), sourceKey, blockId),
       omitted: sourceKey === '$root' && this.definitionRevisions.readOmissions(Number(revision)).has(blockId) };
   };
@@ -2538,6 +2553,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
   ): Promise<WorkflowRunUpdateResultV1> => await this.serialized(async () => {
     if (this.handedOver) return { kind: 'coordinator_unavailable' };
     let checkedSourceAuthority = false;
+    let insertedLeaves: WorkflowRunRevisionV1['insertedLeaves'];
     for (;;) {
       const { revisionRecord } = input;
       const { id: recordId, revision } = revisionRecord;
@@ -2562,12 +2578,22 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         }
         checkedSourceAuthority = true;
       }
+      if (content.insertedLeaves !== undefined) return { kind: 'unsupported_change' };
+      const structures = this.definitionRevisions.readStructures(current);
+      let insertion: Readonly<{ definition: WorkflowDefinitionV1; previous: WorkflowDefinitionV1;
+        blocks: readonly WorkflowBlock[] }> | undefined;
+      const starter = readWorkflowRunStarterAccountIdV1(accepted.origin, this.params.accountId);
+      const mayBringLaunchChoices = input.editorAccountId === starter && starter === this.params.accountId;
       if (content.structure) {
         const before = this.definitionRevisions.projectDefinition(current, accepted.authoredDefinition);
-        const omitted = new Set(content.structure.flatMap(sequence => sequence.omitted.map(member => member.blockId)));
-        const after = projectWorkflowRunOmissionsV1(before, omitted);
+        let after: WorkflowDefinitionV1;
+        try {
+          after = projectWorkflowRunStructureV1(before, content.structure);
+        } catch {
+          return { kind: 'unsupported_change' };
+        }
         const delta = compareWorkflowRunDefinitionRevisionV1(before, after,
-          key => this.definitionRevisions.readSequence(current, key)?.members, accepted.authoredDefinition);
+          structures, accepted.authoredDefinition);
         if (delta.kind !== 'settings' || !sameStrictJsonValue(delta.structure, content.structure)) {
           return { kind: 'unsupported_change' };
         }
@@ -2575,18 +2601,35 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
           allowOutsideServiceRecording: accepted.source.kind === 'inline' && accepted.source.sourceArtifactId !== undefined,
         });
         if (!validated.valid) return { kind: 'invalid_input', issues: [...validated.issues] };
+        const inserted = content.structure.flatMap(sequence => sequence.inserted ?? []);
+        if (!mayBringLaunchChoices) {
+          // These are fetched with the starter's sign-in. Another editor's added step names only what this Run already holds.
+          const added = { blocks: inserted, defaults: after.defaults };
+          const blockId = readWorkflowContextConsumerV1(added, 'session') ?? readWorkflowContextConsumerV1(added, 'session_content')
+            ?? readWorkflowContextConsumerV1(added, 'discussion')
+            ?? inserted.find(block => (block.kind === 'step' && (block.promptArtifactId !== undefined
+                || block.reviewVerification !== undefined || (block.imageInputs?.length ?? 0) > 0 || block.document.attachments.length > 0
+                || block.document.references.some(({ kind }) => kind !== MENTION_KIND_V1.workflowInput
+                  && kind !== MENTION_KIND_V1.file && kind !== MENTION_KIND_V1.session)))
+              || ((block.kind === 'step' || block.kind === 'wait') && block.input?.some(({ kind }) => kind === 'metric_series_range')))?.id;
+          if (blockId !== undefined) return { kind: 'needs_new_start', blockId };
+        }
+        const blocks = inserted.filter(block => block.kind !== 'wait');
+        if (blocks.length > 0) insertion = { definition: after, previous: before, blocks };
       }
-      const starter = readWorkflowRunStarterAccountIdV1(accepted.origin, this.params.accountId);
-      const mayBringLaunchChoices = input.editorAccountId === starter && starter === this.params.accountId;
       const proposed = new Map(content.materializedLeaves.map(leaf => [leaf.blockId, leaf]));
       if (proposed.size !== content.materializedLeaves.length
         || content.materializedLeaves.some(leaf => leaf.sourceKey !== '$root')) return { kind: 'unsupported_change' };
       const materializedLeaves: WorkflowRunEditedLeafV1[] = [];
       let heldEngineChoices: ReturnType<typeof createWorkflowRunHeldEngineChoicesV1> | undefined;
-      const blocks = new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(accepted.authoredDefinition))
+      const insertedBlocks = structures.flatMap(sequence => sequence.inserted ?? []);
+      const blocks = new Map([...walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(accepted.authoredDefinition)), ...insertedBlocks]
         .map(block => [block.id, block]));
       const remaining = content.settings.length === 0 ? undefined : await readWorkflowRunRemainingPiecesV1({
         definition: accepted.definition,
+        readEditedSequence: this.definitionRevisions.readEditedSequence,
+        structureRevision: current,
+        insertedIds: new Set(insertedBlocks.map(block => block.id)),
         inputs: accepted.inputs,
         checkpoint: this.params.checkpoint,
         readInvocation: this.readInvocationBindingRow,
@@ -2706,7 +2749,37 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         const held = previous ?? (birth && readWorkflowRunEditedLeafV1(birth));
         if (!sameStrictJsonValue(held, leaf, { omitUndefinedObjectMembers: true })) return { kind: 'needs_new_start' };
       }
-      const admittedContent = { ...content, materializedLeaves,
+      if (insertion && !insertedLeaves) {
+        const priorLeaves = [...accepted.materializedLeaves, ...this.definitionRevisions.readInsertedLeaves(current)]
+          .map(leaf => {
+            const edit = this.definitionRevisions.readChanges(current, leaf.sourceKey, leaf.blockId).leaf;
+            return edit ? projectWorkflowRunEditedLeafV1(leaf, edit) : leaf;
+          });
+        if (mayBringLaunchChoices) {
+          if (!this.params.materializeInsertion) return { kind: 'needs_new_start' };
+          const result = await this.params.materializeInsertion(insertion.definition, {
+            blockIds: new Set(insertion.blocks.map(block => block.id)), priorLeaves,
+            permissionCeiling: accepted.authorization.admittedPermissionCeiling,
+          }, signal);
+          if (!result.ok) {
+            if (result.error.code === 'invalid_input') {
+              return { kind: 'invalid_input', ...('issues' in result.error && result.error.issues ? { issues: [...result.error.issues] } : {}) };
+            }
+            return { kind: 'needs_new_start', ...(result.error.blockId === undefined ? {} : { blockId: result.error.blockId }) };
+          }
+          insertedLeaves = result.snapshot.materializedLeaves;
+        } else {
+          const heldChoices = createWorkflowRunHeldEngineChoicesV1(priorLeaves, [], accepted.authoredDefinition.defaults);
+          const leaves: NonNullable<WorkflowRunRevisionV1['insertedLeaves']> = [];
+          for (const block of insertion.blocks) {
+            const leaf = block.kind === 'step' ? heldChoices.resolveInsertion(block, insertion.previous) : undefined;
+            if (!leaf) return { kind: 'needs_new_start', blockId: block.id };
+            leaves.push(leaf);
+          }
+          insertedLeaves = leaves;
+        }
+      }
+      const admittedContent = { ...content, materializedLeaves, ...(insertedLeaves ? { insertedLeaves } : {}),
         attribution: { editorAccountId: input.editorAccountId, editedAtMs: input.editedAtMs } };
       const admittedRecord = { ...revisionRecord, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(
           sealWorkflowRunRevisionStoredEnvelopeV1({
@@ -5071,6 +5144,36 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       authoredDefinition: accepted.authoredDefinition,
       definition: accepted.definition,
       frozenChildren: accepted.frozenChildren,
+      materializeInsertion: async (definition, insertion, signal) => {
+        const unavailable = { ok: false, error: { code: 'target_unavailable' } } as const;
+        const { credentials } = params.execution;
+        const restrictedLaunchFacts = claim.restrictedFirstStart?.launchFacts
+          ?? credentials.heldWorkflowRun?.birth.launchFacts ?? credentials.pressedWorkflowRun?.launchFacts;
+        if (!params.resolveMaterializationHost || accepted.startedBy === 'agent'
+          || (credentials.heldWorkflowRun || credentials.pressedWorkflowRun) && !restrictedLaunchFacts) return unavailable;
+        const { machineDriveReach, machineDriveReachCallerMachineId } = accepted.authorization;
+        const originSessionId = accepted.origin?.originSessionId;
+        let host: Awaited<ReturnType<NonNullable<typeof params.resolveMaterializationHost>>>;
+        try {
+          host = await params.resolveMaterializationHost({ runId: claim.runId, workDepth: accepted.workDepth,
+            directory: accepted.workspaceTarget.project.directory, originSessionId, restrictedLaunchFacts,
+            machineDriveReach, machineDriveReachCallerMachineId, signal });
+        } catch {
+          signal?.throwIfAborted();
+          return unavailable;
+        }
+        return await materializeWorkflowAcceptedSnapshotV1({
+          definition, insertion, roleOverrides: accepted.roleOverrides,
+          context: { source: accepted.source, inputs: accepted.inputs, origin: accepted.origin,
+            authorization: accepted.authorization, machineId: accepted.machineId,
+            executionTarget: accepted.executionTarget, workspaceTarget: accepted.workspaceTarget, subject: accepted.subject },
+          roleSelection: host.roleSelection, effects: host.effects,
+          ...(restrictedLaunchFacts ? { holdsOnlyRunKey: true } : {}),
+          admission: accepted.startedBy === 'trigger'
+            ? { kind: 'trigger', workDepth: accepted.workDepth, admitLeaf: host.admitLeaf }
+            : { kind: 'user' },
+        });
+      },
       discussionRound: readWorkflowDiscussionRoundBindingV1(accepted),
       ...(createdRoot ? { createdRoot } : {}),
       destinations,
@@ -5785,6 +5888,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             actionInvocation,
             openInvocation: durableStore.openInvocationBindingRow,
             readInvocation: durableStore.readInvocationBindingRow,
+            revisions: durableStore.definitionRevisions,
             ...(ancestorRowsById.size > 0 ? { ancestorRowsById } : {}),
           });
         },

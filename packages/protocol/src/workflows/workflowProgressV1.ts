@@ -1072,6 +1072,7 @@ export function readWorkflowInvocationDefinitionPinV1(
   if (progress.blockKind === 'loop' && progress.frame?.source.kind === 'iteration') {
     return progress.definitionRevision ?? WORKFLOW_RUN_BASE_DEFINITION_REVISION_V1;
   }
+  if (progress.blockKind === 'wait' || progress.blockKind === 'code') return progress.definitionRevision;
   if (progress.blockKind !== 'step' && progress.blockKind !== 'action') return undefined;
   if (progress.definitionRevision !== undefined) return progress.definitionRevision;
   if (progress.execution !== undefined || progress.previousAttemptRecordId !== undefined

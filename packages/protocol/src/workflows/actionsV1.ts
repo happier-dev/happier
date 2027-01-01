@@ -1035,15 +1035,18 @@ const WorkflowRunEditableStepFieldsV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type WorkflowRunEditableStepFieldV1 = z.infer<typeof WorkflowRunEditableStepFieldsV1Schema>;
 
+const WorkflowRunStructuralEditorStepV1Schema = lazyZodSchema(() => z.strictObject({
+  blockId: WorkflowBlockIdSchema,
+  remainingPieces: z.nullable(z.number().check(z.int(), z.nonnegative())),
+}));
+
 const WorkflowRunEditorV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('available'),
     revision: RevisionSchema,
     definition: WorkflowDefinitionV1Schema,
-    omittedSteps: z.optional(z.array(z.strictObject({
-      blockId: WorkflowBlockIdSchema,
-      remainingPieces: z.nullable(z.number().check(z.int(), z.nonnegative())),
-    }))),
+    omittedSteps: z.optional(z.array(WorkflowRunStructuralEditorStepV1Schema)),
+    insertedSteps: z.optional(z.array(WorkflowRunStructuralEditorStepV1Schema)),
     steps: z.array(z.strictObject({
       blockId: WorkflowBlockIdSchema,
       fields: z.array(WorkflowRunEditableStepFieldsV1Schema),
@@ -1071,6 +1074,7 @@ export const WorkflowRunGetResultV1Schema: z.ZodMiniObject<{
     editor: zMini.ZodMiniOptional<typeof WorkflowRunEditorV1Schema>;
     definitionRevisionHistory: z.ZodMiniOptional<z.ZodMiniArray<typeof WorkflowRunRevisionHistoryEntryV1Schema>>;
     definition: typeof WorkflowDefinitionV1Schema;
+    revisedDefinition: zMini.ZodMiniOptional<typeof WorkflowDefinitionV1Schema>;
     acceptedContext: typeof WorkflowRunAcceptedContextV1Schema;
     triggerEventValues: zMini.ZodMiniOptional<typeof WorkflowTriggerEventValuesV1Schema>;
     displayMetadata: zMini.ZodMiniOptional<typeof WorkflowDefinitionMetadataV1Schema>;
@@ -1096,6 +1100,8 @@ export const WorkflowRunGetResultV1Schema: z.ZodMiniObject<{
   editor: z.optional(WorkflowRunEditorV1Schema),
   definitionRevisionHistory: z.optional(z.array(WorkflowRunRevisionHistoryEntryV1Schema)),
   definition: WorkflowDefinitionV1Schema,
+  /** Current Run structure and settings when a revision has inserted a step. */
+  revisedDefinition: zMini.optional(WorkflowDefinitionV1Schema),
   acceptedContext: WorkflowRunAcceptedContextV1Schema,
   /** Exact qualified values selected by the accepted definition. */
   triggerEventValues: z.optional(WorkflowTriggerEventValuesV1Schema),

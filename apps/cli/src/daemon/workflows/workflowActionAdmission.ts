@@ -321,6 +321,7 @@ export function createWorkflowStepAdmissionWitness(params: Readonly<{
   actionInvocation: WorkflowInvocationBindingRowV1;
   openInvocation: WorkflowActionAdmission['openInvocation'];
   readInvocation: WorkflowActionAdmission['readInvocation'];
+  revisions: WorkflowActionAdmission['revisions'];
   ancestorRowsById?: ReadonlyMap<string, WorkflowInvocationBindingRowV1 | undefined>;
 }>): Extract<WorkflowStepAdmissionWitness, { kind: 'step_witness' }> | undefined {
   const runId = params.run.id;
@@ -352,6 +353,7 @@ export function createWorkflowStepAdmissionWitness(params: Readonly<{
     attempt: parsed.attempt,
     openInvocation: params.openInvocation,
     readInvocation: params.readInvocation,
+    revisions: params.revisions,
     readActionInvocation: async invocationPhase => invocationPhase === 'dispatch' ? params.actionInvocation : undefined,
   };
   return {
@@ -388,7 +390,7 @@ export type WorkflowActionAdmission = Readonly<{
   readInvocation(id: string): Promise<WorkflowInvocationBindingRowV1 | undefined>;
   readActionInvocation(phase: 'prepare' | 'dispatch' | 'approval_replay'): Promise<WorkflowInvocationBindingRowV1 | undefined>;
   sessionStartInvocation?: WorkflowInvocationBindingRowV1;
-  sessionStartRevisions?: ReturnType<typeof createWorkflowRunRevisionHistoryV1>;
+  revisions: ReturnType<typeof createWorkflowRunRevisionHistoryV1>;
   sessionStartVisibleTeamId?: string | null;
   browserPreparationRows?: BrowserPreparationRows;
   /** Only a Run read back from Home; a running coordinator has its own rows. */
@@ -594,15 +596,15 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
     return { run: run.data, accepted: opened.content, logicalInvocationId, attempt,
       visibleTeamId: readAdmittedWorkflowRunVisibleTeamIdV1(key.encryption.runCrypto.mode, opened.content, census.data),
       openInvocation, readInvocation, readActionInvocation, sessionStartInvocation, browserPreparationRows, readFinishedSteps,
+      revisions: createWorkflowRunRevisionHistoryV1(async range => {
+        const { revisionRecords } = record(await params.storage.execute({
+          operation: 'run-revisions.read', runId, selector: range,
+        }, options));
+        const revisions = openWorkflowRunRevisionRangeV1({ ...key.encryption.runCrypto,
+          accountId: census.data.ownerAccountId, runId, range, revisionRecords });
+        return revisions.kind === 'available' ? revisions.contents : undefined;
+      }),
       ...(sessionStartInvocation ? {
-        sessionStartRevisions: createWorkflowRunRevisionHistoryV1(async range => {
-          const { revisionRecords } = record(await params.storage.execute({
-            operation: 'run-revisions.read', runId, selector: range,
-          }, options));
-          const revisions = openWorkflowRunRevisionRangeV1({ ...key.encryption.runCrypto,
-            accountId: census.data.ownerAccountId, runId, range, revisionRecords });
-          return revisions.kind === 'available' ? revisions.contents : undefined;
-        }),
         sessionStartVisibleTeamId: readWorkflowSessionStartVisibleTeamId(key.encryption.runCrypto.mode, opened.content, census.data),
       } : {}),
     };

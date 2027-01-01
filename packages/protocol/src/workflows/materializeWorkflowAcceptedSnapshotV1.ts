@@ -1,3 +1,4 @@
+import { resolvePermissionPrivilegeOrdinal } from '../actions/permissionPrivilege.js';
 import type { RoleWorkspaceWritesV1 } from '../prompts/roles/roleWorkspaceWritesV1.js';
 import { resolveWorkspaceWritesV1 } from '../prompts/roles/roleWorkspaceWritesV1.js';
 import { resolveWorkStartSettingDecisionsV1, type WorkStartSettingDecisionsV1 } from '../sessions/workStartPreferencesV1.js';
@@ -187,6 +188,12 @@ export type MaterializeWorkflowAcceptedSnapshotV1Input = Readonly<{
     reviewScope?: ReviewNewRoundScopeV1; anotherRound?: boolean; reviewedStart?: true }>;
   /** Original values from the same signed proposal. */
   originalProposalInputs?: WorkflowResolvedInputsV1;
+  /** A Run edit prepares only new root leaves. Existing producers keep their admitted selections. */
+  insertion?: Readonly<{
+    blockIds: ReadonlySet<string>;
+    priorLeaves: readonly WorkflowMaterializedLeafV1[];
+    permissionCeiling: AgentPermissionIntentV1;
+  }>;
   roleSelection?: Omit<WorkflowRoleSelectionContextV1, 'workflowRoles' | 'runOverrides'>;
   /** Host fact: this executor lacks access to Session content on its Machine. */
   sessionContentPlacement?: WorkflowSessionContentPlacementV1;
@@ -1048,7 +1055,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   const originIsReportAddress = reportOnly || selectedSessionId !== undefined;
   const keepGoingOriginSessionId = originIsReportAddress ? undefined : input.context.origin?.originSessionId;
   const source = input.context.source;
-  if (purpose === 'run' && !replay && !input.testStepPath && !input.context.testSelection && keepGoingOriginSessionId
+  if (purpose === 'run' && !replay && !input.insertion && !input.testStepPath && !input.context.testSelection && keepGoingOriginSessionId
     && source.kind === 'catalog' && isKeepGoingTriggerTargetV1({ kind: 'workflow', ref: source.ref })) {
     const goal = await input.effects.readOriginGoal?.(keepGoingOriginSessionId);
     if (goal) {
@@ -1093,8 +1100,10 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   const selection = input.context.testSelection;
   const testBlockIds = new Set(selection?.testBlockIds);
   const selectedIds = selection ? new Set(selection.tests.map(test => test.blockId)) : undefined;
-  const includeRootLeaf = selectedIds ? (leaf: WorkflowLeafV1) =>
-    selectedIds.size > 0 && (!testBlockIds.has(leaf.id) || selectedIds.has(leaf.id)) : undefined;
+  const insertion = input.insertion;
+  const includeRootLeaf = insertion ? (leaf: WorkflowLeafV1) => insertion.blockIds.has(leaf.id)
+    : selectedIds ? (leaf: WorkflowLeafV1) =>
+      selectedIds.size > 0 && (!testBlockIds.has(leaf.id) || selectedIds.has(leaf.id)) : undefined;
   const forest = await readWorkflowDefinitionForest({ root, sourceRef, ingressContext: input.ingressContext, includeRootLeaf,
     readChild: replay ? async ref => {
       const key = formatWorkflowDefinitionRefV1(ref);
@@ -1145,7 +1154,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           return invalidInput(leaf.id, workflowInputErrorV1(name, 'invalid_input').issues);
         }
         if (readEmptyOptionalWorkflowCommandInputV1(leaf, definition, input.context.inputs)) continue;
-        if (!replay && !input.allowsSuppliedShellCommand && (input.admission.kind !== 'user' || input.context.actionCaller)) {
+        if (!replay && !input.allowsSuppliedShellCommand && (input.admission.kind !== 'user' || input.context.actionCaller || insertion)) {
           return invalidInput(leaf.id);
         }
         if (!WorkflowMachineCommandInputV1Schema.shape.command.safeParse(command).success) {
@@ -1188,7 +1197,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   const proposalActionContracts = new Map<string, Pick<WorkflowActionAdmissionContractV1,
     'inputSchema' | 'secretInputPaths' | 'connectionInputPaths'>>();
   const fixPermissions: AgentPermissionIntentV1[] = [];
-  const materializedLeafByKey = new Map<string, WorkflowMaterializedLeafV1>();
+  const materializedLeafByKey = new Map<string, WorkflowMaterializedLeafV1>(
+    insertion?.priorLeaves.map(leaf => [`${leaf.sourceKey}\u0000${leaf.blockId}`, leaf]),
+  );
   /** Steps that write into a Session that existed before the Run, directly or through the step they continue. */
   const existingSessionStepKeys = new Set<string>();
   const frozenLeafByKey = replay
@@ -2509,6 +2520,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       const intent = typeof leaf.facts.permissionMode === 'string' ? parseAgentPermissionIntentV1Alias(leaf.facts.permissionMode) : null;
       return intent === null ? [] : [intent];
     }), ...fixPermissions]);
+  if (insertion && resolvePermissionPrivilegeOrdinal(permissionCeiling)! > resolvePermissionPrivilegeOrdinal(insertion.permissionCeiling)!) {
+    return { ok: false, error: { code: 'permission_exceeds_ceiling' } };
+  }
   const frozenChildrenSavedBy = Object.fromEntries(forest.childSavedBy);
   let workDepth = input.admission.kind === 'trigger' ? input.admission.workDepth : 0;
   let workCapacityShareV1: number | undefined;

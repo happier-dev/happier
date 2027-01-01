@@ -1,6 +1,6 @@
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { findWorkflowBlock, findWorkflowBlockListRef, getWorkflowBlockList, rewriteWorkflowBlocks, walkWorkflowBlocks, type WorkflowBlockListRef } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import { projectWorkflowRunOmissionsV1, projectWorkflowRunStepSettingsV1, readWorkflowRunStepSettingsV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
+import { projectWorkflowRunStepSettingsV1, readWorkflowRunStepSettingsV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import type { WorkflowRunEditedEngineV1, WorkflowRunStepSettingsV1 } from '@happier-dev/protocol/workflows/workflowRunStepSettingsV1';
 import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowStep, type WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowV1';
 
@@ -8,6 +8,12 @@ const withoutUndefined = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) 
 const NOTHING_LEFT_OUT: ReadonlySet<string> = new Set();
 const sameValue = (left: unknown, right: unknown): boolean =>
     pluginJsonValuesEqual(withoutUndefined({ value: left }), withoutUndefined({ value: right }));
+
+/** A Run's steps without the ones in `leftOut`, and without everything inside those. */
+export function withoutWorkflowRunSteps(definition: WorkflowDefinitionV1, leftOut: ReadonlySet<string>): WorkflowDefinitionV1 {
+    return leftOut.size === 0 ? definition : rewriteWorkflowBlocks(definition, block => block,
+        list => list.some(({ id }) => leftOut.has(id)) ? list.filter(({ id }) => !leftOut.has(id)) : list);
+}
 
 /**
  * A running Run's steps with only the edits its update takes, and which steps those are. What a step is told goes
@@ -45,7 +51,7 @@ export function projectWorkflowRunStepEdits(
         blockIds.push(current.id);
         return block;
     });
-    return { definition: projectWorkflowRunOmissionsV1(definition, leftOut),
+    return { definition: withoutWorkflowRunSteps(definition, leftOut),
         blockIds: [...blockIds.filter(blockId => !leftOut.has(blockId)), ...leftOut] };
 }
 

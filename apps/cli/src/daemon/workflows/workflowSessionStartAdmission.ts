@@ -15,8 +15,8 @@ import { resolveWorkflowSessionLaunch } from './sessionStepLaunch';
 import { projectWorkflowSessionAuthoring, projectWorkflowSessionConfiguration, resolveWorkflowSessionAuthoring } from './workflowSessionAuthoring';
 
 async function resolveCommittedWorkflowSessionStep(admission: WorkflowActionAdmission) {
-  const { sessionStartInvocation: invocation, sessionStartRevisions: revisions, accepted } = admission;
-  if (!invocation || !revisions) return null;
+  const { sessionStartInvocation: invocation, revisions, accepted } = admission;
+  if (!invocation) return null;
   const structure = await resolveWorkflowRunAdmittedLeafV1({
     ...accepted, invocation, revisions, readInvocation: admission.readInvocation, keyOfInvocation: row => row.index.id,
   });

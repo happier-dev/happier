@@ -12,7 +12,7 @@ import { readWorkflowRunStarterAccountIdV1 } from '@happier-dev/protocol/workflo
 import { readWorkflowOriginRequester } from './workflowOriginRequester';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
-import { resolveWorkflowInvocationStructureV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import { resolveWorkflowRunAdmittedLeafV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { resolveWorkflowAcceptedStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowInvocationLifecycleV1, WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
@@ -236,7 +236,7 @@ export type WorkflowActionPolicyContextFields = Pick<
 export type WorkflowActionPolicyAdmissionContext = Readonly<{
   policy: WorkflowActionPolicyContextFields;
   actionInvocation: WorkflowInvocationBindingRowV1;
-  structure: NonNullable<Awaited<ReturnType<typeof resolveWorkflowInvocationStructureV1>>>;
+  structure: NonNullable<Awaited<ReturnType<typeof resolveWorkflowRunAdmittedLeafV1>>>;
   ancestorRowsById: ReadonlyMap<string, WorkflowInvocationBindingRowV1 | undefined>;
 }>;
 
@@ -308,14 +308,12 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
     }
     return pending;
   };
-  const structure = await resolveWorkflowInvocationStructureV1({ definition: accepted.definition,
-    frozenChildren: accepted.frozenChildren, inputs: accepted.inputs, invocation,
+  const structure = await resolveWorkflowRunAdmittedLeafV1({ ...accepted, invocation, revisions: admission.revisions,
     readInvocation, keyOfInvocation: row => row.index.id });
-  if (structure?.leaf.kind !== 'action' || structure.leaf.actionId !== execution.actionId) return null;
+  const frozen = structure?.materializedLeaf;
+  if (structure?.leaf.kind !== 'action' || structure.leaf.actionId !== execution.actionId
+    || frozen?.kind !== 'action' || frozen.actionId !== execution.actionId) return null;
   const blockId = structure.leaf.id;
-  const frozen = accepted.materializedLeaves.find(leaf => leaf.kind === 'action'
-    && leaf.sourceKey === structure.sourceKey && leaf.blockId === blockId && leaf.actionId === execution.actionId);
-  if (!frozen) return null;
   const selected = resolveWorkflowAcceptedStepSelectionV1(frozen, structure.frame.item?.value, structure.inputs);
   const automaticDeploymentOwners = readAutomaticDeploymentOwnersForWorkflowAction(frozen, execution.actionId, execution.input);
   const executionContext = { runId: admission.run.id, source: accepted.source, sourceKey: structure.sourceKey,

@@ -74,7 +74,7 @@ describe('accepted Workflow Run settings revisions', () => {
     for (const edited of [
       at({ execution: { secretReferenceOverlay: { v: 1, bindings: { OTHER_KEY: secret.bindings.API_KEY } } } }),
       at({ document }),
-      at({ execution: { secretReferenceOverlay: secret } }, { ...step, id: 'added' }),
+      at({ execution: {} }, { ...step, id: 'added', execution: { secretReferenceOverlay: secret } }),
       { ...held, defaults: { ...held.defaults, secretReferenceOverlay: secret } },
       { ...held, triggers: [{ kind: 'sessionLifecycle', enabled: true, events: ['sessionStarted'] }] },
     ]) expect(compareWorkflowRunDefinitionRevisionV1(held, edited as typeof held)).toEqual({ kind: 'unsupported_change' });

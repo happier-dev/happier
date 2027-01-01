@@ -69,6 +69,7 @@ import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { buildComposerExpressionAttachmentV1, ComposerAttachmentInstanceIdV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { ActionsSettingsV1Schema, computeActionInputApprovalDigestV1, WorkflowDefinitionV1Schema, AutomationV3WorkerClaimResponseSchema, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE, getActionSpec, ActionIdSchema, AcpConfigOptionOverridesV1Schema, ConnectedServiceBindingsV2IngressSchema, WorkflowRunSummaryV1Schema, WorkflowActionOutputSchemasV1, sealWorkflowRunAcceptedEnvelopesV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressSnapshotV1, parseWorkflowStoredContentEnvelopeV1, resolveWorkflowRunDataKeyV1, WorkflowRunRecipientCensusResponseV1Schema, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, type WorkflowAcceptedAuthorizationV1, type WorkflowDefinitionV1, type WorkflowRunDataKeyV1, type WorkflowRunInvocationIndexV1, type WorkflowStep } from '@happier-dev/protocol';
 import type { WaitForSessionInputReplyResult } from '@/session/services/sendSessionMessage';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -95,8 +96,9 @@ import {
 import { encodeWorkflowRunDefinitionRevisionV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { prepareWorkflowRunStartV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { buildWorkflowActionContext, createWorkflowAcceptedAuthorizationCurrentness } from './daemonRuntime';
-import { createWorkflowActionContextResolver } from './workflowActionContext';
+import { createWorkflowActionContextResolver, createWorkflowActionReplayPolicyReader } from './workflowActionContext';
 import { createWorkflowActionAdmissionReader } from './workflowActionAdmission';
+import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/actionExecutor';
 import { readWorkflowSessionStartAdmission } from './workflowSessionStartAdmission';
 import { WorkflowSessionCompositionError } from './workflowConversation';
 import { readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -8118,21 +8120,27 @@ const omissionDefinition = (blocks: WorkflowDefinitionV1['blocks']): WorkflowDef
 
 async function startRunForOmissionRepair(
   definition: WorkflowDefinitionV1,
-  options: Pick<Parameters<typeof workflowDaemonProcess>[0], 'sessionInput' | 'action'>,
+  options: Pick<Parameters<typeof workflowDaemonProcess>[0], 'sessionInput' | 'action' | 'readLaunchProfile' | 'sessionStartup'>,
   readWorkflowDefinition?: Parameters<typeof sealDirectAccepted>[0]['readWorkflowDefinition'],
   afterStore?: (operation: Parameters<WorkflowRunStorageTestkit['execute']>[0]) => void,
+  observeRecovery?: Parameters<typeof createWorkflowRunActionOwner>[0]['observeRecovery'],
+  accounts?: Readonly<{ starter: string; editor: string }>,
 ) {
   const runId = randomUUID();
   const directory = await projectDirectory();
-  const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition, readWorkflowDefinition });
-  const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+  const starter = accounts?.starter ?? accountId;
+  const editor = accounts?.editor ?? accountId;
+  const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition, readWorkflowDefinition, accountId: starter,
+    ...(accounts ? { authenticatedStarterV1: { requestRef: 'initial-workflow-start', requester: { serverId: 'server-1', accountId: starter } } } : {}),
+  });
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId, accountId: starter, origin: { kind: 'direct' }, acceptedEnvelope });
   let submitRevision: ((input: WorkflowRunRevisionAdmittedSubmissionV1) => Promise<WorkflowRunUpdateResultV1>) | undefined;
   const host = { ...storage, execute: async (...args: Parameters<typeof storage.execute>) => {
     if (args[0].operation === 'run-revisions.submit') {
       const { runId: editedRunId, requestId, revisionRecord } = args[0];
       const request = WorkflowRunRevisionSubmissionV1Schema.parse({ runId: editedRunId, requestId, revisionRecord });
       if (!submitRevision) throw new Error('Coordinator has not registered for Run edits');
-      return await submitRevision({ ...request, editedAtMs: 42, editorAccountId: accountId });
+      return await submitRevision({ ...request, editedAtMs: 42, editorAccountId: editor });
     }
     const result = await storage.execute(...args);
     afterStore?.(args[0]);
@@ -8140,7 +8148,7 @@ async function startRunForOmissionRepair(
   } };
   const owner = createWorkflowRunActionOwner({
     resolveAccountId: async () => accountId, storage: host, definitions: unexpectedWorkflowDefinitions(),
-    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }), observeRecovery,
   });
   const executor = createActionExecutor({
     ...createUnavailableActionTransportDeps(),
@@ -8149,13 +8157,18 @@ async function startRunForOmissionRepair(
     }),
   });
   const context = { surface: 'cli', authority: 'account_automation', callerPermissionMode: 'safe-yolo',
+    ...(accounts ? { runtimeAccountId: editor } : {}),
     externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
   const coordinate = (attempt: number, signal?: AbortSignal) =>
-    workflowDaemonProcess({ directory, storage: host, ...options })({
+    workflowDaemonProcess({ directory, storage: host, accountId: starter, readWorkflowDefinition,
+      ...(accounts ? { credentials: { token: 'starter-token', encryption: null } } : {}), ...options })({
       runId, attempt, expectedRevision: storage.run().revision, accountCurrentness: currentness,
-      acceptedEnvelope, signal, registerRunRevisionSubmission: submit => { submitRevision = submit; },
+      acceptedEnvelope, signal, ...(accounts ? { machineAdmission: {
+        actorAccountId: starter, custodianAccountId: accountId, machineId, installationId: 'fixture-installation',
+        role: 'use' as const, encryptionMode: 'plain' as const,
+      } } : {}), registerRunRevisionSubmission: submit => { submitRevision = submit; },
     });
-  return { runId, storage, coordinate,
+  return { runId, storage, coordinate, owner, context, executor,
     edit: (expectedRevision: number, next: WorkflowDefinitionV1) => executor.execute(ActionIdSchema.parse('workflow.run.update'),
       { runId, requestId: `omission-repair-${expectedRevision}`, expectedRevision, definition: next }, context),
     read: () => executor.execute(ActionIdSchema.parse('workflow.run.get'), { runId, includeEditableSteps: true }, context),
@@ -8169,6 +8182,435 @@ function holdOmissionTurn(id: string, failures: Parameters<typeof sessionInputBo
     if (localId === id) { started.resolve(); await release.promise; }
   } }) };
 }
+
+
+const insertedAgentInput = { kind: 'result', producer: { blockId: 'source', scope: { kind: 'current' } }, path: [] } as const;
+
+it.each(['second editor', 'two restarts', 'refused Preset', 'omitted before start'] as const)(
+  'materializes a newly inserted Agent for the Workflow starter: %s', async mode => {
+    const source = step('source');
+    const tail = step('tail');
+    const starter = 'workflow-original-starter';
+    const editor = 'workflow-other-editor';
+    const sourceReady = Promise.withResolvers<void>();
+    const letSourceFinish = Promise.withResolvers<void>();
+    const agentReady = Promise.withResolvers<void>();
+    const letAgentFinish = Promise.withResolvers<void>();
+    const hold = async (gate: Promise<void>, signal?: AbortSignal) => {
+      const stopped = Promise.withResolvers<void>();
+      const abort = () => stopped.reject(signal?.reason);
+      signal?.throwIfAborted();
+      signal?.addEventListener('abort', abort, { once: true });
+      try { await Promise.race([gate, stopped.promise]); }
+      finally { signal?.removeEventListener('abort', abort); }
+    };
+    const sourceResult = 'The first Agent produced this result';
+    const sessionInput = sessionInputBoundary({ source: { kind: 'final_text', text: sourceResult } }, { onObserve: async (id, signal) => {
+      if (id === 'source') {
+        sourceReady.resolve();
+        await hold(letSourceFinish.promise, signal);
+      }
+      if (id === 'added') {
+        agentReady.resolve();
+        await hold(letAgentFinish.promise, signal);
+      }
+    } });
+    const launches = vi.fn<WorkflowSessionStartup>(async () => ({ sessionId: 'inserted-session' }));
+    const launchProfile = vi.fn(async () => LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION,
+      id: 'starter-private-preset', name: 'Private Preset', createdAt: 1, updatedAt: 1 }));
+    const heldFresh = step('held-fresh', { execution: { conversation: { kind: 'fresh' } },
+      onlyWhen: { kind: 'compare', operator: 'eq', left: { kind: 'literal', value: true }, right: { kind: 'literal', value: false } } });
+    const original = omissionDefinition([source, tail, heldFresh]);
+    const inserted = step('added', { input: [insertedAgentInput], execution: {
+      conversation: { kind: 'fresh' },
+      ...(mode === 'refused Preset' ? { profileId: 'starter-private-preset' } : {}),
+    } });
+    const run = await startRunForOmissionRepair(original, {
+      sessionInput, sessionStartup: launches, readLaunchProfile: launchProfile,
+    }, undefined, undefined, undefined, { starter, editor });
+    const reclaim = async (attempt: number) => run.storage.execute({ operation: 'transition', runId: run.runId,
+      parentAttempt: attempt, expectedRevision: run.storage.run().revision, state: 'claimed', checkpointEnvelope: run.storage.checkpointEnvelope()! });
+    const firstLifetime = new AbortController();
+    const secondLifetime = new AbortController();
+    const first = run.coordinate(0, firstLifetime.signal);
+    void first.then(() => sourceReady.reject(new Error('Source turn was never observed')), sourceReady.reject);
+    let second: typeof first | undefined;
+    try {
+      await sourceReady.promise;
+      const edited = await run.edit(0, omissionDefinition([source, inserted, tail, heldFresh]));
+      if (mode === 'refused Preset') {
+        expect(edited).toMatchObject({ ok: true, result: { kind: 'needs_new_start' } });
+        expect(launchProfile).not.toHaveBeenCalled();
+      } else {
+        expect(edited).toMatchObject({ ok: true, result: { kind: 'accepted', revision: 1 } });
+        const selector = { recordId: workflowRunRevisionRecordIdV1(run.runId, editor, 'omission-repair-0') };
+        const retained = await run.storage.execute({ operation: 'run-revisions.read', runId: run.runId, selector });
+        expect(openWorkflowRunRevisionRecordV1({ mode: 'plain', accountId: starter, runId: run.runId, selector,
+          revisionRecord: (retained as { revisionRecord?: unknown }).revisionRecord })).toMatchObject({
+          kind: 'available', content: { attribution: { editorAccountId: editor } },
+        });
+        expect(launches).not.toHaveBeenCalled();
+      }
+      if (mode === 'omitted before start') {
+        await expect(run.edit(1, original)).resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: 2 } });
+      }
+      if (mode === 'two restarts') {
+        firstLifetime.abort(new WorkflowRuntimeInterruption());
+        await expect(first).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+        await reclaim(1);
+        second = run.coordinate(1, secondLifetime.signal);
+        void second.then(() => agentReady.reject(new Error('Inserted Agent turn was never observed')), agentReady.reject);
+        letSourceFinish.resolve();
+        await agentReady.promise;
+        secondLifetime.abort(new WorkflowRuntimeInterruption());
+        await expect(second).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+        await reclaim(2);
+      }
+      letSourceFinish.resolve();
+      letAgentFinish.resolve();
+      await expect(mode === 'two restarts' ? run.coordinate(2) : first).resolves.toMatchObject({ state: 'succeeded' });
+      expect(openRowProgress(run.storage, rowFor(run.storage, 'source')!).result).toBe(sourceResult);
+      expect(rowFor(run.storage, 'tail')?.lifecycle).toBe('completed');
+      if (mode === 'refused Preset' || mode === 'omitted before start') {
+        expect(launches).not.toHaveBeenCalled();
+        expect(rowFor(run.storage, 'added')).toBeUndefined();
+      } else {
+        expect(launches).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          actionAdmission: expect.objectContaining({ context: expect.objectContaining({
+            actionCaller: expect.objectContaining({ authenticatedStarterV1: { requestRef: 'initial-workflow-start',
+              requester: { serverId: 'server-1', accountId: starter } } }),
+          }) }),
+        }));
+        const inputs = sessionInput.enqueue.mock.calls.filter(([request]) => leafLabel(request.text) === 'added');
+        expect(inputs).toHaveLength(1);
+        expect(inputs[0]![0].text).toContain(sourceResult);
+        expect(rowFor(run.storage, 'added')?.lifecycle).toBe('completed');
+      }
+    } finally {
+      letSourceFinish.resolve();
+      letAgentFinish.resolve();
+      await Promise.allSettled([first, second]);
+    }
+  });
+
+it.each(['sign-in', 'Saved Secret', 'approval profile', 'folder', 'transcript Action', 'Code',
+  'Wait with the chat of the Run', 'Agent with the chat of the Run', 'Wait with a chat named by a step', 'Wait with the Discussion of the Run',
+  'Agent with an attachment', 'Agent with an image by id', 'Agent with a skill'] as const)(
+  'refuses a second editor inserting an unheld %s', async choice => {
+    const source = step('source');
+    const producedSessionId = 'session-named-by-the-preceding-agent';
+    const held = holdOmissionTurn('source', { source: { kind: 'final_text', text: producedSessionId } });
+    const launches = vi.fn<WorkflowSessionStartup>(async () => ({ sessionId: 'do-not-launch' }));
+    const readTranscript = vi.fn(async () => { throw new Error('Unheld transcript access'); });
+    const engine = buildBackendTargetKeyV2(agentTarget);
+    const operand = {
+      'sign-in': { modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey: engine,
+        providerConnectionId: 'unheld-provider-connection', modelId: 'work-model' } } },
+      'Saved Secret': { secretReferenceOverlay: { v: 1, bindings: {
+        API_KEY: { ref: 'happier:shared-secret:v1:unheld-secret', revision: 1 },
+      } } },
+      'approval profile': { approvalProfileId: 'broader-approval-profile' },
+      folder: { organizationPlacement: { folderId: 'unheld-folder', tagIds: [] } },
+    };
+    const wait = (input: NonNullable<WorkflowStep['input']>[number]): WorkflowDefinitionV1['blocks'][number] => ({ kind: 'wait', id: 'added',
+      document: { text: 'Is this right?', references: [], attachments: [] }, input: [input], result: { kind: 'text' } });
+    const fresh = { execution: { conversation: { kind: 'fresh' } } } as const;
+    const reads = {
+      'Wait with the chat of the Run': wait({ kind: 'session_context', recentTurns: 200 }),
+      'Agent with the chat of the Run': step('added', { input: [{ kind: 'session_context', recentTurns: 200 }],
+        execution: { conversation: { kind: 'fresh' } } } as Partial<WorkflowStep>),
+      'Wait with a chat named by a step': wait({ kind: 'session_context', recentTurns: 200, session: insertedAgentInput }),
+      'Wait with the Discussion of the Run': wait({ kind: 'discussion_context', scope: 'so_far' }),
+      'Agent with an attachment': step('added', { ...fresh, document: { text: 'Look at this', references: [], attachments: [
+        buildComposerExpressionAttachmentV1({ kind: 'pack_asset', packId: 'pack', assetId: 'asset', version: '1', label: 'Somebody else’s' }, ComposerAttachmentInstanceIdV1Schema.parse(randomUUID()), 'Task'),
+      ] } } as Partial<WorkflowStep>),
+      'Agent with an image by id': step('added', { ...fresh, input: [], imageInputs: [insertedAgentInput] } as Partial<WorkflowStep>),
+      'Agent with a skill': step('added', { ...fresh, document: { text: 'Use it', attachments: [],
+        references: [{ kind: 'happier.skill', ref: 'skill:private-notes', token: '@private-notes' }] } } as Partial<WorkflowStep>),
+    };
+    const added: WorkflowDefinitionV1['blocks'][number] = choice in reads ? reads[choice as keyof typeof reads] : choice === 'transcript Action'
+      ? { kind: 'action', id: 'added', actionId: 'session.transcript.get', input: { sessionId: insertedAgentInput } }
+      : choice === 'Code'
+        ? { kind: 'code', id: 'added', input: [insertedAgentInput], code: 'return { value: input };', timeoutMs: 3_000 }
+        : step('added', { input: [insertedAgentInput], execution: { conversation: { kind: 'fresh' }, ...operand[choice as keyof typeof operand] } } as Partial<WorkflowStep>);
+    const heldFresh = step('held-fresh', { execution: { conversation: { kind: 'fresh' } },
+      onlyWhen: { kind: 'compare', operator: 'eq', left: { kind: 'literal', value: true }, right: { kind: 'literal', value: false } } });
+    const run = await startRunForOmissionRepair(omissionDefinition([source, heldFresh]), { sessionInput: held.input, sessionStartup: launches,
+      action: { executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), sessionTranscriptGet: readTranscript }),
+        buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true,
+          serverId: 'server-1', runtimeAccountId: 'workflow-original-starter' }),
+        observeRun: async () => { throw new Error('Leaf must not start a detached Run'); } },
+    }, undefined, undefined, undefined, { starter: 'workflow-original-starter', editor: 'workflow-other-editor' });
+    const running = run.coordinate(0);
+    void running.then(() => held.started.reject(new Error('Source turn was never observed')), held.started.reject);
+    try {
+      await held.started.promise;
+      expect.soft(await run.edit(0, omissionDefinition([source, added, heldFresh]))).toMatchObject({
+        ok: true, result: { kind: 'needs_new_start' },
+      });
+    } finally { held.release.resolve(); await running; }
+    expect(launches).not.toHaveBeenCalled();
+    expect(readTranscript).not.toHaveBeenCalled();
+    expect(rowFor(run.storage, added.id)).toBeUndefined();
+    expect(openRowProgress(run.storage, rowFor(run.storage, source.id)!).result).toBe(producedSessionId);
+  },
+);
+
+it('runs the reworded inserted Agent with the real preceding result', async () => {
+  const source = step('source');
+  const actualResult = 'Prepared by the preceding Agent';
+  const held = holdOmissionTurn('source', { source: { kind: 'final_text', text: actualResult } });
+  const added = step('added', { input: [insertedAgentInput] });
+  const run = await startRunForOmissionRepair(omissionDefinition([source]), { sessionInput: held.input });
+  const running = run.coordinate(0);
+  void running.then(() => held.started.reject(new Error('Source turn was never observed')), held.started.reject);
+  try {
+    await held.started.promise;
+    await expect(run.edit(0, omissionDefinition([source, added])))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: 1 } });
+    await expect(run.read()).resolves.toMatchObject({ ok: true, result: {
+      editor: { steps: expect.arrayContaining([expect.objectContaining({ blockId: added.id,
+        fields: expect.arrayContaining(['instructions']), remainingPieces: 1 })]) },
+    } });
+    await expect(run.edit(1, omissionDefinition([source, { ...added, document: { ...added.document, text: 'Reworded Agent' } }])))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: 2 } });
+  } finally { held.release.resolve(); await running; }
+  await expect(running).resolves.toMatchObject({ state: 'succeeded' });
+  expect(held.input.enqueue.mock.calls[1]?.[0].text).toContain(actualResult);
+  expect(leafLabel(held.input.enqueue.mock.calls[1]![0].text)).toBe('Reworded Agent');
+  expect(openRowProgress(run.storage, rowFor(run.storage, added.id)!).definitionRevision).toBe(2);
+});
+
+it('shows a completed inserted Agent in Workflow Run details for owners and viewers', async () => {
+  const source = step('source');
+  const tail = step('tail');
+  const sourceResult = 'Prepared by the original step';
+  const addedResult = 'Completed by the inserted step';
+  const held = holdOmissionTurn('source', {
+    source: { kind: 'final_text', text: sourceResult },
+    added: { kind: 'final_text', text: addedResult },
+  });
+  const added = step('added', { name: 'New inspection', input: [insertedAgentInput] });
+  const definition = omissionDefinition([source, tail]);
+  const run = await startRunForOmissionRepair(definition, { sessionInput: held.input });
+  const running = run.coordinate(0);
+  void running.then(() => held.started.reject(new Error('Source turn was never observed')), held.started.reject);
+  try {
+    await held.started.promise;
+    await expect(run.owner.execute({ actionId: 'workflow.run.get', input: { runId: run.runId }, context: run.context }))
+      .resolves.not.toHaveProperty('revisedDefinition');
+    await expect(run.edit(0, omissionDefinition([source, added, tail])))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: 1 } });
+  } finally { held.release.resolve(); await running; }
+  await expect(running).resolves.toMatchObject({ state: 'succeeded' });
+  expect(held.input.enqueue.mock.calls.find(([request]) => leafLabel(request.text) === 'added')?.[0].text).toContain(sourceResult);
+
+  const ownerDetail = await run.owner.execute({ actionId: 'workflow.run.get',
+    input: { runId: run.runId, includeEditableSteps: true }, context: run.context });
+  expect(ownerDetail).toMatchObject({ editor: { kind: 'unavailable', reason: 'ineligible_state' },
+    definition: { blocks: [{ id: 'source' }, { id: 'tail' }] } });
+
+  const viewerAccount = 'workflow-view-only-account';
+  const viewer = createWorkflowRunActionOwner({
+    resolveAccountId: async () => viewerAccount,
+    definitions: unexpectedWorkflowDefinitions(),
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    storage: { ...run.storage, execute: async operation => {
+      const result = await run.storage.execute(operation);
+      // Home's authorized read for this viewer carries the same plain content with view access.
+      if (result && typeof result === 'object' && 'keyCensus' in result && result.keyCensus
+        && typeof result.keyCensus === 'object') {
+        return { ...result, keyCensus: { ...result.keyCensus, access: 'view' } };
+      }
+      return result;
+    } },
+  });
+  const viewerContext = { ...run.context, surface: 'ui' as const, authority: 'present_user' as const,
+    runtimeAccountId: viewerAccount };
+  const viewerDetail = await viewer.execute({ actionId: 'workflow.run.get', input: { runId: run.runId }, context: viewerContext });
+  expect(viewerDetail).toMatchObject({ callerAccess: { canEdit: false }, run: { state: 'succeeded' },
+    definition: { blocks: [{ id: 'source' }, { id: 'tail' }] } });
+  expect(viewerDetail).not.toHaveProperty('editor');
+  const invocations = await viewer.execute({ actionId: 'workflow.run.invocations.list',
+    input: { runId: run.runId, includeContent: true }, context: viewerContext });
+  expect(invocations).toMatchObject({ invocationDetails: expect.arrayContaining([expect.objectContaining({
+    progress: expect.objectContaining({ invocationPath: expect.objectContaining({ blockId: added.id }), result: addedResult }),
+  })]) });
+  const revisedBlocks = [{ id: 'source' }, { id: 'added', name: 'New inspection' }, { id: 'tail' }];
+  expect(ownerDetail).toMatchObject({ revisedDefinition: { blocks: revisedBlocks } });
+  expect(viewerDetail).toMatchObject({ revisedDefinition: { blocks: revisedBlocks } });
+});
+
+it('queues an inserted Agent until a piece with its real preceding result has room to start', async () => {
+  const sourcesReady = Promise.withResolvers<void>();
+  const letSourcesFinish = Promise.withResolvers<void>();
+  const agentReady = Promise.withResolvers<void>();
+  const letAgentFinish = Promise.withResolvers<void>();
+  const source = step('source');
+  const added = step('added', { oneAtATime: true, input: [insertedAgentInput] });
+  const loop = { kind: 'loop', id: 'pieces', repetition: { kind: 'items', execution: 'parallel', failurePolicy: 'collect_outcomes',
+    items: { kind: 'literal', value: [1, 2] } }, body: [source] } satisfies WorkflowDefinitionV1['blocks'][number];
+  const sessionInput = sessionInputBoundary({ source: { kind: 'final_text', text: 'Ready from the preceding Agent' } },
+    { onObserve: async id => {
+      if (id === 'source') { sourcesReady.resolve(); await letSourcesFinish.promise; }
+      if (id === 'added') { agentReady.resolve(); await letAgentFinish.promise; }
+    } });
+  const run = await startRunForOmissionRepair(omissionDefinition([loop]), { sessionInput });
+  const running = run.coordinate(0);
+  void running.then(() => {
+    sourcesReady.reject(new Error('Source turn was never observed'));
+    agentReady.reject(new Error('Inserted Agent turn was never observed'));
+  }, error => { sourcesReady.reject(error); agentReady.reject(error); });
+  void agentReady.promise.catch(() => undefined);
+  const addedRows = () => run.storage.rows().filter(({ index }) => openRowProgress(run.storage, index).invocationPath.blockId === 'added');
+  try {
+    await sourcesReady.promise;
+    await expect(run.edit(0, omissionDefinition([{ ...loop, body: [source, added] }])))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: 1 } });
+    letSourcesFinish.resolve();
+    await agentReady.promise;
+    await vi.waitFor(() => expect(addedRows().map(({ index }) => index.lifecycle).sort()).toEqual(['running', 'waiting_for_capacity']));
+    expect(sessionInput.enqueue.mock.calls.filter(([request]) => leafLabel(request.text) === 'added')).toHaveLength(1);
+  } finally { letSourcesFinish.resolve(); letAgentFinish.resolve(); await running; }
+  expect(addedRows().map(({ index }) => index.lifecycle)).toEqual(['completed', 'completed']);
+  const inputs = sessionInput.enqueue.mock.calls.filter(([request]) => leafLabel(request.text) === 'added');
+  expect(inputs).toHaveLength(2);
+  for (const [request] of inputs) expect(request.text).toContain('Ready from the preceding Agent');
+});
+
+it.each(['action', 'code'] as const)('materializes an inserted %s against the preceding Agent result', async kind => {
+  const source = step('source');
+  const actualResult = 'request-produced-by-source';
+  const held = holdOmissionTurn('source', { source: { kind: 'final_text', text: actualResult } });
+  const actionInput = {
+    v: 1, browserSessionId: 'browser-session', viewId: 'view', navigationGeneration: 1, requestedBy: 'agent',
+    requesterRef: { kind: 'workflow', id: 'added' }, actionKind: 'waitFor', timeoutMs: 5_000,
+    payload: { locator: 'text=Ready' },
+  };
+  const block: WorkflowDefinitionV1['blocks'][number] = kind === 'action'
+    ? { kind, id: 'added', actionId: 'browser.automation.waitFor', input: {
+      ...Object.fromEntries(Object.entries(actionInput).map(([field, value]) => [field, { kind: 'literal', value }])),
+      automationRequestId: insertedAgentInput,
+    } }
+    : { kind, id: 'added', input: [insertedAgentInput], code: 'return { value: input };', timeoutMs: 3_000 };
+  const runtimeActionExecute = vi.fn(async () => ({
+    v: 1, automationRequestId: actualResult, status: 'succeeded',
+    durationMs: 1, adapterKind: 'chromiumSidecar', fidelity: 'cdp', trustedInput: false,
+    navigationGenerationBefore: 1, navigationGenerationAfter: 1, controlEpochBefore: 0, controlEpochAfter: 0,
+  }));
+  const run = await startRunForOmissionRepair(omissionDefinition([source]), { sessionInput: held.input, action: {
+    executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), runtimeActionExecute }),
+    buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true,
+      serverId: 'server-1', runtimeAccountId: accountId }),
+    observeRun: async () => { throw new Error('Leaf must not start a detached Run'); },
+  } });
+  const running = run.coordinate(0);
+  void running.then(() => held.started.reject(new Error('Source turn was never observed')), held.started.reject);
+  try {
+    await held.started.promise;
+    await expect(run.edit(0, omissionDefinition([source, block])))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: 1 } });
+  } finally { held.release.resolve(); await running; }
+  await expect(running).resolves.toMatchObject({ state: 'succeeded' });
+  const retained = openRowProgress(run.storage, rowFor(run.storage, block.id)!);
+  expect(retained.definitionRevision).toBe(1);
+  if (kind === 'action') {
+    expect(runtimeActionExecute).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ actionId: 'browser.automation.waitFor',
+        input: expect.objectContaining({ automationRequestId: actualResult }) }));
+  } else {
+    expect(retained.result).toEqual({ value: actualResult });
+  }
+});
+
+it('replays the starter-approved inserted Action using the result of the preceding Agent', async () => {
+  const source = step('source');
+  const message = 'Produced by the preceding Agent';
+  const held = holdOmissionTurn('source', { source: { kind: 'final_text', text: message } });
+  const actionId = 'webhooks.call';
+  const webhook = { kind: 'action', id: 'added', actionId, input: {
+    url: { kind: 'literal', value: 'https://example.test/workflow' }, body: insertedAgentInput,
+  } } satisfies WorkflowDefinitionV1['blocks'][number];
+  const artifactId = 'inserted-action-approval';
+  let approval: ApprovalRequest | null = null;
+  let readReplay: ReturnType<typeof createWorkflowActionReplayPolicyReader>;
+  const webhookCall = vi.fn<NonNullable<Parameters<typeof createActionExecutor>[0]['webhookCall']>>(async (input, context) => {
+    expect(input.body).toBe(message);
+    expect.soft(await readReplay(context)).toMatchObject({
+      actionCaller: { kind: 'workflowRun', runId: run.runId,
+        authenticatedStarterV1: { requester: { accountId, serverId: 'server-1' } } },
+    });
+    return { status: 200, body: 'received' };
+  });
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), webhookCall,
+    approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId }; },
+    approvalsGet: async () => approval,
+    approvalsUpdate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+    isApprovalExecutionOriginCurrent: async () => true,
+  });
+  const run = await startRunForOmissionRepair(omissionDefinition([source]), { sessionInput: held.input, action: {
+    executor,
+    buildContext: async execution => ({ ...buildWorkflowActionContext(execution), serverId: 'server-1',
+      serverIdentityId: 'server-1', runtimeAccountId: accountId, actionsSettings: ActionsSettingsV1Schema.parse({
+        v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } },
+      }) }),
+    observeApproval: async ({ artifactId, onApproved }) => {
+      expect.soft(approval).toMatchObject({ actionId, actionArgs: { body: message }, status: 'open' });
+      expect(webhookCall).not.toHaveBeenCalled();
+      await onApproved?.();
+      await expect(executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+        { surface: 'ui', authority: 'present_user', serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: accountId }))
+        .resolves.toMatchObject({ ok: true });
+      if (!approval) throw new Error('Missing recorded approval');
+      const recorded = buildActionExecuteResultFromRecordedApprovalExecution(approval);
+      if (!recorded) throw new Error('Approval replay did not settle');
+      return recorded;
+    },
+    observeRun: async () => { throw new Error('The webhook does not start a detached Run'); },
+  } }, undefined, undefined, undefined, { starter: accountId, editor: accountId });
+  readReplay = createWorkflowActionReplayPolicyReader(createWorkflowActionAdmissionReader({
+    storage: run.storage, nativeAccountId: accountId, resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+  }), async execution => buildWorkflowActionContext(execution));
+  const running = run.coordinate(0);
+  void running.then(() => held.started.reject(new Error('Source turn was never observed')), held.started.reject);
+  try {
+    await held.started.promise;
+    await expect(run.edit(0, omissionDefinition([source, webhook])))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: 1 } });
+  } finally { held.release.resolve(); await running; }
+  const outcome = await running;
+  const row = rowFor(run.storage, webhook.id);
+  const progress = row && openRowProgress(run.storage, row);
+  expect(outcome, JSON.stringify({ outcome, progress, approval })).toMatchObject({ state: 'succeeded' });
+  expect(webhookCall).toHaveBeenCalledTimes(1);
+  expect(openRowProgress(run.storage, rowFor(run.storage, webhook.id)!)).toMatchObject({
+    definitionRevision: 1, result: { status: 200, body: 'received' },
+  });
+});
+
+it('leaves the preceding Agent result intact when an inserted child Workflow is refused', async () => {
+  const source = step('source');
+  const actualResult = 'Prepared by the preceding Agent';
+  const held = holdOmissionTurn('source', { source: { kind: 'final_text', text: actualResult } });
+  const call = { kind: 'workflow', id: 'added', workflowRef: 'builtin:child',
+    input: { prepared: insertedAgentInput } } satisfies WorkflowDefinitionV1['blocks'][number];
+  const child: WorkflowDefinitionV1 = {
+    ...omissionDefinition([step('child', { input: [{ kind: 'input', name: 'prepared' }] })]),
+    inputs: [{ name: 'prepared', valueType: 'string', required: true }],
+  };
+  const run = await startRunForOmissionRepair(omissionDefinition([source]), { sessionInput: held.input },
+    async () => ({ definition: child }));
+  const running = run.coordinate(0);
+  void running.then(() => held.started.reject(new Error('Source turn was never observed')), held.started.reject);
+  try {
+    await held.started.promise;
+    await expect(run.edit(0, omissionDefinition([source, call])))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'unsupported_change' } });
+  } finally { held.release.resolve(); await running; }
+  await expect(running).resolves.toMatchObject({ state: 'succeeded' });
+  expect(held.input.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(['source']);
+  expect(rowFor(run.storage, call.id)).toBeUndefined();
+});
 
 it.each(['next always', 'next failure', 'previous failure', 'cleanup walk'] as const)(
   'crosses omitted Workflow neighbors for %s', async mode => {
@@ -8197,7 +8639,7 @@ it.each(['next always', 'next failure', 'previous failure', 'cleanup walk'] as c
     expect(rowFor(run.storage, 'omit')).toBeUndefined();
   });
 
-it('keeps a failure unhandled when its handler is left out before its admission', async () => {
+it.each(['without replacement', 'with an inserted handler'] as const)('hands off a failure when its handler is left out before admission: %s', async mode => {
   const source = step('source');
   const handler = { kind: 'action', id: 'omit', actionId: 'browser.automation.waitFor', runWhen: 'failure', input: {
     v: { kind: 'literal', value: 1 }, automationRequestId: { kind: 'literal', value: 'handler' },
@@ -8208,6 +8650,9 @@ it('keeps a failure unhandled when its handler is left out before its admission'
     payload: { kind: 'literal', value: { locator: 'text=Ready' } },
   } } satisfies WorkflowDefinitionV1['blocks'][number];
   const last = step('last');
+  const question = { kind: 'wait', id: 'replacement', runWhen: 'failure',
+    document: { text: 'Can the Run recover?', references: [], attachments: [] },
+    result: { kind: 'text' } } satisfies WorkflowDefinitionV1['blocks'][number];
   const waiting = Promise.withResolvers<void>();
   const prepared = Promise.withResolvers<void>();
   const run = await startRunForOmissionRepair(omissionDefinition([source, handler, last]), {
@@ -8226,11 +8671,135 @@ it('keeps a failure unhandled when its handler is left out before its admission'
   void running.then(() => waiting.reject(new Error('The handler was not prepared')), waiting.reject);
   try {
     await waiting.promise;
-    await expect(run.edit(0, omissionDefinition([source, last])))
+    await expect(run.edit(0, omissionDefinition([source, ...(mode === 'with an inserted handler' ? [question] : []), last])))
       .resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: 1 } });
   } finally { prepared.resolve(); }
-  await expect(running).resolves.toMatchObject({ state: 'failed' });
+  await expect(running).resolves.toMatchObject({
+    state: mode === 'without replacement' ? 'failed' : 'waiting_for_review',
+  });
+  if (mode === 'with an inserted handler') {
+    expect(rowFor(run.storage, question.id)?.lifecycle).toBe('waiting_for_review');
+  }
   expect(rowFor(run.storage, 'last')).toBeUndefined();
+});
+
+it.each(['retained', 'left out'] as const)('hands off a failure when an inserted handler is %s', async mode => {
+  const source = step('source');
+  const last = step('last');
+  const question = { kind: 'wait', id: 'handler', runWhen: 'failure',
+    document: { text: 'Can the Run recover?', references: [], attachments: [] },
+    result: { kind: 'text' } } satisfies WorkflowDefinitionV1['blocks'][number];
+  const before = omissionDefinition([source, last]);
+  const held = holdOmissionTurn('source', { source: 'failed' });
+  const run = await startRunForOmissionRepair(before, { sessionInput: held.input });
+  const running = run.coordinate(0);
+  void running.then(() => held.started.reject(new Error('The source did not start')), held.started.reject);
+  try {
+    await held.started.promise;
+    await expect(run.edit(0, omissionDefinition([source, question, last])))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: 1 } });
+    if (mode === 'left out') {
+      await expect(run.edit(1, before))
+        .resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: 2 } });
+    }
+  } finally { held.release.resolve(); }
+  // The source is still recoverable when it fails with no handler. A former
+  // handler must never let the ordinary successor execute past that failure.
+  await expect(running).resolves.toMatchObject({ state: mode === 'retained' ? 'waiting_for_review' : 'interrupted' });
+  expect(rowFor(run.storage, source.id)?.lifecycle).toBe('failed');
+  expect(rowFor(run.storage, question.id)?.lifecycle).toBe(mode === 'retained' ? 'waiting_for_review' : undefined);
+  expect(rowFor(run.storage, last.id)).toBeUndefined();
+});
+
+it('retries the result consumer on its admitted revision after inserting two questions', async () => {
+  const source = step('source');
+  const target = step('target');
+  const firstQuestion = { kind: 'wait', id: 'question-one',
+    document: { text: 'What should the next step read?', references: [], attachments: [] },
+    input: [{ kind: 'result', producer: { blockId: source.id, scope: { kind: 'current' } }, path: [] }],
+    result: { kind: 'text' } } satisfies WorkflowDefinitionV1['blocks'][number];
+  const secondQuestion = { ...firstQuestion, id: 'question-two' };
+  const consumer = { ...target, input: [{ kind: 'result', producer: { blockId: firstQuestion.id, scope: { kind: 'current' } }, path: [] }] } satisfies WorkflowStep;
+  const sourceStarted = Promise.withResolvers<void>();
+  const letSourceFinish = Promise.withResolvers<void>();
+  const targetStarted = Promise.withResolvers<void>();
+  const letTargetFail = Promise.withResolvers<void>();
+  const input = sessionInputBoundary({ target: 'failed' }, { onObserve: async id => {
+    if (id === 'source') {
+      sourceStarted.resolve();
+      await letSourceFinish.promise;
+    }
+    if (id === 'target') {
+      targetStarted.resolve();
+      await letTargetFail.promise;
+    }
+  } });
+  const enqueue = input.enqueue.getMockImplementation()!;
+  input.enqueue.mockImplementation(async request => {
+    const reply = await enqueue(request);
+    if (reply.localId !== 'target') return reply;
+    const previouslyShipped = input.enqueue.mock.calls.filter(([call]) => leafLabel(call.text) === 'target').length;
+    return previouslyShipped === 1 ? reply : { ...reply, localId: 'target-retry' };
+  });
+  const run = await startRunForOmissionRepair(omissionDefinition([source, target]), { sessionInput: input },
+    undefined, undefined, async () => ({ activity: 'not_active', canReattach: true, canContinueConversation: true }));
+  const reclaim = async (attempt: number) => run.storage.execute({ operation: 'transition', runId: run.runId, parentAttempt: attempt,
+    expectedRevision: run.storage.run().revision, state: 'claimed', checkpointEnvelope: run.storage.checkpointEnvelope()! });
+  const initial = run.coordinate(0);
+  void initial.then(() => sourceStarted.reject(new Error('Source did not start')), sourceStarted.reject);
+  try {
+    await sourceStarted.promise;
+    await expect(run.edit(0, omissionDefinition([source, firstQuestion, consumer])))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: 1 } });
+  } finally { letSourceFinish.resolve(); }
+  await expect(initial).resolves.toMatchObject({ state: 'waiting_for_review' });
+  const openedQuestion = rowFor(run.storage, firstQuestion.id)!;
+  await expect(run.executor.execute(ActionIdSchema.parse('workflow.run.invocations.complete_review'), {
+    runId: run.runId, invocation: { recordId: openedQuestion.id }, expectedContentRevision: openedQuestion.contentRevision,
+    mode: 'use_result', value: 'answer retained for retry',
+  }, { ...run.context, surface: 'ui' })).resolves.toMatchObject({ ok: true });
+  await reclaim(1);
+  const middle = run.coordinate(1);
+  void middle.then(() => targetStarted.reject(new Error('Target did not start')), targetStarted.reject);
+  try {
+    await targetStarted.promise;
+    await expect(run.edit(1, omissionDefinition([source, firstQuestion, consumer, secondQuestion])))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: 2 } });
+  } finally { letTargetFail.resolve(); }
+  await expect(middle).resolves.toMatchObject({ state: 'interrupted' });
+  const prior = rowFor(run.storage, target.id)!;
+  const details = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await run.owner.execute({
+    actionId: 'workflow.run.invocations.get', input: { runId: run.runId, invocationId: prior.id }, context: run.context,
+  }));
+  const retry = details.invocation.recoveryAvailability?.retry;
+  expect(retry).toMatchObject({ kind: 'available' });
+  if (retry?.kind !== 'available') throw new Error('Expected the middle consumer to be retryable');
+  await expect(run.owner.execute({ actionId: 'workflow.run.invocations.retry', context: run.context, input: {
+    runId: run.runId, expectedRevision: run.storage.run().revision, invocation: { recordId: prior.id },
+    causalInvocationIds: retry.causalInvocationIds, conversation: 'same_conversation', input: { kind: 'original' },
+  } })).resolves.toMatchObject({ disposition: 'accepted' });
+  vi.mocked(axios.get).mockImplementation(async (url) => {
+    if (new URL(url, 'http://workflow-home.test').pathname === `/v2/sessions/${sessionId}/pending`) {
+      return { status: 200, data: { pending: [] } };
+    }
+    return readSessionReadiness(url);
+  });
+  vi.mocked(axios.post).mockImplementation(async (url, body) => {
+    if (new URL(url, 'http://workflow-home.test').pathname === `/v2/sessions/${sessionId}/pending/target/withdraw`) {
+      return { status: 200, data: { outcome: 'already_delivered' } };
+    }
+    return writeSessionReadiness(url, body);
+  });
+  await reclaim(2);
+  await expect(run.coordinate(2)).resolves.toMatchObject({ state: 'waiting_for_review' });
+  const retried = run.storage.rows().find(({ index }) => index.attempt === '1')?.index;
+  expect(retried?.lifecycle).toBe('completed');
+  expect(openRowProgress(run.storage, retried!)).toMatchObject({
+    definitionRevision: encodeWorkflowRunDefinitionRevisionV1(1), input: { input: ['answer retained for retry'] },
+  });
+  expect(input.enqueue.mock.calls.filter(([call]) => leafLabel(call.text) === 'target').map(([call]) => call.text))
+    .toEqual([expect.stringContaining('answer retained for retry'), expect.stringContaining('answer retained for retry')]);
+  expect(rowFor(run.storage, secondQuestion.id)?.lifecycle).toBe('waiting_for_review');
 });
 
 it('reclaims a pending retry pinned before a Workflow omission', async () => {
@@ -8291,12 +8860,15 @@ it('reclaims a pending retry pinned before a Workflow omission', async () => {
   } finally { firstStopped.resolve(); }
 });
 
-it.each(['queued workflow', 'reclaimed queued workflow', 'queued agent', 'reclaimed queued agent', 'wait count'] as const)(
+it.each(['queued workflow', 'reclaimed queued workflow', 'queued agent', 'reclaimed queued agent', 'wait count', 'queued workflow after insertion'] as const)(
   'honors structural omission at the capacity frontier: %s', async mode => {
     const wait = mode === 'wait count';
     const reclaim = mode.startsWith('reclaimed');
     const agent = mode.endsWith('agent');
     const dispatched = agent ? 'omit' : 'child';
+    const inserted = mode === 'queued workflow after insertion';
+    const sourcesStarted = Promise.withResolvers<void>();
+    const letSourcesFinish = Promise.withResolvers<void>();
     const source = step('source', { input: [{ kind: 'item', field: 'value' }] });
     const result = { kind: 'result', producer: { blockId: 'source', scope: { kind: 'current' } }, path: [] } as const;
     const target: WorkflowDefinitionV1['blocks'][number] = wait
@@ -8310,6 +8882,11 @@ it.each(['queued workflow', 'reclaimed queued workflow', 'queued agent', 'reclai
     const lifetime = new AbortController();
     let hold = true;
     const boundary = sessionInputBoundary({ source: { kind: 'final_text', text: 'Prepared by real Session' } }, { onObserve: async (id, signal) => {
+      if (inserted && id === 'source') {
+        sourcesStarted.resolve();
+        await letSourcesFinish.promise;
+        return;
+      }
       if (!hold || id !== (wait ? 'source' : dispatched)) return;
       if (!wait) hold = false;
       held.resolve();
@@ -8328,16 +8905,28 @@ it.each(['queued workflow', 'reclaimed queued workflow', 'queued agent', 'reclai
       async () => ({ definition: child }));
     const rows = () => run.storage.rows().filter(({ index }) => openRowProgress(run.storage, index).invocationPath.blockId === 'omit');
     const running = run.coordinate(0, reclaim ? lifetime.signal : undefined);
-    void running.then(() => held.reject(new Error('No held turn')), held.reject);
+    void running.then(() => held.reject(new Error('No held turn')), error => {
+      held.reject(error);
+      if (inserted) sourcesStarted.reject(error);
+    });
+    const question = { kind: 'wait', id: 'later-review', runWhen: 'failure',
+      document: { text: 'Review if the child fails', references: [], attachments: [] },
+    } satisfies WorkflowDefinitionV1['blocks'][number];
     try {
+      if (inserted) {
+        await sourcesStarted.promise;
+        await expect(run.edit(0, omissionDefinition([{ ...loop, body: [source, target, question] }])))
+          .resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: 1 } });
+        letSourcesFinish.resolve();
+      }
       await held.promise;
       if (!wait) {
         await vi.waitFor(() => expect(rows().filter(({ index }) => index.lifecycle === 'waiting_for_capacity')).toHaveLength(3));
         expect(boundary.enqueue.mock.calls.find(([request]) => leafLabel(request.text) === dispatched)?.[0].text)
           .toContain('Prepared by real Session');
       }
-      await expect(run.edit(0, omissionDefinition([{ ...loop, body: [source] }])))
-        .resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: 1 } });
+      await expect(run.edit(inserted ? 1 : 0, omissionDefinition([{ ...loop, body: inserted ? [source, question] : [source] }])))
+        .resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: inserted ? 2 : 1 } });
       await expect.soft(run.read()).resolves.toMatchObject({ ok: true,
         result: { editor: { omittedSteps: [{ blockId: 'omit', remainingPieces: wait ? 4 : 3 }] } } });
       if (reclaim) {
@@ -8346,7 +8935,7 @@ it.each(['queued workflow', 'reclaimed queued workflow', 'queued agent', 'reclai
         await run.storage.execute({ operation: 'transition', runId: run.runId, parentAttempt: 1,
           expectedRevision: run.storage.run().revision, state: 'claimed', checkpointEnvelope: run.storage.checkpointEnvelope()! });
       }
-    } finally { hold = false; gate.resolve(); }
+    } finally { hold = false; gate.resolve(); letSourcesFinish.resolve(); }
     await expect(reclaim ? run.coordinate(1) : running).resolves.toMatchObject({ state: 'succeeded' });
     expect(rows().map(({ index }) => index.lifecycle).sort()).toEqual(wait ? [] : ['completed', 'skipped', 'skipped', 'skipped']);
     expect(boundary.enqueue.mock.calls.filter(([request]) => leafLabel(request.text) === dispatched)).toHaveLength(wait ? 0 : 1);
@@ -8497,9 +9086,11 @@ it('records accepted Workflow cleanup slots across omissions in different lists'
   } finally { held.release.resolve(); }
   await expect(running).resolves.toMatchObject({ state: 'succeeded' });
   expect(openRowProgress(run.storage, rowFor(run.storage, 'source')!).result).toBe('Inputs produced by Session');
+  await expect(run.owner.execute({ actionId: 'workflow.run.get', input: { runId: run.runId }, context: run.context }))
+    .resolves.not.toHaveProperty('revisedDefinition');
 });
 
-it.each(['settings', 'omission'] as const)(
+it.each(['settings', 'omission', 'insertion'] as const)(
   'changes only unadmitted Workflow steps and keeps the accepted edit across reclaim and retry: %s', async (editKind) => {
   const runId = randomUUID();
   const directory = await projectDirectory();
@@ -8519,11 +9110,13 @@ it.each(['settings', 'omission'] as const)(
       step('target', { input: editKind === 'settings' ? [{ kind: 'item', field: 'value' }]
         : [{ kind: 'item', field: 'value' }, approachResult],
         document: { text: instructions, references: [], attachments: [] } }),
+      ...(editKind === 'insertion' ? [step('finish', { input: [{ kind: 'item', field: 'value' }] })] : []),
     ] }],
   });
   const definition = definitionAt('Initial');
+  const starterId = editKind === 'insertion' ? 'workflow-starter-account' : requesterId;
   const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition, accountId: requesterId,
-    authenticatedStarterV1: { requestRef: 'batch-start', requester: { serverId: 'server-1', accountId: requesterId } } });
+    authenticatedStarterV1: { requestRef: 'batch-start', requester: { serverId: 'server-1', accountId: starterId } } });
   const storage = createWorkflowRunStorageTestkit({ runId, machineId, accountId: requesterId, state: 'claimed',
     origin: { kind: 'direct' }, acceptedEnvelope });
   let submitRevision: ((input: WorkflowRunRevisionAdmittedSubmissionV1) => Promise<WorkflowRunUpdateResultV1>) | undefined;
@@ -8685,8 +9278,120 @@ it.each(['settings', 'omission'] as const)(
       expect(completedTarget.input?.input).toEqual(['done-piece', 'approach:done-piece']);
       const [batch] = definition.blocks;
       if (batch?.kind !== 'loop') throw new Error('Expected the batch');
-      const [approach, targetStep] = batch.body;
+      const [approach, targetStep, ...tail] = batch.body;
       if (!approach || targetStep?.kind !== 'step') throw new Error('Expected the two original steps');
+      if (editKind === 'insertion') {
+        const question = { kind: 'wait', id: 'inserted-question', input: [approachResult],
+          document: { text: 'Is this piece ready?', references: [], attachments: [] }, result: { kind: 'text' } } satisfies Extract<WorkflowDefinitionV1['blocks'][number], { kind: 'wait' }>;
+        const consumer: WorkflowStep = { ...targetStep, input: [...targetStep.input, { kind: 'result',
+          producer: { blockId: question.id, scope: { kind: 'current' } }, path: [] }] };
+        const revised: WorkflowDefinitionV1 = { ...definition, blocks: [{ ...batch, body: [approach, question, consumer, ...tail] }] };
+        await expect(edit(editKind, 0, revised)).resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: 1 } });
+        await expect(executor.execute(ActionIdSchema.parse('workflow.run.get'), { runId, includeEditableSteps: true }, context))
+          .resolves.toMatchObject({ ok: true, result: { editor: { kind: 'available', revision: 1,
+            insertedSteps: [{ blockId: question.id, remainingPieces: 2 }],
+          } } });
+        const reclaim = async (attempt: number) => storage.execute({ operation: 'transition', runId, parentAttempt: attempt,
+          expectedRevision: storage.run().revision, state: 'claimed', checkpointEnvelope: storage.checkpointEnvelope()! });
+        lifetime.abort(new WorkflowRuntimeInterruption());
+        await expect(first).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+        await reclaim(1);
+        waiting.get('approach:next-piece')!.resolve();
+        waiting.get('approach:late-piece')!.resolve();
+        const secondLifetime = new AbortController();
+        const second = coordinate(1, boundary('initial'), secondLifetime.signal);
+        void second.catch(() => undefined);
+        const questionFor = (index: number) => storage.rows().findLast(({ index: row }) => {
+          const { invocationPath } = openRowProgress(storage, row);
+          const scope = invocationPath.scope[0];
+          return invocationPath.blockId === question.id && scope?.kind === 'iteration' && scope.index === index;
+        })?.index;
+        await vi.waitFor(() => {
+          expect(questionFor(2)?.lifecycle).toBe('waiting_for_review');
+          expect(questionFor(3)?.lifecycle).toBe('waiting_for_review');
+        });
+        expect(questionFor(0)).toBeUndefined();
+        expect(questionFor(1)).toBeUndefined();
+        expect(questionFor(2)?.memberOrdinal).toBe(String(batch.body.length));
+        expect(openRowProgress(storage, questionFor(2)!).input?.input).toEqual(['approach:next-piece']);
+        secondLifetime.abort(new WorkflowRuntimeInterruption());
+        await expect(second.then(result => result.state, error => {
+          if (!(error instanceof WorkflowRuntimeInterruption)) throw error;
+          return 'interrupted';
+        })).resolves.toEqual(expect.stringMatching(/^(waiting_for_review|interrupted)$/));
+        const otherDevice = createActionExecutor({
+          ...createUnavailableActionTransportDeps(),
+          workflowAction: createWorkflowActionExecutor({
+            isWorkflowFeatureEnabled: async () => true, definitions: unexpectedWorkflowDefinitions(), runs: owner,
+          }),
+        });
+        const answer = (row: WorkflowRunInvocationIndexV1, value: string) =>
+          otherDevice.execute(ActionIdSchema.parse('workflow.run.invocations.complete_review'), {
+            runId, invocation: { recordId: row.id }, expectedContentRevision: row.contentRevision, mode: 'use_result', value,
+          }, { ...context, surface: 'ui' });
+        await expect(answer(questionFor(2)!, 'next-answer')).resolves.toMatchObject({ ok: true });
+        await reclaim(2);
+        const middleLifetime = new AbortController();
+        const middleResult = gate();
+        waiting.set('Initial:next-piece', middleResult);
+        const middle = coordinate(2, boundary('initial'), middleLifetime.signal);
+        void middle.catch(() => undefined);
+        try {
+          await vi.waitFor(() => expect(observations.has('Initial:next-piece')).toBe(true));
+          expect(target('late-piece')).toBeUndefined();
+          const secondQuestion = { ...question, id: 'second-question', input: [{
+            kind: 'result', producer: { blockId: question.id, scope: { kind: 'current' } }, path: [],
+          } satisfies WorkflowStep['input'][number]] };
+          const secondEdit = await edit('insertion-second-edit', 1, {
+            ...definition, blocks: [{ ...batch, body: [approach, question, consumer, secondQuestion, ...tail] }],
+          });
+          expect(secondEdit, JSON.stringify(secondEdit)).toMatchObject({ ok: true, result: { kind: 'accepted', revision: 2 } });
+          await expect(executor.execute(ActionIdSchema.parse('workflow.run.get'), { runId, includeEditableSteps: true }, context))
+            .resolves.toMatchObject({ ok: true, result: { editor: { kind: 'available', revision: 2,
+              insertedSteps: expect.arrayContaining([{ blockId: secondQuestion.id, remainingPieces: 2 }]),
+            } } });
+          waiting.get('Initial:held-piece')!.resolve();
+          middleResult.resolve();
+          await expect(middle).resolves.toMatchObject({ state: 'waiting_for_review' });
+        } finally {
+          middleLifetime.abort(new WorkflowRuntimeInterruption());
+          await middle.catch(error => {
+            if (!(error instanceof WorkflowRuntimeInterruption)) throw error;
+          });
+        }
+        await expect(answer(questionFor(3)!, 'late-answer')).resolves.toMatchObject({ ok: true });
+        await reclaim(3);
+        await expect(coordinate(3, boundary('reclaim'))).resolves.toMatchObject({ state: 'waiting_for_review' });
+        const secondQuestions = storage.rows().filter(({ index }) => openRowProgress(storage, index).invocationPath.blockId === 'second-question');
+        expect(secondQuestions.map(({ index }) => index.lifecycle)).toEqual(['waiting_for_review', 'waiting_for_review']);
+        expect(secondQuestions.map(({ index }) => openRowProgress(storage, index).input?.input))
+          .toEqual(expect.arrayContaining([['next-answer'], ['late-answer']]));
+        for (const { index } of secondQuestions) {
+          await expect(answer(index, 'accepted')).resolves.toMatchObject({ ok: true });
+        }
+        await reclaim(4);
+        await expect(coordinate(4, boundary('reclaim'))).resolves.toMatchObject({ state: 'succeeded' });
+        const heldTail = storage.rows().find(({ index }) => {
+          const { invocationPath } = openRowProgress(storage, index);
+          const iteration = invocationPath.scope[0];
+          return invocationPath.blockId === 'finish' && iteration?.kind === 'iteration' && iteration.index === 1;
+        })?.index;
+        expect(heldTail?.lifecycle).toBe('completed');
+        expect(openRowProgress(storage, heldTail!).definitionRevision).toBe(encodeWorkflowRunDefinitionRevisionV1(1));
+        const nextAdmission = target('next-piece')!;
+        const lateAdmission = target('late-piece')!;
+        expect(openRowProgress(storage, nextAdmission).input?.input)
+          .toEqual(['next-piece', 'approach:next-piece', 'next-answer']);
+        expect(openRowProgress(storage, lateAdmission).input?.input)
+          .toEqual(['late-piece', 'approach:late-piece', 'late-answer']);
+        expect(admissionPayloadSizes(nextAdmission, 1).checkpoint).toBe(basePayloadSizes.checkpoint);
+        expect(admissionPayloadSizes(lateAdmission, 2).checkpoint).toBe(basePayloadSizes.checkpoint);
+        expect(shipments.filter(shipment => shipment.id === 'Initial:next-piece')).toHaveLength(1);
+        expect(shipments.filter(shipment => shipment.id === 'Initial:late-piece')).toHaveLength(1);
+        expect(storage.calls.filter(operation => operation.operation === 'transition' && operation.revisionRecord)).toHaveLength(2);
+        expect(storage.acceptedEnvelope()).toBe(acceptedEnvelope);
+        return;
+      }
       await expect(edit('remove-needed-producer', 0, { ...definition, blocks: [{ ...batch, body: [targetStep] }] }))
         .resolves.toMatchObject({ ok: false, errorCode: 'invalid_input',
           details: { issues: expect.arrayContaining([expect.objectContaining({ code: 'missing_reference' })]) } });
@@ -8744,8 +9449,8 @@ it.each(['settings', 'omission'] as const)(
     await expect(edit('stale-editor', 0, definitionAt('Updated'))).resolves.toMatchObject({
       ok: true, result: { kind: 'stale_revision', revision: 1 },
     });
-    const added = definitionAt('Changed');
-    await expect(edit('unsupported-editor', 1, { ...added, blocks: [...added.blocks, step('added')] })).resolves.toMatchObject({
+    const afterEdit = definitionAt('Changed');
+    await expect(edit('unsupported-handler-insertion', 1, { ...afterEdit, onRunFailure: [step('added')] })).resolves.toMatchObject({
       ok: true, result: { kind: 'unsupported_change' },
     });
 
@@ -9647,17 +10352,23 @@ it('refuses another Run editor’s save after the Run source authority is withdr
   expect(sessionInput.enqueue.mock.calls[1]?.[0].text).toContain('next');
 });
 
-it('refuses to reuse a completed edited answer as the original and to repeat its Run exactly', async () => {
+it.each(['settings edit', 'insertion'] as const)(
+  'refuses to reuse a revised Run answer as the original or repeat the Run exactly after %s', async mode => {
   const directory = await projectDirectory();
   const sourceRunId = randomUUID();
   const sourceArtifactId = 'edited-step-source';
   const createStore = (runId: string) => createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
   const source = createStore(sourceRunId);
   const runs = new Map([[sourceRunId, source]]);
+  const precedingResult = 'answer made by the preceding Agent';
+  const revisedResult = 'answer made after editing';
   const first = step('first');
-  const second = step('second', { input: [{ kind: 'result', producer: { blockId: 'first', scope: { kind: 'current' } }, path: [] }] });
+  const second = step('second');
+  const consumingSecond = { ...second, input: [
+    { kind: 'result', producer: { blockId: first.id, scope: { kind: 'current' } }, path: [] },
+  ] } satisfies typeof second;
   const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(),
-    blocks: [step('wait'), first, second] };
+    blocks: [step('wait'), ...(mode === 'settings edit' ? [first, consumingSecond] : [second])] };
   let submitRevision: ((input: WorkflowRunRevisionAdmittedSubmissionV1) => Promise<WorkflowRunUpdateResultV1>) | undefined;
   const owner = createWorkflowRunActionOwner({
     resolveAccountId: async () => accountId,
@@ -9693,8 +10404,10 @@ it('refuses to reuse a completed edited answer as the original and to repeat its
   await start({ runId: sourceRunId, source: { kind: 'inline', sourceArtifactId, definition } });
   const entered = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
-  const sessionInput = sessionInputBoundary({ 'Revised first': { kind: 'final_text', text: 'answer made after editing' } },
-    { onObserve: async label => {
+  const sessionInput = sessionInputBoundary({
+    wait: { kind: 'final_text', text: precedingResult },
+    'Revised first': { kind: 'final_text', text: revisedResult },
+  }, { onObserve: async label => {
       if (label === 'wait') {
         entered.resolve();
         await resume.promise;
@@ -9703,21 +10416,27 @@ it('refuses to reuse a completed edited answer as the original and to repeat its
   const running = execute(source, sessionInput);
   void running.catch(entered.reject);
   const withText = (text: string) => ({ text, references: [], attachments: [] });
+  const revisedFirst = { ...first, document: withText('Revised first'),
+    ...(mode === 'insertion' ? { input: [
+      { kind: 'result', producer: { blockId: 'wait', scope: { kind: 'current' } }, path: [] },
+    ] } : {}) } satisfies typeof first;
   try {
     await entered.promise;
     await expect(owner.execute({ actionId: 'workflow.run.update', context, input: { runId: sourceRunId,
       requestId: 'edit-before-first', expectedRevision: 0,
-      definition: { ...definition, blocks: [definition.blocks[0]!, { ...first, document: withText('Revised first') }, second] },
+      definition: { ...definition, blocks: [definition.blocks[0]!, revisedFirst, consumingSecond] },
     } })).resolves.toEqual({ kind: 'accepted', revision: 1 });
   } finally {
     resume.resolve();
     await expect(running).resolves.toMatchObject({ state: 'succeeded' });
   }
-  expect(sessionInput.enqueue.mock.calls[2]?.[0].text).toContain('answer made after editing');
+  if (mode === 'insertion') expect(sessionInput.enqueue.mock.calls[1]?.[0].text).toContain(precedingResult);
+  expect(sessionInput.enqueue.mock.calls[2]?.[0].text).toContain(revisedResult);
   const fromOccurrencePath = { blockId: 'second', scope: [] };
   const sourceAttemptId = rowFor(source, 'second')!.id;
-  const partialReplayDefinition = { ...definition, blocks: [definition.blocks[0]!, first,
-    { ...second, document: withText('Revised second') }] };
+  const partialReplayDefinition = { ...definition, blocks: [
+    ...definition.blocks.slice(0, -1), { ...definition.blocks.at(-1)!, document: withText('Revised second') },
+  ] };
   for (const inputSource of [
     { kind: 'inline', sourceArtifactId, definition: partialReplayDefinition, replay: {
       intent: 'from_occurrence', runId: sourceRunId, sourceAttemptId, fromOccurrencePath,
@@ -9729,12 +10448,17 @@ it('refuses to reuse a completed edited answer as the original and to repeat its
     const runId = randomUUID();
     const destination = createStore(runId);
     runs.set(runId, destination);
-    await start({ runId, source: inputSource });
-    const destinationInput = sessionInputBoundary();
-    await expect.soft(execute(destination, destinationInput)).resolves.toMatchObject({
-      state: 'failed', reason: 'workflow_seed_cut_invalid',
-    });
-    expect.soft(destinationInput.enqueue).not.toHaveBeenCalled();
+    if (mode === 'insertion') {
+      await expect(start({ runId, source: inputSource })).rejects.toMatchObject({ code: 'workflow_seed_cut_invalid' });
+      expect(destination.acceptedEnvelope()).toBeFalsy();
+    } else {
+      await start({ runId, source: inputSource });
+      const destinationInput = sessionInputBoundary();
+      await expect(execute(destination, destinationInput)).resolves.toMatchObject({
+        state: 'failed', reason: 'workflow_seed_cut_invalid',
+      });
+      expect(destinationInput.enqueue).not.toHaveBeenCalled();
+    }
   }
   await expect(owner.execute({ actionId: 'workflow.run.get', input: { runId: sourceRunId, includeUsage: false }, context }))
     .resolves.toMatchObject({ acceptedContext: { repeatSettings: { repeatExactly: false, firstRevision: 0, lastRevision: 1 } } });

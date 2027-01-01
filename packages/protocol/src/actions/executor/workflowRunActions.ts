@@ -2599,6 +2599,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           throw workflowError('currentness_conflict');
         }
       }
+      const sourceCheckpoint = openSnapshotCheckpoint({ runId: seedAddress.seededFromRunId, accountId: source.accountId,
+        checkpointEnvelope: source.snapshot.checkpointEnvelope, enc: source.enc });
+      const revision = Number(sourceCheckpoint?.definitionRevision ?? 0);
+      const history = revision === 0 ? undefined : await readDefinitionHistory(source, revision, args.context.signal);
+      // Seed cuts compare retained ordinals in birth order. Inserted slots no longer
+      // sort in execution order, so opening the cut could silently drop earlier work.
+      if (history?.readStructures(revision).some(sequence => sequence.inserted?.length)) {
+        throw workflowError('workflow_seed_cut_invalid');
+      }
       const locate = createWorkflowAuthoredOccurrenceLocatorV1(source.accepted.authoredDefinition, source.accepted.frozenChildren);
       const cut = locate(fromOccurrencePath);
       if (!cut) throw workflowError('invalid_input');
@@ -2678,10 +2687,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       };
       const facts: NonNullable<WorkflowRunExecutionSeedV1['source']>['facts'] = [];
       const factIdByPath = new Map<string, string>();
-      const sourceCheckpoint = openSnapshotCheckpoint({ runId: seedAddress.seededFromRunId, accountId: source.accountId,
-        checkpointEnvelope: source.snapshot.checkpointEnvelope, enc: source.enc });
-      const revision = Number(sourceCheckpoint?.definitionRevision ?? 0);
-      const history = revision === 0 ? undefined : await readDefinitionHistory(source, revision, args.context.signal);
       for (const row of graph.values()) {
         const { index, progress } = row;
         const { blockKind, invocationPath, attempt, frame, container, reason } = progress;
@@ -4734,8 +4739,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const signal = args.context.signal;
     const encryption = { accountId, enc };
     const readInvocation = (id: string) => readPriorProgress(runId, id, encryption, signal);
+    const insertedIds = new Set(history.readStructures(revision).flatMap(sequence => sequence.inserted?.map(block => block.id) ?? []));
     const remaining = await readWorkflowRunRemainingPiecesV1({
       definition: accepted.definition,
+      readEditedSequence: history.readEditedSequence, structureRevision: revision, insertedIds,
       inputs: accepted.inputs,
       checkpoint,
       readInvocation,
@@ -4846,7 +4853,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       blockId, remainingPieces: remaining?.get(blockId) ?? null,
     }));
     return { kind: 'available', revision, definition, steps,
-      ...(omittedSteps.length === 0 ? {} : { omittedSteps }) };
+      ...(omittedSteps.length === 0 ? {} : { omittedSteps }),
+      ...(insertedIds.size === 0 ? {} : { insertedSteps: [...insertedIds].filter(blockId => !history.readOmissions(revision).has(blockId))
+        .map(blockId => ({ blockId, remainingPieces: remaining?.get(blockId) ?? null })) }) };
   };
 
   const prepareRunUpdate = async (
@@ -4883,7 +4892,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const history = await readDefinitionHistory(opened, currentRevision, signal);
     const current = history.projectDefinition(currentRevision, accepted.authoredDefinition);
     const changes = compareWorkflowRunDefinitionRevisionV1(current, definition,
-      key => history.readSequence(currentRevision, key)?.members, accepted.authoredDefinition);
+      history.readStructures(currentRevision), accepted.authoredDefinition);
     if (changes.kind === 'unsupported_change') return changes;
     const before = new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(current)).map(block => [block.id, block]));
     const engineChanges = changes.steps.flatMap(step => {
@@ -5465,7 +5474,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   type OpenedRow = PriorInvocationRow;
 
   const reviewStructure = async (opened: OpenedRun, row: OpenedRow, signal?: AbortSignal) => {
+    const revision = Number(readWorkflowInvocationDefinitionPinV1(row.progress, row.index.lifecycle) ?? 0);
+    const history = revision ? await readDefinitionHistory(opened, revision, signal) : undefined;
     const structure = await resolveWorkflowInvocationStructureV1({ definition: opened.accepted.definition,
+      readSequence: history?.readSequenceOrder, structureRevision: revision,
       frozenChildren: opened.accepted.frozenChildren, invocation: row,
       keyOfInvocation: invocation => invocation.index.id,
       readInvocation: id => readPriorProgress(row.index.runId, id, opened, signal) });
@@ -6765,24 +6777,26 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         checkpointEnvelope: snapshot.checkpointEnvelope });
       const repeatSettings = readWorkflowRunRepeatSettings(checkpoint);
       const callerAccess = projectRunCallerAccess(snapshot.keyCensus, historyOnly);
+      const wantsEditor = args.input.includeEditableSteps === true;
+      const revision = Number(checkpoint?.definitionRevision ?? 0);
+      const history = revision > 0 || (wantsEditor && !historyOnly)
+        ? await readDefinitionHistory(opened, revision, args.context.signal).catch(() => {
+          args.context.signal?.throwIfAborted();
+          return undefined;
+        }) : undefined;
       let editRead: { editor: WorkflowRunEditorV1;
         definitionRevisionHistory?: ReturnType<Awaited<ReturnType<typeof readDefinitionHistory>>['projectHistory']> } | undefined;
-      if (args.input.includeEditableSteps === true) {
+      if (wantsEditor) {
         if (historyOnly) {
           editRead = { editor: { kind: 'unavailable', reason: 'run_access_denied' } };
-        } else {
-          const revision = Number(checkpoint?.definitionRevision ?? 0);
-          const history = await readDefinitionHistory(opened, revision, args.context.signal).catch(() => {
-            args.context.signal?.throwIfAborted();
-            return undefined;
-          });
-          if (history) {
-            const definitionRevisionHistory = history.projectHistory(revision);
-            const editor = await readRunEditor(opened, callerAccess, args, checkpoint, revision, history, definitionRevisionHistory);
-            editRead = { editor, definitionRevisionHistory };
-          }
+        } else if (history) {
+          const definitionRevisionHistory = history.projectHistory(revision);
+          const editor = await readRunEditor(opened, callerAccess, args, checkpoint, revision, history, definitionRevisionHistory);
+          editRead = { editor, definitionRevisionHistory };
         }
       }
+      const revisedDefinition = history?.readStructures(revision).some(sequence => sequence.inserted?.length)
+        ? history.projectDefinition(revision, accepted.definition) : undefined;
       let result: unknown;
       let finalProducer: ReturnType<typeof projectWorkflowFinalResultProducerV1> | undefined;
       if (snapshot.resultEnvelope) {
@@ -6860,6 +6874,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...editRead,
         ...(failureCause === undefined ? {} : { failureCause }),
         definition: accepted.definition,
+        ...(revisedDefinition === undefined ? {} : { revisedDefinition }),
         authoredDefinition: accepted.authoredDefinition,
         acceptedContext: {
           ...projectAcceptedContext(accepted, accountId),

@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { WorkflowRunEditorV1, WorkflowRunGetResultV1, WorkflowRunUpdateRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import { projectWorkflowRunDefinitionRevisionV1, projectWorkflowRunOmissionsV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
+import { projectWorkflowRunDefinitionRevisionV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { useDestinationParams, useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -26,7 +26,7 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { createWorkflowRunRoute, readWorkflowRunId } from '@/sync/domains/workflows/workflowRunRoute';
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
-import { canLeaveOutWorkflowRunStep, projectWorkflowRunStepEdits, readWorkflowRunMissedResults, restoreWorkflowRunLeftOutSteps } from '@/sync/domains/workflows/workflowRunStepEdits';
+import { canLeaveOutWorkflowRunStep, projectWorkflowRunStepEdits, readWorkflowRunMissedResults, restoreWorkflowRunLeftOutSteps, withoutWorkflowRunSteps } from '@/sync/domains/workflows/workflowRunStepEdits';
 import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 import { t } from '@/text';
@@ -311,7 +311,7 @@ function OpenedStepsEditor(props: Readonly<{
     const lastChange = newer?.detail.definitionRevisionHistory?.at(-1)?.attribution;
     const conflict = React.useMemo((): WorkflowSaveConflict | null => newerBase === null || !dirty ? null : {
         // A step somebody else took out meanwhile is missing there; one that was out before stands in both.
-        currentDraft: draftOf(projectWorkflowRunOmissionsV1(newerBase.displayDefinition,
+        currentDraft: draftOf(withoutWorkflowRunSteps(newerBase.displayDefinition,
             new Set([...newerBase.leftOut].filter(blockId => !baseRef.current.leftOut.has(blockId))))), currentRevision: null, onKeepMine: keepMine,
         ...(lastChange === undefined ? {} : { savedBy: { kind: 'person', accountId: lastChange.editorAccountId }, savedAt: lastChange.editedAtMs }),
     }, [dirty, keepMine, lastChange, newerBase]);
@@ -330,7 +330,7 @@ function OpenedStepsEditor(props: Readonly<{
         const { displayDefinition } = base;
         const out = new Set([...base.leftOut, ...leftOut]);
         // Everything inside a step goes with it.
-        const staying = new Set(stepIdsOf(projectWorkflowRunOmissionsV1(displayDefinition, out)));
+        const staying = new Set(stepIdsOf(withoutWorkflowRunSteps(displayDefinition, out)));
         const gone = new Set(stepIdsOf(displayDefinition).filter(blockId => !staying.has(blockId)));
         const slots = new Map<string, WorkflowDocumentStepSlots>();
         return {

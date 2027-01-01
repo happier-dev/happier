@@ -1,3 +1,4 @@
+import { workflowSequenceKeyV1 } from './workflowDefinitionEditV1.js';
 import type { WorkflowLexicalScope } from './workflowReferenceV1.js';
 import type { WorkflowBlock, WorkflowDefinitionV1, WorkflowLeafV1 } from './workflowV1.js';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, workflowRootHandlerStartV1 } from './workflowV1.js';
@@ -6,13 +7,14 @@ import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { readWorkflowValuePathV1 } from './workflowReferenceV1.js';
 import type { WorkflowMaterializedLeafV1, WorkflowResolvedInputsV1, WorkflowRunExecutionSeedV1 } from './workflowDefinitionV1.js';
-import { projectWorkflowRunEditedLeafV1, projectWorkflowRunStepSettingsV1, type createWorkflowRunRevisionHistoryV1 } from './workflowRunRevisionV1.js';
+import { projectWorkflowRunEditedLeafV1, projectWorkflowRunStepSettingsV1, selectWorkflowRunSequenceRevisionV1, type createWorkflowRunRevisionHistoryV1 } from './workflowRunRevisionV1.js';
 
 /** Reconstructed interpreter context; never persisted as a second scope stack. */
 export type WorkflowScopeFrameV1 = {
   parent?: WorkflowScopeFrameV1;
   structuralKey?: string;
   blocks: readonly WorkflowBlock[];
+  memberSlots?: readonly number[];
   scope: WorkflowProgressEnvelopeV1['invocationPath']['scope'];
   loop?: NonNullable<WorkflowLexicalScope['loop']> & Readonly<{ ownerKey: string; index: number }>;
   item?: Readonly<{ value: JsonValue; index: number; position: number; count: number }>;
@@ -24,6 +26,14 @@ export function readWorkflowSequenceMemberV1(
   offset = 0,
 ): WorkflowBlock | undefined {
   return blocks[Number(memberOrdinal) + offset];
+}
+
+export function readWorkflowMemberSlotV1(frame: Pick<WorkflowScopeFrameV1, 'memberSlots'>, position: number): number {
+  return frame.memberSlots?.[position] ?? position;
+}
+
+export function readWorkflowMemberPositionV1(frame: WorkflowScopeFrameV1, slot: number): number {
+  return frame.memberSlots?.indexOf(slot) ?? slot;
 }
 
 export type WorkflowInvocationBindingRowV1 = Readonly<{
@@ -45,6 +55,9 @@ export function projectWorkflowSeedInvocationBindingV1(
 export async function readWorkflowRunRemainingPiecesV1(params: Readonly<{
   definition: WorkflowDefinitionV1;
   checkpoint: WorkflowCheckpointEnvelopeV1 | null;
+  readEditedSequence?: ReturnType<typeof createWorkflowRunRevisionHistoryV1>['readEditedSequence'];
+  structureRevision?: number;
+  insertedIds?: ReadonlySet<string>;
   inputs: WorkflowResolvedInputsV1;
   readMember: (parentId: string, blockId: string, ordinal: string) => Promise<WorkflowInvocationBindingRowV1 | undefined>;
   listMembers: (parentId: string) => Promise<readonly WorkflowRunInvocationIndexV1[]>;
@@ -52,6 +65,8 @@ export async function readWorkflowRunRemainingPiecesV1(params: Readonly<{
 }>): Promise<ReadonlyMap<string, number | null>> {
   const blocks = workflowDefinitionInvocationBlocksV1(params.definition);
   const remaining = new Map<string, number | null>(walkWorkflowBlocks(blocks).map(block => [block.id, 0]));
+
+  for (const id of params.insertedIds ?? []) remaining.set(id, 0);
 
   function add(id: string, count: number | null) {
     const current = remaining.get(id);
@@ -65,8 +80,28 @@ export async function readWorkflowRunRemainingPiecesV1(params: Readonly<{
   }
 
   async function visitSequence(sequence: readonly WorkflowBlock[], multiplier: number,
-    parentId?: string, frontier?: number, offset = 0, conditional = false) {
+    parentId?: string, frontier?: number, offset = 0, conditional = false, sequenceKey?: string) {
     if (multiplier === 0) return;
+    const edited = sequenceKey && params.structureRevision
+      ? params.readEditedSequence?.(params.structureRevision, sequenceKey, sequence, offset) : undefined;
+    if (edited) {
+      const rows = new Map(parentId === undefined ? [] :
+        (await params.listMembers(parentId)).map(row => [Number(row.memberOrdinal), row]));
+      let passed = -1;
+      for (const [position, member] of edited.members.entries()) {
+        if (rows.has(member.slot)) passed = position;
+      }
+      const { revision } = selectWorkflowRunSequenceRevisionV1(edited, passed, rows);
+      for (const [position, member] of edited.members.entries()) {
+        const index = rows.get(member.slot);
+        if ((!index && (position <= passed || member.introducedAt > revision))
+          || (index && isTerminalWorkflowInvocationLifecycleV1(index.lifecycle))) continue;
+        const row = index && await params.readInvocation(index.id);
+        if (!row && (conditional || index)) unknown([member.block]);
+        else await visitBlock(member.block, multiplier, row);
+      }
+      return;
+    }
     for (const [position, block] of sequence.entries()) {
       if (frontier !== undefined && position < frontier) continue;
       const row = parentId !== undefined && (frontier === undefined || position === frontier)
@@ -76,11 +111,11 @@ export async function readWorkflowRunRemainingPiecesV1(params: Readonly<{
     }
   }
 
-  async function visitFrame(body: readonly WorkflowBlock[], row: WorkflowInvocationBindingRowV1 | undefined) {
+  async function visitFrame(body: readonly WorkflowBlock[], row: WorkflowInvocationBindingRowV1 | undefined, sequenceKey: string) {
     if (row && isTerminalWorkflowInvocationLifecycleV1(row.index.lifecycle)) return;
     const container = row?.progress.container;
     if (container?.closing) return;
-    await visitSequence(body, 1, row?.index.id, container?.kind === 'body' ? Number(container.nextBlockOrdinal) : 0);
+    await visitSequence(body, 1, row?.index.id, container?.kind === 'body' ? Number(container.nextBlockOrdinal) : 0, 0, false, sequenceKey);
   }
 
   async function visitBlock(block: WorkflowBlock, multiplier: number, row?: WorkflowInvocationBindingRowV1) {
@@ -109,25 +144,37 @@ export async function readWorkflowRunRemainingPiecesV1(params: Readonly<{
       case 'workflow':
       case 'code':
       case 'finish':
-        if (!row || row.index.lifecycle === 'waiting_for_capacity' && row.index.attempt === '0') add(block.id, multiplier);
+        if (!row || (row.index.lifecycle === 'waiting_for_capacity' && row.index.attempt === '0')
+          || (params.insertedIds?.has(block.id)
+          && readWorkflowInvocationDefinitionPinV1(row.progress, row.index.lifecycle) === undefined)) add(block.id, multiplier);
         break;
       case 'if':
-        if (container?.kind !== 'if') unknown([block]);
-        else await visitSequence(block[container.selected], 1, parentId, Number(container.nextBlockOrdinal));
+        if (container?.kind !== 'if') {
+          unknown([block]);
+          for (const selected of ['then', 'otherwise'] as const) {
+            await visitSequence(block[selected], multiplier, undefined, undefined, 0, true, workflowSequenceKeyV1(block.id, selected));
+          }
+        } else await visitSequence(block[container.selected], 1, parentId, Number(container.nextBlockOrdinal),
+          0, false, workflowSequenceKeyV1(block.id, container.selected));
         break;
       case 'group':
         await visitSequence(workflowGroupInvocationBlocksV1(block), multiplier, parentId);
         break;
       case 'parallel':
         for (const [ordinal, branch] of block.branches.entries()) {
-          if (parentId === undefined) await visitSequence(branch.blocks, multiplier);
-          else await visitFrame(branch.blocks, await params.readMember(parentId, block.id, String(ordinal)));
+          const sequenceKey = workflowSequenceKeyV1(block.id, 'branch', branch.id);
+          if (parentId === undefined) await visitSequence(branch.blocks, multiplier, undefined, undefined, 0, false, sequenceKey);
+          else await visitFrame(branch.blocks, await params.readMember(parentId, block.id, String(ordinal)), sequenceKey);
         }
         break;
       case 'loop': {
         const { repetition, body } = block;
+        const sequenceKey = workflowSequenceKeyV1(block.id, 'body');
+        const visitFuture = (count: number, conditional = false) =>
+          visitSequence(body, count, undefined, undefined, 0, conditional, sequenceKey);
         if (repetition.kind === 'until' || repetition.kind === 'evaluate') {
           unknown([block]);
+          if (params.insertedIds?.size) await visitFuture(1, true);
           break;
         }
         const loop = container?.kind === 'loop' ? container : undefined;
@@ -141,21 +188,22 @@ export async function readWorkflowRunRemainingPiecesV1(params: Readonly<{
               : repetition.kind === 'count' ? authoredValue : undefined;
         if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) {
           unknown(body);
+          if (params.insertedIds?.size) await visitFuture(1, true);
           break;
         }
         if (parentId === undefined || !loop) {
-          await visitSequence(body, multiplier * total);
+          await visitFuture(multiplier * total);
         } else if (repetition.kind === 'count') {
           const index = Number(loop.nextMemberIndex);
           if (index >= total) break;
-          await visitFrame(body, await params.readMember(parentId, block.id, String(index)));
-          await visitSequence(body, total - index - 1);
+          await visitFrame(body, await params.readMember(parentId, block.id, String(index)), sequenceKey);
+          await visitFuture(total - index - 1);
         } else if (repetition.execution === 'sequential') {
           // The items frontier advances when the frame starts, before its first leaf.
           // In a sequential loop any earlier frame has already settled.
           const next = Number(loop.nextMemberIndex);
-          if (next > 0) await visitFrame(body, await params.readMember(parentId, block.id, String(next - 1)));
-          await visitSequence(body, total - next);
+          if (next > 0) await visitFrame(body, await params.readMember(parentId, block.id, String(next - 1)), sequenceKey);
+          await visitFuture(total - next);
         } else {
           // Parallel item frames can start and finish out of order. Use the retained
           // roster to distinguish unopened indices from the ones already settled.
@@ -163,10 +211,10 @@ export async function readWorkflowRunRemainingPiecesV1(params: Readonly<{
           for (const member of members) {
             if (isTerminalWorkflowInvocationLifecycleV1(member.lifecycle)) continue;
             const frame = await params.readInvocation(member.id);
-            if (frame) await visitFrame(body, frame);
+            if (frame) await visitFrame(body, frame, sequenceKey);
             else unknown(body);
           }
-          await visitSequence(body, total - members.length);
+          await visitFuture(total - members.length);
         }
         break;
       }
@@ -175,7 +223,8 @@ export async function readWorkflowRunRemainingPiecesV1(params: Readonly<{
 
   const checkpoint = params.checkpoint;
   const rootId = checkpoint?.rootRecordId;
-  await visitSequence(params.definition.blocks, 1, rootId, checkpoint?.frontier.nextBlockOrdinal ?? 0);
+  await visitSequence(params.definition.blocks, 1, rootId, checkpoint?.frontier.nextBlockOrdinal ?? 0,
+    0, false, workflowSequenceKeyV1('$root', 'body'));
   // Run handlers can begin outside the normal sequence frontier.
   const onFailure = params.definition.onRunFailure ?? [];
   await visitSequence(onFailure, 1, rootId, undefined, params.definition.blocks.length, true);
@@ -228,6 +277,8 @@ export function workflowBodyOwnsConversation(owner: Extract<WorkflowBlock, { kin
 
 type WorkflowInvocationStructureParamsV1 = WorkflowInvocationBindingParamsV1 & Readonly<{
   keyOfInvocation: (row: WorkflowInvocationBindingRowV1) => string;
+  readSequence?: ReturnType<typeof createWorkflowRunRevisionHistoryV1>['readSequenceOrder'];
+  structureRevision?: number;
   /** Admission may narrow ancestry lifetime; completed result sources are not ancestors. */
   isAncestryCurrent?: (row: WorkflowInvocationBindingRowV1) => boolean;
 }>;
@@ -245,23 +296,30 @@ type WorkflowInvocationStructureV1<TBlock extends WorkflowBlock> = Readonly<{
 /** Resolves the frozen leaf of an already admitted invocation, including its pinned settings. */
 export async function resolveWorkflowRunAdmittedLeafV1(params: WorkflowInvocationStructureParamsV1 & Readonly<{
   materializedLeaves: readonly WorkflowMaterializedLeafV1[];
-  revisions: Pick<ReturnType<typeof createWorkflowRunRevisionHistoryV1>, 'loadThrough' | 'readChanges'>;
+  revisions: Pick<ReturnType<typeof createWorkflowRunRevisionHistoryV1>, 'loadThrough' | 'readChanges' | 'readSequenceOrder'>;
 }>): Promise<(WorkflowInvocationStructureV1<WorkflowLeafV1> & Readonly<{
   materializedLeaf?: WorkflowMaterializedLeafV1;
   definitionRevision?: WorkflowProgressEnvelopeV1['definitionRevision'];
+  inserted?: true;
 }>) | undefined> {
-  const resolved = await resolveWorkflowInvocationStructureV1(params);
-  if (!resolved) return undefined;
-  const { sourceKey, leaf } = resolved;
-  const materializedLeaf = params.materializedLeaves.find(candidate =>
-    candidate.sourceKey === sourceKey && candidate.blockId === leaf.id && candidate.kind === leaf.kind);
   const definitionRevision = readWorkflowInvocationDefinitionPinV1(params.invocation.progress, params.invocation.index.lifecycle);
   const revision = Number(definitionRevision ?? 0);
-  if (revision === 0 || (leaf.kind !== 'step' && leaf.kind !== 'action')) return { ...resolved, definitionRevision, materializedLeaf };
-  if (!await params.revisions.loadThrough(revision)) return undefined;
-  const { settings, leaf: edit } = params.revisions.readChanges(revision, sourceKey, leaf.id);
-  const projected = settings ? projectWorkflowRunStepSettingsV1(leaf, settings) : leaf;
-  return { ...resolved, leaf: projected, definitionRevision,
+  if (revision > 0 && !await params.revisions.loadThrough(revision)) return undefined;
+  const resolved = await resolveWorkflowInvocationStructureV1({ ...params,
+    readSequence: params.revisions.readSequenceOrder, structureRevision: revision });
+  if (!resolved) return undefined;
+  const { sourceKey, leaf } = resolved;
+  const birthLeaf = params.materializedLeaves.find(candidate =>
+    candidate.sourceKey === sourceKey && candidate.blockId === leaf.id && candidate.kind === leaf.kind);
+  if (revision === 0) {
+    return { ...resolved, definitionRevision, materializedLeaf: birthLeaf };
+  }
+  const { settings, leaf: edit, insertedLeaf } = params.revisions.readChanges(revision, sourceKey, leaf.id);
+  const materializedLeaf = insertedLeaf ?? birthLeaf;
+  const projected = settings && (leaf.kind === 'step' || leaf.kind === 'action')
+    ? projectWorkflowRunStepSettingsV1(leaf, settings)
+    : leaf;
+  return { ...resolved, leaf: projected, definitionRevision, ...(insertedLeaf ? { inserted: true } : {}),
     materializedLeaf: materializedLeaf && edit ? projectWorkflowRunEditedLeafV1(materializedLeaf, edit) : materializedLeaf };
 }
 
@@ -290,7 +348,19 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
   const root = ancestry.shift();
   if (root?.progress.blockKind !== 'root' || root.progress.invocationPath.blockId !== '$root') return undefined;
   if (!root) return undefined;
-  let frame: WorkflowScopeFrameV1 = { blocks: workflowDefinitionInvocationBlocksV1(params.definition), scope: root.progress.invocationPath.scope };
+  const sequence = (parts: readonly { key: string; blocks: readonly WorkflowBlock[]; offset?: number }[]) => {
+    if (!params.readSequence || !params.structureRevision) return { blocks: parts.flatMap(part => part.blocks) };
+    const members = parts.flatMap(part => params.readSequence!(params.structureRevision!, part.key, part.blocks, part.offset));
+    return { blocks: members.map(member => member.block), memberSlots: members.map(member => member.slot) };
+  };
+  let frame: WorkflowScopeFrameV1 = {
+    ...sequence([
+      { key: workflowSequenceKeyV1('$root', 'body'), blocks: params.definition.blocks },
+      { key: workflowSequenceKeyV1('$root', 'failure'), blocks: params.definition.onRunFailure ?? [], offset: params.definition.blocks.length },
+      { key: workflowSequenceKeyV1('$root', 'always'), blocks: params.definition.alwaysAtEnd ?? [],
+        offset: workflowRootHandlerStartV1(params.definition, 'alwaysAtEnd') },
+    ]), scope: root.progress.invocationPath.scope,
+  };
   let definition = params.definition;
   let sourceKey = '$root';
   let inheritedConversationOwnerRecordId = root.index.id;
@@ -304,24 +374,29 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
     if (progress.frame) {
       if (!bodyOwner || progress.blockKind !== bodyOwner.kind || progress.frame.ownerBlockId !== bodyOwner.id || progress.invocationPath.blockId !== bodyOwner.id) return undefined;
       const source = progress.frame.source;
-      let blocks: readonly WorkflowBlock[];
+      let members: Pick<WorkflowScopeFrameV1, 'blocks' | 'memberSlots'>;
       if (bodyOwner.kind === 'parallel') {
         if (source.kind !== 'branch') return undefined;
         const branch = bodyOwner.branches[Number(index.memberOrdinal)];
         if (!branch || branch.id !== source.branchId) return undefined;
-        blocks = branch.blocks;
+        members = sourceKey === '$root'
+          ? sequence([{ key: workflowSequenceKeyV1(bodyOwner.id, 'branch', branch.id), blocks: branch.blocks }])
+          : { blocks: branch.blocks };
       } else {
         if (source.kind !== (bodyOwner.repetition.kind === 'items' ? 'item' : 'iteration')
           || source.index !== index.memberOrdinal) return undefined;
-        blocks = bodyOwner.repetition.kind === 'evaluate'
-          ? [...bodyOwner.body, bodyOwner.repetition.evaluator] : bodyOwner.body;
+        const parts = [{ key: workflowSequenceKeyV1(bodyOwner.id, 'body'), blocks: bodyOwner.body }];
+        const evaluator = bodyOwner.repetition.kind === 'evaluate' ? [bodyOwner.repetition.evaluator] : [];
+        members = sourceKey === '$root'
+          ? sequence([...parts, { key: workflowSequenceKeyV1(bodyOwner.id, 'evaluator'), blocks: evaluator, offset: bodyOwner.body.length }])
+          : { blocks: [...bodyOwner.body, ...evaluator] };
       }
       const loop = bodyOwner.kind === 'loop' && source.kind !== 'branch' && bodyOwnerKey
         ? { blockId: bodyOwner.id, kind: bodyOwner.repetition.kind,
             ...(bodyOwner.repetition.kind === 'items' ? { execution: bodyOwner.repetition.execution } : {}),
             ownerKey: bodyOwnerKey, index: Number(source.index) } : undefined;
       frame = { parent: frame, structuralKey: params.keyOfInvocation(ancestry[position]!),
-        blocks, scope: progress.invocationPath.scope, ...(loop ? { loop } : {}),
+        ...members, scope: progress.invocationPath.scope, ...(loop ? { loop } : {}),
         ...(source.kind === 'item' && itemValues?.[Number(source.index)] !== undefined
           ? { item: { value: itemValues[Number(source.index)]!, index: Number(source.index),
             position: Number(source.index) + 1, count: itemValues.length } }
@@ -337,7 +412,7 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
       continue;
     }
     if (bodyOwner) return undefined;
-    const block = readWorkflowSequenceMemberV1(frame.blocks, index.memberOrdinal);
+    const block = readWorkflowSequenceMemberV1(frame.blocks, readWorkflowMemberPositionV1(frame, Number(index.memberOrdinal)));
     if (!block || block.kind !== progress.blockKind || block.id !== progress.invocationPath.blockId) return undefined;
     if (position === ancestry.length - 1) return params.includeStructuralFrames
       || block.kind === 'step' || block.kind === 'action' || block.kind === 'wait' || block.kind === 'workflow' || block.kind === 'code' || block.kind === 'finish'
@@ -356,7 +431,8 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
     } else if (block.kind === 'if') {
       if (progress.container?.kind !== 'if') return undefined;
       frame = { parent: frame, structuralKey: params.keyOfInvocation(ancestry[position]!),
-        blocks: progress.container.selected === 'then' ? block.then : block.otherwise,
+        ...(sourceKey === '$root' ? sequence([{ key: workflowSequenceKeyV1(block.id, progress.container.selected),
+          blocks: block[progress.container.selected] }]) : { blocks: block[progress.container.selected] }),
         scope: progress.invocationPath.scope, ...(frame.item ? { item: frame.item } : {}) };
     } else if (block.kind === 'parallel' || block.kind === 'loop') {
       bodyOwner = block;
