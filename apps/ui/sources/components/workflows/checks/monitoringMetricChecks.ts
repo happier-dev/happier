@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { router } from 'expo-router';
 import type { buildHomeViewCheckReachedOccurrenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import type { AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { mergeAbortSignals } from '@happier-dev/protocol/abortSignal';
 import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -68,7 +69,7 @@ export type MetricCheckRow = Readonly<MetricCheckIdentity & {
         /** Something of the person's own runs then; a Workflow is named by its reference. */
         own?: true;
         workflowRef?: string;
-        homeOccurrence?: Omit<Parameters<typeof buildHomeViewCheckReachedOccurrenceV1>[0], 'at'>;
+        homeOccurrence?: Omit<Parameters<typeof buildHomeViewCheckReachedOccurrenceV1>[0], 'at' | 'triggerId'> & Readonly<{ triggerId: AutomationTriggerId }>;
     }>;
     lastValue: MetricCheckValue<number>;
     unit: MetricCheckValue<string>;
