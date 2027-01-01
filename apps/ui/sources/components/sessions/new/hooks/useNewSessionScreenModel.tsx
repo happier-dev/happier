@@ -5336,7 +5336,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
 
     const templateDraft = useBotTemplateDraft({
         address: isBotDraft ? persistedDraft?.botTemplate : undefined,
-        draftId, scope: draftScope, serverId: targetServerId, machineId: selectedMachineId, directoryKind: launchDirectoryKind,
+        draftId, scope: draftScope, serverId: targetServerId, machineId: selectedMachineId,
         computer: {
             state: selectedMachineReachability === 'unknown' ? 'checking' : selectedMachineOnline ? 'ready' : 'offline',
             ...(selectedMachine?.metadata?.displayName ? { name: selectedMachine.metadata.displayName } : {}),

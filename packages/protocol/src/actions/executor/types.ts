@@ -2089,7 +2089,11 @@ export type HostReviewedChildInvocationServicesV1 = Readonly<{
 }>;
 
 export type SessionCreationHostContinuationV1 = Readonly<{
-  beforeLaunch(birth: Readonly<{ sessionId: string; disposition: 'created' | 'rejoined'; metadataRevision?: number }>): Promise<void>;
+  beforeLaunch(birth: Readonly<{
+    sessionId: string; disposition: 'created' | 'rejoined'; metadataRevision?: number;
+    /** Local to the preparing host, and identical to the Pending message identity. */
+    preparedFirstInputLocalId?: string;
+  }>): Promise<void>;
   /** Local to the preparing host until its Pending envelope is sealed. */
   preparedFirstInput?: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewInitialInputV1;
   hostOnboarding?: Readonly<{ botName?: string; templateName: string; templateVersion: string; authorDisplayName?: string; firstTask?: string }>;

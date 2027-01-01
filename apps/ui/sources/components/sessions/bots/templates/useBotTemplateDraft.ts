@@ -5,7 +5,7 @@ import { BotTemplateInstantiateResultV1Schema,
     type BotTemplateSetupSelectionsV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import type { BotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { isBundledBotTemplateSource } from '@happier-dev/plugins-bot-templates/catalog';
-import { prepareBotTemplateSetupV1, projectBotTemplateInitialTriggersV1 } from '@happier-dev/protocol/bots/templates/botTemplateOperations';
+import { prepareBotTemplateSetupV1 } from '@happier-dev/protocol/bots/templates/botTemplateOperations';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { readSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectSessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -23,7 +23,6 @@ import { readNewSessionDraftFromRepository, writeNewSessionBotTemplateToReposito
 import { subscribeSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { t } from '@/text';
 import type { SessionSpawnNewInitialInputV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { canPrepareBotStartWhileOffline, readUiPreparedBirthTarget } from '@/sync/ops/actions/preparedSessionBirth';
 import { useBotTemplateRecipient } from './useBotTemplateRecipient';
@@ -38,13 +37,12 @@ type HeldSend = Readonly<{ send: ResumeSend; reject(): void }>;
 type NeedValue = BotDraftNeedInputs['value'];
 type SetupNeed = BotDraftNeed & Readonly<{ needKey: string }>;
 
-export function useBotTemplateDraft({ address: openedAddress, draftId, scope, serverId, machineId, computer, directoryKind = 'managed' }: Readonly<{
+export function useBotTemplateDraft({ address: openedAddress, draftId, scope, serverId, machineId, computer }: Readonly<{
     address?: NewSessionDraftBotTemplateV1;
     draftId: string;
     scope?: ServerAccountScope | null;
     serverId?: string | null;
     machineId: string | null;
-    directoryKind?: SessionDirectoryIntentV1['kind'];
     computer: BotTemplateDraftModel['computer'];
 }>) {
     const draftServerId = scope?.serverId;
@@ -99,11 +97,9 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
             return false;
         }
     }, [content, setup]);
-    const hasInitialTriggers = React.useMemo(() =>
-        projectBotTemplateInitialTriggersV1(content?.pausedWorkflows).length > 0, [content?.pausedWorkflows]);
     const recipientAccountId = execution.binding?.scope.accountId;
     const offlineTarget = canPrepareSetup && computer.state === 'offline' && serverId && machineId && recipientAccountId
-        ? JSON.stringify([releaseKey, serverId, recipientAccountId, machineId, directoryKind, hasInitialTriggers]) : null;
+        ? JSON.stringify([releaseKey, serverId, recipientAccountId, machineId]) : null;
     const [preparedTarget, setPreparedTarget] = React.useState<{ key: string; startsWhenOn: boolean } | null>(null);
     const preparedTargetRead = React.useRef<{ key: string; read: () => Promise<boolean> } | null>(null);
     React.useEffect(() => {
@@ -115,7 +111,7 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
             try {
                 const target = await readUiPreparedBirthTarget(account, machineId, controller.signal);
                 if (controller.signal.aborted) return false;
-                const startsWhenOn = canPrepareBotStartWhileOffline(target, { directoryKind, hasInitialTriggers });
+                const startsWhenOn = canPrepareBotStartWhileOffline(target);
                 setPreparedTarget({ key: offlineTarget, startsWhenOn });
                 return startsWhenOn;
             } finally {
@@ -134,7 +130,7 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
             preparedTargetRead.current = null;
             controller.abort();
         };
-    }, [directoryKind, hasInitialTriggers, machineId, offlineTarget, recipientAccountId, serverId]);
+    }, [machineId, offlineTarget, recipientAccountId, serverId]);
     const readOfflinePreparation = React.useCallback(async () => {
         const current = preparedTargetRead.current;
         return current !== null && current.key === offlineTarget

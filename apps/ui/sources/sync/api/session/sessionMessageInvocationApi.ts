@@ -217,15 +217,27 @@ export async function readConflictingSessionMessageArrival(
 
 /** Whether the Home has a conversation message under this exact id; its content stays unread. */
 export async function hasSessionMessageAtHome({
-    localId, requireConfirmedAbsence, ...input
-}: SourceTranscriptScope & Readonly<{ localId: string; requireConfirmedAbsence?: boolean }>): Promise<boolean> {
+    localId, requireConfirmedAbsence, requireTurnStartWitness, ...input
+}: SourceTranscriptScope & Readonly<{
+    localId: string; requireConfirmedAbsence?: boolean; requireTurnStartWitness?: true;
+}>): Promise<boolean> {
     return runWithServerAccountScopeRequestGuard({ ...input, staleError: () => new Error('Composer submission retired') }, async guard =>
         runWithServerRequestAuthorityForServerAccountScope({ scope: input.scope,
             activeRequest: async () => { throw new Error('Source transcript requires captured Account authority'); },
         }, async authority => {
-            const response = await readSessionMessageByLocalId(authority.request, input.sessionId, localId, guard.signal);
+            // A runner can take the input even when Home retains only its Pending turn witness.
+            const response = await readSessionMessageByLocalId(authority.request, input.sessionId, localId, guard.signal,
+                requireTurnStartWitness);
             guard.check();
-            if (response.ok) return true;
+            if (response.ok) {
+                if (!requireTurnStartWitness) return true;
+                const answer: unknown = await response.json();
+                guard.check();
+                const row = isRecord(answer) && isRecord(answer.message) ? answer.message : null;
+                if (!row || row.localId !== localId) throw new Error('Session message identity unavailable');
+                return row.messageRole === 'user' && !row.sidechainId && !row.notDelivered && !row.inputDeliveryIssue
+                    && typeof row.turnStartWitnessId === 'string' && row.turnStartWitnessId.length > 0;
+            }
             if (response.status === 404) {
                 if (!requireConfirmedAbsence) return false;
                 const absence: unknown = await response.json().catch(() => undefined);

@@ -5,7 +5,9 @@ import { readBuiltInLegacyConnectedAccountServiceKeyIngress,
   type ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import { mergeMachineSetupsV1, type MachineSetupV1 } from '../../machines/managed/machineSetupV1.js';
 import type { MachineSetupObservationV1 } from '../../machines/setup/machineSetupObservationV1.js';
-import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
+import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { buildBotMemoryUpkeepInitialTriggerV1 } from '../../workflows/builtins/examples.js';
 import { automationScheduleFields } from '../../automations/automationSchedule.js';
 import { canonicalizeAutomationSessionLifecycleStructuralConfiguration,
@@ -44,6 +46,13 @@ export function projectBotTemplateInitialTriggerV1(
 
 export function projectBotTemplateInitialTriggersV1(workflows: BotTemplateContentV1['pausedWorkflows']) {
   return (workflows ?? []).flatMap(workflow => workflow.kind === 'sourceBound' ? [] : [projectBotTemplateInitialTriggerV1(workflow)]);
+}
+
+/** Bind the retained starter projection to the Session that accepted it. */
+export function computeBotTemplateStarterSetupDigestV1(initialTriggers: readonly SessionInitialTriggerV1[]): string {
+  return computeCanonicalDomainSeparatedDigest('happier:bot-template:starter-setup:v1', [
+    createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(initialTriggers)),
+  ]);
 }
 
 type SavedTrigger = WorkflowTriggerSetV1['triggers'][number];

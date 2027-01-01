@@ -22,7 +22,7 @@ import { numberSessionPresetName } from '../../profiles/v2/schema.js';
 import { BotTemplateInstantiateInputV1Schema, type BotTemplatePreviewResultV1, type BotTemplatePetOutcomeV1,
   type BotTemplateSavedSetupV1 } from './botTemplateActionsV1.js';
 import type { BotTemplateOperationPortV1 } from './botTemplateOperations.js';
-import { projectBotTemplateInitialTriggersV1, projectBotTemplatePostBirthNeedsV1, prepareBotTemplateSetupV1, applyBotTemplateMcpSetupV1, buildBotTemplateMachineSetupPlanInputV1 } from './templateSetupV1.js';
+import { computeBotTemplateStarterSetupDigestV1, projectBotTemplateInitialTriggersV1, projectBotTemplatePostBirthNeedsV1, prepareBotTemplateSetupV1, applyBotTemplateMcpSetupV1, buildBotTemplateMachineSetupPlanInputV1 } from './templateSetupV1.js';
 import { bestEffortReportBotTemplateAcceptedVersionV1 } from './templateAcceptedVersionsV1.js';
 import type { BotTemplateAcceptedVersionReporterV1 } from './templateAcceptedVersionsV1.js';
 import { MachineSetupPlanResultV1Schema, MachineSetupApplyResultV1Schema, machineSetupApplyTargetFromPlanV1,
@@ -134,7 +134,7 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
     const initialTriggers = projectBotTemplateInitialTriggersV1(content.pausedWorkflows);
     const postBirthNeeds = projectBotTemplatePostBirthNeedsV1(content.needs, content.pausedWorkflows);
     const spawnInput = SessionSpawnNewMachineActionInputV2Schema.parse({ ...creationSelection, profileId: presetInput.profile.id,
-      ...(initialTriggers.length ? { initialTriggers } : {}),
+      ...(!preparedFirstInput && initialTriggers.length ? { initialTriggers } : {}),
       ...(setup.connectedServices ? { connectedServices: { ...setup.connectedServices, bindingsByServiceId: {
         ...creationSelection.connectedServices?.bindingsByServiceId, ...setup.connectedServices.bindingsByServiceId,
       } } } : {}),
@@ -349,7 +349,11 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
                 acceptedBase: { serverId, artifactId: baseId },
                 installedRole: { id: role.roleId, revision: role.revision },
                 installedPreset: { id: preset.id, revision: preset.revision }, skillIds, mcpServerIds,
-                ...postBirthNeeds, follow: true };
+                ...postBirthNeeds,
+                ...(initialTriggers.length && birth.preparedFirstInputLocalId
+                  ? { starterSetup: { firstInputLocalId: birth.preparedFirstInputLocalId,
+                    initialTriggersDigest: computeBotTemplateStarterSetupDigestV1(initialTriggers) } } : {}),
+                follow: true };
               const instance: BotTemplateInstance = resolved.source.kind === 'registry'
                 ? { v: 2, source: resolved.source, ...instanceFields }
                 : { v: 1, source: resolved.source, ...instanceFields };

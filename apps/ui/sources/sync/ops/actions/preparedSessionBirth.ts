@@ -187,13 +187,8 @@ export async function readUiPreparedBirthTarget(account: LazyActionAccountContex
         preparedFirstExecutorPin, canPrepareWhileOffline };
 }
 
-export function canPrepareBotStartWhileOffline(
-    target: Awaited<ReturnType<typeof readUiPreparedBirthTarget>>,
-    plan: Readonly<{ directoryKind: SpawnInput['directory']['kind']; hasInitialTriggers: boolean }>,
-): boolean {
-    if (!target || target === 'scoped' || !target.canPrepareWhileOffline) return false;
-    // Pending resumes the committed Session. The App can add these triggers before admission only when it already owns the Session folder.
-    return !plan.hasInitialTriggers || (plan.directoryKind === 'path' && target.writesSessionSelf);
+export function canPrepareBotStartWhileOffline(target: Awaited<ReturnType<typeof readUiPreparedBirthTarget>>): boolean {
+    return Boolean(target && target !== 'scoped' && target.canPrepareWhileOffline);
 }
 
 function buildHostOnboardingRecord(hostOnboarding: NonNullable<SessionCreationHostContinuationV1['hostOnboarding']>) {
@@ -220,7 +215,7 @@ function buildAuthoredFirstInputRecord(input: PreparedFirstInput & { text: strin
 /** Both prepared first inputs use the Session's ordinary Pending admission and storage. */
 async function submitPreparedFirstInput(
     account: LazyActionAccountContext,
-    args: Pick<SpawnArgs, 'sessionCreationTag' | 'signal'>,
+    args: Readonly<{ localId: string; signal?: AbortSignal }>,
     input: PreparedPendingInput,
     { accountMode, encryption }: Awaited<ReturnType<LazyActionAccountContext['resolveAccountEncryption']>>,
     session: Readonly<{ sessionId: string; dataEncryptionKey?: string | null }>,
@@ -229,7 +224,7 @@ async function submitPreparedFirstInput(
     prepareRequesterBootstrap?: () => Promise<NonNullable<SessionPendingTemplateOnboardingInputV1['requesterBootstrap']>>,
 ): Promise<Readonly<{ result: SessionSpawnNewInitialInputDispositionV1; waiting?: SessionPendingPreparedFirstWaitingV1 }>> {
     const { record, preparedFirstMessage } = input;
-    const localId = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: args.sessionCreationTag });
+    const { localId } = args;
     const usageTimingV1 = projectUsageSessionMessageTimingV1({ sessionId: session.sessionId,
         message: { id: localId, localId, content: record } });
     let sessionEncryption = null;
@@ -323,7 +318,9 @@ async function startOrdinaryTemplateSession<TStarted>(
             await attachPreparedSessionTriggers(birth, initialTriggers, ordinary.workflowAction);
         },
         submitInitialInput: async birth => hostOnboarding
-            ? (await submitPreparedFirstInput(account, args, { record: buildHostOnboardingRecord(hostOnboarding) },
+            ? (await submitPreparedFirstInput(account, { signal: args.signal,
+                localId: buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: args.sessionCreationTag }) },
+            { record: buildHostOnboardingRecord(hostOnboarding) },
                 await account.resolveAccountEncryption(args.signal), { sessionId, dataEncryptionKey: birth.value },
                 input.executionTarget.machineId)).result
             : started.initialInput,
@@ -427,15 +424,14 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
         return { type: 'error', code: 'permission_denied', retryable: false };
     }
     const target = await readUiPreparedBirthTarget(account, input.executionTarget.machineId, args.signal);
-    if (preparedFirstInput && !canPrepareBotStartWhileOffline(target, {
-        directoryKind: input.directory.kind, hasInitialTriggers: Boolean(input.initialTriggers?.length),
-    })) {
+    if (preparedFirstInput && !canPrepareBotStartWhileOffline(target)) {
         return { type: 'error', code: 'target_unavailable', retryable: true };
     }
     if (target && ordinary && !preparedFirstInput && (target === 'scoped' || !hostOnboarding)) {
         return startOrdinaryTemplateSession(account, args, input, continuation, hostOnboarding, ordinary);
     }
     if (!target || target === 'scoped') return { type: 'error', code: 'target_unavailable', retryable: true };
+    const localId = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: args.sessionCreationTag });
     let firstInput: PreparedPendingInput;
     if (preparedFirstInput) {
         if (hostOnboarding || input.initialInput || !canPrepareBotFirstInputWhileOffline(preparedFirstInput)) {
@@ -599,8 +595,8 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
                 account.assertCurrent();
                 assertSessionInitialAccessCanProceed(prepared.status);
             }
-            await continuation.beforeLaunch(birth);
-            if (ordinary && input.directory.kind === 'path' && hasOwnSessionContentRoot(birth.value.dataEncryptionKey)) {
+            await continuation.beforeLaunch({ ...birth, ...(preparedFirstInput ? { preparedFirstInputLocalId: localId } : {}) });
+            if (!preparedFirstInput && ordinary && input.directory.kind === 'path' && hasOwnSessionContentRoot(birth.value.dataEncryptionKey)) {
                 await attachPreparedSessionTriggers(birth, input.initialTriggers ?? [], ordinary.workflowAction);
             }
         },
@@ -611,7 +607,7 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
                 return { status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false };
             }
             if (!usesOwnRoot && writesSessionSelf) await requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, accountEncryptionMode: accountMode, machine });
-            const submitted = await submitPreparedFirstInput(account, args, firstInput, accountEncryption, { sessionId: birth.sessionId,
+            const submitted = await submitPreparedFirstInput(account, { localId, signal: args.signal }, firstInput, accountEncryption, { sessionId: birth.sessionId,
                 dataEncryptionKey: birth.value.dataEncryptionKey }, input.executionTarget.machineId, async () => {
                 const seal = usesOwnRoot ? undefined : checkedSealer ?? prepareSealer();
                 const requesterCredentials = !seal ? undefined : await prepareRequesterAccountCredentials(account, {
@@ -633,7 +629,7 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
             return submitted.result;
         },
     }).finally(() => accountOwnerContent.release?.());
-    if (ordinary && input.directory.kind !== 'path' && input.initialTriggers?.length
+    if (!preparedFirstInput && ordinary && input.directory.kind !== 'path' && input.initialTriggers?.length
         && hasOwnSessionContentRoot(result.birth.value.dataEncryptionKey)
         && (result.initialInput.status === 'accepted' || result.initialInput.status === 'alreadyAccepted')) {
         await waitForPreparedSessionFolder(account, result.birth.sessionId, machine.id, result.initialInput.localId, args.signal);

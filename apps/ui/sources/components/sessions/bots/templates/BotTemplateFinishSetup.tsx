@@ -5,7 +5,8 @@ import type {
     BotTemplateAccountNeedV1, BotTemplateChannelNeedV1, BotTemplateInstance, BotTemplateMcpNeedV1,
     BotTemplatePausedWorkflowV1, BotTemplateSoftwareNeedV1, BotTemplateSourceWorkflowV1,
 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
-import { projectBotTemplateInitialTriggerV1, readBotTemplateSavedStarterTriggerV1, type BotTemplateSoftwareFactV1 } from '@happier-dev/protocol/bots/templates/templateSetupV1';
+import { computeBotTemplateStarterSetupDigestV1, projectBotTemplateInitialTriggerV1, projectBotTemplateInitialTriggersV1,
+    readBotTemplateSavedStarterTriggerV1, type BotTemplateSoftwareFactV1 } from '@happier-dev/protocol/bots/templates/templateSetupV1';
 import type { SessionTriggerPullRequestLinksV1, WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -26,7 +27,11 @@ import { resolvePluginContextualResourceBinding } from '@/components/plugins/sur
 import { useSessionAddressForSessionId, useSessionPluginRuntime } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
-import { writeAccountTriggerEnabled, type WorkflowTriggerWriteResult } from '@/sync/domains/workflows/workflowTriggerActions';
+import { addWorkflowTrigger, writeAccountTriggerEnabled, type WorkflowTriggerWriteResult } from '@/sync/domains/workflows/workflowTriggerActions';
+import { hasSessionMessageAtHome } from '@/sync/api/session/sessionMessageInvocationApi';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
@@ -61,6 +66,7 @@ type SetupFailure = ChannelFailure
     | Readonly<{ kind: 'mcpCatalog'; snapshot: ReturnType<typeof useMcpServerCatalogForServer> }>
     | Readonly<{ kind: 'automationRead'; failure: ReturnType<typeof useWorkflowTriggerSets>['failure'] }>
     | Readonly<{ kind: 'automationSource'; code: WorkflowTriggerSetV1['sourceUnavailableCode'] }>
+    | Readonly<{ kind: 'starterSetup'; failure: unknown }>
     | Readonly<{ kind: 'automationLinks'; links: Extract<SessionTriggerPullRequestLinksV1, { status: string }> }>
     | Readonly<{ kind: 'home'; resolution: HomeFailure }>;
 
@@ -84,6 +90,89 @@ type ConnectionStep =
     | SetupStep<'channel', BotTemplateChannelNeedV1>;
 
 type Starter = Exclude<BotTemplatePausedWorkflowV1, { kind: 'sourceBound' }>;
+const NO_STARTERS: readonly Starter[] = [];
+
+function starterTriggerId(sessionId: string, key: string) {
+    return AutomationTriggerIdSchema.parse(deriveWorkflowReplacementId(['bot-template-starter', sessionId, key]));
+}
+
+function readStarterById(id: string, sessionId: string, sets: readonly WorkflowTriggerSetV1[]) {
+    for (const automation of sets) {
+        if (automation.scopeSessionId !== sessionId) continue;
+        const trigger = automation.triggers.find(trigger => trigger.id === id);
+        if (trigger) return { automation, trigger };
+    }
+}
+
+function useInstallPausedStarters(session: Session, instance: BotTemplateInstance, starters: readonly Starter[] | null,
+    accountLifetime: ServerAccountScopeLifetime | null, workflowRead: ReturnType<typeof useWorkflowTriggerSets>): SetupStatus | null {
+    const { id: sessionId } = session;
+    const pending = instance.starterSetup?.completed !== true ? instance.starterSetup?.firstInputLocalId : undefined;
+    const digest = instance.starterSetup?.initialTriggersDigest;
+    const releaseChanged = React.useMemo(() => Boolean(pending && starters
+        && computeBotTemplateStarterSetupDigestV1(projectBotTemplateInitialTriggersV1(starters)) !== digest),
+    [pending, starters, digest]);
+    const [witness, setWitness] = React.useState<{ accountLifetime: ServerAccountScopeLifetime; localId: string } | null>(null);
+    const taken = witness?.accountLifetime === accountLifetime && witness?.localId === pending;
+    const [completed, setCompleted] = React.useState(false);
+    const [failure, setFailure] = React.useState<{ cause: unknown } | null>(null);
+    const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
+    const canFinish = Boolean(pending && starters?.length && !releaseChanged && !completed && !session.archivedAt
+        && isSessionAccessOwner(session.access, session.accessLevel));
+    const seq = canFinish && !taken ? session.seq : undefined;
+    const pendingVersion = canFinish && !taken ? session.pendingVersion : undefined;
+    React.useEffect(() => {
+        if (!canFinish || !pending || taken || !accountLifetime?.isCurrent()) return;
+        const controller = new AbortController();
+        setFailure(null);
+        void hasSessionMessageAtHome({ scope: accountLifetime.scope, isCurrent: accountLifetime.isCurrent,
+            sessionId, localId: pending, signal: controller.signal, requireTurnStartWitness: true }).then(result => {
+            if (result && !controller.signal.aborted && accountLifetime.isCurrent()) {
+                setWitness({ accountLifetime, localId: pending });
+            }
+        }).catch(cause => {
+            if (!controller.signal.aborted && accountLifetime.isCurrent()) setFailure({ cause });
+        });
+        return () => controller.abort();
+    }, [canFinish, pending, taken, accountLifetime, sessionId, seq, pendingVersion, attempt]);
+    const { acknowledge, status } = workflowRead;
+    const { serverId, artifactId } = instance.acceptedBase;
+    const version = instance.acceptedVersion;
+    React.useEffect(() => {
+        if (!canFinish || !starters || !pending || !taken || !accountLifetime?.isCurrent() || status !== 'ready') return;
+        const controller = new AbortController();
+        const isCurrent = () => !controller.signal.aborted && accountLifetime.isCurrent();
+        setFailure(null);
+        const finish = async () => {
+            for (const starter of starters) {
+                if (!isCurrent()) return;
+                const newTriggerId = starterTriggerId(sessionId, starter.key);
+                const written = await addWorkflowTrigger({ ...projectBotTemplateInitialTriggerV1(starter),
+                    lifetimeSession: { sessionId } }, { accountLifetime, newTriggerId, signal: controller.signal });
+                if (isCurrent()) acknowledge(written.set);
+            }
+            if (!isCurrent()) return;
+            const { sync } = await whenSyncRuntimeReady();
+            if (!isCurrent()) return;
+            await sync.patchSessionMetadataWithRetry(sessionId, current => {
+                const latest = readSessionStateFieldFromMetadata(current, 'intent.templateInstance');
+                if (!latest || latest.acceptedVersion !== version || latest.acceptedBase.serverId !== serverId
+                    || latest.acceptedBase.artifactId !== artifactId || latest.starterSetup?.firstInputLocalId !== pending
+                    || latest.starterSetup.completed) return current;
+                return { ...current, ...writeSessionStateFieldToMetadata(current, 'intent.templateInstance', {
+                    ...latest, starterSetup: { ...latest.starterSetup, completed: true },
+                }) };
+            }, { accountLifetime, shouldContinue: isCurrent });
+            if (isCurrent()) setCompleted(true);
+        };
+        void finish().catch(cause => { if (isCurrent()) setFailure({ cause }); });
+        return () => controller.abort();
+    }, [canFinish, pending, taken, accountLifetime, status, acknowledge, starters,
+        sessionId, serverId, artifactId, version, attempt]);
+    if (!pending || completed) return null;
+    if (releaseChanged) return UNAVAILABLE;
+    return failure ? { ...UNAVAILABLE, failure: { kind: 'starterSetup', failure: failure.cause }, retry } : OPEN;
+}
 export type StarterTurnOnResult = Readonly<{ kind: 'written'; result: WorkflowTriggerWriteResult }>
     | Readonly<{ kind: 'refused'; failure: WorkflowActionError }>;
 type SavedSchedule = Extract<WorkflowTriggerSetV1['triggers'][number], { kind: 'schedule' }>;
@@ -206,15 +295,19 @@ function TemplateSetupRead({ instance, session, serverId, metadata, onRevealComp
     const accepted = preview?.release.version === instance.acceptedVersion ? preview.release.content : null;
     const { resolution } = execution;
     const unavailableAccount = resolution.kind === 'bound' || resolution.kind === 'resolving' ? undefined : { failure: resolution };
-    const template: TemplateRead = unavailableAccount ? { status: 'unavailable', refusal: null, ...unavailableAccount }
-        : failed || (preview && !accepted) ? { status: 'unavailable', refusal, retry: refusal ? undefined : reload }
-        : accepted ? { status: 'ready' } : { status: 'loading' };
     const needs = accepted?.needs;
-    const starters = accepted?.pausedWorkflows?.filter(workflow => workflow.kind !== 'sourceBound') ?? [];
+    const pausedWorkflows = accepted?.pausedWorkflows;
+    const starters = React.useMemo(() => pausedWorkflows?.filter(workflow => workflow.kind !== 'sourceBound') ?? NO_STARTERS,
+        [pausedWorkflows]);
     const workflows = instance.sourceWorkflowNeeds ?? [];
     const needsPullRequests = workflows.some(workflow => workflow.source.trigger.kind !== 'pluginEvent');
     const workflowRead = useWorkflowTriggerSets(starters.length > 0 || needsPullRequests ? { lifetimeSession: { sessionId: session.id } } : null,
         execution.binding ?? null, { unavailableAccount });
+    const starterSetup = useInstallPausedStarters(session, instance, accepted ? starters : null, execution.binding ?? null, workflowRead);
+    const template: TemplateRead = unavailableAccount ? { status: 'unavailable', refusal: null, ...unavailableAccount }
+        : failed || (preview && !accepted) ? { status: 'unavailable', refusal, retry: refusal ? undefined : reload }
+        : !starters.length && starterSetup?.status === 'unavailable' ? { status: 'unavailable', refusal: null }
+        : accepted ? { status: 'ready' } : { status: 'loading' };
     const address = { serverId, sessionId: session.id };
     const revealControl = (key: string) => {
         onRevealComposer?.();
@@ -272,7 +365,9 @@ function TemplateSetupRead({ instance, session, serverId, metadata, onRevealComp
     const openAutomations = onOpenAutomations ?? (() => router.push(buildSessionAutomationsRouteHref({ ...address, cockpitEnabled }) as never));
     const starterSteps = starters.map((need): StarterStep => {
         const initial = projectBotTemplateInitialTriggerV1(need);
-        const attachment = readBotTemplateSavedStarterTriggerV1(initial, session.id, workflowRead.sets);
+        const attachment = instance.starterSetup
+            ? readStarterById(starterTriggerId(session.id, need.key), session.id, workflowRead.sets)
+            : readBotTemplateSavedStarterTriggerV1(initial, session.id, workflowRead.sets);
         const automation = attachment?.automation;
         const saved = attachment?.trigger;
         const enabled = automation?.enabled && saved?.enabled;
@@ -281,8 +376,8 @@ function TemplateSetupRead({ instance, session, serverId, metadata, onRevealComp
             : workflowRead.status === 'failed' ? { ...UNAVAILABLE, failure: { kind: 'automationRead', failure: workflowRead.failure },
                 retry: workflowRead.retryable ? workflowRead.retry : undefined }
             : automation?.health === 'source_unavailable' ? { ...UNAVAILABLE, failure: { kind: 'automationSource', code: automation.sourceUnavailableCode } }
-            : enabled ? COMPLETE : OPEN;
-        const turnOn = state.status === 'open' && automation && saved && binding
+            : starterSetup ?? (enabled ? COMPLETE : OPEN);
+        const turnOn = !starterSetup && state.status === 'open' && automation && saved && binding
             ? async (): Promise<StarterTurnOnResult> => {
                 let result: WorkflowTriggerWriteResult;
                 try {

@@ -264,7 +264,7 @@ it.each([
 it.each([
     { mode: 'plain', outcome: 'accepted' }, { mode: 'plain', outcome: 'lost_response' },
     { mode: 'plain', outcome: 'prepared_first' }, { mode: 'e2ee', outcome: 'prepared_first' },
-    { mode: 'e2ee', outcome: 'prepared_first_managed_trigger' }, { mode: 'e2ee', outcome: 'prepared_first_unconfirmed_installation' },
+    { mode: 'e2ee', outcome: 'prepared_first_unconfirmed_installation' },
     { mode: 'plain', outcome: 'rejoined' }, { mode: 'plain', outcome: 'retired' },
     { mode: 'e2ee', outcome: 'accepted' }, { mode: 'e2ee', outcome: 'unconfirmed_installation' }, { mode: 'e2ee', outcome: 'team' },
     { mode: 'e2ee', outcome: 'own_root' }, { mode: 'e2ee', outcome: 'own_root_known_folder' },
@@ -273,9 +273,8 @@ it.each([
     { mode: 'e2ee', outcome: 'own_root_current' },
     { mode: 'e2ee', outcome: 'restricted' }, { mode: 'e2ee', outcome: 'ephemeral' },
 ] as const)('commits prepared browser birth before content and host onboarding without Machine RPC ($mode/$outcome)', async ({ mode, outcome }) => {
-    const waitsForTriggerFolder = outcome === 'prepared_first_managed_trigger';
     const unconfirmedPreparedTarget = outcome === 'prepared_first_unconfirmed_installation';
-    const preparedFirst = outcome === 'prepared_first' || waitsForTriggerFolder || unconfirmedPreparedTarget;
+    const preparedFirst = outcome === 'prepared_first' || unconfirmedPreparedTarget;
     const unconfirmedInstallation = outcome === 'unconfirmed_installation' || unconfirmedPreparedTarget;
     const firstInput = { text: 'Start by summarizing the latest test results.' };
     const ordinarySetupBirth = mode === 'plain' && outcome === 'accepted';
@@ -331,7 +330,7 @@ it.each([
     const input = SessionSpawnNewInputV2Schema.parse({ creationKey,
         executionTarget: { serverId, machineId: 'asleep-machine' },
         directory: knownOwnFolder ? { kind: 'path', path: '/repo/bot' } : { kind: 'managed' },
-        ...(knownOwnFolder || waitsForTriggerFolder ? { initialTriggers: [initialTrigger] } : {}),
+        ...(knownOwnFolder ? { initialTriggers: [initialTrigger] } : {}),
         profileId: 'birth-preset',
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         identity: { bot: { kind: 'bot' }, createdAsBot: true }, memoryEnabled: false,
@@ -579,7 +578,7 @@ it.each([
         expect(events).toEqual(['birth', 'machine-binding']);
         return;
     }
-    if (waitsForTriggerFolder || unconfirmedPreparedTarget) {
+    if (unconfirmedPreparedTarget) {
         expect(await run()).toEqual({ type: 'error', code: 'target_unavailable', retryable: true });
         expect(events).toEqual([]);
         return;
@@ -810,7 +809,14 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
                     remote: { url: { baseUrl: { kind: 'literal', value: 'https://example.com/mcp' }, query: [] },
                         headers: { 'X-Docs-Topic': { kind: 'input', key: 'topic' } } },
                     inputs: [{ key: 'topic', label: 'Topic', purpose: 'Select documentation', secret: false, required: true }] } }] },
-            ...((scopedCustodian || preparedOwnFolder) ? { pausedWorkflows: [{ kind: 'memoryUpkeep' as const, key: 'upkeep' }] } : {}),
+            ...((scopedCustodian || preparedFirstText) ? { pausedWorkflows: [
+                ...(preparedFirstText ? ['one', 'two'].map(key => ({
+                    kind: 'inline' as const, key, title: 'Review the work',
+                    definition: { version: 1 as const, defaults: {}, blocks: [{ kind: 'action' as const, id: 'notice',
+                        actionId: 'notifications.notify_me', input: { message: { kind: 'literal' as const, value: 'Review the work' } } }] },
+                    trigger: { kind: 'schedule' as const, schedule: { kind: 'interval' as const, everyMs: 1800000, scheduleExpr: null, timezone: null } },
+                })) : [{ kind: 'memoryUpkeep' as const, key: 'upkeep' }]),
+            ] } : {}),
             firstTask: 'Review my change' } } } satisfies BotTemplateArtifactV1;
     const seed = await captureLazyActionAccountContext(serverId);
     if (!seed) throw new Error('Missing Home');
@@ -838,6 +844,7 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
         installationId: 'asleep-installation', ...machineRowKeysFixture(installationKeys, 'asleep-installation'), installationPublicKey: refused ? null : encodeBase64(installationKeys.publicKey, 'base64'),
         ...(mode === 'e2ee' ? confirmedBirthInstallation('offline-template-machine', new Uint8Array(32).fill(7), 'srv_template_birth', 'asleep-installation') : {}),
     } } });
+    let authoredLocalId: string | undefined;
     const expectBearer = (init: RequestInit | undefined) => {
         expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${credentials.token}`);
     };
@@ -925,6 +932,7 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
             expect(Object.keys(request)).toEqual(['request']);
             if (scopedCustodian) expect(request.request).not.toHaveProperty('requesterBootstrap');
             if (preparedFirstText) {
+                authoredLocalId = request.request.localId;
                 expect(request.request).toMatchObject({ preparedFirstMessage: true, targetMachineId: 'offline-template-machine' });
                 const expected = { role: 'user', content: { type: 'text', text: preparedFirstText } };
                 const content = request.request.content;
@@ -967,7 +975,7 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
     } });
     const automations = createWorkflowAutomationHttpBoundary();
     const startRequests: unknown[] = [];
-    if (scopedAccess || preparedOwnFolder) {
+    if (scopedAccess || preparedFirstText) {
         for (const path of ['/v3/automations', '/v3/automations/query']) homes.answer(serverId, `POST ${path}`, { select: async (_raw, http) => {
             const response = await automations.handle(new URL(http.url), http.init);
             if (!response) throw new Error('Missing Automation boundary');
@@ -1138,10 +1146,12 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
     expect(events.filter(event => event === 'onboarding')).toHaveLength(1);
     if (preparedOwnFolder) {
         expect(owner.system?.sessionCreationCorrespondenceV1?.recipe.execution.directory).toEqual({ kind: 'path', path: '/repo/bot' });
-        expect(automations.creates).toHaveLength(1);
-        expect(automations.creates[0]).toMatchObject({ scopeSessionId: sessionId, triggers: [{ trigger: { kind: 'schedule', enabled: false } }] });
-        expect(events.indexOf('automation')).toBeLessThan(events.indexOf('onboarding'));
     } else if (mode === 'e2ee') expect(events).toContain('audience');
+    if (preparedFirstText) {
+        expect(authoredLocalId).toBeTypeOf('string');
+        expect(instance).toMatchObject({ starterSetup: { firstInputLocalId: authoredLocalId } });
+        expect(automations.creates).toHaveLength(0);
+    }
     expect(homes.requestsFor('/v1/actions/template.instantiate/execution-authorization')).toHaveLength(0);
     expect(homes.requests.filter(request => request.path.includes('/machines/') && request.path !== '/v1/machines/read-batch'
         && !(request.method === 'GET' && request.path === '/v1/machines/offline-template-machine'))).toEqual([]);
