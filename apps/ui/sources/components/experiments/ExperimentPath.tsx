@@ -52,9 +52,11 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
     }, [pictures, size, small, view]);
     // The words stand where the line is free of steps and pictures; beside a step they would run into it.
     const [targetWidth, setTargetWidth] = React.useState(0);
-    const targetLeft = layout?.targetWords.find(([from, to]) => to - from >= targetWidth)?.[0] ?? 0;
+    const targetLeft = layout?.targetWords.find(([from, to]) => to - from >= targetWidth)?.[0] ?? (layout?.earlier ? null : 0);
     // Beside the line of a new target its words have the room over the tries that were judged by the old one.
-    const targetBeside = layout?.earlier && layout.earlier.until >= targetWidth ? layout.earlier.until - targetWidth : null;
+    const targetBeside = layout?.earlier && layout.earlier.until - layout.earlier.wordsFrom >= targetWidth ? layout.earlier.until - targetWidth : null;
+    // An easier target can lie inside the steps that stand already. Then its words stand at the edge.
+    const targetUnplaced = !small && targetBeside === null && targetLeft === null;
     const patternId = React.useId().replace(/[^a-zA-Z0-9]/g, '');
     const { measure } = view;
     const ink = theme.colors.text.primary;
@@ -73,9 +75,9 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
         <View testID={props.testID} style={[styles.root, small ? styles.small : null]}>
             {small ? null : <View style={styles.edge}>
                 <View style={styles.header}>{props.header}</View>
-                {measure.target !== null && layout !== null && layout.targetY === null
-                    ? <EdgeNote text={t('experiments.goodEnough', { target: measure.formatTarget(measure.target) })} /> : null}
-                {aimOpen ? <EdgeNote text={t('experiments.aim', { value: measure.format(measure.aim!) })} /> : null}
+                {measure.target !== null && layout !== null && (layout.targetY === null || targetUnplaced)
+                    ? <EdgeNote beyond={layout.targetY === null} text={t('experiments.goodEnough', { target: measure.formatTarget(measure.target) })} /> : null}
+                {aimOpen ? <EdgeNote beyond text={t('experiments.aim', { value: measure.format(measure.aim!) })} /> : null}
             </View>}
             <View style={styles.canvas} onLayout={onLayout}>
                 {view.before.value === null && size.height > 0 ? (
@@ -147,8 +149,8 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                         })}
                         <Line x1={0} x2={size.width} y1={layout.groundY} y2={layout.groundY} stroke={ink} strokeOpacity={0.16} />
                     </Svg>
-                    {layout.targetY === null || measure.target === null ? null : (
-                        <View testID="experiment-target-words" style={[styles.target, targetBeside === null ? { top: layout.targetY - TARGET_WORDS_PX, left: targetLeft === 0 ? 0 : targetLeft + theme.space.s8 } : { top: layout.targetY - TARGET_WORDS_PX / 2, left: targetBeside }]} pointerEvents="none"
+                    {layout.targetY === null || measure.target === null || targetUnplaced ? null : (
+                        <View testID="experiment-target-words" style={[styles.target, targetBeside === null ? { top: layout.targetY - TARGET_WORDS_PX, left: targetLeft ? targetLeft + theme.space.s8 : 0 } : { top: layout.targetY - TARGET_WORDS_PX / 2, left: targetBeside }]} pointerEvents="none"
                             onLayout={(event) => setTargetWidth(Math.ceil(event.nativeEvent.layout.width) + theme.space.s8)}>
                             {layout.targetReached ? <Icon name="check" size={ICON_SIZE.xs} color={reached} /> : null}
                             <Text variant="body" emphasis="medium" numberOfLines={1} style={layout.targetReached ? { color: reached } : undefined}>
@@ -216,11 +218,11 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
     );
 });
 
-function EdgeNote(props: Readonly<{ text: string }>) {
+function EdgeNote(props: Readonly<{ text: string; beyond: boolean }>) {
     const { theme } = useUnistyles();
     return (
         <View style={styles.edgeNote}>
-            <Icon name="arrow-up" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+            {props.beyond ? <Icon name="arrow-up" size={ICON_SIZE.xs} color={theme.colors.text.secondary} /> : null}
             <Text variant="body" style={styles.quiet}>{props.text}</Text>
         </View>
     );

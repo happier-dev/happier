@@ -289,7 +289,7 @@ describe('experiment Run page evidence', () => {
         expect(view.moved).toEqual({ value: 2.6, sameAsToday: false });
         expect(view.before).toMatchObject({ value: 2.6, readings: [2.6] });
         expect(view.tries[0]).toMatchObject({ value: 2.4, baseId: null, name: 'Change 1', readings: [{ label: 'before', value: 2.6, values: [2.6] }, { label: 'with', value: 2.4 }] });
-        expect(describeExperimentHeadline(view).sentence).toBe(t('experiments.headlineBetterSoFar', { now: '2.4', before: '2.6 seconds' }));
+        expect(describeExperimentHeadline(view).sentence).toBe(`${t('experiments.headlineBetterSoFar', { now: '2.4', before: '2.6 seconds' })}.`);
     });
 
     it('knows that the round before kept nothing when it measured the starting version twice', async () => {

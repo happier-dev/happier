@@ -38,7 +38,7 @@ export type ExperimentPathLayout = Readonly<{
     targetWords: readonly (readonly [number, number])[];
     targetReached: boolean;
     /** The line of what was good enough before, over the tries that were judged by it and are over, and where the new one begins. */
-    earlier: Readonly<{ y: number; lines: readonly (readonly [number, number])[]; until: number }> | null;
+    earlier: Readonly<{ y: number; lines: readonly (readonly [number, number])[]; until: number; wordsFrom: number }> | null;
     /** What visitors saw, over the step of its version. */
     pictures: readonly Readonly<{ id: string; x: number; y: number; width: number; height: number }>[];
     /** Too many tries for words below the ground: they stay in the list and in the open try. */
@@ -224,7 +224,7 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
     const lineOver = (y: number, start: number, end: number) => {
         const lines: [number, number][] = [];
         let from = start;
-        for (const step of steps.filter((candidate) => candidate.y < y - 1 && candidate.x + candidate.width > start)) {
+        for (const step of [...steps, ...(current ? [current] : [])].filter((candidate) => candidate.y < y - 1 && candidate.x + candidate.width > start)) {
             if (Math.min(step.x, end) > from) lines.push([from, Math.min(step.x, end)]);
             from = step.x + step.width + depthX;
         }
@@ -236,7 +236,8 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
         ...posts.filter(({ item }) => item.order <= changed.order).map((post) => post.x + post.width));
     const until = lastBefore === undefined ? 0 : Math.min(lastBefore, size.width - depthX - LATER_TARGET_PX);
     const targetLines = targetY === null ? [] : lineOver(targetY, until, size.width - depthX);
-    const earlier = changed ? { y: yOf(changed.value), lines: lineOver(yOf(changed.value), 0, until), until } : null;
+    const earlier = changed ? { y: yOf(changed.value), lines: lineOver(yOf(changed.value), 0, until), until,
+        wordsFrom: Math.max(0, ...steps.filter((step) => targetY !== null && step.y < targetY + TARGET_WORDS_PX / 2).map((step) => step.x + step.width + depthX)) } : null;
     const pictures = [...(unmeasured ? [unmeasured] : []), ...steps, ...(current && view.current ? [{ ...current, id: view.current.id, ownWidth: current.width }] : [])].flatMap((step) => {
         const width = Math.min(PICTURE_WIDTH_PX, step.ownWidth - EXPERIMENT_PATH_METRICS.wordsInset - depthX);
         const height = width / PICTURE_RATIO;

@@ -271,7 +271,7 @@ describe('an experiment read from the rows its visitors’ rounds leave behind',
         const kept = view.tries.find(({ name }) => name === choice.versionId)!;
         expect(readExperimentTryBase(view, kept)).toBe(0.0921);
         expect(describeExperimentHeadline(view)).toMatchObject({
-            sentence: t('experiments.headlineBetter', { now: view.measure.formatBare(0.6852), before: view.measure.formatSpelled(0.0921) }),
+            sentence: `${t('experiments.headlineBetter', { now: view.measure.formatBare(0.6852), before: view.measure.formatSpelled(0.0921) })}.`,
             tally: t('experimentVisitors.tally', { count: 2, helped: 1 }),
         });
     });
@@ -368,7 +368,7 @@ describe('an experiment read from the rows its visitors’ rounds leave behind',
         expect(describeExperimentHeadline(drawn(run.look().experiment))).toEqual({ sentence: null, tally: t('experimentVisitors.tally', { count: 0, helped: 0 }) });
         const shown = visitorRun();
         await shown.first();
-        expect(describeExperimentHeadline(drawn(shown.look().experiment)).sentence).toBe(t('experiments.headlineMeasuring'));
+        expect(describeExperimentHeadline(drawn(shown.look().experiment)).sentence).toBe(`${t('experiments.headlineMeasuring')}.`);
     });
 
     it('says by name why the numbers can’t be read', async () => {

@@ -151,6 +151,19 @@ describe('layoutExperimentPath', () => {
         expect(layoutExperimentPath(view(tries, 'two', { current, measure: measure({ target: 7 }) }), size)!.earlier).toBeNull();
     });
 
+    it('keeps the words of an easier new target off the steps that already rise above it', () => {
+        const tries = [{ ...attempt('one', 6, 'kept'), order: 1 }, { ...attempt('two', 5, 'kept', 'one'), order: 2 }];
+        const current = { id: 'three', order: 3, name: 'three', baseId: 'two', stage: 'making' as const, readingsDone: 0, readingsTotal: 1, readings: [] };
+        const draw = (target: number) => layoutExperimentPath(view(tries, 'two', { current, measure: measure({ target, targetBefore: { value: 4, order: 3 } }) }), size)!;
+        const easier = draw(7);
+        expect(easier.steps.at(-1)!.y).toBeLessThan(easier.targetY!);
+        // The line doesn't cross the words of the try that runs.
+        const { x, width } = easier.current!;
+        expect(easier.targetLines.every(([from, to]) => to <= x || from >= x + width)).toBe(true);
+        expect(easier.earlier!.wordsFrom).toBeGreaterThanOrEqual(easier.earlier!.until);
+        expect(draw(3).earlier!.wordsFrom).toBe(0);
+    });
+
     it('gives a figure that is too long for its step a second line, and every other word its room below it', () => {
         const draw = (change: string) => layoutExperimentPath(view([attempt('better', 8, 'kept')], 'better', { end: 'reached', measure: measure({ formatChange: () => change }) }), { ...size, width: 500 })!;
         const short = draw('+58.78'), long = draw('+58.78 sign-ups a week');

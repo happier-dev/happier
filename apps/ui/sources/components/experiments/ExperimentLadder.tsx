@@ -88,7 +88,7 @@ function Miss(props: Readonly<{ item: ExperimentTry; view: ExperimentView; first
     return (
         <HappierPressable testID={`experiment-rung-${item.id}`} accessibilityRole="button" accessibilityLabel={`${item.name}, ${line}`} onPress={props.onPress} style={[styles.row, styles.miss]}>
             <Rail first={props.first} last={false} />
-            <View style={[styles.missMark, { borderColor: broken ? color : theme.colors.text.tertiary }]}>{item.outcome === 'broke' ? <Icon name="x" size={8} color={color} /> : null}</View>
+            <View style={[styles.missMark, { borderColor: broken ? color : theme.colors.text.tertiary }, item.id === view.bestId ? styles.markBest : null]}>{item.outcome === 'broke' ? <Icon name="x" size={8} color={color} /> : null}</View>
             <View style={styles.words}>
                 <Text variant="body" emphasis="medium">{item.name}</Text>
                 <Text variant="body" style={{ color }}>{line}</Text>

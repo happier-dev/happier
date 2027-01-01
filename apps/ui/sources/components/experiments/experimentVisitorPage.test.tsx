@@ -154,7 +154,7 @@ describe('an experiment whose visitors decide, from its window to its page', () 
         // Both did better than before, and the person hasn’t said yet which one stays.
         expect(read([{ versionId: 'a', value: 75, baseValue: 25, assigned: 4 }, { versionId: 'b', value: 60, baseValue: 25, assigned: 5 }], 25).tally).toBe('One round.');
         expect(read([{ versionId: 'a', outcome: 'worse', value: 2, baseValue: 3, assigned: 1844 }], 3).tally).toBe('One round, and it didn’t help.');
-        expect(read(undefined).sentence).toBe('Measuring how it is now');
+        expect(read(undefined).sentence).toBe('Measuring how it is now.');
     });
 
     it('calls a version without a picture by its name, never by its ID, and opens a round nobody was counted in with both of them', async () => {
