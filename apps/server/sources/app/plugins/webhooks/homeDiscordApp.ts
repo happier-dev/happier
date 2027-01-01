@@ -1,9 +1,11 @@
 import { readPrivateDeploymentBrokerOrigin } from "@/app/deployments/privateBroker/submitPrivateBrokerOperation";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 
+import { readHomeSlackInstallationRefusal } from "./homeSlackApp";
+
 /** This Home's own Discord bot, or null when none is set up. */
 export function readHomeDiscordBotConfiguration(env: NodeJS.ProcessEnv) {
-    if (readPrivateDeploymentBrokerOrigin(env)) return null;
+    if (readPrivateDeploymentBrokerOrigin(env) || readHomeSlackInstallationRefusal(env)) return null;
     return readOperatorDiscordBotConfiguration(env);
 }
 
@@ -15,8 +17,7 @@ export function readOperatorDiscordBotConfiguration(env: NodeJS.ProcessEnv) {
 
 /** That bot with what sending a person to its approval needs, or null: then nothing offers it and no install starts. */
 export function readHomeDiscordAppConfiguration(env: NodeJS.ProcessEnv) {
-    if (readPrivateDeploymentBrokerOrigin(env)) return null;
-    const app = readOperatorDiscordAppConfiguration(env);
+    const app = readHomeDiscordBotConfiguration(env) && readOperatorDiscordAppConfiguration(env);
     const publicUrl = resolveConfiguredPublicServerUrl(env);
     return app && publicUrl ? { ...app, publicUrl } : null;
 }
