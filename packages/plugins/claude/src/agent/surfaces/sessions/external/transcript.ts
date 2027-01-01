@@ -978,6 +978,7 @@ function projectLines(params: Readonly<{
     fileRelPath: string;
     maxItems: number;
     projection?: 'terminal';
+    logger?: AgentExternalSessionsInvocation['logger'];
 }>): Readonly<{
     items: ClaudeSourceItem[];
     unsupportedRecordCount: number;
@@ -993,6 +994,7 @@ function projectLines(params: Readonly<{
             lineValue: line.value,
             scriptResultId: line.scriptResultId,
             alreadyCorrelated: true,
+            logger: params.logger,
             maxItems: params.maxItems - items.length,
         }, params.projection, undefined, true);
         if (!line.malformed && projected.disposition === 'unsupported') unsupportedRecordCount += 1;
@@ -1058,6 +1060,7 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
     maxItems: number;
     signal?: AbortSignal;
     resultBudget?: ClaudeTranscriptResultBudget;
+    logger?: AgentExternalSessionsInvocation['logger'];
 }>): Promise<Readonly<{
     items: ClaudeSourceItem[];
     nextCursor: string | null;
@@ -1103,6 +1106,7 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
             cursor: initialCursor,
             projection: params.projection,
             includeMediaReferences: params.includeMediaReferences,
+            logger: params.logger,
             maxBytes: params.maxBytes,
             maxItems: params.maxItems,
             signal: params.signal,
@@ -1268,6 +1272,7 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
                 lineValue: correlated ? correlated.value : line.value,
                 scriptResultId: correlated?.scriptResultId,
                 alreadyCorrelated: correlated !== null,
+                logger: params.logger,
                 maxItems,
             }, params.projection, selection.selected, params.includeMediaReferences);
             const mapped = projected.items;
@@ -1357,6 +1362,7 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
         lines: correlatedLines,
         fileRelPath: resolved.fileRelPath,
         maxItems,
+        logger: params.logger,
         ...(params.projection ? { projection: params.projection } : {}),
     });
     const hasMore = !page.reachedStart;
@@ -1393,6 +1399,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
     maxItems: number;
     signal?: AbortSignal;
     resultBudget?: ClaudeTranscriptResultBudget;
+    logger?: AgentExternalSessionsInvocation['logger'];
 }>): Promise<Readonly<{
     items: ClaudeSourceItem[];
     nextCursor: string | null;
@@ -1539,6 +1546,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
                 lineValue: correlated.row,
                 scriptResultId: correlated.scriptResultId,
                 alreadyCorrelated: true,
+                logger: params.logger,
                 maxItems,
             }, params.projection, branch.offsets, false, params.includeMediaReferences);
             const mapped = projected.items;
@@ -1647,6 +1655,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
             lineValue: correlated.row,
             scriptResultId: correlated.scriptResultId,
             alreadyCorrelated: true,
+            logger: params.logger,
             maxItems: maxItems - projectedItems.length,
         }, undefined, branch.offsets);
         malformedJson = includeMalformedJsonRecord(malformedJson, line);

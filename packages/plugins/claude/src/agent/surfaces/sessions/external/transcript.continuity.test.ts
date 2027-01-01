@@ -224,7 +224,7 @@ describe('Claude external transcript continuity evidence', () => {
         await appendFile(fixture.transcriptPath, [
             { type: 'assistant', uuid: 'discarded', parentUuid: 'continuity-15999', message: { content: [{ type: 'text', text: 'discarded branch' }] } },
             { type: 'assistant', uuid: 'active', parentUuid: 'continuity-15999', message: { content: [{ type: 'text', text: 'active branch' }] } },
-            { type: 'future-native-message' },
+            { type: 'future-native-message', message: {} },
         ].map(row => JSON.stringify(row) + '\n').join(''));
         inodeProbe.bytesRead = 0;
         const discarded = await readAfterClaudeExternalSessionTranscript({ source: fixture.source, env: fixture.env,
@@ -432,7 +432,7 @@ describe('Claude external transcript continuity evidence', () => {
         const fixture = await createTranscript(1, 40);
         const cursor = await mintTailCursor(fixture);
         await appendFile(fixture.transcriptPath, transcriptLine(1000, 40)
-            + JSON.stringify({ type: 'future-native-message', private: 'unreadable private payload' }) + '\n'
+            + JSON.stringify({ type: 'future-native-message', message: 'unreadable private payload' }) + '\n'
             + '{malformed complete record}\n' + transcriptLine(1001, 40));
         const page = await readAfterClaudeExternalSessionTranscript({ source: fixture.source, env: fixture.env,
             providerSessionId: fixture.remoteSessionId, cursor, maxBytes: 64 * 1024, maxItems: 10,
@@ -457,7 +457,7 @@ describe('Claude external transcript continuity evidence', () => {
         const first = transcriptLine(0, 40);
         const cursor = await mintTailCursor(fixture);
         const malformed = '{"type":"user","message":{"content":}}\n';
-        const unknown = '{"type":"future-native-message"}\n';
+        const unknown = '{"type":"future-native-message","message":{}}\n';
         await appendFile(fixture.transcriptPath, malformed + unknown);
         const required = { code: 'malformed_source_json', severity: 'required', count: 1, positions: [Buffer.byteLength(first)] };
         const live = await readAfter(fixture, cursor);
@@ -472,6 +472,30 @@ describe('Claude external transcript continuity evidence', () => {
             required,
             { code: 'external_sessions_transcript_unsupported_record', severity: 'benign', count: 1, positions: [] },
         ]));
+    });
+
+    it.each([undefined, 'terminal'] as const)('reads the same rows live and reopened around unknown bookkeeping, and logs its name (%s)', async projection => {
+        const fixture = await createTranscript(1, 40);
+        const cursor = await mintTailCursor(fixture);
+        await appendFile(fixture.transcriptPath, JSON.stringify({ type: 'future-bookkeeping', sessionId: 's1', state: 'private state' }) + '\n'
+            + JSON.stringify({ type: 'future-native-message', message: { content: 'private words' } }) + '\n' + transcriptLine(1001, 40));
+        const log: unknown[][] = [];
+        const shared = { source: fixture.source, env: fixture.env, providerSessionId: fixture.remoteSessionId,
+            maxBytes: 64 * 1024, maxItems: 10, resultBudget: { fits: () => true },
+            logger: { debug: (...entry: unknown[]) => { log.push(entry); } }, ...(projection ? { projection } : {}) };
+        const live = await readAfterClaudeExternalSessionTranscript({ ...shared, cursor });
+        const liveLog = log.splice(0);
+        const reopened = await pageClaudeExternalSessionTranscript({ ...shared, direction: 'older' });
+        expect(live.items).toHaveLength(2);
+        expect(reopened.items.slice(-2)).toEqual(live.items);
+        expect(live.diagnostics).toContainEqual(expect.objectContaining({ code: 'unsupported_record_skipped', count: 1 }));
+        for (const entries of [liveLog, log]) {
+            expect(entries.map(entry => entry[1])).toHaveLength(2);
+            expect(entries.map(entry => entry[1])).toEqual(expect.arrayContaining([
+                { type: 'future-bookkeeping', shown: false }, { type: 'future-native-message', shown: true },
+            ]));
+            expect(JSON.stringify(entries)).not.toContain('private');
+        }
     });
 
     it('continues across an append', async () => {

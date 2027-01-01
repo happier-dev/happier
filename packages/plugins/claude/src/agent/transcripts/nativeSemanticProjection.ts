@@ -63,6 +63,8 @@ export type ClaudeNativeTranscriptContentPart =
   | Readonly<{
       kind: 'unsupported';
       source: 'content' | 'image' | 'thinking' | 'tool_result' | 'tool_use';
+      /** Claude's own name for a block type we don't know. */
+      type?: string;
     }>;
 
 export type ClaudeNativeTranscriptLifecycleMeaning =
@@ -358,7 +360,8 @@ function readMessageContentParts(value: unknown, row: RawJSONLines, scriptResult
           });
       continue;
     }
-    parts.push({ kind: 'unsupported', source: type === 'image' ? 'image' : 'content' });
+    parts.push(type === 'image' ? { kind: 'unsupported', source: 'image' }
+      : { kind: 'unsupported', source: 'content', ...(typeof type === 'string' ? { type } : {}) });
   }
   return parts;
 }
