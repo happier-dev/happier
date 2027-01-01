@@ -1306,7 +1306,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const visibleDefinition = contentBelongsToActiveScope ? definition : null;
     const visibleAcceptedContext = contentBelongsToActiveScope ? acceptedContext : null;
     const visibleStepRevisions = contentBelongsToActiveScope ? detail?.definitionRevisionHistory : undefined;
-    const stepEdits = useWorkflowStepEditLabels(React.useMemo(() => readWorkflowStepEdits(visibleStepRevisions), [visibleStepRevisions]), accountLifetime);
+    const readStepEdits = React.useMemo(() => readWorkflowStepEdits(visibleStepRevisions), [visibleStepRevisions]);
+    const stepEdits = useWorkflowStepEditLabels(readStepEdits, accountLifetime);
+    const leftOutSteps = React.useMemo(() => new Set([...readStepEdits].flatMap(([blockId, { leftOut }]) => leftOut ? [blockId] : [])), [readStepEdits]);
     const shownDefinition = useWorkflowRunShownDefinition(visibleDefinition,
         visibleAcceptedContext?.source.kind === 'catalog' ? visibleAcceptedContext.source.ref : null);
     const reviewImproveWithoutRoundLimit = contentBelongsToActiveScope && detail?.reviewImproveWithoutRoundLimit === true;
@@ -3248,6 +3250,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 materializedLeaves={visibleAcceptedContext?.materializedLeaves}
                 rolesChangedForRun={(visibleAcceptedContext?.roleOverrides?.length ?? 0) > 0}
                 stepEdits={stepEdits}
+                leftOutSteps={leftOutSteps}
                 onChangeSteps={canEdit && !historyOnly && visibleStepRevisions !== undefined && (typeof routeTarget === 'string' || routeTarget?.kind === 'managed')
                     && visibleTestStep === undefined && !isTerminalWorkflowRunState(summary.state)
                     ? () => router.push(createWorkflowRunStepsRoute(summary.id, activeAccountScope?.serverId) as never) : undefined}

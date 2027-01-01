@@ -313,6 +313,8 @@ export type WorkflowRunContentProps = Readonly<{
     rolesChangedForRun?: boolean;
     /** Who changed which step while this Run went on, in words. */
     stepEdits?: ReadonlyMap<string, string>;
+    /** The steps somebody took out of this Run while it went on. */
+    leftOutSteps?: ReadonlySet<string>;
     onChangeSteps?: () => void;
     taskLink?: Readonly<{ title: string; onPress: () => void }>;
     inputs?: Readonly<Record<string, JsonValue>>;
@@ -2745,6 +2747,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 progressById={structureProgressById}
                 materializedLeaves={props.materializedLeaves}
                 stepEdits={props.stepEdits}
+                leftOutSteps={props.leftOutSteps}
                 inputs={props.inputs}
                 sessionDisplayLabelsById={props.sessionDisplayLabelsById}
                 frozenChildren={props.frozenChildren}
@@ -2827,6 +2830,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                     {...(flowRunStates === undefined ? {} : { runStates: flowRunStates })}
                     {...(replay === undefined ? {} : { reusedInvocations: replay.reused, reusedFailures: replay.reusedFailures })}
                     runSucceeded={props.run.state === 'succeeded' && props.invocationHistoryComplete === true}
+                    leftOutSteps={props.leftOutSteps}
                 /></View>
             </> : <WorkflowInvocationLoading testID={`${testIDPrefix}-invocations-loading`} rowInsetStyle={invocationRowInset} />}
             {footer}

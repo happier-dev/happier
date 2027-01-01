@@ -189,6 +189,8 @@ export function WorkflowStepIoOverlay(
     editable: boolean;
     /** One line under the step's kind: what a running Run still takes for it. */
     stepNote?: React.ReactNode;
+    /** What a document that only reads still offers for the whole step (`WorkflowDocumentStepSlots.actions`). */
+    stepActions?: readonly WorkflowBlockAction[];
     /** What an empty Output says instead of its own line (`WorkflowDocumentPresentation.outputNote`). */
     outputNote?: string;
     compact: boolean;
@@ -364,6 +366,8 @@ export function WorkflowStepIoOverlay(
         props.onClose();
       },
     }))(removeWorkflowBlockAction(blockEdits, openBlock))]),
+    // What a document that only reads still offers for the step closes this page too: its row says what came of it.
+    ...(props.stepActions ?? []).map(action => ({ ...action, onSelect: () => { action.onSelect(); props.onClose(); } })),
   ];
 
   const editCodeInput = (index: number, reference?: WorkflowValueReference) => {

@@ -4,6 +4,8 @@ import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workf
 import type { WorkflowRunStepEngine } from '@/sync/domains/workflows/workflowRunStepEdits';
 import type { ScopedAuthoringComposerProps } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 
+import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
+
 /**
  * The workflow document's presentation contract (04 §4.11): one document
  * component renders both editing and reading. A reader (05's Steps tab, a
@@ -17,6 +19,10 @@ export type WorkflowDocumentStepSlots = Readonly<{
     openFields?: ReadonlySet<WorkflowRunEditableStepFieldV1>;
     /** The only engines a second person may pick for it; absent opens the ordinary picker. */
     openEngines?: readonly WorkflowRunStepEngine[];
+    /** What may still be done with the step as a whole while the document only reads: its own overflow menu holds these. */
+    actions?: readonly WorkflowBlockAction[];
+    /** The step is taken out: it keeps its place and number as one struck line, and `actions` stand beside it. */
+    leftOut?: boolean;
     /** Accepted nested content for a Run; null means it is unavailable, never a live catalog read. */
     nestedDefinition?: WorkflowDefinitionV1 | null;
     /** The state word with its tone, in the block heading line. */

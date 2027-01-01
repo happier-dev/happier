@@ -5576,6 +5576,28 @@ describe('WorkflowRunContent', () => {
     });
   });
 
+  it.each(['flow', 'steps'] as const)('says that a step was left out of the Run, in %s, never that it was skipped or is waiting', async (view) => {
+    for (const state of ['running', 'succeeded'] as const) {
+      const screen = await renderContent({
+        run: createWorkflowRunSummaryFixture({ state, ...(state === 'succeeded' ? { workflowCustodyState: 'settled' as const } : {}) }), view,
+        definition: createWorkflowDefinitionFixture({ blocks: [
+          { kind: 'wait', id: 'kept', name: 'First check', document: { text: 'Check', references: [], attachments: [] } },
+          { kind: 'wait', id: 'out', name: 'Second check', document: { text: 'Check again', references: [], attachments: [] } },
+        ] }),
+        invocationHistoryComplete: true,
+        stepEdits: new Map([['out', 'Left out by Mia, 14:20']]), leftOutSteps: new Set(['out']),
+      });
+      if (view === 'flow') {
+        expect(screen.findByTestId('workflow-run-flow-node-out-left-out')?.props.children).toBe('workflows.run.stepsEdit.leftOut');
+        expect(screen.findByTestId('workflow-run-flow-node-out-not-started')).toBeNull();
+        expect(screen.findByTestId('workflow-run-flow-node-kept-left-out')).toBeNull();
+      } else {
+        expect(screen.getTextContent().split('Left out by Mia, 14:20')).toHaveLength(2);
+      }
+      await screen.unmount();
+    }
+  });
+
   it('offers active replay only in the overflow beside the existing Stop action', async () => {
     await withPopoverWebGlobals(async () => {
       const replay = vi.fn();

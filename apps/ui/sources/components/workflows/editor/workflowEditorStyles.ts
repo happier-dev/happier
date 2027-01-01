@@ -460,6 +460,11 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
         color: theme.colors.text.primary,
         flexShrink: 1,
     },
+    /** A step taken out of a Run that is going on keeps its name, quiet and struck. */
+    headingNameLeftOut: {
+        color: theme.colors.text.secondary,
+        textDecorationLine: 'line-through',
+    },
     /** An unnamed leaf's kind label when it can't be edited: quiet, not a disabled-looking placeholder. */
     headingNamePlaceholder: {
         color: theme.colors.text.secondary,

@@ -190,6 +190,8 @@ type FlowNodeInputs = Readonly<{
     notStartedLabel: string | undefined;
     /** The Run did not take the If alternative this node is, or sits in (`listWorkflowFlowNotTakenNodeIds`). */
     notTaken: boolean;
+    /** Somebody took this step out of the Run while it went on (`WorkflowDocumentStepSlots.leftOut`). */
+    leftOut?: boolean;
     /** The Run the editor shows on purpose never came here: the card steps back. */
     unreached: boolean;
     /** That Run came here: a failure path or an end card it went through is drawn stronger. */
@@ -236,12 +238,16 @@ function createNodeSlots(props: FlowNodeInputs) {
         ? t('workflows.map.reused')
         : null;
 
+    // Only where it took effect: a piece that had begun the step keeps its own state.
+    const leftOutLabel = props.leftOut === true && occurrences.every(state => state.lifecycle === 'skipped')
+        ? t('workflows.run.stepsEdit.leftOut') : null;
+
     return {
         accessibilityLabelForNode: (() => {
             const structure = props.structure;
             const label = reusedLabel !== null && props.reused === 'failed'
                 ? [describeWorkflowInvocationLifecycle('failed').label, reusedLabel].join(' · ')
-                : reusedLabel ?? stateLabel;
+                : leftOutLabel ?? reusedLabel ?? stateLabel;
             return label === null ? structure : t('workflows.a11y.flowNode', { node: structure, state: label });
         })(),
         renderLeading: (() => {
@@ -292,7 +298,7 @@ function createNodeSlots(props: FlowNodeInputs) {
         })(),
         presentNode: ((): HappierWorkMapNodePresentation => {
             const grammar = resolveHappierWorkflowMapNodePresentation(node, MAP_LABELS);
-            const layout: HappierWorkMapNodePresentation = props.notTaken || props.unreached ? { ...grammar, muted: true }
+            const layout: HappierWorkMapNodePresentation = props.notTaken || props.unreached || leftOutLabel !== null ? { ...grammar, muted: true }
                 : props.reached && (grammar.failurePath === true || grammar.afterRun !== undefined) ? { ...grammar, reached: true } : grammar;
             // INT I3: the ring and tint come from the shared status tone, never a local colour rule.
             const toneOf = (state: (typeof occurrences)[number]) => resolveWorkflowFlowOccurrenceStatus(state, node.kind, props.invocationStatusContext).tone;
@@ -325,6 +331,8 @@ function createNodeSlots(props: FlowNodeInputs) {
                         {t('workflows.map.notTaken')}
                     </Text>
                 ) : null
+            ) : leftOutLabel !== null ? (
+                <Text testID={`${testIDPrefix}-node-${node.nodeId}-left-out`} style={styles.meta}>{leftOutLabel}</Text>
             ) : (
                 <>
                     {/* No "no limit" line at rest: an unset limit is the healthy default, so the header stays quiet
@@ -489,6 +497,7 @@ const FLOW_NODE_INPUT_KEYS: readonly (keyof FlowNodeInputs)[] = [
     'preview',
     'notStartedLabel',
     'notTaken',
+    'leftOut',
     'unreached',
     'reached',
     'reused',

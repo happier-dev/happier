@@ -176,10 +176,9 @@ export function createWorkflowRunRevisionHistoryV1(
       for (let revision = 1; revision <= throughRevision; revision++) {
         const record = revisions.get(revision);
         if (!record) throw new Error('workflow_storage_response_invalid');
-        history.push({ revision, blockIds: [
-          ...record.settings.map(settings => settings.blockId),
-          ...record.structure?.flatMap(sequence => sequence.omitted.map(member => member.blockId)) ?? [],
-        ],
+        const omittedBlockIds = record.structure?.flatMap(sequence => sequence.omitted.map(member => member.blockId)) ?? [];
+        history.push({ revision, blockIds: [...record.settings.map(settings => settings.blockId), ...omittedBlockIds],
+          ...(omittedBlockIds.length === 0 ? {} : { omittedBlockIds }),
           ...(record.attribution === undefined ? {} : { attribution: record.attribution }) });
       }
       return history;

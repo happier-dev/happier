@@ -8497,7 +8497,7 @@ it.each(['settings', 'omission'] as const)(
         .resolves.toMatchObject({ ok: true, result: { editor: { kind: 'available', revision: 1,
           omittedSteps: [{ blockId: 'target', remainingPieces: 2 }],
           definition: { blocks: [{ body: [expect.objectContaining({ id: 'approach' })] }] },
-        } } });
+        }, definitionRevisionHistory: [{ revision: 1, blockIds: ['target'], omittedBlockIds: ['target'] }] } });
       expect(storage.calls.filter(operation => operation.operation === 'transition' && operation.revisionRecord)).toHaveLength(1);
       expect(storage.acceptedEnvelope()).toBe(acceptedEnvelope);
       lifetime.abort(new WorkflowRuntimeInterruption());

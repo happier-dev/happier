@@ -143,8 +143,18 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
         getRun,
         editRunCapacity: (input, signal) => call(WORKFLOW_RUN_EDIT_ACTION_ID_V1, WorkflowRunEditRequestV1Schema.parse(input),
             value => WorkflowRunEditResultV1Schema.parse(value), signal),
-        updateRunSteps: (input, signal) => call(WORKFLOW_RUN_UPDATE_ACTION_ID_V1, WorkflowRunUpdateRequestV1Schema.parse(input),
-            value => WorkflowRunUpdateResultV1Schema.parse(value), signal),
+        updateRunSteps: async (input, signal) => {
+            try {
+                return await call(WORKFLOW_RUN_UPDATE_ACTION_ID_V1, WorkflowRunUpdateRequestV1Schema.parse(input),
+                    value => WorkflowRunUpdateResultV1Schema.parse(value), signal);
+            } catch (error) {
+                // The front door carries this answer as a failure; its details still name the step that refused.
+                const refused = error instanceof WorkflowActionError && error.rawCode === 'invalid_input'
+                    ? WorkflowRunUpdateResultV1Schema.safeParse({ ...Object(error.rawDetails), kind: 'invalid_input' }) : undefined;
+                if (refused?.success) return refused.data;
+                throw error;
+            }
+        },
         markFailureSeen: (input, signal) =>
             call('workflow.run.read_state.set', WorkflowRunReadStateSetRequestV1Schema.parse(input),
                 value => WorkflowRunReadStateSetResultV1Schema.parse(value), signal),

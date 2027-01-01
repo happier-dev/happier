@@ -55,6 +55,8 @@ export function WorkflowBlockHeading(props: Readonly<{
     actionsResting?: boolean;
     /** Contributed Agent brand or the block kind's glyph, never a backing tile. */
     kindMark?: React.ReactNode;
+    /** The step is taken out: its name is quiet and struck. */
+    leftOut?: boolean;
     /** Whether this block is the selected one: its ordinal fills. */
     selected?: boolean;
     /**
@@ -181,7 +183,8 @@ export function WorkflowBlockHeading(props: Readonly<{
                         {nameMark}
                         {/* The name tells this step from its siblings: it wraps whole, as the editable name does. */}
                         {showsName ? <Text style={[workflowEditorStyles.headingName,
-                            props.unnamed === 'placeholder' ? workflowEditorStyles.headingNamePlaceholder : null]}>{props.displayName}</Text> : null}
+                            props.unnamed === 'placeholder' ? workflowEditorStyles.headingNamePlaceholder : null,
+                            props.leftOut === true ? workflowEditorStyles.headingNameLeftOut : null]}>{props.displayName}</Text> : null}
                         {source}
                         {meta}
                     </HappierPressable> : (

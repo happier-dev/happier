@@ -157,6 +157,8 @@ export function WorkflowRunSteps(props: Readonly<{
     materializedLeaves?: readonly WorkflowMaterializedLeafV1[];
     /** Who changed which of this Run's own steps while it went on, in words. */
     stepEdits?: ReadonlyMap<string, string>;
+    /** The steps somebody took out of this Run while it went on; `stepEdits` says who. */
+    leftOutSteps?: ReadonlySet<string>;
     inputs?: Readonly<Record<string, JsonValue>>;
     sessionDisplayLabelsById?: ReadonlyMap<string, string>;
     /** Accepted definition identity, distinct from this call site's occurrence path. */
@@ -225,7 +227,7 @@ export function WorkflowRunSteps(props: Readonly<{
         ? selectedEntry.blockId : null;
     const presentationContext = React.useMemo(() => ({}), [draft, acceptedByBlockId, props.frozenChildren,
         props.sessionDisplayLabelsById, presentEngine, props.invocationStatusContext,
-        props.runId, props.machineId, props.serverId, props.testIDPrefix, props.notStartedLabel, props.recordedStatuses, props.stepEdits, sourceKey, preferredLanguage]);
+        props.runId, props.machineId, props.serverId, props.testIDPrefix, props.notStartedLabel, props.recordedStatuses, props.stepEdits, props.leftOutSteps, sourceKey, preferredLanguage]);
     const [previousPresentations] = React.useState(() => ({ current: new Map<string, StepPresentation>() }));
     const { byBlock, factsByBlock } = React.useMemo(() => {
         const byBlock = new Map<string, WorkflowRunInvocationIndexV1[]>();
@@ -355,7 +357,10 @@ export function WorkflowRunSteps(props: Readonly<{
                 modelMode: identities.length === 1 ? identities[0]!.modelId : undefined,
             };
             const editLabel = props.stepEdits?.get(blockId);
-            const edited = editLabel === undefined ? undefined
+            // Left out where it stands is what this step's state says; a piece that had begun it keeps its own state.
+            const leftOut = editLabel !== undefined && props.leftOutSteps?.has(blockId) === true
+                && occurrences.every(({ lifecycle }) => lifecycle === 'skipped');
+            const edited = editLabel === undefined || leftOut ? undefined
                 : <Text testID={`${props.testIDPrefix}-${blockId}-edited`} style={styles.provenance}>{editLabel}</Text>;
             const elapsed = formatWorkflowInvocationElapsedLabel(progress?.timing);
             // The single occurrence opens from the step's footer, worded for what it opens (lab
@@ -379,7 +384,8 @@ export function WorkflowRunSteps(props: Readonly<{
                 ...(enginePresentation === undefined ? {} : { enginePresentation }),
                 ...(block?.kind === 'workflow' ? { nestedDefinition: child ?? null } : {}),
                 settled: displayedOccurrence !== null && isTerminalWorkflowInvocationLifecycle(displayedOccurrence.lifecycle),
-                state: displayedOccurrence === null
+                state: leftOut ? <Text testID={`${props.testIDPrefix}-${blockId}-left-out`} style={styles.provenance}>{editLabel}</Text>
+                    : displayedOccurrence === null
                     ? blockNotTaken
                         ? <Text style={styles.provenance}>{t('workflows.map.notTaken')}</Text>
                         : blockReused !== undefined ? <>
@@ -408,6 +414,7 @@ export function WorkflowRunSteps(props: Readonly<{
                         {...props} definition={child} sourceKey={block?.kind === 'workflow' ? block.workflowRef : sourceKey} workflowPath={[...workflowPath, blockId]}
                         callInvocationId={selected?.id ?? props.callInvocationId}
                         stepEdits={undefined}
+                        leftOutSteps={undefined}
                         inputs={progress?.container?.kind === 'body' ? progress.container.frameInputs : undefined}
                         testIDPrefix={`${props.testIDPrefix}-${blockId}`} />
                 </>,

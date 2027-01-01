@@ -18,14 +18,18 @@ export function createWorkflowRunStepsFixture(input: Readonly<{
     ownerAccountId?: string;
     unavailable?: Extract<WorkflowRunEditorV1, { kind: 'unavailable' }>['reason'];
     history?: WorkflowRunGetResultV1['definitionRevisionHistory'];
+    /** What the Run was started with, where it left steps out since: those, and how many pieces that still counts for. */
+    authored?: WorkflowDefinitionV1;
+    omitted?: Available['omittedSteps'];
 }>): WorkflowRunGetResultV1 {
     const { definition, revision } = input;
-    const steps: Available['steps'] = Object.entries(input.remaining ?? {}).map(([blockId, remainingPieces]) => ({
-        blockId, remainingPieces, fields: ['instructions', 'engine', 'timeLimit', 'retryLimit'],
+    const blocks = new Map(walkWorkflowBlocks(definition.blocks).map(block => [block.id, block]));
+    const steps: Available['steps'] = Object.entries(input.remaining ?? {}).filter(([blockId]) => blocks.has(blockId)).map(([blockId, remainingPieces]) => ({
+        blockId, remainingPieces, fields: blocks.get(blockId)?.kind === 'wait' ? [] : ['instructions', 'engine', 'timeLimit', 'retryLimit'],
         ...(input.held?.[blockId] === undefined ? {} : { heldEngines: input.held[blockId] }),
     }));
     // A Repeat that stops on a rule takes new tries, and a new time limit where it has one.
-    for (const block of walkWorkflowBlocks(definition.blocks)) {
+    for (const block of blocks.values()) {
         if (block.kind !== 'loop' || block.repetition.kind !== 'until') continue;
         const { maxIterations, maxElapsedMs } = block.repetition;
         if (typeof maxIterations !== 'number' || (maxElapsedMs !== undefined && typeof maxElapsedMs !== 'number')) continue;
@@ -37,12 +41,12 @@ export function createWorkflowRunStepsFixture(input: Readonly<{
             ...(input.unavailable === 'ineligible_state' ? { state: 'succeeded' as const, finishedAt: '2026-09-08T10:40:00.000Z' } : { state: 'running' as const }),
             ...(input.ownerAccountId === undefined ? {} : { ownerAccountId: input.ownerAccountId }) }),
         callerAccess: { canEdit: input.unavailable !== 'run_access_denied' },
-        definition, authoredDefinition: definition, displayMetadata: { title: input.title },
+        definition: input.authored ?? definition, authoredDefinition: input.authored ?? definition, displayMetadata: { title: input.title },
         acceptedContext: { startedBy: 'user', source: { kind: 'inline' }, inputs: {}, machineId: 'machine-1', executionTarget: { kind: 'detached_run' },
             materializedLeaves: [], frozenChildren: {}, origin: { kind: 'direct' },
             workspaceTarget: { project: { machineId: 'machine-1', directory: '/Users/nora/website', checkoutRootPath: '/Users/nora/website' } } },
         checkpoint: null,
         ...(input.history === undefined ? {} : { definitionRevisionHistory: input.history }),
-        editor: input.unavailable === undefined ? { kind: 'available', revision, definition, steps } : { kind: 'unavailable', reason: input.unavailable },
+        editor: input.unavailable === undefined ? { kind: 'available', revision, definition, steps, ...(input.omitted === undefined ? {} : { omittedSteps: input.omitted }) } : { kind: 'unavailable', reason: input.unavailable },
     });
 }

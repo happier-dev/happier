@@ -1875,6 +1875,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             editable={documentEditable}
             {...(stepIoRunSlots?.openFields === undefined ? {} : { stepNote: stepIoRunSlots.state })}
             outputNote={props.documentPresentation?.outputNote}
+            stepActions={stepIoRunSlots?.actions}
             compact={!detailsPaneAvailable}
             anchorRef={settingsPopover.anchorRef}
             renderStepTab={workflowStepIoEditorTab(settingsBlockKind, {
@@ -2057,6 +2058,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 triggers: props.triggersSentence == null ? null : <WorkflowCanvasTriggerChips>{props.triggersSentence}</WorkflowCanvasTriggerChips>,
                 onOpenSettings: openSettingsDrawer,
                 editable: documentEditable,
+                ...(props.documentPresentation?.step === undefined ? {} : { readStepSlots: props.documentPresentation.step }),
                 touchViewport: phoneNavigation,
                 keptView: canvasViewRef,
                 ...(props.onBlockRemoved === undefined ? {} : { onBlockRemoved: props.onBlockRemoved }),

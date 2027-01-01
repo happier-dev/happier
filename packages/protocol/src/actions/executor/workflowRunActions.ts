@@ -4784,9 +4784,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       launchLeaves, history.readMaterializedChoices(), accepted.authoredDefinition.defaults);
     for (const block of blocks) {
       const settings = readWorkflowRunStepSettingsV1(block);
-      if (!settings) continue;
-      const fields: typeof steps[number]['fields'] = [];
       const remainingPieces = remaining?.get(block.id) ?? null;
+      if (!settings) {
+        // None of its fields changes in a Run, but it can still be left out until it has begun.
+        if (block.kind === 'wait' || block.kind === 'workflow' || block.kind === 'code' || block.kind === 'finish') {
+          steps.push({ blockId: block.id, fields: [], remainingPieces });
+        }
+        continue;
+      }
+      const fields: typeof steps[number]['fields'] = [];
       const lastEdit = lastEdits.get(block.id);
       if (settings.kind === 'loop') {
         const original = acceptedBlocks.get(block.id);

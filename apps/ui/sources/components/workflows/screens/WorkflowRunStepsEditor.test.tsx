@@ -48,7 +48,10 @@ vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () =
 // The Account server answers behind the Action front door; everything in front of it is real.
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>(),
-    createFrontDoorActionExecute: () => async (actionId: string, input: Record<string, unknown>) => ({ ok: true, result: await boundary.execute(actionId, input) }),
+    createFrontDoorActionExecute: () => async (actionId: string, input: Record<string, unknown>) => {
+        const result = await boundary.execute(actionId, input);
+        return Object(result).ok === false ? result : { ok: true, result };
+    },
 }));
 
 const RUN = 'run-release-notes';
@@ -61,16 +64,16 @@ const definition = (tries = 2, check = 'Check every link') => WorkflowDefinition
     { kind: 'wait', id: 'approve', name: 'Look it over', document: { text: 'Ready to publish?' } },
     { kind: 'action', id: 'tell', actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Release ready' } } },
 ] });
-type Answer = Readonly<{ kind: string; revision?: number }>;
+type Answer = Readonly<{ kind: string; revision?: number }> | Readonly<{ ok: false; errorCode: string; error: string; details: unknown }>;
 const announceRunChange = () => act(async () => publishHomeAccountChange('home-1', ['workflow-run:' + RUN]));
-type Opened = Pick<Parameters<typeof createWorkflowRunStepsFixture>[0], 'revision' | 'definition' | 'history' | 'unavailable' | 'ownerAccountId' | 'held'>;
+type Opened = Pick<Parameters<typeof createWorkflowRunStepsFixture>[0], 'revision' | 'definition' | 'history' | 'unavailable' | 'ownerAccountId' | 'held' | 'authored' | 'omitted'>;
 
-function serve(state: { run: Opened; answer?: (input: Record<string, unknown>) => Answer }) {
+function serve(state: { run: Opened; answer?: (input: Record<string, unknown>) => Answer; remaining?: Readonly<Record<string, number | null>> }) {
     boundary.execute.mockImplementation(async (actionId, input) => {
         if (actionId === 'workflow.run.update') return state.answer!(input);
         if (actionId !== 'workflow.run.get') throw new Error(`Unexpected ${actionId}`);
         return createWorkflowRunStepsFixture({ runId: RUN, title: 'Release notes', ...state.run,
-            remaining: { collect: 0, write: 3, check: null, tell: 1 } });
+            remaining: state.remaining ?? { collect: 0, write: 3, check: null, approve: 1, tell: 1 } });
     });
 }
 
@@ -107,7 +110,6 @@ describe('WorkflowRunStepsEditor', () => {
         expect(reach(screen, 'write')).toBe(t('workflows.run.stepsEdit.reaches', { count: 3 }));
         // No count is known here, so none is claimed.
         expect(reach(screen, 'check')).toBeNull();
-        expect(reach(screen, 'approve')).toBe(t('workflows.run.stepsEdit.fixed'));
         expect(screen.findByTestId(`${P}-add-root`)).toBeNull();
         expect(screen.findByTestId(`${P}-save`)).toBeNull();
         await screen.pressByTestIdAsync(`${P}-step-collect-customize`);
@@ -204,6 +206,7 @@ describe('WorkflowRunStepsEditor', () => {
                 { kind: 'loop', id: 'list', name: 'List', body: [step('list-step', 'List work')], repetition: {
                     kind: 'items', items: { kind: 'literal', value: ['first'] }, execution: 'sequential', failurePolicy: 'fail_stop',
                 } },
+                { kind: 'wait', id: 'look', name: 'Look it over', document: { text: 'Ready?' } },
                 { kind: 'loop', id: 'count', name: 'Count', body: [step('count-step', 'Counted work')], repetition: {
                     kind: 'count', count: { kind: 'literal', value: 3 },
                 } },
@@ -301,6 +304,8 @@ describe('WorkflowRunStepsEditor', () => {
         expect(opened.editor.steps).toEqual(expect.arrayContaining([
             expect.objectContaining({ blockId: 'timed', fields: ['maxIterations', 'maxElapsedMs'], loopLimits: { maxIterations: 9, maxElapsedMs: 60_000 } }),
             expect.objectContaining({ blockId: 'untimed', fields: ['maxIterations'], loopLimits: { maxIterations: 8 } }),
+            // Nothing of a wait changes, yet it can be left out until it begins.
+            { blockId: 'look', fields: [], remainingPieces: 1 },
         ]));
         expect(opened.editor.steps.some(({ blockId }) => blockId === 'list' || blockId === 'count')).toBe(false);
 
@@ -477,6 +482,102 @@ describe('WorkflowRunStepsEditor', () => {
         const options: readonly { id: string }[] = picker.props.options;
         expect(options.length).toBeGreaterThan(0);
         expect(options.map(option => option.id)).not.toContain('workflow-engine-input:who');
+    });
+
+    const leaveOut = async (screen: Screen, blockId: string, kind = 'step') => {
+        await screen.pressByTestIdAsync(`${P}-${kind}-${blockId}-actions`);
+        await vi.waitFor(() => expect(screen.findHostByTestId(`${P}-${kind}-${blockId}-actions-remove`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${P}-${kind}-${blockId}-actions-remove`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${P}-${blockId}-putBack`)).not.toBeNull());
+    };
+    const idsOf = (input: Record<string, unknown>) => (input.definition as ReturnType<typeof definition>).blocks.map(block => block.id);
+
+    it('offers to leave out only a step that has not begun and that the Run can do without', async () => {
+        const result = (blockId: string) => ({ kind: 'result', producer: { blockId, scope: { kind: 'current' } }, path: [] });
+        const only = { kind: 'loop', id: 'shops', name: 'Tell every shop', body: [{ kind: 'step', id: 'shop', name: 'Write to the shop', document: { text: 'Write' }, retry }],
+            repetition: { kind: 'count', count: { kind: 'literal', value: 3 } } };
+        serve({ run: { revision: 4, definition: WorkflowDefinitionV1Schema.parse({ ...definition(), blocks: [...definition().blocks, only], finalOutput: result('check') }) },
+            remaining: { collect: 0, write: 3, check: 1, approve: 1, tell: 1, shop: 3 } });
+        const screen = await open();
+        const offered = (kind: string, blockId: string) => screen.findHostByTestId(`${P}-${kind}-${blockId}-actions`) !== null;
+        expect({ write: offered('step', 'write'), approve: offered('wait', 'approve'), tell: offered('action', 'tell') })
+            .toEqual({ write: true, approve: true, tell: true });
+        // Begun everywhere; what the Run returns; a container; the only step of a container.
+        expect({ collect: offered('step', 'collect'), check: offered('step', 'check'), shops: offered('loop', 'shops'), shop: offered('step', 'shop') })
+            .toEqual({ collect: false, check: false, shops: false, shop: false });
+        await screen.pressByTestIdAsync(`${P}-step-write-actions`);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('workflows.run.stepsEdit.leaveOut')));
+    });
+
+    it.each([1440, 390])('keeps a step left out in its place until the Run has the change, with Put back and Undo (%i)', async (width) => {
+        boundary.window = { width, height: 900 };
+        const authored = definition();
+        const state = { run: { revision: 4, definition: authored } as Opened, answer: (input: Record<string, unknown>): Answer => {
+            state.run = { revision: 5, definition: input.definition as Opened['definition'], authored, omitted: [{ blockId: 'write', remainingPieces: 2 }],
+                history: [{ revision: 5, blockIds: ['write'], omittedBlockIds: ['write'], attribution: { editorAccountId: 'account-1', editedAtMs: 1_790_000_000_000 } }] };
+            return { kind: 'accepted', revision: 5 };
+        } };
+        serve(state);
+        const screen = await open();
+        const order = () => screen.getTextContent().split('Collect changes').at(-1)!;
+        await leaveOut(screen, 'write');
+        expect(order().indexOf('Write notes')).toBeLessThan(order().indexOf('Check links'));
+        expect(reach(screen, 'write')).toBe(t('workflows.run.stepsEdit.leftOutFor', { count: 3 }));
+        await screen.pressByTestIdAsync(`${P}-write-putBack`);
+        expect(reach(screen, 'write')).toBe(t('workflows.run.stepsEdit.reaches', { count: 3 }));
+        expect(screen.findByTestId(`${P}-save`)).toBeNull();
+        // Undo takes Put back away again, and a second one brings the step back; a phone has it in the page's menu.
+        for (const isOut of width === 1440 ? [true, false] : []) {
+            await screen.pressByTestIdAsync(`${P}-undo`);
+            expect(screen.findByTestId(`${P}-write-putBack`) !== null).toBe(isOut);
+        }
+        await leaveOut(screen, 'write');
+        await save(screen);
+        expect(idsOf(sent()[0]!)).toEqual(['collect', 'check', 'approve', 'tell']);
+        // The Run has it now: it still stands there, with who and when, and can't come back.
+        await vi.waitFor(() => expect(reach(screen, 'write')).toBe(t('workflows.run.stepsEdit.reaches', { count: 2 })));
+        expect(screen.findByTestId(`${P}-write-edited`)?.props.children).toBe(t('workflows.run.stepsEdit.leftOutByYou', { time: formatAsOfTime(1_790_000_000_000) }));
+        expect(order().indexOf('Write notes')).toBeLessThan(order().indexOf('Check links'));
+        expect(screen.findByTestId(`${P}-write-putBack`)).toBeNull();
+        expect(screen.findHostByTestId(`${P}-step-write-actions`)).toBeNull();
+        expect(screen.findByTestId(`${P}-save`)).toBeNull();
+    });
+
+    it('keeps both when somebody else left out another step meanwhile', async () => {
+        const authored = definition();
+        const state = { run: { revision: 4, definition: authored } as Opened, answer: (input: Record<string, unknown>): Answer => {
+            if (input.expectedRevision === 5) return { kind: 'accepted', revision: 6 };
+            state.run = { revision: 5, definition: { ...authored, blocks: authored.blocks.filter(block => block.id !== 'check') }, authored,
+                omitted: [{ blockId: 'check', remainingPieces: null }] };
+            return { kind: 'stale_revision', revision: 5 };
+        } };
+        serve(state);
+        const screen = await open();
+        await leaveOut(screen, 'write');
+        await save(screen);
+        await vi.waitFor(() => expect(screen.findByTestId(`${P}-keep-mine`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${P}-keep-mine`);
+        expect(screen.findByTestId(`${P}-write-putBack`)).not.toBeNull();
+        expect(screen.findByTestId(`${P}-check-putBack`)).toBeNull();
+        await save(screen);
+        expect(idsOf(sent()[1]!)).toEqual(['collect', 'approve', 'tell']);
+    });
+
+    it('says at the step that still needs it why a step can\'t be left out, and keeps both as written', async () => {
+        const reading = WorkflowDefinitionV1Schema.parse({ ...definition(), blocks: definition().blocks.map(block => block.id !== 'check' ? block
+            : { ...block, input: [{ kind: 'result', producer: { blockId: 'write', scope: { kind: 'current' } }, path: [] }] }) });
+        serve({ run: { revision: 4, definition: reading }, answer: () => ({ ok: false, errorCode: 'invalid_input', error: 'invalid_input', details: { issues: [
+            { code: 'missing_reference', path: '/blocks/1/input/0/producer/blockId', message: 'No block named "write" is available here.', severity: 'error' },
+        ] } }) });
+        const screen = await open();
+        await leaveOut(screen, 'write');
+        await save(screen);
+        expect(screen.findByTestId(`${P}-check-still-uses`)?.props.children).toBe(t('workflows.run.stepsEdit.stillUses', { step: 'Write notes' }));
+        expect(screen.findByTestId(`${P}-write-still-uses`)).toBeNull();
+        expect(screen.findByTestId(`${P}-save`) ?? screen.findByTestId(`${P}-save-retry`)).not.toBeNull();
+        // Putting it back answers the sentence.
+        await screen.pressByTestIdAsync(`${P}-write-putBack`);
+        expect(screen.findByTestId(`${P}-check-still-uses`)).toBeNull();
     });
 
     it('says at the step that its change needs a new start, and keeps the change', async () => {

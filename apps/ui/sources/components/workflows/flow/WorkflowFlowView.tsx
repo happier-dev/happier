@@ -138,6 +138,8 @@ export function WorkflowFlowView(props: Readonly<{
      * that has no occurrence yet. Omitted for a settled Run and for authoring/preview maps.
      */
     notStartedLabel?: string;
+    /** The steps somebody took out of this Run while it went on. */
+    leftOutSteps?: ReadonlySet<string>;
     /** The editor's Canvas shows this Run on purpose (a test, a debugged Run): what it never reached steps back. */
     quietsUnreached?: boolean;
     /** The Run succeeded: its map folds the failure-only work it never needed. */
@@ -226,6 +228,7 @@ export function WorkflowFlowView(props: Readonly<{
             preview: props.preview === true,
             notStartedLabel: props.notStartedLabel,
             notTaken: notTaken.has(node.nodeId),
+            leftOut: props.leftOutSteps?.has(node.nodeId) === true,
             unreached: unreached.has(node.nodeId) && !reusedNodes.has(node.nodeId),
             reached: props.quietsUnreached === true && runStates !== undefined && !unreached.has(node.nodeId),
             loopView: node.kind === 'loop' ? loopScope.loops.get(node.nodeId) : undefined,
@@ -259,6 +262,7 @@ export function WorkflowFlowView(props: Readonly<{
         props.preview,
         props.notStartedLabel,
         props.quietsUnreached,
+        props.leftOutSteps,
         notTaken,
         unreached,
         loopScope.loops,

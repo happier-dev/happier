@@ -210,7 +210,7 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
                 {...(headingCarriesCard && known?.origin === 'builtin' ? { sourceLabel: t('workflows.page.blocks.builtin') } : {})}
                 {...(headingCarriesCard && openAction !== undefined ? { trailing: openAction } : {})}
                 accessibilityLabel={t('workflows.a11y.stepContext', { block: displayName, position: props.ordinal, total: props.total })}
-                actions={editable ? props.actions : []}
+                actions={props.actions}
                 accessory={props.slots?.state}
                 onSelect={props.onSelect}
                 testID={`${rowPrefix}-label`}

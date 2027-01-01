@@ -426,7 +426,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 displayName={displayName}
                 {...(headingCarriesCard && actionSource !== undefined ? { sourceLabel: actionSource } : {})}
                 accessibilityLabel={t('workflows.a11y.stepContext', { block: displayName, position: props.ordinal, total: props.total })}
-                actions={editable ? props.actions : []}
+                actions={props.actions}
                 accessory={props.slots?.state}
                 onSelect={props.onSelect}
                 testID={`${rowPrefix}-label`}

@@ -69,6 +69,7 @@ import { WorkflowAddBlockMenu } from '../editor/WorkflowAddBlockMenu';
 import { WorkflowAgentChangeTint } from '../editor/WorkflowAgentChangeTint';
 import { workflowEditorStyles } from '../editor/workflowEditorStyles';
 import { addWorkflowEditorBlock } from '../editor/WorkflowBlockListEditor';
+import type { WorkflowDocumentPresentation } from '../editor/workflowDocumentPresentation';
 import { resolveWorkflowStepAgentId, useWorkflowStepEngineSummary, WorkflowRetryPill } from '../editor/WorkflowBlockSummary';
 import { WorkflowFloatingBar } from '../editor/stepIo/WorkflowFloatingBar';
 import { WorkflowBlockActionsMenu, type WorkflowBlockAction } from '../editor/WorkflowBlockActionsMenu';
@@ -160,6 +161,8 @@ type Props = Readonly<{
   onCopyBlockYaml?: (block: WorkflowBlock) => void;
   /** False for a workflow this person cannot change (read-only or built-in): the same map, with nothing that writes. */
   editable?: boolean;
+  /** What the host still offers and says for a step of a map it can't write otherwise (`WorkflowDocumentPresentation.step`). */
+  readStepSlots?: WorkflowDocumentPresentation['step'];
   touchViewport?: boolean;
   /** Keeps the place a phone's Canvas was left at while a step's page is open. */
   keptView?: React.RefObject<ZoomableViewportPlace | null>;
@@ -333,11 +336,18 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     context: { readDraft: readDraftForMenu, onChange: changeFromMenu, onSelect: selectFromMenu, onBlockRemoved: reportRemoval },
     copyYaml: props.onCopyBlockYaml,
   }), [carryingStore, changeFromMenu, openNode, props.onCopyBlockYaml, readDraftForMenu, renameFromMenu, reportRemoval, selectFromMenu, takesSteps, touchViewport]);
+  const { readStepSlots } = props;
   const renderMenu = React.useCallback((node: WorkflowFlowNode, block: WorkflowBlock | undefined) => {
+    if (!editable && block !== undefined && node.nodeId === node.blockId) {
+      return <WorkflowBlockActionsMenu blockLabel={workflowBlockCardName(block)} actions={readStepSlots?.(block.id)?.actions ?? []}
+        testID={`${testIDPrefix}-node-${node.nodeId}-actions`} />;
+    }
     return block === undefined || !isOwnNode(node) ? null : (
       <WorkflowCanvasCardMenu block={block} edit={cardEdit} testID={`${testIDPrefix}-node-${node.nodeId}-actions`} />
     );
-  }, [cardEdit, isOwnNode, testIDPrefix]);
+  }, [cardEdit, editable, isOwnNode, readStepSlots, testIDPrefix]);
+  const leftOutSteps = React.useMemo(() => readStepSlots === undefined ? undefined
+    : new Set([...blocksById.keys()].filter(blockId => readStepSlots(blockId)?.leftOut === true)), [blocksById, readStepSlots]);
   const onNodeKeyDown = useEventCallback((node: WorkflowFlowNode, key: string) => {
     if (key !== 'F2' || ownBlock(node) === null) return false;
     setRenaming(node.blockId);
@@ -556,6 +566,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
         agentMarkForNode={agentMarkForNode}
         canvasEdit={canvasEdit}
         quietsUnreached={props.runShown !== undefined}
+        leftOutSteps={leftOutSteps}
         notStartedLabel={props.runShown?.unreachedLabel}
         intrinsicSpine={touchViewport}
         testIDPrefix={testIDPrefix}
@@ -565,6 +576,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       agentMarkForNode,
       canvasEdit,
       handleSelectNode,
+      leftOutSteps,
       projection,
       props.onEditStep,
       props.runShown,

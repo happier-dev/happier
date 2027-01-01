@@ -2275,8 +2275,12 @@ describe('WorkflowRunScreen', () => {
         await publish({ ...opened, definitionRevisionHistory: [{ revision: 1, blockIds: ['analyze'],
             attribution: { editorAccountId: 'account-a', editedAtMs: 1_790_000_000_000 } }] });
         expect([...readContentProps()!.stepEdits!.keys()]).toEqual(['analyze']);
+        expect(readContentProps()?.leftOutSteps?.size ?? 0).toBe(0);
         await publish(opened);
         expect([...readContentProps()!.stepEdits!.keys()]).toEqual(['analyze']);
+        await publish({ ...opened, definitionRevisionHistory: [{ revision: 1, blockIds: ['analyze'], omittedBlockIds: ['analyze'],
+            attribution: { editorAccountId: 'account-a', editedAtMs: 1_790_000_000_000 } }] });
+        expect([...readContentProps()!.leftOutSteps!]).toEqual(['analyze']);
     });
 
     it('offers no change of steps, and says nothing of one, when the change history of a Run could not be read', async () => {

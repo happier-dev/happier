@@ -20,6 +20,8 @@ export const WorkflowRunRevisionAttributionV1Schema = lazyZodSchema(() => z.stri
 export const WorkflowRunRevisionHistoryEntryV1Schema = lazyZodSchema(() => z.strictObject({
   revision: z.number().check(z.int(), z.positive()),
   blockIds: z.array(WorkflowBlockIdSchema),
+  /** Which of `blockIds` this change left out of the Run. */
+  omittedBlockIds: z.optional(z.array(WorkflowBlockIdSchema)),
   attribution: z.optional(WorkflowRunRevisionAttributionV1Schema),
 }));
 
