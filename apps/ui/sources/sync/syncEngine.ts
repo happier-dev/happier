@@ -235,7 +235,7 @@ import {
     type EnsureHostedSystemSessionInput,
     type HostedSystemSessionEnsureResult,
 } from '@/sync/domains/session/hostedSystemSession';
-import { hasAuthoritativeSessionRouteData, hasCurrentSessionTurnsProjection, isHydratedSessionCurrentForListState } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
+import { hasAuthoritativeSessionRouteData, hasCurrentSessionTurnsProjection, hasOpenedSessionRouteData, isHydratedSessionCurrentForListState } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
 import { SESSION_LIST_DOCUMENT_ADMISSION, admitOpenedSessionListAgentState, admitOpenedSessionListDisplayMetadata } from '@/sync/domains/session/sessionDocumentAdmission';
 import {
     emitSyncPerformanceSummaryToConsole,
@@ -5078,17 +5078,17 @@ class Sync {
                 const hasEncryption = encryptionMode === 'plain'
                     ? false
                     : Boolean(readSessionEncryption());
-                const hasAuthoritativeSessionRouteState = hasAuthoritativeSessionRouteData(existingSession, { hasSessionEncryption: hasEncryption });
+                const hasOpenedSessionRouteState = hasOpenedSessionRouteData(existingSession, { hasSessionEncryption: hasEncryption });
                 if (DEBUG_SESSION_HYDRATE) {
-                    log.log(`[sessionHydrate] fast-path check ${normalized} mode=${encryptionMode} hasEncryption=${hasEncryption} hasRouteState=${hasAuthoritativeSessionRouteState}`);
+                    log.log(`[sessionHydrate] fast-path check ${normalized} mode=${encryptionMode} hasEncryption=${hasEncryption} hasRouteState=${hasOpenedSessionRouteState}`);
                 }
                 const needsTurnsProjection = includeTurnsProjection
                     && !hasCurrentSessionTurnsProjection(existingSession)
                     && isSessionContentReadable(readSessionContentAvailability(existingSession));
                 const hasCurrentListState = !listRenderable
                     || isHydratedSessionCurrentForListState(existingSession, () => listRenderable,
-                        readSessionFullPublicationUpdatedAt(existingSession));
-                if (hasAuthoritativeSessionRouteState && hasCurrentListState && !needsTurnsProjection) {
+                        readSessionFullPublicationUpdatedAt(existingSession), undefined, 'opened');
+                if (hasOpenedSessionRouteState && hasCurrentListState && !needsTurnsProjection) {
                     if (DEBUG_SESSION_HYDRATE) {
                         log.log(`[sessionHydrate] fast-path hit ${normalized}`);
                     }
@@ -5259,7 +5259,7 @@ class Sync {
                     const hydratedSession = result.session;
                     const currentListRow = readSessionListRowForServerId(storage.getState().sessionListRowsByServerId,
                         hydratedServerId || preferredServerId || activeServerId, normalized);
-                    if (!hasAuthoritativeSessionRouteData(hydratedSession, {
+                    if (!hasOpenedSessionRouteData(hydratedSession, {
                         hasSessionEncryption: Boolean(readSessionEncryption()),
                     })) {
                         return createRetryableSessionRouteResult(normalized, hydratedServerId || preferredServerId, 'decrypting');
@@ -5267,7 +5267,7 @@ class Sync {
                     const observationCursor = snapshotRead.read()?.observationCursor;
                     if (hydratedSession && currentListRow
                         && !isHydratedSessionCurrentForListState(hydratedSession, () => currentListRow,
-                            result.sessionPublicationUpdatedAt, { accountId: reader.accountId, cursor: observationCursor })) {
+                            result.sessionPublicationUpdatedAt, { accountId: reader.accountId, cursor: observationCursor }, 'opened')) {
                         return createAwaitingPushSessionRouteResult(normalized, hydratedServerId || preferredServerId);
                     }
                     // The by-ID owner has installed keys in its captured Account reader.

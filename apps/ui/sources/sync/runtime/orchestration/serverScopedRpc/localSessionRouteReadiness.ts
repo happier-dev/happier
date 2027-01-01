@@ -2,7 +2,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { readRegisteredStorageState, subscribeRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { hasAuthoritativeSessionRouteData, isHydratedSessionCurrentForListState } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
+import { hasOpenedSessionRouteData, isHydratedSessionCurrentForListState } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
 import { readSessionListRowForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { readSessionFullPublicationUpdatedAt } from '@/sync/domains/session/sessionRuntimeObservation';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -103,8 +103,8 @@ async function waitForSpawnedSessionPublication(params: Readonly<{
                 if (!params.scope.isCurrent()) return resolve(false);
                 const { session, listRow } = readSpawnedSessionPublication(params.sessionId, params.serverId);
                 if (listRow && listRow !== params.before.listRow) return resolve(true);
-                if (session && session !== params.before.session && hasAuthoritativeSessionRouteData(session)
-                    && (!listRow || isHydratedSessionCurrentForListState(session, () => listRow, readSessionFullPublicationUpdatedAt(session)))) {
+                if (session && session !== params.before.session && hasOpenedSessionRouteData(session)
+                    && (!listRow || isHydratedSessionCurrentForListState(session, () => listRow, readSessionFullPublicationUpdatedAt(session), undefined, 'opened'))) {
                     resolve(true);
                 }
             };

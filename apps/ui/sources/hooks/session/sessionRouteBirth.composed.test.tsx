@@ -27,6 +27,7 @@ await loadSyncSingletonForTests();
 const { Encryption } = await import('@/sync/encryption/encryption');
 const { sync } = await import('@/sync/sync');
 const { storage } = await import('@/sync/domains/state/storage');
+const { SESSION_LIST_DOCUMENT_ADMISSION } = await import('@/sync/domains/session/sessionDocumentAdmission');
 const { setRouteAnchorSessionId } = await import('@/sync/domains/session/sessionSurfaceVisibility');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { useHydrateSessionForRoute } = await import('./useHydrateSessionForRoute');
@@ -35,6 +36,7 @@ afterEach(async () => { await homes.reset(); });
 describe('Opening a newly started Session', () => {
     it.each([
         ['plain', 'read-first'], ['plain', 'push-first'], ['plain', 'newer-clock'], ['plain', 'newer-document'],
+        ['plain', 'metadata-hints'], ['e2ee', 'metadata-hints'],
         ['e2ee', 'read-first'], ['e2ee', 'push-first'], ['e2ee', 'newer-clock'], ['e2ee', 'newer-document'],
     ] as const)('opens from the Home when %s and %s', async (mode, order) => {
         const accountId = 'starting-account';
@@ -50,9 +52,10 @@ describe('Opening a newly started Session', () => {
         const emptyPages = { sessions: [], nextCursor: null, hasNext: false };
         homes.answer(localHomeId, '/v2/sessions', { body: emptyPages });
         homes.answer(localHomeId, '/v2/sessions/active', { body: emptyPages });
+        const metadataHints = order === 'metadata-hints';
         const row = createPlainSessionCurrentProjectionRecordFixture({
             id, seq: 1, createdAt: 1, updatedAt: 2, active: true, activeAt: 2,
-            metadataVersion: 1, agentStateVersion: 1, metadata: { path: '/repo', host: 'home' },
+            metadataVersion: metadataHints ? 6 : 1, agentStateVersion: metadataHints ? 2 : 1, metadata: { path: '/repo', host: 'home' },
         });
         const plain = { ...row, displayProjectionV1: createCompactSessionListRowFixture(row).displayProjectionV1 };
         let first = plain;
@@ -100,19 +103,27 @@ describe('Opening a newly started Session', () => {
             ? { ...first, updatedAt: 3, activeAt: 3, metadataVersion: 2,
                 displayProjectionV1: { ...first.displayProjectionV1, sourceMetadataVersion: 2 } }
             : hasListRow ? { ...first, updatedAt: 3, activeAt: 3 } : first;
+        const previouslyRead = { ...first, updatedAt: 1, metadataVersion: 5,
+            displayProjectionV1: { ...first.displayProjectionV1, sourceMetadataVersion: 5 } };
+        const latest = metadataHints
+            ? { ...first, updatedAt: 16, metadataVersion: 16,
+                displayProjectionV1: { ...first.displayProjectionV1, sourceMetadataVersion: 16 } }
+            : pushed;
         const release = createDeferred<void>();
         const releaseNewerDocument = createDeferred<void>();
+        let opening = false;
         let detailReads = 0;
         homes.answer(localHomeId, `GET /v2/sessions/${id}`, { select: () => {
+            if (metadataHints && !opening) return { body: { session: previouslyRead, observationCursor: 1 } };
             detailReads++;
             if (detailReads === 1) {
                 return { body: { session: first, observationCursor: 1 }, respondAfter: release.promise };
             }
-            return { body: { session: pushed, observationCursor: 2 },
-                ...(newerDocument ? { respondAfter: releaseNewerDocument.promise } : {}) };
+            return { body: { session: latest, observationCursor: 16 },
+                ...(newerDocument || metadataHints ? { respondAfter: releaseNewerDocument.promise } : {}) };
         } });
         homes.answer(localHomeId, `/v1/sessions/${id}/turns`, {
-            body: { v: 1, sessionId: id, updatedAt: pushed.updatedAt, turns: [] },
+            body: { v: 1, sessionId: id, updatedAt: latest.updatedAt, turns: [] },
         });
         homes.answer(localHomeId, `GET /v1/sessions/${id}/messages`, {
             body: { messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null },
@@ -136,6 +147,13 @@ describe('Opening a newly started Session', () => {
                 await vi.waitFor(() => expect(storage.getState().sessionListRowsByServerId[serverId]?.[id]).toBeDefined());
                 expect(storage.getState().sessions[id]).toBeUndefined();
             }
+            if (metadataHints) {
+                await expect(sync.ensureSessionVisibleForMessageRoute(id, {
+                    serverId, hydrateMessages: false, includeTurnsProjection: false,
+                })).resolves.toMatchObject({ kind: 'available', sessionId: id });
+                expect(storage.getState().sessions[id]?.metadataVersion).toBe(5);
+            }
+            opening = true;
             setRouteAnchorSessionId(id, serverId);
             hook = await renderHook(route);
             await vi.waitFor(() => expect(detailReads).toBe(1));
@@ -148,7 +166,20 @@ describe('Opening a newly started Session', () => {
                 id: `birth-${id}`, seq: 2, createdAt: pushed.updatedAt,
                 body: { ...pushed, t: 'new-session', ...(order === 'read-first' ? { activeAt: 3 } : {}) },
             });
-            if (order !== 'read-first') {
+            const pushMetadataHint = (version: number) => deliverServerSocketUpdate(readAccountSocket()!, {
+                id: `metadata-${version}-${id}`, seq: version, createdAt: version,
+                body: { t: 'update-session', id, metadataDocument: 'omitted', metadataLayoutVersion: 1, metadataVersion: version },
+            });
+            if (metadataHints) {
+                for (let version = 7; version <= 16; version++) {
+                    await act(async () => pushMetadataHint(version));
+                    await vi.waitFor(() => {
+                        const session = storage.getState().sessions[id];
+                        expect(session?.[SESSION_LIST_DOCUMENT_ADMISSION]?.observedMetadataVersion).toBe(version);
+                    });
+                }
+                expect(detailReads).toBe(1);
+            } else if (order !== 'read-first') {
                 await act(async () => push());
                 await vi.waitFor(() => expect(storage.getState().sessions[id]).toMatchObject({
                     serverId, active: true, metadataVersion: pushed.metadataVersion, updatedAt: pushed.updatedAt,
@@ -159,6 +190,14 @@ describe('Opening a newly started Session', () => {
             await act(async () => {
                 release.resolve();
                 const result = await routeRead;
+                if (metadataHints) {
+                    expect(storage.getState().sessions[id]).toMatchObject({
+                        metadataVersion: 6, agentStateVersion: 2, ownerMetadataView: { path: '/repo' },
+                    });
+                    expect(storage.getState().sessions[id]?.[SESSION_LIST_DOCUMENT_ADMISSION]).toMatchObject({
+                        openedMetadataVersion: 6, openedAgentStateVersion: 2, observedMetadataVersion: 16,
+                    });
+                }
                 if (!newerDocument) expect(result).toMatchObject({ kind: 'available', sessionId: id, serverId });
                 else expect(result.kind).not.toBe('available');
             });
@@ -168,6 +207,14 @@ describe('Opening a newly started Session', () => {
                 await act(async () => releaseNewerDocument.resolve());
             }
             await vi.waitFor(() => expect(hook!.getCurrent()).toMatchObject({ kind: 'available', sessionId: id, serverId }));
+            if (metadataHints) {
+                expect(detailReads).toBe(1);
+                // The accepted foreground Session now drives Sync's existing deferred reconciliation.
+                await act(async () => sync.onSessionVisible(id));
+                await vi.waitFor(() => expect(detailReads).toBe(2));
+                expect(hook!.getCurrent().kind).toBe('available');
+                await act(async () => releaseNewerDocument.resolve());
+            }
             if (order === 'read-first') {
                 expect(detailReads).toBe(1);
                 await act(async () => push());
@@ -175,9 +222,9 @@ describe('Opening a newly started Session', () => {
                 expect(hook.getCurrent().kind).toBe('available');
             }
             await vi.waitFor(() => expect(storage.getState().sessions[id]).toMatchObject({
-                metadataVersion: pushed.metadataVersion, ownerMetadataView: { path: '/repo' },
+                metadataVersion: latest.metadataVersion, ownerMetadataView: { path: '/repo' },
             }));
-            if (order !== 'read-first') expect(detailReads).toBe(newerDocument ? 2 : 1);
+            if (order !== 'read-first') expect(detailReads).toBe(newerDocument || metadataHints ? 2 : 1);
             else expect(detailReads).toBeLessThanOrEqual(2);
         } finally {
             release.resolve();
