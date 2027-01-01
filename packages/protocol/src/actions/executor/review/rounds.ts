@@ -2,6 +2,7 @@ import { ReviewPrepareRoundInputV1Schema, ReviewNewRoundInputV1Schema, type Revi
 import { prepareReviewRoundV1, prepareReviewHumanRoundV1, projectPreparedReviewComparisonV1 } from '../../../reviews/prepareReviewRoundV1.js';
 import { ScmComparisonCaptureActionOutputSchema, type ScmComparisonCaptureActionInput, type ScmComparisonCaptureInput } from '../../../scm/diffSummary.js';
 import type { ScmComparison } from '../../../scm/comparison.js';
+import { matchScmHostingPullRequestWebUrl } from '../../../scm/hostingRepositoryIdentity.js';
 import { ScmLogListResponseSchema, type ScmLogListRequest, type ScmLogListResponse } from '../../../scm/index.js';
 import { REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_GET_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
@@ -77,13 +78,21 @@ function reviewMatchesTaskContent(subject: ReviewDocumentSubjectV1 | undefined, 
     : projectReviewHeadCurrentnessV1(reviewedHead, todo.handoff?.prRef.headSha) === 'current';
 }
 
+function reviewMatchesTaskPullRequest(source: ScmComparison['source'] | undefined, todo: ReadTask, comparison?: ScmComparison): boolean {
+  if (source?.kind !== 'pullRequest') return true;
+  const url = todo.handoff?.prRef.url;
+  if (comparison) return comparison.pullRequest?.url === url;
+  // A round captured before the return has a persisted locator, even when its Machine is offline.
+  return url === undefined || matchScmHostingPullRequestWebUrl(source.locator, url) !== false;
+}
+
 /** Seal a return only when the captured subject belongs to that Task's read result. */
 export function bindReviewTaskReturnV1(task: TaskResourceAddressV1, todo: ReadTask, subject: ReviewDocumentSubjectV1 | undefined,
   comparison: ScmComparison | undefined): ReviewTaskReturnBindingV1 | undefined {
   const returned = todo.lastReturned;
   if (!returned || todo.attemptBinding || !reviewMatchesTaskContent(subject, comparison?.endpoints.after ?? undefined, todo)) return undefined;
   // The capture itself attests the PR URL. Ranges and working trees supply only the reviewed head.
-  if (comparison?.source.kind === 'pullRequest' && comparison.pullRequest?.url !== todo.handoff?.prRef.url) return undefined;
+  if (!reviewMatchesTaskPullRequest(comparison?.source, todo, comparison)) return undefined;
   return { task, version: returned.version };
 }
 
@@ -142,7 +151,8 @@ export async function readReviewTaskReturnV1(
   // A round without a sealed return (reviewed before it came back) is matched by its content.
   const matches = sealed
     ? sealed.version === returned.version && buildTaskAddressKeyV1(sealed.task) === buildTaskAddressKeyV1(owningTask)
-    : reviewMatchesTaskContent(round.subject, round.reviewedHead, todo);
+    : reviewMatchesTaskContent(round.subject, round.reviewedHead, todo)
+      && reviewMatchesTaskPullRequest(round.comparisonCapture?.input.source, todo);
   if (!matches) return blocked(refusal('task_claim_lost'));
   return {
     kind: 'linked', task: { owningTask, reviewId, ordinal: round.ordinal, document: round.subject !== undefined, expectedVersion: todo.version, returned },

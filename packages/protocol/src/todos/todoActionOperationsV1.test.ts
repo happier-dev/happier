@@ -819,10 +819,10 @@ describe('Internal Task Action revisions', () => {
   it.each(['selected', 'empty', 'lost_reply', 'fresh_confirmation', 'moved_on', 'read_only', 'failed_start_then_retry', 'page_give', 'lost_take', 'failed_message', 'failed_retry_read', 'held_give', 'held_after_birth', 'new_fix_lost_take', 'standalone',
     'other_pr_apply', 'other_pr_give', 'same_pr_apply', 'same_pr_give', 'pr_replay', 'pr_give_replay',
     'same_document_apply', 'same_document_give', 'document_new_round', 'pr_new_round_apply', 'pr_new_round_give', 'pr_new_round_replaced',
-    'pr_before_return', 'revision_range_at_return', 'document_new_edition', 'pr_start_task_unavailable'] as const)(
+    'pr_before_return', 'pr_before_return_computer_offline', 'pr_before_return_unknown_url', 'pr_before_return_other_pr_apply', 'pr_before_return_other_pr_give', 'revision_range_at_return', 'document_new_edition', 'pr_start_task_unavailable'] as const)(
     'takes the returned Task through an actual Review correction: %s', async scenario => {
       const handover = ['failed_start_then_retry', 'page_give', 'lost_take', 'failed_message', 'failed_retry_read', 'held_give', 'held_after_birth', 'new_fix_lost_take',
-        'other_pr_give', 'same_pr_give', 'pr_give_replay', 'same_document_give', 'pr_new_round_give'].includes(scenario);
+        'other_pr_give', 'same_pr_give', 'pr_give_replay', 'same_document_give', 'pr_new_round_give', 'pr_before_return_other_pr_give'].includes(scenario);
       const pullRequest = scenario.includes('_pr_') || scenario.startsWith('pr_');
       const prUrl = 'https://github.com/acme/reviews/pull/';
       const prSource = { kind: 'pullRequest', locator: { providerId: 'github', repository: 'acme/reviews', number: 42 } } as const;
@@ -831,8 +831,13 @@ describe('Internal Task Action revisions', () => {
       const range = scenario === 'revision_range_at_return';
       const source = range ? { kind: 'revisionRange', baseOid, headOid: headSha } as const : prSource;
       const scm = pullRequest || range;
-      const beforeReturn = range || scenario === 'pr_before_return';
+      const beforeReturn = range || scenario.startsWith('pr_before_return');
+      const otherPullRequest = scenario.includes('other_pr_');
+      const returnedPullRequestNumber = otherPullRequest ? 43 : 42;
+      const returnUrl = (number: number) => scenario === 'pr_before_return_unknown_url'
+        ? `https://forge.example/change/${number}` : prUrl + number;
       let captureHead = headSha;
+      let captureComputerOnline = true;
       let bodyVersion = 1;
       const fixture = planGraphFixture();
       const scope = { serverId: 'home', accountId: 'account' };
@@ -860,7 +865,7 @@ describe('Internal Task Action revisions', () => {
           attempt = newAttempt;
         }
         const result = await task('tasks.internal.transition', { taskId, expectedVersion: version, state: 'ready_for_review',
-          claim: { kind: 'result', ...(scm ? { finish: { prRef: { url: prUrl + work.prNumber, headSha: captureHead } } }
+          claim: { kind: 'result', ...(scm ? { finish: { prRef: { url: returnUrl(work.prNumber), headSha: captureHead } } }
             : { results: [{ artifactId: 'guide', bodyVersion }] }) } }, attempt);
         if (result.status !== 'applied' || !('todo' in result)) throw new Error('Task was not returned: ' + JSON.stringify(result));
         return result.todo;
@@ -911,6 +916,7 @@ describe('Internal Task Action revisions', () => {
           } };
         },
         scmActionExecute: async ({ actionId, input }) => {
+          if (!captureComputerOnline) return { success: false, errorCode: 'DIFF_UNAVAILABLE', error: 'Capture computer offline' };
           expect(actionId).toBe('scm.diffSummary.capture');
           return { success: true, comparison: { id: (captureHead === headSha ? 'a' : 'b').repeat(64), source,
             repository: { rootPath: '/repo' }, endpoints: { before: baseOid, after: captureHead },
@@ -1020,7 +1026,8 @@ describe('Internal Task Action revisions', () => {
         reviewId, roundOrdinal, sessionId: worker.sessionId, commentIds,
       }, { serverId: scope.serverId, runtimeAccountId: scenario === 'read_only' ? 'reader' : scope.accountId,
         surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId });
-      if (beforeReturn) firstReturn = await returned(firstReturn.version, { prNumber: 42 });
+      if (beforeReturn) firstReturn = await returned(firstReturn.version, { prNumber: returnedPullRequestNumber });
+      if (scenario === 'pr_before_return_computer_offline') captureComputerOnline = false;
       let replacement = firstReturn;
       if (scenario.startsWith('pr_new_round_') || scenario === 'document_new_edition') {
         expect(await press('round-one')).toMatchObject({ ok: true });
@@ -1062,7 +1069,7 @@ describe('Internal Task Action revisions', () => {
       const replaced = scenario === 'moved_on' || scenario.startsWith('same_') || scenario.startsWith('other_pr_');
       if (replaced) {
         bodyVersion = scenario === 'moved_on' ? 2 : 1;
-        replacement = await returned(firstReturn.version, { prNumber: scenario.startsWith('other_pr_') ? 43 : 42, second: true });
+        replacement = await returned(firstReturn.version, { prNumber: returnedPullRequestNumber, second: true });
         expect(replacement.lastReturned?.version).not.toBe(firstReturn.lastReturned?.version);
       }
       if (scenario === 'pr_new_round_replaced') {
@@ -1075,9 +1082,14 @@ describe('Internal Task Action revisions', () => {
         ? { reviewedHead: captureHead }
         : { subject: { ...subject, bodyVersion: replaced ? 1 : bodyVersion } });
       if (scm) expect(replacement.handoff?.prRef).toMatchObject({
-        headSha: captureHead, url: prUrl + (scenario.startsWith('other_pr_') ? 43 : 42),
+        headSha: captureHead, url: returnUrl(returnedPullRequestNumber),
       });
-      const stale = replaced || scenario === 'pr_new_round_replaced';
+      if (scenario.startsWith('pr_before_return')) {
+        const round = (await records.read(reviewId))?.rounds[0];
+        expect(round?.comparisonCapture?.input.source).toEqual(prSource);
+        expect(round?.taskReturn).toBeUndefined();
+      }
+      const stale = replaced || scenario === 'pr_new_round_replaced' || (beforeReturn && otherPullRequest);
       const expectUntouched = async (result: ActionExecuteResult) => {
         expect(result).toMatchObject({ ok: false, errorCode: 'task_claim_lost' });
         expect(transitions).toBe(0);

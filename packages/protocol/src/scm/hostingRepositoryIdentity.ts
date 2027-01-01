@@ -1,3 +1,4 @@
+import type { ScmComparisonSource } from './comparison.js';
 import { ScmHostingProviderKindSchema } from './hostingProviderKind.js';
 import type { ScmHostingProviderRef } from './pullRequests.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -6,6 +7,12 @@ import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZod
 import { encodeBase64 } from '../crypto/base64.js';
 
 const GITHUB_COLLISION_SCOPE_PREFIX = 'github:';
+const PULL_REQUEST_WEB_SEGMENT = {
+  github: 'pull',
+  gitlab: 'merge_requests',
+  bitbucket: 'pull-requests',
+  'azure-devops': 'pullrequest',
+} as const;
 
 /** Namespace shared by GitHub repository setup and Triage entries. */
 export function githubRepositoryCollisionScope(repositoryId: string): string {
@@ -149,17 +156,17 @@ export function buildScmHostingPullRequestWebUrl(
     const path = segments.map(segment => encodeURIComponent(segment)).join('/');
     switch (identity.kind) {
       case 'github':
-        return segments.length === 2 ? `${base}/${path}/pull/${number}` : null;
+        return segments.length === 2 ? `${base}/${path}/${PULL_REQUEST_WEB_SEGMENT.github}/${number}` : null;
       case 'gitlab':
-        return segments.length >= 2 ? `${base}/${path}/-/merge_requests/${number}` : null;
+        return segments.length >= 2 ? `${base}/${path}/-/${PULL_REQUEST_WEB_SEGMENT.gitlab}/${number}` : null;
       case 'bitbucket':
-        return segments.length === 2 ? `${base}/${path}/pull-requests/${number}` : null;
+        return segments.length === 2 ? `${base}/${path}/${PULL_REQUEST_WEB_SEGMENT.bitbucket}/${number}` : null;
       case 'azure-devops': {
         // A checkout identity includes the organization already named by the deployment.
         const projectAndRepository = repositoryPath === undefined ? segments.slice(1) : segments;
         if (projectAndRepository.length !== 2) return null;
         const [project, repository] = projectAndRepository.map(segment => encodeURIComponent(segment));
-        return `${base}/${project}/_git/${repository}/pullrequest/${number}`;
+        return `${base}/${project}/_git/${repository}/${PULL_REQUEST_WEB_SEGMENT['azure-devops']}/${number}`;
       }
       default:
         return null;
@@ -167,6 +174,69 @@ export function buildScmHostingPullRequestWebUrl(
   } catch {
     return null;
   }
+}
+
+type PullRequestAddress = Pick<Extract<ScmComparisonSource, { kind: 'pullRequest' }>['locator'], 'providerId' | 'repository' | 'number'>;
+
+function readScmHostingPullRequestAddress(value: string): PullRequestAddress | null {
+  try {
+    const url = new URL(value);
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return null;
+    const rawSegments = stripSurroundingSlashes(url.pathname).split('/');
+    const segments = rawSegments.map(decodeURIComponent);
+    if (segments.some(segment => !segment || /[\\/]/u.test(segment))) return null;
+    const numberText = segments.at(-1);
+    if (!numberText || !/^[1-9][0-9]*$/u.test(numberText)) return null;
+    const number = Number(numberText);
+    if (!Number.isSafeInteger(number)) return null;
+
+    const path = segments.slice(0, -2);
+    switch (segments.at(-2)) {
+      case PULL_REQUEST_WEB_SEGMENT.github:
+      case PULL_REQUEST_WEB_SEGMENT.bitbucket:
+        if (path.length < 2) return null;
+        return { providerId: segments.at(-2) === PULL_REQUEST_WEB_SEGMENT.github ? 'github' : 'bitbucket',
+          repository: path.slice(-2).join('/'), number };
+      case PULL_REQUEST_WEB_SEGMENT.gitlab:
+        if (path.length < 3 || path.at(-1) !== '-') return null;
+        // GitLab's comparison locator includes the origin and any deployment path.
+        return { providerId: 'gitlab', repository: `${url.origin}/${rawSegments.slice(0, -3).join('/')}`, number };
+      case PULL_REQUEST_WEB_SEGMENT['azure-devops']: {
+        const repository = path.at(-1);
+        if (!repository || path.at(-2) !== '_git') return null;
+        const prefix = path.slice(0, -2);
+        // Azure Services can put the organization in the host and omit an eponymous project.
+        const legacyOrganization = /^([^.]+)\.visualstudio\.com$/u.exec(url.hostname)?.[1];
+        const services = url.hostname === 'dev.azure.com' || legacyOrganization !== undefined;
+        const defaultProject = services && prefix.length === (legacyOrganization ? 0 : 1);
+        const project = defaultProject ? repository : prefix.pop();
+        if (!project) return null;
+        const organization = prefix.at(-1) ?? legacyOrganization ?? url.host;
+        return { providerId: 'azure-devops', repository: `${organization}/${project}/${repository}`, number };
+      }
+      default:
+        return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** Compares the repository and number in a browser URL to a saved SCM comparison locator. */
+export function matchScmHostingPullRequestWebUrl(locator: PullRequestAddress, value: string): boolean | null {
+  if (!Object.hasOwn(PULL_REQUEST_WEB_SEGMENT, locator.providerId)) return null;
+  const address = readScmHostingPullRequestAddress(value);
+  if (!address) return null;
+  if (address.providerId !== locator.providerId || address.number !== locator.number) return false;
+
+  if (locator.providerId === 'github' || locator.providerId === 'bitbucket') {
+    return address.repository.toLowerCase() === locator.repository.toLowerCase();
+  }
+  if (address.repository === locator.repository) return true;
+  // GitLab's locator lowercases the repository path but preserves the deployment prefix.
+  // The key does not mark that boundary, so case alone cannot prove a different address.
+  if (locator.providerId === 'gitlab' && address.repository.toLowerCase() === locator.repository.toLowerCase()) return null;
+  return false;
 }
 
 /** Reads a project or pull-request URL against a known forge deployment. */
