@@ -61,7 +61,7 @@ export function createSessionFileNativeTransferBoundary(input: Readonly<{
     sdk.tunnels.clear();
     sdk.stop.mockImplementation(async (leaseId: string) => { sdk.tunnels.delete(leaseId); });
     sdk.start.mockImplementation(async (input: { handshakeJson: string }) => {
-        const [{ IrohMachineHandshakeV1Schema}, { verifyPeerRouteEphemeralProofV2}] = await Promise.all([import('@happier-dev/protocol/connectivity/iroh/machineHandshakeV1'), import('@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2')]);
+        const [{ IrohMachineHandshakeV1Schema}, { verifyPeerRouteEphemeralProofV2}] = await Promise.all([import('@happier-dev/protocol/connectivity/iroh/machineHandshakeV1'), import('@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature')]);
         const handshake = IrohMachineHandshakeV1Schema.parse(JSON.parse(input.handshakeJson));
         const proof = verifyPeerRouteEphemeralProofV2({ grant: handshake.grant, proof: handshake.proof });
         if (!proof.valid) throw new Error(`Invalid client proof: ${proof.reasonCode}`);

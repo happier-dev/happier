@@ -903,7 +903,7 @@ function readCurrentActionMachineEntry(account: LazyActionAccountContext, machin
         revokedAt: machine.revokedAt ?? null,
         replacedByMachineId: machine.replacedByMachineId ?? null,
         managedMachineRef: machine.managedMachineRef ?? null,
-        installationMlDsa65PublicKey: machine.installationMlDsa65PublicKey ?? null,
+        installationMlDsa65PublicKey: machine.installationMlDsa65PublicKey ?? undefined,
     });
     return row ? { row, machine } : null;
 }
