@@ -13,7 +13,7 @@ import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollm
 import { readStoredCredentialsForServerId } from '@/persistence';
 import { getActiveServerProfile, getServerProfile, type ServerProfile } from '@/server/serverProfiles';
 import { resolveSavedCliHomeEnrollmentSelection } from '@/server/homeTarget';
-import { runWithServerProfileSelection } from '@/server/serverSelection';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { createAccountServiceTransportFetch, fetchWithConfiguredHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 
@@ -105,8 +105,7 @@ async function parsedRequest<T>(input: Readonly<{
 }
 
 function withDirectoryHomeProfile<T>(profile: ServerProfile, request: () => Promise<T>): Promise<T> {
-  // These finite CLI commands can target a different saved Home from the focused one.
-  return profile.clientCertificate ? runWithServerProfileSelection(profile.id, request) : request();
+  return runWithServerHttpBaseUrl({ serverId: profile.id, serverApiUrl: profile.serverUrl }, request);
 }
 
 type CliHomeLinkInput = Readonly<{

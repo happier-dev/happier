@@ -19,7 +19,7 @@ import { expect, it, vi } from 'vitest';
 
 import { runCliAccountServiceSetupEntry } from '@/auth/accountService/cliAccountServiceSetupEntry';
 import { createCliAccountServiceSessionOwner } from '@/auth/accountService/cliAccountServiceSession';
-import { linkCliHomeToAccountService } from '@/auth/accountService/linkCliHomeToAccountService';
+import { linkCliHomeToAccountService, unlinkCliHomeFromAccountService } from '@/auth/accountService/linkCliHomeToAccountService';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { writeStoredCredentialsForServerId } from '@/persistence';
 import { addServerProfile, adoptServerProfileHomeConnectionDescriptor, getActiveServerProfile, removeServerProfile } from '@/server/serverProfiles';
@@ -74,6 +74,10 @@ async function withCertificateGateway(
     if (request.url === '/v1/features') {
       return json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeServerIdentityId },
         server: { canonicalServerUrl: otherOrigin } } });
+    }
+    if (request.url === homeLinkPath && request.method === 'DELETE') {
+      if (request.headers.authorization !== 'Bearer fixture-home') return response.writeHead(403).end();
+      return json({ v: 1, deleted: true, issuerServerIdentityId: serverIdentityId });
     }
     if (request.url === homeLinkPath && request.method === 'PUT') {
       if (request.headers.authorization !== 'Bearer fixture-home') return response.writeHead(403).end();
@@ -628,5 +632,34 @@ it.each(['available', 'removed after the Home PUT'] as const)('links a Home with
       expect(result).toMatchObject({ error: { code: 'client_certificate_unavailable', reason: 'missing' } });
       expect(calls.map(call => call.path)).not.toContain(ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH);
     }
+  });
+}, 60_000);
+
+it('uses the named Home without files for link and unlink at the focused Home TLS origin', async () => {
+  await withCertificateGateway({}, async ({ origin, homeDir, otherOrigin, otherRequests }) => {
+    const serviceProfile = await getActiveServerProfile();
+    if (!serviceProfile.clientCertificate) throw new Error('Expected the service certificate fixture');
+    const focused = await addServerProfile({
+      name: 'Focused Home', serverUrl: `${otherOrigin}/focused`, webappUrl: otherOrigin, use: true,
+      clientCertificate: { ...serviceProfile.clientCertificate, origin: otherOrigin },
+    });
+    const descriptor = { v: 1 as const, homeServerIdentityId, canonicalServerUrl: otherOrigin, revision: 1,
+      endpoints: [{ kind: 'https' as const, url: otherOrigin }] };
+    const { profile } = await adoptServerProfileHomeConnectionDescriptor({
+      descriptor, createIfMissing: true, observation: 'exact', suggestedName: 'Linked Home',
+    });
+    await writeStoredCredentialsForServerId(profile.id, { token: 'fixture-home', encryption: null });
+    const session = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
+    const service = await session.selectService({ endpoint: origin, canonicalServerUrl: origin, serverIdentityId, advertisedMethods });
+    await session.replaceCredential({ service, credential: { token: access } });
+    reloadConfiguration();
+
+    await expect(linkCliHomeToAccountService({ homeServerIdentityId, relink: false })).resolves.toMatchObject({ kind: 'linked' });
+    await expect(unlinkCliHomeFromAccountService({ homeServerIdentityId })).resolves.toMatchObject({ kind: 'unlinked' });
+    expect(otherRequests.length).toBeGreaterThan(0);
+    expect.soft(otherRequests).not.toContain(true);
+    expect((await getActiveServerProfile()).id).toBe(focused.id);
+    await fetchWithConfiguredHomeTransport(`${otherOrigin}/focused/peer`);
+    expect(otherRequests.at(-1)).toBe(true);
   });
 }, 60_000);
