@@ -289,7 +289,10 @@ export type ReviewReadsActionResultById = {
                                 status: 'canceled' | 'failed' | 'succeeded';
                                 input?: JsonValue | undefined;
                                 withheldOperand?: undefined | {
-                                    protection: 'protected' | 'unobserved';
+                                    protection: 'protected';
+                                    locator?: string | undefined;
+                                } | {
+                                    protection: 'unobserved';
                                 };
                                 errorCode?: string | undefined;
                             }[];
