@@ -41,7 +41,7 @@ import { InboxRelativeTime } from '../InboxRelativeTime';
 import { InboxDismissRowMenu } from '../InboxRowMenu';
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
-import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
+import { formatApprovalStatusLabel, formatApprovedWaitingNote } from '@/components/approvals/approvalStatusLabel';
 import { readFailedApprovalReason } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { canShowApprovalQuickActions } from '@/components/approvals/approvalQuickActions';
@@ -327,7 +327,7 @@ export const ApprovalInboxCard = React.memo(
     const failureReason = React.useMemo(() => failed && parsedApproval ? readFailedApprovalReason(parsedApproval) : undefined,
       [failed, parsedApproval]);
     const waitingForApp = executorRequest && readApprovedRequestContinuation(executorRequest) === 'app';
-    const statusLabel = waitingForApp ? t('approvals.approvedNotStarted')
+    const statusLabel = waitingForApp ? formatApprovedWaitingNote(executorRequest)
       : failed ? formatApprovalStatusLabel('failed') : viewerDecision.statusLabel;
     // A failed step says why (or that it failed, when no reason was recorded), what it was about and who asked.
     // What helps a decision (which kind of step, whether it can be undone) is over.

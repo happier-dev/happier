@@ -73,7 +73,7 @@ import { CapabilityEnableApproval } from '@/components/sessions/capabilities/Cap
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { ToolOutcomeStatus } from '../presentation/ToolOutcomeStatus';
-import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
+import { formatApprovalStatusLabel, formatApprovedWaitingNote } from '@/components/approvals/approvalStatusLabel';
 import {
     describeApprovalAgent,
     isApprovalAgentRequester,
@@ -821,7 +821,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             footer={props.approval.status !== 'open' ? (settledStatus ? deliveryReceipt ? undefined : settledStatus
             : approvedNotStarted ? (
                 <ApprovalDecisionBar layout="inline" size="small" quiet busy={isDeciding}
-                    note={approvalRouteUnavailable ? t('actionConfirmations.homeUnavailable') : t('approvals.approvedNotStarted')}
+                    note={approvalRouteUnavailable ? t('actionConfirmations.homeUnavailable') : formatApprovedWaitingNote(props.approval)}
                     noteTestID="approval-prompt-not-started"
                     approve={decisionDisabled && !approvalRouteUnavailable ? undefined : {
                         label: continuation === 'app' ? undefined : t('common.retry'),

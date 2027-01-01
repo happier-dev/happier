@@ -2112,6 +2112,8 @@ An interrupted second opinion that the App carries out returns to `approved`
 instead: its Discussion, reviewer places and question keep their IDs, so the person
 can press Post again and nothing is made twice. The same approval also stays
 `approved` when a reviewer's start was not confirmed or the reviewer's computer is off.
+Declining it then records `approval_canceled` without `effectAttempted: false`, because
+a Discussion or reviewer may already exist; neither is removed.
 
 In 0.3 development, a lost terminal approval-write acknowledgement triggers one
 read of the original approval receipt. Only an exact persisted terminal request

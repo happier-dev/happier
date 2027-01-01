@@ -1,3 +1,4 @@
+import { createApprovedSecondOpinionFixture } from '@/dev/testkit/fixtures/approvedSecondOpinionFixture';
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMachineFixture, createSessionFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -1042,5 +1043,15 @@ describe('ApprovalInboxCard', () => {
     } finally {
       storage.setState({ sessionListRowsByServerId: previous });
     }
+  });
+
+  it('never says a second opinion it can post again has not started', async () => {
+    const approval = createApprovedSecondOpinionFixture();
+    const header = buildApprovalRequestArtifactHeaderV1(approval);
+    const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
+    const screen = await renderScreen(<ApprovalInboxCard onPress={() => {}}
+      artifact={{ ...createApprovalArtifact(), header, rawHeader: header, body: JSON.stringify(approval) } satisfies DecryptedArtifact} />);
+    expect(screen.getTextContent()).not.toContain(t('approvals.approvedNotStarted'));
+    expect(screen.getTextContent()).toContain(t('errors.scmOutcomeUnknown'));
   });
 });

@@ -430,6 +430,34 @@ describe('Second opinion canonical Action composition', () => {
     expect(new Set(starts.map(start => start.context?.actionRequestId)).size).toBe(1);
   });
 
+  it('withdraws an interrupted second opinion without claiming that nothing ran', async () => {
+    const reviewer: DiscussionSecondOpinionReviewerV1 = { participantSlotId: 'approved-seat', selection: { kind: 'model', launch: {
+      executionTarget: { serverId: 'home', machineId: 'colleague' }, directory: { kind: 'path', path: '/review' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'acme.agents', localId: 'reviewer' } }, configuration,
+    } } };
+    const f = fixture({ reviewer, appStartsReviewers: true, publisherSessionId: 'source', deps: {
+      sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId }),
+      sessionSpawnNew: async () => ({ type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }) } });
+    const person = { ...f.context, runtimeAccountId: 'alice', serverIdentityId: 'physical-home', actionCaller: { kind: 'host' as const } };
+    const agent = { ...person, surface: 'agent' as const, authority: 'account_automation' as const, bypassApprovals: false,
+      actionCaller: { kind: 'session' as const, sessionId: 'source', starterDepth: 0, turnDepth: 0 },
+      actionRequestId: 'my-opinion', defaultSessionId: 'source', defaultSessionMachineId: 'machine' };
+    await f.executor.execute('discussion.second_opinion.start', { ...request, reviewers: [reviewer], intent: 'ask',
+      confirmedPreview: f.preview() }, agent);
+    const decide = (decision: 'approve' | 'cancel') =>
+      f.executor.execute('approval.request.decide', { artifactId: 'opinion-approval-1', decision }, person);
+    expect(await decide('approve')).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+    expect(f.creates).toHaveLength(1);
+    // A repeated Decline answers from the same record.
+    for (let press = 0; press < 2; press += 1) {
+      const declined = await decide('cancel');
+      expect(declined, JSON.stringify(declined)).toMatchObject({ ok: true, result: { status: 'failed' } });
+      expect(f.approvals[0]).toMatchObject({ status: 'failed', execution: { ok: false, errorCode: 'approval_canceled' } });
+      expect(f.approvals[0]?.execution).not.toHaveProperty('effectAttempted');
+    }
+    expect(f.posts).toHaveLength(0);
+  });
+
   it('selects one source for preview and rereads one for fresh Ask among 210 committed messages', async () => {
     const longPath = `/work/${'nested-review-source/'.repeat(96)}answer.ts`;
     let sourceText = Array.from({ length: 2048 }, (_, index) => `Source line ${index}: ${longPath}`).join('\n');

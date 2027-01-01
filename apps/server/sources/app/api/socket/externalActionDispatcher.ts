@@ -1241,10 +1241,14 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             if (!wake.value) return invalidEncryptedRequest();
             finiteWake = wake.value;
             if (finiteWake.kind === 'submitted-unknown') return { kind: 'submitted_unknown', cause: { reason: 'managed_wake_unconfirmed' } };
-            if (finiteWake.kind === 'unavailable') return createPlacementError({ code: 'target_unavailable',
-                refusalBranch: 'finite_wake_unavailable', requestId: request.envelope.requestId, machineId,
-                failureCause: projectManagedFiniteWakeFailureCause(finiteWake),
-            });
+            if (finiteWake.kind === 'unavailable') {
+                const failureCause = projectManagedFiniteWakeFailureCause(finiteWake);
+                return createPlacementError({ code: 'target_unavailable',
+                    refusalBranch: 'finite_wake_unavailable', requestId: request.envelope.requestId, machineId, failureCause,
+                    // Named only when the wake itself was refused. Admission already read the computer's power.
+                    machineAvailabilityDiagnostic: failureCause && capturedMachineAdmission?.disconnectedDiagnostic,
+                });
+            }
         }
         const accountTransportOwner = readAccountActionTransportOwner(currentAuthorization, request.envelope, runnerAdmission);
         if (accountTransportOwner !== null && request.envelope.v === 2) {

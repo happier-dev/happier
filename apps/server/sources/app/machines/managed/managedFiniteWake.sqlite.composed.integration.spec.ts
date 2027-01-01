@@ -3821,7 +3821,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
         });
         expect(result).toMatchObject({ kind: 'placement_error', code: 'target_unavailable', failureCause: {
             phase: 'machines.managed.wake', errorCode: 'target_unavailable', nativeErrorReason: reason,
-        } });
+        }, machineAvailabilityDiagnostic: { requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
         expect(methods).toEqual([]);
         expect((await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } })).desired).toBe('stop');
     });

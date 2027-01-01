@@ -69,7 +69,7 @@ import {
   useProjectCommandApprovalTitle,
 } from './ProjectCommandApprovalFacts';
 import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from './approvalRequestTitle';
-import { formatApprovalStatusLabel, resolveApprovalDisplayStatus, resolveTargetApprovalDisplayStatus } from './approvalStatusLabel';
+import { formatApprovalStatusLabel, formatApprovedWaitingNote, resolveApprovalDisplayStatus, resolveTargetApprovalDisplayStatus } from './approvalStatusLabel';
 import { WorkspaceSyncConflictDetailsView } from '@/components/workspaces/sync/WorkspaceSyncConflictDetailsView';
 import { describeApprovalRequestFields, readDatabaseChangeApprovalTarget, resolveApprovalRequestApproveAdmission } from './approvalFieldValues';
 import { ApprovalPreviewSummary, ApprovalPreviewText } from './ApprovalPreviewCard';
@@ -1013,7 +1013,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
     <ApprovalDecisionBar testID="approvals.actions" busy={isDeciding}
       destructive={targetPresentation.decision?.destructive === true}
       irreversible={targetPresentation.irreversible}
-      note={approveWithheldReason ?? t('approvals.approvedNotStarted')} noteTestID="approvals.not-run"
+      note={approveWithheldReason ?? formatApprovedWaitingNote(parsed.request)} noteTestID="approvals.not-run"
       approve={{ testID: continuingInApp ? 'approvals.approve' : 'approvals.retry',
         label: continuingInApp ? undefined : t('common.retry'), disabled: approveDisabled,
         accessibilityHint: approveWithheldReason ?? undefined, onPress: () => decide('approve') }}

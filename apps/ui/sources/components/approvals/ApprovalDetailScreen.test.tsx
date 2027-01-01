@@ -1,3 +1,4 @@
+import { createApprovedSecondOpinionFixture } from '@/dev/testkit/fixtures/approvedSecondOpinionFixture';
 import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -2809,6 +2810,27 @@ describe('ApprovalDetailScreen', () => {
     expect(running.getTextContent()).toContain(t('approvals.runsInApprovingApp'));
     expect(running.findByTestId('approvals.retry')).toBeNull();
     await running.unmount();
+  });
+
+  it('withdraws a second opinion that may have got partway without saying nothing ran', async () => {
+    const { executionOriginV1 } = await produceSettledAgentApproval('accepted');
+    const opinion = createApprovedSecondOpinionFixture();
+    const saved = ApprovalRequestV2Schema.parse({ ...opinion, executionOriginV1: { ...opinion.executionOriginV1,
+      accountId: executionOriginV1.accountId, serverId: executionOriginV1.serverId, serverIdentityId: executionOriginV1.serverIdentityId } });
+    currentArtifact = { id: 'artifact-1', header: buildApprovalRequestArtifactHeaderV1(saved), body: JSON.stringify(saved) };
+    const screen = await renderScreen(<approvalDetailScreenModule.ApprovalDetailScreen artifactId="artifact-1" />);
+    try {
+      expect(screen.getTextContent()).not.toContain(t('approvals.approvedNotStarted'));
+      expect(screen.getTextContent()).toContain(t('errors.scmOutcomeUnknown'));
+      await screen.pressByTestIdAsync('approvals.reject');
+      const readSaved = () => JSON.parse(homes.artifacts(account.serverId).readPlainBody('artifact-1') ?? 'null');
+      await vi.waitFor(() => expect(readSaved()).toMatchObject({ status: 'failed', execution: { errorCode: 'approval_canceled' } }));
+      expect(readSaved().execution).not.toHaveProperty('effectAttempted');
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('voiceSurface.actionCanceled')));
+      expect(screen.getTextContent()).not.toContain(t('approvals.status.notRun'));
+    } finally {
+      await screen.unmount();
+    }
   });
 
   it.each(['approve', 'cancel'] as const)('leaves an approved App request open for the person to %s', async decision => {

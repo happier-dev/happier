@@ -1,3 +1,4 @@
+import { createApprovedSecondOpinionFixture } from '@/dev/testkit/fixtures/approvedSecondOpinionFixture';
 import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { artifactHtmlBundleFromBodyV1, ARTIFACT_HTML_BUNDLE_MIME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
@@ -1040,6 +1041,18 @@ describe('ApprovalPromptCard', () => {
                     .toEqual([expect.objectContaining({ input: expect.objectContaining({ artifactId: 'approval-1', decision: 'approve' }) })]));
                 await screen.unmount();
             });
+
+        it('never says a second opinion it can post again has not started', async () => {
+            const { executionOriginV1 } = await leftBehind('approved', { inApp: true });
+            const opinion = createApprovedSecondOpinionFixture();
+            const approval = ApprovalRequestV2Schema.parse({ ...opinion, executionOriginV1: { ...opinion.executionOriginV1,
+                accountId: executionOriginV1.accountId, serverId: executionOriginV1.serverId, serverIdentityId: executionOriginV1.serverIdentityId } });
+            const screen = await renderCard(approval, { chrome: 'inline' });
+            expect(screen.findByTestId('approval-prompt-approve')).not.toBeNull();
+            expect(screen.getTextContent()).not.toContain(t('approvals.approvedNotStarted'));
+            expect(screen.getTextContent()).toContain(t('errors.scmOutcomeUnknown'));
+            await screen.unmount();
+        });
 
         it.each([
             ['offline', {}, false],

@@ -11773,7 +11773,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
         if (decision === 'cancel' && (existing.status === 'canceled'
           || existing.status === 'failed' && existing.execution?.errorCode === 'approval_canceled'
-            && existing.v === 2 && existing.execution.effectAttempted === false)) {
+            && existing.v === 2 && existing.execution.effectAttempted !== true)) {
           const settlementFailure = await settleDiscussionReview?.();
           return settlementFailure ?? publishApprovalDecisionResult(artifactId, existing, ctx);
         }
@@ -11804,11 +11804,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (isCancelableApproved && existing.v === 2) {
             // Consent remains history. Cancellation settles only unclaimed
             // custody; the transition owner and Artifact CAS refuse a raced claim.
+            // An App's second opinion may have made its Discussion or started a reviewer before it was interrupted.
+            const mayHaveStarted = isRequesterAppSecondOpinionV1(existing);
             const nextFailed: ApprovalRequest = { ...settleApprovalRequestReplayInputs(existing), status: 'failed',
               updatedAtMs: Math.max(now, existing.updatedAtMs),
               execution: projectApprovalExecutionFailureV2({ request: existing, executedAtMs: now,
-                effectAttempted: false, failure: { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' } }) };
-            const updated = await deps.approvalsUpdate({ artifactId, request: nextFailed, serverId: effectiveServerId, context: ctx });
+                ...(mayHaveStarted ? {} : { effectAttempted: false }),
+                failure: { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' } }) };
+            const updated = await deps.approvalsUpdate({ artifactId, request: nextFailed, serverId: effectiveServerId, context: ctx,
+              ...(mayHaveStarted ? { expectedStatus: 'approved' as const } : {}) });
             const updateFailure = readActionFailureEnvelope(updated);
             if (updateFailure) return updateFailure;
             return publishApprovalDecisionResult(artifactId, nextFailed, ctx);

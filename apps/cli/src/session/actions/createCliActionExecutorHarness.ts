@@ -464,7 +464,7 @@ export function createCliActionExecutorHarness(
       && (request.status === 'approved' || request.status === 'rejected' || request.status === 'canceled'
         || (request.status === 'failed'
           && request.v === 2 && request.execution?.ok === false
-          && request.execution.effectAttempted === false
+          && request.execution.effectAttempted !== true
           && args.context?.authority === 'present_user'
           && request.execution.errorCode === 'approval_canceled')
         || isPreClaimRevokedPatStale);
