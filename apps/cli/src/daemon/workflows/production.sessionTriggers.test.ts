@@ -8,6 +8,14 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } fro
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it, vi, onTestFinished } from 'vitest';
+import fastify from 'fastify';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { registerAccountHomeHttp, registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
+import { buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import {
   AccountSettingsSchema, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1,
   admitAgentStartV1, AutomationStoredWorkflowDefinitionRecipeV2Schema, AutomationStoredWorkflowDefinitionV2Schema,
@@ -31,10 +39,8 @@ import { inspectWorkspaceLocationWithScmWorkspace } from '@/scm/workspace/worksp
 import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
-import { runWithRealGitScmRuntime } from '../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
-import { realizeWorkspaceCheckoutWithScmWorkspaceSource } from '@/scm/workspace/workspaceCheckoutOperations';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
-import { runWithWorkspaceSource, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
+import type { WorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createProductionWorkflowRunCoordinator, type WorkflowProductionExecutionDeps } from './production';
 import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { prepareWorkflowAcceptedWorkspaceTarget } from './resolveWorkflowWorkspace';
@@ -61,7 +67,8 @@ import {
 import { createWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 import { AutomationScheduleTriggerSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
-import { ActionIdSchema, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -1598,9 +1605,10 @@ describe('scoped workflow claim admission', () => {
           inputs: { reviewers: [{ kind: 'engine', engineId: 'claude' }] },
         } }),
       })).rejects.toBe(captured);
-      const snapshot = harness.snapshots[0] as WorkflowAcceptedSnapshotV1;
-      const reviews = snapshot.materializedLeaves.filter(leaf => leaf.actionId === 'review.start');
-      expect(reviews).toHaveLength(2);
+      const [snapshot] = harness.snapshots;
+      if (!snapshot) throw new Error('Expected the accepted Review snapshot');
+      const reviews = snapshot.materializedLeaves.filter(leaf => leaf.actionId === REVIEW_START_ACTION_ID_V1);
+      expect(reviews.map(leaf => leaf.blockId).sort()).toEqual(['review', 'review-habit', 'review-steps']);
       for (const review of reviews) expect(review.actionInput).toMatchObject({
         sessionId: sourceSessionId,
         source: { kind: 'turnCheckpoint', sessionId: sourceSessionId, turnId: sourceTurnId, evidenceMode: 'reconciled' },
@@ -1717,9 +1725,16 @@ describe('scoped workflow claim admission', () => {
         readFile: path => localWorkspaceSource.readFile(toGuest(path)),
         open: (path, options) => localWorkspaceSource.open(toGuest(path), options),
       };
-      const source: WorkflowDefinitionV1 = { ...definition,
-        defaults: { ...definition.defaults, workspace: { kind: 'new_worktree', source: { kind: 'original' }, displayName: 'workflow-guest' } },
+      const source: WorkflowDefinitionV1 = {
+        version: 1,
+        defaults: {
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+          conversation: { kind: 'fresh' },
+          workspace: { kind: 'new_worktree', source: { kind: 'original' }, displayName: 'workflow-guest' },
+        },
         inputs: [{ name: 'diffFingerprint', valueType: 'string', required: false }],
+        blocks: [{ kind: 'step', id: 'work', inputMode: 'none',
+          document: { text: '', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
       };
       const occurrence = { ...claim(source, previousCheckpoint(controllerFingerprint.fingerprint)),
         definitionEnvelope: JSON.stringify({ t: 'plain', v: { inlineDefinition: source,
@@ -1746,37 +1761,61 @@ describe('scoped workflow claim admission', () => {
         workspaceTarget: { project: { directory: controller }, originalCommittedRevision: guestHead },
         inputs: { diffFingerprint: guestFingerprint.fingerprint },
       });
-      const probe = '.dev/worktree/source-probe';
-      const physicalGuest = await runWithWorkspaceSource(guestSource, () => runWithRealGitScmRuntime(
-        () => realizeWorkspaceCheckoutWithScmWorkspaceSource({ sourcePath: controller, registry,
-          checkoutCreation: { kind: 'git_worktree', displayName: 'source-probe', baseRef: guestHead, branchMode: 'new' } }),
-      ));
-      await expect.soft(lstat(join(controller, '.dev'))).rejects.toMatchObject({ code: 'ENOENT' });
-      await expect.soft(readFile(join(guest, probe, 'tracked.txt'), 'utf8')).resolves.toBe('guest');
-      expect(physicalGuest?.realization.targetPath).toBe(join(controller, probe));
-
       const [acceptedEnvelope] = harness.acceptedEnvelopes;
       if (!acceptedEnvelope) throw new Error('Expected the Automation to admit the guest');
       const workspaceTransport = await pluginReloadController.acquireRuntimeRegistry({
         resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({ pluginIds: ['happier.scm.backend.git'] }),
       });
+      const installed = execution();
+      const token = 'header.' + Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url') + '.signature';
+      const home = fastify();
+      const homeUrl = 'http://guest-workflow.test';
+      registerAccountHomeHttp(home, { accountId, serverId: installed.serverId });
+      registerPlainArtifactRoutes(home, accountId);
+      home.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, async () => ({ status: 'listed', rows: [] }));
+      home.get('/v2/sessions/origin-session', async () => ({
+        session: createSessionRecordFixture({
+          id: 'origin-session', encryptionMode: 'plain', workDepth: 0,
+          metadata: JSON.stringify({ path: controller, host: 'fixture', machineId, flavor: 'claude' }),
+        }),
+      }));
+      const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: homeUrl });
       try {
         const storage = createWorkflowRunStorageTestkit({ runId, machineId, acceptedEnvelope, origin: { kind: 'direct' } });
-        const execute = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage,
+        const sessionStartup = vi.fn<NonNullable<WorkflowProductionExecutionDeps['sessionStartup']>>(
+          async () => ({ sessionId: 'guest-worktree-session' }));
+        const execute = createProductionWorkflowRunCoordinator({ token, accountId, machineId, storage,
           resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
           resolveAccountEncryption: async () => ({ kind: 'available', witness }),
           isAcceptedAuthorizationCurrent: async () => true,
-          execution: execution(), onCommittedTransition: () => {},
+          execution: {
+            ...installed, credentials: { token, encryption: null, credentialProvenance: 'stored_session' }, sessionStartup,
+            action: {
+              executor: createActionExecutor({}),
+              buildContext: async context => buildWorkflowActionContext(context),
+              observeRun: async () => { throw new Error('Unexpected Execution Run'); },
+            },
+          },
+          onCommittedTransition: () => {},
           restoreManagedWorkspaceSource: async () => guestSource,
         });
-        const outcome = await execute({ runId, attempt: 0, expectedRevision: 0, accountCurrentness: witness, acceptedEnvelope });
-        await expect.soft(lstat(join(controller, '.dev'))).rejects.toMatchObject({ code: 'ENOENT' });
-        const created = (await readdir(join(guest, '.dev', 'worktree'))).filter(name => name.startsWith('workflow-guest-'));
-        expect(created, JSON.stringify(outcome)).toHaveLength(1);
+        const outcome = await runWithServerHttpBaseUrl(homeUrl, () => execute({
+          runId, attempt: 0, expectedRevision: 0, accountCurrentness: witness, acceptedEnvelope,
+        }));
+        expect(outcome).toEqual({ state: 'succeeded' });
+        await expect(lstat(join(controller, '.dev'))).rejects.toMatchObject({ code: 'ENOENT' });
+        const created = await readdir(join(guest, '.dev', 'worktree'));
+        expect(created).toHaveLength(1);
         const worktree = join('.dev', 'worktree', created[0]!);
-        await expect(readFile(join(guest, worktree, 'tracked.txt'), 'utf8'), JSON.stringify(outcome)).resolves.toBe('guest');
+        expect(sessionStartup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          request: expect.objectContaining({ directory: join(controller, worktree) }),
+          actionAdmission: expect.objectContaining({ sessionPlacement: { kind: 'in_place', workspace: workspaceAddressFromRefV2(ref) } }),
+        }));
+        await expect(readFile(join(guest, worktree, 'tracked.txt'), 'utf8')).resolves.toBe('guest');
         expect(await git(join(guest, worktree), ['rev-parse', 'HEAD'])).toBe(guestHead);
       } finally {
+        restoreHttp();
+        await home.close();
         await workspaceTransport.release();
         await pluginReloadController.shutdown();
       }
@@ -1952,20 +1991,42 @@ describe('scoped workflow claim admission', () => {
       });
     };
 
-    // Custom trigger defaultApprovalProfileId is selected at admission.
-    const { snapshot: customSnapshot } = await runCase(storedProfile('custom:github-triage'));
-    expect(customSnapshot.origin?.actionPolicy?.approvalProfileId).toBe('custom:github-triage');
+    const home = fastify();
+    const homeUrl = 'http://webhook-approval-profile.test';
+    home.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
+    home.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
+    const artifacts = registerPlainArtifactRoutes(home, accountId);
+    const profileId = 'custom:github-triage';
+    const profile = { kind: 'approval-profile.v1' as const, profile: { name: 'GitHub triage', actions: {} } };
+    artifacts.seed(profileId, encodePlainArtifactStoredContent(buildApprovalProfileArtifactHeaderV1(profile)),
+      encodePlainArtifactStoredContent({ body: JSON.stringify(profile) }));
+    const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: homeUrl });
+    try {
+      await runWithServerHttpBaseUrl(homeUrl, async () => {
+        const { snapshot: customSnapshot } = await runCase(storedProfile(profileId));
+        expect(customSnapshot.origin?.actionPolicy).toMatchObject({
+          approvalProfileId: profileId, approvalProfileSource: 'trigger',
+        });
+
+        const { snapshot: stepAccount } = await runCase(storedProfile(profileId), {
+          workflow: 'builtin:external_restricted', step: null,
+        });
+        expect(approval(stepAccount, SESSION_SPAWN_NEW_ACTION_ID_V1, spawnInput).required).toBe(false);
+
+        const { snapshot: missingSnapshot } = await runCase(storedProfile('custom:deleted'));
+        expect(missingSnapshot.origin?.actionPolicy).toMatchObject({
+          approvalProfileId: 'builtin:external_restricted', approvalProfileSource: 'outside_start',
+        });
+      });
+    } finally {
+      restoreHttp();
+      await home.close();
+    }
 
     // "Run by itself" is written down as null.
     const { snapshot: optOutSnapshot } = await runCase(storedProfile(null));
     expect(optOutSnapshot.origin?.actionPolicy?.approvalProfileId).toBeNull();
     expect(approval(optOutSnapshot, SESSION_SPAWN_NEW_ACTION_ID_V1, spawnInput).required).toBe(false);
-
-    const triggerChoice = storedProfile('builtin:apply-safe');
-    const { snapshot: stepAccount } = await runCase(triggerChoice, {
-      workflow: 'builtin:external_restricted', step: null,
-    });
-    expect(approval(stepAccount, SESSION_SPAWN_NEW_ACTION_ID_V1, spawnInput).required).toBe(false);
 
     const { snapshot: manualSnapshot } = await runCase(null, { manual: true });
     expect(approval(manualSnapshot, SESSION_SPAWN_NEW_ACTION_ID_V1, spawnInput).required).toBe(false);
