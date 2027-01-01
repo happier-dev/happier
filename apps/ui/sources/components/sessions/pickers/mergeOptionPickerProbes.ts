@@ -43,6 +43,7 @@ export function mergeOptionPickerProbes(
         ...(candidates.some((candidate) => candidate.namesPending === true) ? { namesPending: true } : {}),
         failed: candidates.some((candidate) => candidate.failed === true),
         ...(failureMessage === undefined ? {} : { refreshErrorMessage: failureMessage }),
+        ...(headlineProbe?.retryCannotHelp ? { retryCannotHelp: true } : {}),
         ...(failureCause === undefined ? {} : { failureCause }),
         ...(diagnosticDetail === undefined ? {} : { diagnosticDetail }),
         ...(teamSignIns.length > 0 ? { teamSignIns } : {}),

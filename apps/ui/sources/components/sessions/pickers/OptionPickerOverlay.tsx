@@ -172,6 +172,8 @@ export type OptionPickerProbeState = Readonly<{
     /** Teams whose models wait for their own sign-in. What is listed stays usable, so this is no failure. */
     teamSignIns?: readonly TeamSignInRequirement[];
     onRefresh?: () => void;
+    /** The failure shown would answer the same again, so its line offers no Retry. The list's own refresh stays. */
+    retryCannotHelp?: boolean;
     refreshAccessibilityLabel?: string;
     loadingAccessibilityLabel?: string;
     refreshingAccessibilityLabel?: string;
@@ -813,7 +815,7 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
                             presentManagedStartupOutput(probeFailureCause),
                             probeFailureStatus == null ? undefined : t('runs.runDetails.httpStatus', { status: probeFailureStatus }),
                         ].filter(Boolean).join('\n') : undefined}
-                        action={probe?.onRefresh ? { label: t('common.retry'), onPress: probe.onRefresh } : undefined}
+                        action={probe?.onRefresh && !probe.retryCannotHelp ? { label: t('common.retry'), onPress: probe.onRefresh } : undefined}
                     />
                 ) : null}
                 <TeamSignInRequiredLines testIDPrefix="model-picker-overlay" signIns={teamSignIns} />

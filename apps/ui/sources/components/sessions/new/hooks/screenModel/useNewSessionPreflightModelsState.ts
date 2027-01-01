@@ -104,6 +104,8 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
         requestDisposition?: ProbedResourceFailure['requestDisposition'];
         failureCause?: ProbedResourceFailure['failureCause'];
         onRefresh?: () => void;
+        /** The refusal shown stays the same until the person chooses another computer or Agent. */
+        retryCannotHelp?: boolean;
         /** The catalog has not answered yet, so a model missing from it is not known to be unknown. */
         namesPending: boolean;
         retainedModelName?: (modelId: string) => string | null;
@@ -459,6 +461,10 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
         const listed = hasCurrentIdentity && connectedAccountSelected && params.selectedMachineId && (failure.errorCode || availability)
             ? resolvePickedAccountModelsMachineId(params.capabilityServerId, params.selectedMachineId) : params.selectedMachineId;
         const listedOn = listed ? resolveServerScopedMachine(storage.getState(), params.capabilityServerId, listed) : null;
+        // This computer never opens the Settings of somebody it is shared with, so asking again changes nothing.
+        // Its owner can meet the same cause while their Settings still load, and keeps Retry.
+        const settingsStayClosed = hasCurrentIdentity && !connectedAccountSelected && listedOn?.isShared === true
+            && failure.failureCause?.providerErrorCode === 'account-settings-unavailable';
         const startupReason = hasCurrentIdentity && failure.failureCause
             ? presentSessionStartupFailureCause(failure.failureCause.code, undefined, failure.failureCause, undefined, agentType ?? undefined)
             : null;
@@ -470,6 +476,8 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             ? t('settingsAgents.detailPage.installTitle', { agent: resolveAgentCatalogTitle(agentType) })
             : probeUsesPreset && availability === 'notInstalled' && failureCode
             ? presentCapabilityInvokeFailure({ errorCode: failureCode, retryable: failure.retryable })
+            : settingsStayClosed
+            ? t('agentInput.model.unavailable')
             : startupReason ?? (hasCurrentIdentity && failure.errorCode
                 ? presentCapabilityInvokeFailure({ errorCode: failure.errorCode, retryable: failure.retryable })
                 : undefined);
@@ -482,7 +490,8 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             spawnFailure: hasCurrentIdentity ? spawnFailure : null,
             ...(hasCurrentIdentity ? failure : {}),
             ...(refreshErrorMessage === undefined ? {} : { refreshErrorMessage }),
-            ...(dynamicProbeEnabled && preflightModelsKey && enabled && !hostedCatalogUnlisted && canRefresh ? { onRefresh } : {}),
+            ...(dynamicProbeEnabled && preflightModelsKey && enabled && !hostedCatalogUnlisted && canRefresh && !settingsStayClosed ? { onRefresh } : {}),
+            ...(settingsStayClosed ? { retryCannotHelp: true } : {}),
         };
     }, [agentType, canRefresh, namesPending, retainedModelName, hasCurrentIdentity, probePhase, modelDiscoveryFailed, refreshedAt, spawnFailure, failure, dynamicProbeEnabled, preflightModelsKey, enabled, hostedCatalogUnlisted, onRefresh, probeUsesPreset, teamCatalogSelected, connectedAccountSelected, params.capabilityServerId, params.selectedMachineId, usesBorrowedPoolCatalog]);
     const unavailableConfiguredDefaultModel = params.includeConfiguredDefaultModel && !modelDiscoveryFailed

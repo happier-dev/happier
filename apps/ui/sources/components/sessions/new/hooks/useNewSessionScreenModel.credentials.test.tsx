@@ -2096,6 +2096,8 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         serverIdentityId?: string;
         prepareHome?: Parameters<typeof restoreServerAccountForTest>[0]['prepareHome'];
         isolated?: boolean;
+        /** The chosen computer belongs to somebody else, who shares it. */
+        sharedComputer?: boolean;
         seedProfile?: boolean;
         actionDefault?: NewSessionDraft['actionDefault'];
         actionsSettings?: import('@happier-dev/protocol/actions/actionSettings').ActionsSettingsV1;
@@ -2115,7 +2117,9 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         mountedBridge = await loadSyncSingletonForTests();
         const accountId = `catalog-authoring-${input.name}`;
         const baseMachine = createMachineFixture({ id: 'credential-devbox', activeAt: Date.now(),
-            ...(input.cloudComputerWithoutAgent ? { managedMachineRef: input.cloudComputerWithoutAgent } : {}) });
+            ...(input.cloudComputerWithoutAgent ? { managedMachineRef: input.cloudComputerWithoutAgent } : {}),
+            ...(input.sharedComputer ? { isShared: true, access: { custodian: { accountId: 'computer-owner', displayName: 'Computer owner' },
+                role: 'use' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } } : {}) });
         const machine: Machine = input.isolated ? { ...baseMachine, isShared: false, metadata: { ...baseMachine.metadata!,
             platform: 'linux', agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } } } : baseMachine;
         const http = createHomeHubArtifactHttpBoundary(accountId, undefined, {
@@ -3846,6 +3850,55 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             if (phase === 'late') expect(readNewSessionDraftFromRepository(fixture)?.backendNewSessionOptionStateByTargetKey)
                 .toMatchObject({ [pluginKey]: { reasoningEffort: 'low' } });
         } finally { await hook.unmount(); }
+    });
+
+    it('says a shared computer lists no models for an own Agent, and still takes a typed model and Start', async () => {
+        const fixture = await restoreCatalogAuthoringFixture({ name: 'shared-own-agent', target: configuredTarget, sharedComputer: true });
+        const original = rpc.getMockImplementation();
+        if (!original) throw new Error('Expected Machine RPC fixture');
+        const looked = new Set<string>();
+        rpc.mockImplementation(async (request: { method: string; payload?: { method?: string } }) => {
+            if (request.method !== RPC_METHODS.CAPABILITIES_INVOKE) return original(request);
+            looked.add(String(request.payload?.method));
+            // This computer has no look at the Settings of a person it is shared with.
+            return { ok: false, error: { code: 'ACP_CATALOG_UNAVAILABLE', message: 'ACP_CATALOG_UNAVAILABLE', failureCause: {
+                code: 'ACP_CATALOG_UNAVAILABLE', phase: 'client_start', failureReason: 'unknown', providerErrorCode: 'account-settings-unavailable' } } };
+        });
+        const { AgentInputChipPickerPanel } = await import('@/components/sessions/agentInput/components/AgentInputChipPickerPanel');
+        const { SessionModelPicker } = await import('@/components/sessions/modelPicker/SessionModelPicker');
+        let current!: ReturnType<typeof useNewSessionScreenModel>;
+        const close = () => {};
+        const composer = () => {
+            if (current.variant !== 'simple') throw new Error('Expected simple launcher');
+            return current.simpleProps;
+        };
+        function PickerHarness() {
+            current = useNewSessionScreenModel({ draftId: fixture.draftId });
+            return <InjectedAuthProvider credentials={fixture.credentials}><AgentInputChipPickerPanel title="Agent" options={composer().agentPickerOptions ?? []}
+                selectedOptionId={composer().agentPickerSelectedOptionId}
+                onSelect={composer().onAgentPickerSelect ?? close} onRequestClose={close} /></InjectedAuthProvider>;
+        }
+        const screen = await renderScreen(<PickerHarness />);
+        try {
+            await act(async () => { composer().onAgentPickerVisibilityChange?.(true); });
+            await screen.pressByTestIdAsync(`agent-input-chip-picker.option:${configuredKey}`);
+            await vi.waitFor(() => {
+                expect(looked).toContain('probeModels');
+                const probe = screen.findByType(SessionModelPicker).props.probe;
+                expect(probe).toMatchObject({ phase: 'idle', failed: true });
+                expect(probe?.namesPending).not.toBe(true);
+            });
+            expect(screen.findByTestId('model-picker-overlay-probe-failure')).not.toBeNull();
+            expect(screen.getTextContent()).toContain(t('agentInput.model.unavailable'));
+            expect(screen.getTextContent()).not.toContain(t('settings.acpCatalogUnavailable'));
+            expect(screen.findAll(node => node.props.accessibilityLabel === t('common.retry'))).toEqual([]);
+            expect(composer().canCreate, composer().connectionStatus?.text).toBe(true);
+            await screen.pressByTestIdAsync('model-picker-overlay-custom');
+            act(() => screen.changeTextByTestId('model-picker-overlay-custom-input', 'typed-model'));
+            await act(async () => { screen.findByTestId('model-picker-overlay-custom-input')!.props.onSubmitEditing(); });
+            await vi.waitFor(() => expect(screen.findByType(SessionModelPicker).props.selected).toMatchObject({ modelId: 'typed-model' }));
+            expect(composer().canCreate, composer().connectionStatus?.text).toBe(true);
+        } finally { await screen.unmount(); }
     });
 
     it.each(['deferred', 'missed'] as const)('updates the rendered Agent picker after a %s Machine answer and browses Codex', async (outcome) => {

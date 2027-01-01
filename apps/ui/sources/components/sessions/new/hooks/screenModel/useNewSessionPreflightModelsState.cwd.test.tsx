@@ -152,6 +152,35 @@ describe('useNewSessionPreflightModelsState', () => {
     });
   });
 
+  it.each([
+    { title: 'says plainly that a shared computer lists no models of their own Agent, without a Retry that cannot help',
+      isShared: true, cause: 'account-settings-unavailable', text: 'agentInput.model.unavailable', retry: false },
+    { title: 'keeps Retry for another cause on a shared computer', isShared: true, cause: 'catalog-stale', text: 'settings.acpCatalogUnavailable', retry: true },
+    { title: 'keeps Retry on their own computer', isShared: false, cause: 'account-settings-unavailable', text: 'settings.acpCatalogUnavailable', retry: true },
+  ] as const)('$title', async ({ isShared, cause, text, retry }) => {
+    capabilityRpc.mockReset();
+    // What the computer answers for a saved Agent it may not look up.
+    capabilityRpc.mockResolvedValue({ ok: false, error: { code: 'ACP_CATALOG_UNAVAILABLE', message: 'ACP_CATALOG_UNAVAILABLE', failureCause: {
+      phase: 'client_start', failureReason: 'unknown', code: 'ACP_CATALOG_UNAVAILABLE', providerErrorCode: cause } } } as never);
+    const machine = createMachineFixture({ id: 'chosen-machine', activeAt: Date.now(), isShared,
+      ...(isShared ? { access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } } : {}) });
+    act(() => {
+      storage.setState({ machines: {}, profileScope: { serverId: preflight.serverId, accountId: 'preflight-account' } });
+      storage.getState().applyMachines([machine], true);
+    });
+    const hook = await renderHook(() => useNewSessionPreflightModelsState({
+      backendTarget: { kind: 'backend', backendId: 'opencode' },
+      selectedMachineId: machine.id, capabilityServerId: preflight.serverId, cwd: '/repo',
+    }));
+    await waitForHomeGovernance(() => expect(hook.getCurrent().probe).toMatchObject({ phase: 'idle', failed: true }));
+    const { probe, preflightModels } = hook.getCurrent();
+    expect(probe.refreshErrorMessage).toBe(t(text));
+    expect(probe.onRefresh !== undefined).toBe(retry);
+    // No list is not "no models": the picker keeps its entry for a typed model.
+    expect(preflightModels?.unavailable).not.toBe(true);
+    await hook.unmount();
+  });
+
   describe('with an account of the person picked on somebody else\'s computer', () => {
     beforeEach(() => { capabilityRpc.mockReset(); capabilityRpc.mockResolvedValue({ ok: true, result: { availableModels: [{ id: 'model-a', name: 'Model A' }], supportsFreeform: false } }); });
     const shared = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true,
