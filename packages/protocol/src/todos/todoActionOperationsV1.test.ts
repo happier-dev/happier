@@ -1,4 +1,4 @@
-import { InternalTaskReadOutputSchema } from '../actions/internalTaskActions.js';
+import { InternalTaskListOutputSchema, InternalTaskReadOutputSchema } from '../actions/internalTaskActions.js';
 import { InternalTaskStartAdmissionV1Schema } from './todoStartV1.js';
 import { ReviewCommentListActionRequestV1Schema } from '../reviews/comments/actions.js';
 import { deriveSessionRecordAssociationKeyV1 } from '../sessions/listing/recordHistory.js';
@@ -1915,6 +1915,28 @@ describe('Internal Task Action revisions', () => {
     const canceled = InternalTaskReadOutputSchema.parse(await run());
     expect(canceled).toMatchObject({ status: 'applied', start: { task: successor } });
     if (canceled.status === 'applied') expect(canceled.start).not.toHaveProperty('base');
+  });
+
+  it('lists a Task after a branchless predecessor completes without admitting a new worker', async () => {
+    const { port, rows } = planGraphFixture();
+    const earlier = createTodoItemV1({ id: 'earlier', title: 'Prepare' }, 1);
+    const successor = { ...createTodoItemV1({ id: 'next', title: 'Verify', blockedBy: ['earlier'], labels: ['queue'] }, 1),
+      planWorker: { baseFromTaskId: 'earlier' } };
+    rows.set('todo.next', { key: 'todo.next', value: successor, version: 1 });
+    const setEarlier = (done: boolean) => rows.set('todo.earlier', { key: 'todo.earlier', version: 1,
+      value: { ...earlier, done, state: done ? 'completed' : 'ready_for_review' } });
+    const list = () => executeInternalTaskAction({ actionId: 'tasks.internal.list',
+      input: { label: 'queue', ready: true, includeStartAdmissions: true, includeAutomationReadiness: true },
+      scope: { serverId: 'home', accountId: 'account' }, port, requireCurrent() {}, createId: () => 'unused',
+    });
+    setEarlier(false);
+    expect(await list()).toMatchObject({ status: 'ok', todos: [], notReadyTasks: [
+      { taskId: 'next', reason: 'blocker_not_terminal' },
+    ] });
+    setEarlier(true);
+    const listed = InternalTaskListOutputSchema.parse(await list());
+    expect(listed).toMatchObject({ status: 'ok', todos: [{ id: 'next', readiness: { ready: true } }] });
+    expect(listed).not.toHaveProperty('todos.0.start');
   });
 
   it('answers the same blocked fact for one Task as for the list', async () => {

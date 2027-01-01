@@ -1257,49 +1257,76 @@ describe('the Session-start Action a mounted header can actually press', () => {
         expect(admissions).toBe(1);
     });
 
-    it('names the same base branch again when a follow-up of the same Take is sent and refused', async () => {
-        const { collections } = createTestkitCorpusCollections();
-        const scope = { serverId: 'home', accountId: 'owner' };
-        const invoker = createTestkitActionInvoker({ send: [{ status: 'accepted', localId: 'first' },
-            { status: 'rejected', code: 'session_input_archived' }] });
-        const returned: AccountJsonKvRow = { key: 'todo.predecessor', version: 1, value: {
-            id: 'predecessor', title: 'Predecessor', done: false, state: 'ready_for_review',
-            branch: 'returned-work', createdAt: 1, updatedAt: 1,
-        } };
-        let row: AccountJsonKvRow = { key: 'todo.task-1', version: 3, value: {
-            id: 'task-1', title: 'Task', done: false, state: 'unstarted', blockedBy: ['predecessor'],
-            planWorker: { baseFromTaskId: 'predecessor' }, createdAt: 1, updatedAt: 1,
-        } };
-        const port = {
-            read: async (key: string) => key === row.key ? row : key === returned.key ? returned : { value: null, version: -1 },
-            list: async () => [row, returned],
-            mutate: async ([next]: readonly AccountJsonKvRow[]) => {
-                row = { ...next!, version: next!.version + 1 };
-                return { success: true as const, results: [row] };
-            },
-        };
-        const context = await createContext(collections, invoker, async (actionId, input, options) =>
-            actionId === 'tasks.internal.read' || actionId === 'tasks.internal.transition'
-                ? executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'unused', ...options })
-                : (invoker.execute as (id: unknown, value: unknown) => Promise<unknown>)(actionId, input));
-        const press = async (text: string, idempotencyKey: string) => TriageStartEntrySessionResultV1Schema.parse(
-            await registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1)(TriageStartEntrySessionInputV1Schema.parse({
+    it.each(['returned branch', 'done without branch', 'review without branch'] as const)(
+        'takes and sends to an existing Session according to the predecessor state (%s)', async (predecessorState) => {
+            const { collections } = createTestkitCorpusCollections();
+            const scope = { serverId: 'home', accountId: 'owner' };
+            const invoker = createTestkitActionInvoker({ send: [{ status: 'accepted', localId: 'first' },
+                { status: 'rejected', code: 'session_input_archived' }] });
+            const returned: AccountJsonKvRow = { key: 'todo.predecessor', version: 1, value: {
+                id: 'predecessor', title: 'Predecessor', done: predecessorState === 'done without branch',
+                state: predecessorState === 'done without branch' ? 'completed' : 'ready_for_review',
+                ...(predecessorState === 'returned branch' ? { branch: 'returned-work' } : {}), createdAt: 1, updatedAt: 1,
+            } };
+            let row: AccountJsonKvRow = { key: 'todo.task-1', version: 3, value: {
+                id: 'task-1', title: 'Task', done: false, state: 'unstarted', blockedBy: ['predecessor'],
+                planWorker: { baseFromTaskId: 'predecessor' }, createdAt: 1, updatedAt: 1,
+            } };
+            const port = {
+                read: async (key: string) => key === row.key ? row : key === returned.key ? returned : { value: null, version: -1 },
+                list: async () => [row, returned],
+                mutate: async ([next]: readonly AccountJsonKvRow[]) => {
+                    row = { ...next!, version: next!.version + 1 };
+                    return { success: true as const, results: [row] };
+                },
+            };
+            const context = await createContext(collections, invoker, async (actionId, input, options) =>
+                actionId === 'tasks.internal.read' || actionId === 'tasks.internal.transition'
+                    ? executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'unused', ...options })
+                    : (invoker.execute as (id: unknown, value: unknown) => Promise<unknown>)(actionId, input));
+            const handler = registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1);
+            const input = {
                 ...START_INPUT_BASE,
                 entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-1', 'owner') },
                 workspaceMode: 'reference_only', finalOpen: 'suppressed',
-                destination: { kind: 'existing', sessionId: 'session-a' }, take: { expectedVersion: 3 }, takeKey: 'one-take',
-                delivery: { kind: 'send', text, attachments: [], idempotencyKey },
-            }), context));
+                take: { expectedVersion: 3 }, takeKey: 'one-take',
+            };
+            if (predecessorState === 'done without branch') {
+                expect(await handler(TriageStartEntrySessionInputV1Schema.parse({
+                    ...input, destination: NEW_DESTINATION,
+                }), context)).toMatchObject({
+                    type: 'workspacePreparationFailed', reason: 'refused', failure: { codes: ['task_base_unavailable'] },
+                    baseUnavailable: { predecessor: { ownerAccountId: 'owner', taskId: 'predecessor' },
+                        choices: ['branch', 'default'] },
+                });
+                expect(invoker.calls).toEqual([]);
+            }
+            const press = async (text: string, idempotencyKey: string) => TriageStartEntrySessionResultV1Schema.parse(
+                await handler(TriageStartEntrySessionInputV1Schema.parse({
+                    ...input, destination: { kind: 'existing', sessionId: 'session-a' },
+                    delivery: { kind: 'send', text, attachments: [], idempotencyKey },
+                }), context));
 
-        await press('Change this.', 'first-words');
-        const taken = row;
-        expect(await press('Change that.', 'second-words')).toMatchObject({ type: 'openPending', delivery: 'rejected' });
-        expect(invoker.callsFor('session.message.send').map(({ input }) => JSON.stringify(input))).toEqual([
-            expect.stringMatching(/Change this\..*Task base branch: returned-work/u),
-            expect.stringMatching(/Change that\..*Task base branch: returned-work/u),
-        ]);
-        expect(row).toEqual(taken);
-    });
+            const first = await press('Change this.', 'first-words');
+            if (predecessorState === 'review without branch') {
+                expect(first).toHaveProperty('takeRefusal', 'blocker_not_terminal');
+                expect(first).not.toHaveProperty('baseUnavailable');
+                expect(invoker.calls).toEqual([]);
+                expect(row.version).toBe(3);
+                return;
+            }
+            expect(first).toMatchObject({ type: 'linked', disposition: 'existing', delivery: 'accepted' });
+            expect(invoker.callsFor('session.spawn_new')).toEqual([]);
+            const taken = row;
+            expect(await press('Change that.', 'second-words')).toMatchObject({ type: 'openPending', delivery: 'rejected' });
+            expect(invoker.callsFor('session.message.send').map(({ input }) => JSON.stringify(input))).toEqual([
+                ...(predecessorState === 'returned branch' ? [
+                    expect.stringMatching(/Change this\..*Task base branch: returned-work/u),
+                    expect.stringMatching(/Change that\..*Task base branch: returned-work/u),
+                ] : [expect.stringContaining('Change this.'), expect.stringContaining('Change that.')]),
+            ]);
+            expect(row).toEqual(taken);
+        });
 
     it('keeps the Session and reports the phase that failed when the link does not commit', async () => {
         const { collections } = createTestkitCorpusCollections();

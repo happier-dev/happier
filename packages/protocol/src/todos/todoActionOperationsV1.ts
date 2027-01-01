@@ -9,7 +9,7 @@ import { InternalTaskCreateInputSchema, InternalTaskEditInputSchema, InternalTas
   InternalTaskDeleteInputSchema,
   InternalTaskReadActionInputSchema, InternalTaskListInputSchema, InternalTaskShareInputSchema, InternalTaskUnshareInputSchema, InternalTaskGrantsInputSchema, InternalTaskPrepareInputSchema,
   InternalTaskLabelSetColorInputSchema, InternalTaskLabelClearColorInputSchema,
-  internalTaskBaseUnavailableV1, type InternalTaskStartAdmissionV1, type InternalTaskStartChoiceV1,
+  internalTaskBaseUnavailableV1, type InternalTaskStartAdmissionV1,
   type InternalTaskActionId, type InternalTaskActionOutput, type InternalTaskReadOutput, type InternalTaskScope } from '../actions/internalTaskActions.js';
 import { createTaskResourceClientV1, projectTaskResourceAskEventV1, TaskResourceClientErrorV1, type TaskResourceClientOptionsV1, type OpenedTaskResourceV1, type TaskResourceClientV1 } from './taskResourceClientV1.js';
 import { internalTaskAddressFromRefV1, internalTaskLocalRefV1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, sameTriageEntryReference, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
@@ -383,9 +383,9 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       if (!result.results.some(row => row.key === TODO_LABEL_CATALOG_KEY_V1)) return { status: 'uncertain', reason: 'task_receipt_incomplete' };
       return { status: 'applied', scope: args.scope, labelCatalog: projectTodoLabelColorsV1(Object.keys(colors), { v: 1, colors }) };
     }
-    const taskStart = (graph: Awaited<ReturnType<typeof readTodoReadinessGraphV1>>, row: TaskGraphRow,
-      version: number, choice?: InternalTaskStartChoiceV1, replaceAttempt?: TodoClaimAttemptBindingV1,
-      unknownSpendingLimits?: TaskResourceAddressV1[], decision = graph.start(row, choice)) => {
+    const taskStart = (decision: ReturnType<Awaited<ReturnType<typeof readTodoReadinessGraphV1>>['start']>,
+      row: TaskGraphRow, version: number, replaceAttempt?: TodoClaimAttemptBindingV1,
+      unknownSpendingLimits?: TaskResourceAddressV1[]) => {
       const refused = (reason: string) => ({ status: 'refused' as const, reason });
       if (replaceAttempt && !sameTodoAttempt(replaceAttempt, row.todo.attemptBinding ?? row.todo.settledClaim?.attempt)) {
         return refused('task_claim_lost');
@@ -485,7 +485,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           const readiness = graph.projectReadiness(decision);
           const admission = includeStartAdmissions && readiness.ready && todo.version !== undefined
             && (todo.access === undefined || hasResourceAccessLevelV1(todo.access, 'edit'))
-            ? taskStart(graph, effectiveRow, todo.version, undefined, undefined, unknownSpendingLimits, decision)
+            ? taskStart(decision, effectiveRow, todo.version, undefined, unknownSpendingLimits)
             : undefined;
           return [withColors({ ...presented, readiness,
             ...(admission?.status === 'admitted' ? { start: admission.admission } : {}) })];
@@ -840,13 +840,14 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       } };
     };
     const admitExactStart = async (todo: TodoItemV1, version: number, useResources: boolean,
-      request: NonNullable<NonNullable<typeof read>['start']>) => {
+      request: NonNullable<NonNullable<typeof read>['start']>, destination?: 'existing') => {
       if (request.expectedVersion !== undefined && request.expectedVersion !== version) {
         return { status: 'refused' as const, reason: 'task_version_conflict' };
       }
       const row = { todo, ownerAccountId };
       const graph = await graphFor(todo, useResources);
-      const admitted = taskStart(graph, row, version, request.base, request.replaceAttempt);
+      const decideStart = () => taskStart(graph.start(row, request.base, destination), row, version, request.replaceAttempt);
+      const admitted = decideStart();
       if (admitted.status !== 'admitted') return admitted;
       let unknownSpendingLimits: TaskResourceAddressV1[] | undefined;
       let changed = false;
@@ -863,7 +864,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           }
         }
       }
-      const decision = changed ? taskStart(graph, row, version, request.base, request.replaceAttempt, unknownSpendingLimits) : admitted;
+      const decision = changed ? decideStart() : admitted;
       if (decision.status !== 'admitted') return decision;
       return { status: 'admitted' as const, parentVisible: graph.canReadParent(row),
         admission: unknownSpendingLimits ? { ...decision.admission, unknownSpendingLimits } : decision.admission };
@@ -932,7 +933,8 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       let startBase = admittedTaskStart?.base;
       if (claim?.kind === 'take' && (admittedTaskStart || transition?.start)) {
         const admitted = admittedTaskStart ? { status: 'admitted' as const, admission: admittedTaskStart }
-          : await admitExactStart(existing, version, useResources, { ...transition?.start, replaceAttempt: claim.replaceAttempt });
+          : await admitExactStart(existing, version, useResources,
+            { ...transition?.start, replaceAttempt: claim.replaceAttempt }, 'existing');
         if (admitted.status !== 'admitted') return { ok: false as const, reason: admitted.reason, startRefusal: admitted };
         readiness = { ready: true as const };
         unknownSpendingLimits = admitted.admission.unknownSpendingLimits;
