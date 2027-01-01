@@ -69,6 +69,7 @@ export type PageEditorHost = Readonly<{
         mode: PageEditorMode;
         editor: PageEditor;
         request: OpenPageEditorRequest;
+        draftIdentity: object;
         close(): void;
         counted(part: NonNullable<PageEditor['selectedPart']>): { name: string; perWeek: number } | null;
         /** Finds the part somebody described; null while the page can't be read or no computer holds the Project. */
@@ -152,7 +153,8 @@ function readWaitingDraft(lifetime: ServerAccountScopeLifetime, incoming: OpenPa
     const key = requestedChangeKey(incoming);
     return findLast([...waitingDrafts.values()], ({ request, source, asked, lifetime: { scope } }) => {
         if (!areServerAccountScopesEqual(scope, lifetime.scope) || request.projectSourceId !== projectSourceId
-            || request.environmentId !== environmentId || request.address !== address) return false;
+            || request.environmentId !== environmentId
+            || (request.address !== address && (key !== undefined || asked.address !== address))) return false;
         const { saved, changed } = readPageEditorDraftState(source);
         return changed && (key ? request.key === key : !saved && !asked.key && Boolean(asked.flag) === Boolean(flag) && asked.from?.key === from?.key && asked.from?.versionId === from?.versionId);
     });
@@ -197,6 +199,14 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
         && owner.browserSessionId === browserSessionId && owner.viewId === viewId && (address === null || owner.origin === origin);
     const pending = opening && isSameView(opening) ? opening : null;
     const active = draft && lifetime?.isCurrent() && isSameView(draft) ? draft : null;
+    if (selection && active && currentUrl && view?.pendingUrl == null && currentUrl !== active.request.address
+        && (active.mode === 'change' || active.mode === 'count') && !active.reopen && !active.asked.from && !active.request.visitorTest) {
+        const { saved, changed } = readPageEditorDraftState(active.source);
+        if (!saved && !changed) {
+            // Commit the new address with the new page, before the editor can accept input there.
+            setDraft({ ...selection, draft: { ...active, request: { ...active.request, address: currentUrl } } });
+        }
+    }
     const deliveryControl = active ? selection?.deliveryControl : undefined;
     const reopenPage = useEventCallback(() => deliveryControl?.reopenPage());
 
@@ -243,7 +253,7 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
                     if (waiting?.source === current.draft.source && current.draft.request.goalEvent === request.goalEvent
                         && current.draft.request.visitorTest === request.visitorTest) return current;
                 }
-                const draft = waiting ? { ...waiting, ...owner, reopen: false,
+                const draft = waiting ? { ...waiting, ...owner, reopen: false, asked: { ...waiting.asked },
                     request: { ...waiting.request, from: undefined, goalEvent: request.goalEvent, visitorTest: request.visitorTest } }
                     : openDraft(owner, request);
                 return { draft, deliveryControl };
@@ -307,21 +317,24 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
 
     const generation = view?.navigationGeneration;
     const previewInput = diagnostics?.preview;
+    // The opening request identifies this activation even when its page address follows the view.
+    const draftIdentity = active?.asked;
+    const draftOrigin = active?.origin;
     const updateCleanupDelivery = useRef<((delivery: typeof deliveryControl) => void) | null>(null);
     useEffect(() => {
-        if (!active) return;
+        if (!draftIdentity || !draftOrigin) return;
         let latest: typeof deliveryControl;
         updateCleanupDelivery.current = delivery => { latest = delivery; };
         return () => {
             updateCleanupDelivery.current = null;
             const { setLiveRequestRules, reload } = latest ?? {};
-            void setLiveRequestRules?.(emptyPageEditorRequestRules(active.origin)).then(result => {
+            void setLiveRequestRules?.(emptyPageEditorRequestRules(draftOrigin)).then(result => {
                 if (result && typeof result === 'object' && 'changed' in result && result.changed === true) return reload?.();
             }).catch(() => undefined);
         };
-    }, [active]);
+    }, [draftIdentity, draftOrigin]);
     // The draft's cleanup uses its latest delivery, even if the page was reopened.
-    useEffect(() => { updateCleanupDelivery.current?.(deliveryControl); }, [active, deliveryControl]);
+    useEffect(() => { updateCleanupDelivery.current?.(deliveryControl); }, [draftIdentity, draftOrigin, deliveryControl]);
     const [previewState, setPreview] = useState<{
         draft: OpenDraft;
         document: string;
@@ -509,7 +522,7 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
         pending: pending ? { mode: pending.mode, kind: pendingKind, openManaged, close }
             : finishingOpen && active ? { mode: active.mode, kind: 'opening', openManaged, close } : null,
         onPagePress: presented && canReopen && !looking && (preview?.picker || diagnostics?.picker) ? press : undefined,
-        active: presented ? { mode: active.mode, request: active.request, editor, close, counted, publishEvent, findPart: listParts && checkout ? findPart : null, openPublishedOnlyUs,
+        active: presented ? { mode: active.mode, request: active.request, draftIdentity: active.asked, editor, close, counted, publishEvent, findPart: listParts && checkout ? findPart : null, openPublishedOnlyUs,
             sessionAuthoring, agent: say.agent, stop: say.stop, files: say.files, opened: initialResult,
             preparedWish: preparedRound?.draft === active && preparedRound.wish ? t('pageEditor.anotherRoundWish') : null } : null,
     };

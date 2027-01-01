@@ -17,7 +17,10 @@ import { BrowserDiagnosticsEvalRequestV1Schema, BrowserDiagnosticsEvalResultV1Sc
 import { DEPLOYMENT_VERSION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { DeploymentVersionDraftV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
-import { preparePageEditorPage } from '@/sync/domains/browser/pageEdits/publication';
+import { preparePageEditorPage, preparePageEditorPages, preparePageEditorServing } from '@/sync/domains/browser/pageEdits/publication';
+import { createPageEditorRecordTransport, type AdmittedPageEditorVersionActions } from '@/sync/domains/browser/pageEdits/recordTransport';
+import { prepareDeploymentPageFiles } from '@happier-dev/protocol/deployments/deploymentPageFilesV1';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import type { DeploymentReadTransportV1 } from '@happier-dev/deployments';
@@ -74,6 +77,14 @@ const part: PageEditorPart = {
     matchCount: 1, parents: [], previous: null, next: null, pageColors: [], linkAddress: null, imageAddress: null, sameParts: 0,
 };
 
+const startPage = { projectSourceId: request.projectSourceId, environmentId: request.environmentId, address: 'https://site.test/' };
+const signupAddress = 'https://site.test/signup';
+const signupView = { ...view, currentUrl: signupAddress, navigationGeneration: 2 };
+const signupText = { kind: 'put', entry: {
+    id: 'signup-text', hidden: false, device: 'both', partKind: 'button', partName: 'Buy',
+    payload: { kind: 'text', target, text: 'Sign up' },
+} } as const;
+
 async function show(request: OpenPageEditorRequest, owner = lifetime) {
     return openPageEditor(request, { lifetime: owner, open: async (_target, { onOpened }) => {
         onOpened(view);
@@ -117,6 +128,7 @@ it('opens the requested event draft in its exact view and leaves the editor on e
 
         browser = { ...view, currentUrl: 'https://site.test/cart', navigationGeneration: 2 };
         await hook.rerender();
+        expect(hook.getCurrent().active?.request.address).toBe(request.address);
         expect(hook.getCurrent().active?.editor.selectedPart).toBeNull();
         expect(hook.getCurrent().active?.editor.draft.entries).toMatchObject([{ id: 'purchase-rule' }]);
 
@@ -127,6 +139,172 @@ it('opens the requested event draft in its exact view and leaves the editor on e
         browser = view;
         await hook.rerender();
         expect(hook.getCurrent().active).toBeNull();
+    } finally { await hook.unmount(); }
+});
+
+it('publishes the counted press on the page reached from the site start page', async () => {
+    const homeUrl = 'https://home.test';
+    const event = { name: 'Signup' };
+    const save = vi.fn<AdmittedPageEditorVersionActions['save']>(async ({ environmentId, key }) => ({
+        ok: true, result: { environmentId, key, revision: 1 },
+    }));
+    const record: PageEditorHostInput['record'] = (_reader, entry) => ({
+        key: entry.key, pageAddress: entry.address,
+        owner: createPageEditorRecordTransport({ environmentId: entry.environmentId, key: entry.key }, {
+            read: async () => ({ ok: true, result: null }),
+            prepareDraft: async (_environmentId, draft) => ({ ok: true, result: { draft } }),
+            openDraft: async () => { throw new Error('No previous draft'); },
+            save,
+            turnOff: async () => { throw new Error('No previous publication'); },
+        }, async (input, current) => {
+            const pages = preparePageEditorPages({ ...input, homeUrl });
+            if (!pages) throw new Error('Expected the publication pages');
+            return { ok: true, result: preparePageEditorServing({ ...input, pages, current, domainId: 'site-domain' }) };
+        }),
+    });
+    const diagnostics = { picker: { pick: async () => ({ kind: 'picked' as const, part }) } };
+    let browser = { ...view, currentUrl: startPage.address };
+    await show({ ...startPage, event });
+    const hook = await renderHook(() => usePageEditorHost({ lifetime, view: browser, record, diagnostics }));
+    try {
+        expect(hook.getCurrent().active).toMatchObject({ mode: 'count', request: { address: startPage.address, event } });
+        browser = signupView;
+        await hook.rerender();
+        await act(async () => {
+            const host = hook.getCurrent();
+            const picked = await host.onPagePress?.({ x: 3, y: 4 });
+            if (picked?.kind !== 'picked') throw new Error('Expected to pick the signup button');
+            const active = host.active!;
+            active.editor.change({ kind: 'put', entry: { ...signupText.entry, payload: {
+                kind: 'event', rule: { kind: 'press', name: 'signup', targets: [picked.part.target] },
+            } } });
+            expect(await active.publishEvent(event.name)).toEqual({ kind: 'ok' });
+        });
+        expect(hook.getCurrent().active).toMatchObject({ mode: 'count', request: { event } });
+        const publication = save.mock.calls[0]?.[0];
+        expect(publication?.draft?.pageEditor?.pageAddress).toBe(signupAddress);
+        expect(publication?.draft?.pageEvents).toMatchObject([{ name: 'signup', address: signupAddress }]);
+        const page = publication?.pageFiles?.[0];
+        if (!page) throw new Error('Expected a page file');
+        const { address, files } = prepareDeploymentPageFiles({ homeUrl, environmentId: startPage.environmentId, draft: page.draft });
+        expect(publication?.serving?.versions).toContainEqual({ id: page.versionId, value: { kind: 'page', address } });
+        const file = files.find(file => file.address === address)!;
+        expect(JSON.parse(new TextDecoder().decode(decodeBase64(file.bytesBase64)))).toMatchObject({
+            paths: ['/signup'], events: [{ kind: 'press', name: 'signup', targets: [target] }],
+        });
+    } finally { await hook.unmount(); }
+});
+
+it('saves the first change against the settled page and keeps the editor delivery', async () => {
+    const save = vi.fn<NonNullable<Parameters<typeof createPageEditorRecord>[1]['save']>>()
+        .mockResolvedValue({ ok: true, result: { revision: 1 } });
+    const record: PageEditorHostInput['record'] = (_reader, entry) => ({
+        key: entry.key, pageAddress: entry.address, owner: createPageEditorRecord(entry, { save }),
+    });
+    const setLiveRequestRules = vi.fn(async () => ({ ok: true as const, changed: true }));
+    const reload = vi.fn(async () => null);
+    const open = vi.fn<Parameters<typeof openPageEditor>[1]['open']>(async (_target, { onOpened }) => {
+        onOpened({ ...view, setLiveRequestRules, reload });
+        return { ok: true as const, result: { v: 1, commandId: 'open', status: 'dispatched', adapterKind: 'chromiumSidecar',
+            events: [], outcome: 'workspaceTab' } };
+    });
+    let browser: PageEditorHostInput['view'] = { ...view, currentUrl: startPage.address };
+    const committedAddresses: (string | undefined)[] = [];
+    await openPageEditor({ ...startPage, goalEvent: 'signup' }, { lifetime, open });
+    const hook = await renderHook(() => {
+        const host = usePageEditorHost({ lifetime, view: browser, record });
+        useLayoutEffect(() => {
+            if (browser?.currentUrl === signupAddress) committedAddresses.push(host.active?.request.address);
+        });
+        return host;
+    });
+    try {
+        const first = hook.getCurrent();
+        browser = { ...view, currentUrl: 'https://site.test/redirect', pendingUrl: signupAddress, navigationGeneration: 2 };
+        await hook.rerender();
+        expect(hook.getCurrent().active?.request.address).toBe(startPage.address);
+        browser = signupView;
+        await hook.rerender();
+        await act(async () => {
+            const { active } = hook.getCurrent();
+            active!.editor.change(signupText);
+            expect(await active!.editor.save()).toEqual({ kind: 'ok', value: { revision: 1 } });
+        });
+        expect(save.mock.calls[0]?.[0].draft).toMatchObject({ pageAddress: signupAddress, versions: [
+            { id: first.active?.editor.activeVersionId, entries: [signupText.entry] },
+        ] });
+        expect([...new Set(committedAddresses)]).toEqual([signupAddress]);
+        expect(hook.getCurrent().active).toMatchObject({ mode: 'change', request: { key: first.active?.request.key, goalEvent: 'signup' } });
+        expect(open).toHaveBeenCalledTimes(1);
+        expect(setLiveRequestRules).not.toHaveBeenCalled();
+        expect(reload).not.toHaveBeenCalled();
+    } finally { await hook.unmount(); }
+    expect(setLiveRequestRules).toHaveBeenCalledTimes(1);
+});
+
+it('keeps a changed draft on its page and finds the followed draft again from its opening address', async () => {
+    const page = { ...startPage, projectSourceId: 'waiting-signup' };
+    let browser = { ...view, currentUrl: page.address };
+    const hook = await renderHook(() => usePageEditorHost({ lifetime, view: browser }));
+    try {
+        await act(async () => { await show(page); });
+        await act(async () => { hook.getCurrent().active!.editor.change(signupText); });
+        browser = signupView;
+        await hook.rerender();
+        expect(hook.getCurrent().active?.request.address).toBe(page.address);
+        await act(async () => {
+            hook.getCurrent().active!.editor.change({ kind: 'undoLast' });
+            hook.getCurrent().active!.close();
+        });
+
+        browser = { ...view, currentUrl: page.address };
+        await hook.rerender();
+        await act(async () => { await show(page); });
+        const key = hook.getCurrent().active!.request.key;
+        browser = signupView;
+        await hook.rerender();
+        await act(async () => {
+            hook.getCurrent().active!.editor.change(signupText);
+            hook.getCurrent().active!.close();
+        });
+
+        browser = { ...view, currentUrl: page.address };
+        await hook.rerender();
+        await act(async () => { await show(page); });
+        expect(hook.getCurrent().active).toMatchObject({
+            request: { key, address: signupAddress }, editor: { draft: { entries: [signupText.entry] } },
+        });
+        await act(async () => {
+            hook.getCurrent().active!.editor.change({ kind: 'undoLast' });
+            hook.getCurrent().active!.close();
+        });
+    } finally { await hook.unmount(); }
+});
+
+it.each([
+    { kind: 'saved', options: {} },
+    { kind: 'reopened', options: { key: 'reopened-draft' } },
+    { kind: 'from', options: { from: { key: 'template', versionId: 'a' } } },
+    { kind: 'look', options: { look: { versionId: 'a', us: true, names: [], share: 0 } } },
+] satisfies ReadonlyArray<{ kind: string; options: Partial<OpenPageEditorRequest> }>)('keeps an empty $kind draft on the original page', async ({ kind, options }) => {
+    const record: PageEditorHostInput['record'] = (_reader, entry) => ({
+        key: entry.key, pageAddress: entry.address, owner: createPageEditorRecord(entry, {
+            reopen: async () => ({ ok: true, result: kind === 'from' ? { revision: 1, publication: null, draft: {
+                name: null, where: 'thisPage', pageAddress: startPage.address, versions: [{ id: 'a', entries: [] }],
+            } } : null }),
+            save: async () => ({ ok: true, result: { revision: 1 } }),
+        }),
+    });
+    let browser = { ...view, currentUrl: startPage.address };
+    await show({ ...startPage, ...options });
+    const hook = await renderHook(() => usePageEditorHost({ lifetime, view: browser, record }));
+    try {
+        const active = hook.getCurrent().active!;
+        expect(active.editor.draft.entries).toEqual([]);
+        if (kind === 'saved') await act(async () => { expect((await active.editor.save()).kind).toBe('ok'); });
+        browser = signupView;
+        await hook.rerender();
+        expect(hook.getCurrent().active?.request.address).toBe(startPage.address);
     } finally { await hook.unmount(); }
 });
 

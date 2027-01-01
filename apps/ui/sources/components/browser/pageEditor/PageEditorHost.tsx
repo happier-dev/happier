@@ -78,7 +78,7 @@ export function PageEditorMount({ title, compact, slot, handleRef, onEditingChan
 }>) {
     const { onPagePress, active, pending, start, reopenPage } = usePageEditorHost(input);
     const { lifetime } = input;
-    const screen = usePageEditorScreenOf(active?.editor ?? null, active?.request ?? null, undefined, onPagePress, active?.preparedWish ?? '');
+    const screen = usePageEditorScreenOf(active?.editor ?? null, active?.draftIdentity ?? null, undefined, onPagePress, active?.preparedWish ?? '');
     const press = usePageEditorPress((point) => { if (onPagePress) void screen?.press(point); }, active?.editor.writing ?? false, (inside) => onPagePress?.pointer?.(inside));
     const router = useRouter();
     const reopen = useEventCallback((refresh: () => void) => reopenPage()?.then(result => {

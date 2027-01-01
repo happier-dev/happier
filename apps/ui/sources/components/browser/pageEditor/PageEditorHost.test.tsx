@@ -85,12 +85,14 @@ async function browser(owner = lifetime) {
     const slot = createPageEditorSlot();
     const handle = React.createRef<Handle>();
     const reported: unknown[] = [];
-    const screen = await renderScreen(<modal.module.ModalProvider>
-        <PageEditorMount slot={slot} handleRef={handle} onEditingChange={(mode) => reported.push(mode)} view={view} lifetime={owner} title="Shop" compact={false} />
+    const presentation = (currentView: NonNullable<React.ComponentProps<typeof PageEditorMount>['view']>) => <modal.module.ModalProvider>
+        <PageEditorMount slot={slot} handleRef={handle} onEditingChange={(mode) => reported.push(mode)} view={currentView} lifetime={owner} title="Shop" compact={false} />
         <PageEditorChrome slot={slot} address={null} />
         <PageEditorOverPage slot={slot} />
-    </modal.module.ModalProvider>);
-    return { screen, handle, reported, slot };
+    </modal.module.ModalProvider>;
+    const screen = await renderScreen(presentation(view));
+    return { screen, handle, reported, slot, navigate: (currentUrl: string) =>
+        screen.update(presentation({ ...view, currentUrl, navigationGeneration: view.navigationGeneration + 1 })) };
 }
 
 describe('changing a page in the Browser', () => {
@@ -113,13 +115,18 @@ describe('changing a page in the Browser', () => {
     });
 
     it('puts the editor over the page that was opened for it and takes it away on close', async () => {
-        const { screen, reported } = await browser();
+        const { screen, reported, slot, navigate } = await browser();
         await act(async () => { await openPageEditor({ projectSourceId: 'site', environmentId: 'production', address: view.currentUrl }, { lifetime, open: async (_target, { onOpened }) => {
             onOpened(view);
             return { ok: true, result: { v: 1, commandId: 'open', status: 'dispatched', adapterKind: 'chromiumSidecar', events: [], outcome: 'workspaceTab' } };
         } }); });
         expect(screen.findByTestId('page-editor.stage')).not.toBeNull();
         expect(reported.at(-1)).toBe('change');
+        const wish = 'Make the signup button clearer';
+        await act(async () => { slot.getSnapshot()?.editing?.screen.setWish(wish); });
+        const signup = 'https://site.test/signup';
+        await navigate(signup);
+        expect(slot.getSnapshot()?.editing).toMatchObject({ active: { request: { address: signup } }, screen: { wish } });
         await screen.pressByTestIdAsync('page-editor.close');
         expect(screen.findByTestId('page-editor.stage')).toBeNull();
         expect(reported.at(-1)).toBeNull();
