@@ -4,6 +4,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { SessionTargetV1Schema, withSessionTargetFanoutResultV1 } from '../sessionTargetV1.js';
 import { CapabilityApplyTimingV1Schema } from '../../reach/capabilityApplyTimingV1.js';
+import { SessionCapabilityNoticeV1Schema } from '../../sessions/messages/sessionCapabilityNoticeV1.js';
 import { SESSION_CAPABILITY_KINDS_V1, SessionCapabilitySelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
 import { DetectedMcpPreviewEntryV1Schema, ManagedMcpPreviewEntryV1Schema } from '../../mcp/servers/previewV1.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
@@ -69,7 +70,11 @@ export type SpawnCapabilitiesPreviewOutputV1 = z.infer<typeof SpawnCapabilitiesP
 export const SessionCapabilitiesGetInputV1Schema = lazyZodSchema(() => z.strictObject({ sessionId: identity }));
 export type SessionCapabilitiesGetInputV1 = z.infer<typeof SessionCapabilitiesGetInputV1Schema>;
 export const SessionCapabilitiesGetOutputV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ok: z.literal(true), mcp: z.strictObject({ items: z.array(CapabilityMcpPreviewItemV1Schema) }), skills: skillsOutput,
+  z.strictObject({ ok: z.literal(true), mcp: z.strictObject({ items: z.array(CapabilityMcpPreviewItemV1Schema),
+    // Why servers of this Session's own start can't start on another person's computer.
+    notice: z.optional(SessionCapabilityNoticeV1Schema) }), skills: skillsOutput,
+    // That computer names only the start's servers. An empty `skills` then doesn't mean the Session has none.
+    skillsUnavailable: z.optional(z.literal(true)),
     pendingApply: z.strictObject({ mcp: z.boolean(), skills: z.boolean(), reason: z.optional(z.string()), restartBy: z.optional(z.enum(['user', 'terminal'])) }),
     applyTiming: CapabilityApplyTimingPairV1Schema,
   }),

@@ -1,3 +1,4 @@
+import { createMcpOwnerRpcContext } from '@/api/machine/mcpServers.testkit';
 import { createAttachedManagedRunFixture } from './startDaemonSessionControlRuntime.accountManagedRun.testkit';
 import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -174,7 +175,15 @@ it("starts an encrypted guest's own tool servers with the keys their start broug
   admitted = fixture.requester;
   fixture.tracked.runnerAgentSourceCustodyV1 = fixture.context.retainedAgent.sourceCustody;
   fixture.tracked.runnerProcessIdentity = fixture.context.runner;
-  fixture.tracked.scopedSessionRequester = { attribution: admitted!.bootstrap.attribution, homeServerIdentityId: 'home', startValues };
+  // The start Home signed for this person, with their sign-in or without it.
+  const signedStart = (sealsRequesterSignIn: boolean): NonNullable<NonNullable<typeof fixture.tracked.scopedSessionRequester>['start']> => {
+    const { accountId, machineId, installationId } = fixture.requester!.bootstrap.attribution;
+    return { v: 1, token: 'signed-start', binding: { actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 },
+      accountEncryptionMode: 'e2ee', accountId, custodianAccountId: 'account', serverIdentityId: 'home', machineId, installationId,
+      requestId: 'guest-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId }, restrictedSessionSpawnCodec: true,
+      restrictedSpawnBeforeActionSelection: [], ...(sealsRequesterSignIn ? { sealsRequesterSignIn: true } : { restrictedTarget: true }) } };
+  };
+  fixture.tracked.scopedSessionRequester = { attribution: admitted!.bootstrap.attribution, homeServerIdentityId: 'home', start: signedStart(true), startValues };
   fixture.tracked.startToolKeys = new Map(Object.entries(values));
   const read = async (demand: Readonly<Record<string, unknown>>) => {
     const reply = await fixture.dispatch({ kind: 'admitted_facts.read', demand });
@@ -188,6 +197,13 @@ it("starts an encrypted guest's own tool servers with the keys their start broug
       managedServersEnabled: !forceIncludeServerIds, forceIncludeServerIds: forceIncludeServerIds ?? [], forceExcludeServerIds } } } : {}) });
   const notStarted = (code: string, ...ids: string[]) => ids.map(id => ({ kind: 'mcp_server', name: id, itemId: id, code }));
   const NEEDS_NEW_START = 'lent_accounts_session_restart_required';
+  // Home admits the Session's person on this computer for the read.
+  const readNamed = async (accountId = 'guest') => await fixture.runtime.readSessionStartToolServers('parent-session', {
+    ...createMcpOwnerRpcContext(), machineAdmission: { ...createMcpOwnerRpcContext().machineAdmission!, actorAccountId: accountId, role: 'use',
+      machineId: fixture.fixture.machineId } });
+  const names = (codes: Readonly<Record<string, string>>) => ({ ok: true, servers: ['clock', 'journal', 'notes', 'browser-sign-in']
+    .map(id => ({ id, name: id, ...(codes[id] ? { code: codes[id] } : {}) })) });
+  const elsewhereOnly = { 'browser-sign-in': 'session_on_others_machine' };
   try {
     const relays = await read({ kind: 'selected_mcp' }) as Parameters<typeof tools.open>[0];
     expect(Object.keys(relays)).toEqual(['clock', 'journal', 'notes']);
@@ -199,6 +215,11 @@ it("starts an encrypted guest's own tool servers with the keys their start broug
     for (const value of Object.values(values)) expect(elsewhere).not.toContain(value);
     expect(JSON.stringify(await tools.childEnvironment('journal'))).not.toContain('synthetic-notes-key');
     expect(notices).toEqual([{ v: 1, items: notStarted('session_on_others_machine', 'browser-sign-in') }]);
+    // Its person can read the same later, and nobody else can, the computer's owner included.
+    expect(await readNamed()).toEqual(names(elsewhereOnly));
+    for (const accountId of ['another-member', 'account']) {
+      expect(await readNamed(accountId)).toEqual({ ok: false, errorCode: 'session_start_tool_servers_unavailable' });
+    }
 
     // A background Agent of the Session works with the server it was asked for with.
     expect(Object.keys(await readRun(['journal']))).toEqual(['journal']);
@@ -209,6 +230,7 @@ it("starts an encrypted guest's own tool servers with the keys their start broug
     notices.length = 0;
     expect(Object.keys(await read({ kind: 'selected_mcp' }))).toEqual(['clock', 'notes']);
     expect(notices).toEqual([{ v: 1, items: [...notStarted('saved_secret_unavailable', 'journal'), ...notStarted('session_on_others_machine', 'browser-sign-in')] }]);
+    expect(await readNamed()).toEqual(names({ ...elsewhereOnly, journal: 'saved_secret_unavailable' }));
     // The Session has said it, so its background Agents don't say it again.
     notices.length = 0;
     expect(Object.keys(await readRun())).toEqual(['clock', 'notes']);
@@ -226,6 +248,7 @@ it("starts an encrypted guest's own tool servers with the keys their start broug
     notices.length = 0;
     expect(Object.keys(await read({ kind: 'selected_mcp' }))).toEqual(['clock']);
     expect(notices).toEqual([{ v: 1, items: [...notStarted(NEEDS_NEW_START, 'journal', 'notes'), ...notStarted('session_on_others_machine', 'browser-sign-in')] }]);
+    expect(await readNamed()).toEqual(names({ ...elsewhereOnly, journal: NEEDS_NEW_START, notes: NEEDS_NEW_START }));
     notices.length = 0;
     expect(await readRun(['journal'])).toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
     expect(notices).toEqual([{ v: 1, items: notStarted(NEEDS_NEW_START, 'journal') }]);
@@ -236,11 +259,12 @@ it("starts an encrypted guest's own tool servers with the keys their start broug
 
     // With limited access the Session has no sign-in of its person: no server starts, and each is named.
     notices.length = 0;
-    fixture.tracked.scopedSessionRequester = { ...marker.scopedSessionRequester!, startValues: { mcp: { servers: servers.map(({ id, name }) => ({ id, name })) } } };
+    fixture.tracked.scopedSessionRequester = { ...marker.scopedSessionRequester!, start: signedStart(false), startValues: { mcp: { servers: servers.map(({ id, name }) => ({ id, name })) } } };
     const { requesterSessionRuntimeContext } = fixture.tracked;
     delete fixture.tracked.requesterSessionRuntimeContext;
     expect(await read({ kind: 'selected_mcp' })).toEqual({});
     expect(notices).toEqual([{ v: 1, items: notStarted('session_on_others_machine', 'clock', 'journal', 'notes') }]);
+    expect(await readNamed()).toEqual({ ok: true, servers: servers.map(({ id, name }) => ({ id, name, code: 'session_on_others_machine' })) });
     fixture.tracked.requesterSessionRuntimeContext = requesterSessionRuntimeContext;
   } finally {
     try { await fixture.spawnResourceCleanupByKey.get(fixture.tracked.trackingKey)?.(); }
@@ -253,6 +277,18 @@ it("starts an encrypted guest's own tool servers with the keys their start broug
 
 it("names an unreadable catalog at the scoped Session start and leaves a readable empty catalog quiet", async () => {
   const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId: 'guest', requesterEncryption: 'e2ee' });
+  // Home admits the Session's person on this computer for the read.
+  const readNamed = async (accountId = 'guest') => await fixture.runtime.readSessionStartToolServers('parent-session', {
+    ...createMcpOwnerRpcContext(), machineAdmission: { ...createMcpOwnerRpcContext().machineAdmission!, actorAccountId: accountId, role: 'use',
+      machineId: fixture.fixture.machineId } });
+  // The start Home signed for this person, with their sign-in or without it.
+  const signedStart = (sealsRequesterSignIn: boolean): NonNullable<NonNullable<typeof fixture.tracked.scopedSessionRequester>['start']> => {
+    const { accountId, machineId, installationId } = fixture.requester!.bootstrap.attribution;
+    return { v: 1, token: 'signed-start', binding: { actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 },
+      accountEncryptionMode: 'e2ee', accountId, custodianAccountId: 'account', serverIdentityId: 'home', machineId, installationId,
+      requestId: 'guest-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId }, restrictedSessionSpawnCodec: true,
+      restrictedSpawnBeforeActionSelection: [], ...(sealsRequesterSignIn ? { sealsRequesterSignIn: true } : { restrictedTarget: true }) } };
+  };
   try {
     fixture.tracked.runnerProcessIdentity = fixture.context.runner;
     fixture.tracked.runnerAgentSourceCustodyV1 = fixture.context.retainedAgent.sourceCustody;
@@ -265,13 +301,14 @@ it("names an unreadable catalog at the scoped Session start and leaves a readabl
         readCatalog: async () => catalog,
       }, { selection: {}, directory: fixture.directory, projectKey: null, selectedSecrets: [],
         readSavedSecretRevisions: async () => new Map(), readSavedSecretValues: async () => new Map() });
-      fixture.tracked.scopedSessionRequester = { attribution: requester.bootstrap.attribution, homeServerIdentityId: 'home',
+      fixture.tracked.scopedSessionRequester = { attribution: requester.bootstrap.attribution, homeServerIdentityId: 'home', start: signedStart(false),
         ...(prepared ? { startValues: { mcp: prepared.mcp } } : {}) };
       const reply = await fixture.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'selected_mcp' } });
       expect(reply).toMatchObject({ ok: true, result: { facts: { kind: 'selected_mcp', mcpServers: {} } } });
       expect(notices.splice(0)).toEqual(catalog ? [] : [{ v: 1, items: [
         { kind: 'mcp_server', name: 'Saved MCP servers', code: 'mcp_catalog_unavailable' },
       ] }]);
+      expect(await readNamed()).toEqual(catalog ? { ok: true, servers: [] } : { ok: false, errorCode: 'mcp_catalog_unavailable' });
     }
   } finally {
     await fixture.cleanup();

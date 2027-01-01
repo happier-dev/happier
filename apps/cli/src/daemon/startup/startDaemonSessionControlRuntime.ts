@@ -419,6 +419,7 @@ import { SESSION_AGENT_TERMINAL_OPS } from '@/daemon/sessionAgentTerminalRoute';
 import type { MachineRpcHandlerDeps } from '@/api/machine/rpcHandlers';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { createSessionTeamConfigOptionModelReader } from '@/session/services/sessionTeamCredentialProviderCatalog';
+import { createSessionStartToolServersReader } from '@/api/machine/rpcHandlers.sessionStartToolServers';
 import { createSessionConfigOptionEnvironmentOwner } from '@/api/machine/rpcHandlers.sessionConfigOptions';
 import { withTrackedSessionRpcContext } from '../sessionEncryption/withTrackedSessionRpc';
 
@@ -1648,6 +1649,7 @@ export async function startDaemonSessionControlRuntime(
     readRequesterNativeOfferedModel: NonNullable<MachineRpcHandlerDeps['readRequesterNativeOfferedModel']>;
     multiProviderPoolLaunch: import('@/session/creation/admitMultiProviderPoolLaunchRoute').MultiProviderPoolLaunchPort;
     withSessionConfigOptionEnvironment: NonNullable<MachineRpcHandlerDeps['withSessionConfigOptionEnvironment']>;
+    readSessionStartToolServers: NonNullable<MachineRpcHandlerDeps['readSessionStartToolServers']>;
     readSessionConnectedServiceAuthOptions: NonNullable<MachineRpcHandlerDeps['readSessionConnectedServiceAuthOptions']>;
     switchScopedSessionConnectedAccount: NonNullable<MachineRpcHandlerDeps['switchScopedSessionConnectedAccount']>;
     /** Machine core's requester custody, for Machine-level reads of a Session's own workspace. */
@@ -1912,6 +1914,12 @@ export async function startDaemonSessionControlRuntime(
     readTeamModel: createSessionTeamConfigOptionModelReader(acquireDaemonPluginRuntimeRegistryLease),
     projectModels: params.projectProviderModels,
     projectModelsForAccount: params.projectProviderModelsForAccount,
+  });
+  const readSessionStartToolServers = createSessionStartToolServersReader({
+    get machineId() { return params.machineId; },
+    serverId: params.requesterSessionCustodyServerId ?? params.serverId,
+    findTrackedSession: sessionId => findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId),
+    withSessionAccountContext,
   });
   const readSessionConnectedServiceAuthOptions = createSessionConnectedServiceAuthOptionsReader({
     get machineId() { return params.machineId; },
@@ -20642,6 +20650,7 @@ export async function startDaemonSessionControlRuntime(
     readRequesterNativeOfferedModel,
     multiProviderPoolLaunch,
     withSessionConfigOptionEnvironment,
+    readSessionStartToolServers,
     readSessionConnectedServiceAuthOptions,
     switchScopedSessionConnectedAccount,
     withSessionAccountContext,

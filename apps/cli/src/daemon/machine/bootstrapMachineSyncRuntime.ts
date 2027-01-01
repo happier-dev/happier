@@ -755,6 +755,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   readMaterializedStateObservationBinding?: MachineRpcHandlerDeps['readMaterializedStateObservationBinding'];
   resolveExecutionRunLiveBrokerAuthority?: MachineRpcHandlerDeps['resolveExecutionRunLiveBrokerAuthority'];
   withSessionConfigOptionEnvironment?: MachineRpcHandlerDeps['withSessionConfigOptionEnvironment'];
+  readSessionStartToolServers?: MachineRpcHandlerDeps['readSessionStartToolServers'];
   readSessionConnectedServiceAuthOptions?: MachineRpcHandlerDeps['readSessionConnectedServiceAuthOptions'];
     switchScopedSessionConnectedAccount?: MachineRpcHandlerDeps['switchScopedSessionConnectedAccount'];
   externalActionIngressOwner?: ExternalActionIngressOwner;
@@ -1556,6 +1557,7 @@ export async function bootstrapMachineSyncRuntime(
           },
         } : {}),
         withSessionConfigOptionEnvironment: params.withSessionConfigOptionEnvironment,
+        readSessionStartToolServers: params.readSessionStartToolServers,
         readSessionConnectedServiceAuthOptions: params.readSessionConnectedServiceAuthOptions,
         switchScopedSessionConnectedAccount: params.switchScopedSessionConnectedAccount,
         ...(params.resolveExecutionRunLiveBrokerAuthority

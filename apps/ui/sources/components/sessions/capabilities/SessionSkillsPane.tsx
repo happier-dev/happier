@@ -50,7 +50,7 @@ export function SessionSkillsPane(props: Readonly<{ sessionId: string; serverId?
     const machineName = presence.sentenceName ?? presence.name ?? t('common.machine');
     const presentation = React.useMemo(() => ({ ...CLOSED_DETAIL, machineName, machineOnline, turnSettled }), [machineName, machineOnline, turnSettled]);
     const owner = useExistingSessionCapabilitiesPopover({ kind: 'session', sessionId: props.sessionId, serverId,
-        readOnly: session?.access?.capabilities.submitAgentInput !== true }, presentation, { summaryOnly: true });
+        readOnly: session?.access?.capabilities.submitAgentInput !== true }, presentation, { summaryOnly: true, kind });
     const demand = React.useRef(owner.demandPreview);
     demand.current = owner.demandPreview;
     React.useEffect(() => { demand.current(); }, [props.sessionId, serverId]);

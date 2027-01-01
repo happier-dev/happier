@@ -3,7 +3,7 @@ import { SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 } from '@happier-dev/protocol/a
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { resolveSessionCapabilityItemIdentityV1, resolveSessionCapabilitiesGetFailureV1 } from '@happier-dev/protocol/actions/executor/sessionCapabilities';
+import { readSessionCapabilitiesWithoutPreviewV1, resolveSessionCapabilityItemIdentityV1, resolveSessionCapabilitiesGetFailureV1 } from '@happier-dev/protocol/actions/executor/sessionCapabilities';
 import { SpawnCapabilitiesPreviewSuccessV1Schema } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
 import { readCapabilityLaunchRestartFromMetadataV1, readSessionCapabilityAgentFactsV1 } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
 import { readPendingCapabilityApplyV1, readCapabilitySelectionApplyV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
@@ -43,7 +43,7 @@ export function createCliSessionCapabilitiesActionDeps(params: Readonly<{
   }>) => Readonly<Record<string, string>> | null;
   callMachineAction: (input: Readonly<{ machineId: string; serverId?: string; method: string; request: unknown;
     context?: ActionExecutorContext; effectActionId?: string; exactMachine?: true; signal?: AbortSignal;
-    timeoutMs?: number | null }>) => Promise<unknown>;
+    timeoutMs?: number | null; authorization?: Readonly<{ kind: 'session.read'; sessionId: string }> }>) => Promise<unknown>;
 }>): CapabilityDeps {
   const withinHome = <T>(run: () => Promise<T>) => runWithServerHttpBaseUrl(params.serverHttpBaseUrl, run);
   const read = async (sessionId: string, context: ActionExecutorContext, actionId: 'session.capabilities.set' | 'session.capabilities.get' = 'session.capabilities.set') => {
@@ -153,7 +153,7 @@ export function createCliSessionCapabilitiesActionDeps(params: Readonly<{
       return { ok: false, reason: isRpcMethodNotAvailableError(error) || isRpcMethodNotFoundError(error) ? 'invalid_input' : 'machine_unreachable' } as const;
     }
   };
-  return {
+  const deps: CapabilityDeps = {
     spawnCapabilitiesPreview: preview,
     readPortableSpawnCapabilities,
     sessionCapabilitiesGet: async (input, context) => {
@@ -166,11 +166,18 @@ export function createCliSessionCapabilitiesActionDeps(params: Readonly<{
         const machineId = readSessionOwnerLocality({ metadata: session.metadata, rawSession: session.transport.rawSession })?.machineId;
         const agentId = resolveSessionCapabilityPreviewAgentId(session.metadata);
         if (!machineId || !agentId) return { ok: false, code: 'session_unavailable' };
-        const wire = await params.callMachineAction({ machineId, serverId: context.serverId ?? params.serverId,
-          method: RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, request: { machineId, agentId, sessionId: input.sessionId },
-          context, effectActionId: 'session.capabilities.get', exactMachine: true, timeoutMs: null, signal: context.signal });
+        const call = { machineId, serverId: context.serverId ?? params.serverId,
+          context, effectActionId: 'session.capabilities.get', exactMachine: true, timeoutMs: null, signal: context.signal } as const;
+        const wire = await params.callMachineAction({ ...call,
+          method: RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, request: { machineId, agentId, sessionId: input.sessionId } }).catch((error: unknown) => error);
+        context.signal?.throwIfAborted();
         const result = wire !== null && typeof wire === 'object' ? wire as Record<string, unknown> : {};
-        if (result.ok !== true) return readPendingProjectMcpPreviewFailureV1(result) ?? resolveSessionCapabilitiesGetFailureV1(result);
+        if (result.ok !== true) return readPendingProjectMcpPreviewFailureV1(result) ?? await readSessionCapabilitiesWithoutPreviewV1({
+          failure: wire,
+          readSession: async () => await deps.sessionCapabilities!.readSession(input, context),
+          readStartToolServers: async () => await params.callMachineAction({ ...call, method: RPC_METHODS.DAEMON_SESSION_START_TOOL_SERVERS_READ,
+            request: { sessionId: input.sessionId }, authorization: { kind: 'session.read', sessionId: input.sessionId } }),
+        });
         const generic = SpawnCapabilitiesPreviewSuccessV1Schema.parse({ ok: true, machinePlatform: result.machinePlatform,
           mcp: result.mcp, skills: result.skills, applyTiming: result.applyTiming });
         const apply = readCapabilitySelectionApplyV1(session.metadata);
@@ -244,4 +251,5 @@ export function createCliSessionCapabilitiesActionDeps(params: Readonly<{
       }),
     },
   };
+  return deps;
 }

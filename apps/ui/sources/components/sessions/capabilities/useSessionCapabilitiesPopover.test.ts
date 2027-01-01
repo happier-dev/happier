@@ -20,6 +20,7 @@ import { setSessionCapabilitySelectionItemV1 } from '@happier-dev/protocol/reach
 import { resolveSessionCapabilitiesV1 } from '@happier-dev/protocol/reach/resolveSessionCapabilitiesV1';
 import { SpawnCapabilitiesPreviewInputV1Schema } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
 import { MetadataSchema } from '@happier-dev/session-core/state';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { sessionCapabilityApplyNotice } from './sessionCapabilityApplyNotice';
 
 const homes = createHomeGovernanceHarness();
@@ -31,6 +32,8 @@ const transport = vi.hoisted(() => vi.fn<(input: unknown) => Promise<unknown>>()
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: transport }));
 await loadSyncSingletonForTests();
 const { useNewSessionCapabilitiesPopover, useExistingSessionCapabilitiesPopover } = await import('./useSessionCapabilitiesPopover');
+const { useSessionCapabilitiesDetail } = await import('./useSessionCapabilitiesDetail');
+const { t } = await import('@/text');
 const { getStorage } = await import('@/sync/domains/state/storageStore');
 
 const presentation = { rules: () => [], mcpStatus: () => [], skillStatus: () => [],
@@ -293,4 +296,53 @@ it('says the session\'s machine is away when its check fails while it is offline
     await hook.rerender(true);
     expect(hook.getCurrent().model.state).toBe('error');
     expect(transport).toHaveBeenCalledTimes(1);
+});
+
+it("shows a Session's own servers on another person's computer, and leaves its Skills unanswered", async () => {
+    const sessionId = 'c123456789012345678901288';
+    const owner = createSessionOwnerMetadataV1({ metadata: { path: '/repo', host: 'MacBook', machineId: 'machine', flavor: 'claude', startedBy: 'daemon',
+        runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} },
+        agentRuntimeCapabilitiesV1: { capabilitySelection: { vendorResume: 'supported', skillsLiveReload: 'supported' } } } });
+    if (!owner.ok) throw new Error('Invalid owner fixture');
+    const ownerMetadataView = MetadataSchema.parse(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: { v: 1 }, ownerMetadata: owner.ownerMetadata }));
+    getStorage().setState({ sessions: { [sessionId]: createSessionFixture({ id: sessionId, serverId, active: true, metadataLayoutVersion: 1,
+        metadata: { path: '', host: '' }, ownerMetadataView }) }, sessionLocalStateScope: { serverId, accountId: 'owner' } });
+    const row = SessionCurrentProjectionRecordV1Schema.parse({ id: sessionId, seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
+        encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }), metadataVersion: 1,
+        ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata), agentState: null, agentStateVersion: 1,
+        dataEncryptionKey: null, share: null, responsibleAccountId: null, responsibleAccount: null,
+        effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: createSessionAccessFixture().capabilities } });
+    for (const suffix of ['', '?accessProjectionVersion=1']) homes.answer(serverId, `GET /v2/sessions/${sessionId}${suffix}`, { body: { session: row } });
+    homes.answer(serverId, 'GET /v1/artifacts', { body: [] });
+    let servers: Readonly<{ id: string; name: string; code?: string }>[] | null = null;
+    transport.mockImplementation(async input => {
+        if (Reflect.get(Object(input), 'method') === RPC_METHODS.DAEMON_SESSION_START_TOOL_SERVERS_READ) return servers ? { ok: true, servers }
+            : { name: 'PluginError', code: 'project_requester_home_unavailable', message: 'Requester Home is temporarily unavailable.', retryable: true };
+        throw Object.assign(new Error('refused'), { rpcErrorCode: 'agent_isolation_unavailable' });
+    });
+    const target = { kind: 'session' as const, sessionId, serverId, readOnly: false };
+    const connections = await renderHook(() => {
+        const pane = useExistingSessionCapabilitiesPopover(target, presentation, { summaryOnly: true, kind: 'mcp' });
+        const { detail } = useSessionCapabilitiesDetail(serverId, true, () => {}, { sessionId, metadata: pane.metadata }, pane.modelInput, 'MacBook', undefined, undefined, 'mcp');
+        return { pane, detail };
+    });
+    await act(async () => { connections.getCurrent().pane.demandPreview(); });
+    // The computer couldn't tell: today's "couldn't check", and trying again brings the answer.
+    await vi.waitFor(() => expect(connections.getCurrent().pane.model.state).toBe('error'));
+    servers = [{ id: 'notes', name: 'Notes', code: 'session_on_others_machine' }];
+    await act(async () => { await connections.getCurrent().pane.refresh(); });
+    await vi.waitFor(() => expect(connections.getCurrent().pane.model.state).toBe('ready'));
+    const mcpRows = () => connections.getCurrent().pane.model.groups.find(group => group.kind === 'mcp')?.rows.map(item => item.title);
+    expect(mcpRows()).toEqual(['Notes']);
+    expect(connections.getCurrent().detail.mcpStatus('notes')).toEqual([expect.objectContaining({ kind: 'error', detail: t('errors.sessionOnOthersMachineUnavailable') })]);
+
+    const skills = await renderHook(() => useExistingSessionCapabilitiesPopover(target, presentation, { summaryOnly: true, kind: 'skills' }));
+    await act(async () => { skills.getCurrent().demandPreview(); });
+    await vi.waitFor(() => expect(skills.getCurrent().model.state).toBe('error'));
+
+    // A start without servers is a real "none".
+    servers = [];
+    await act(async () => { await connections.getCurrent().pane.refresh(); });
+    await vi.waitFor(() => expect(mcpRows()).toEqual([]));
+    expect(connections.getCurrent().pane.model.state).toBe('ready');
 });

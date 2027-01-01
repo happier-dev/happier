@@ -5,7 +5,7 @@ import { readPendingCapabilityApplyV1, readCapabilitySelectionApplyV1 } from '@h
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { SpawnCapabilitiesPreviewOutputV1Schema, SessionCapabilitiesGetOutputV1Schema } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { resolveSessionCapabilityItemIdentityV1, resolveSessionCapabilitiesGetFailureV1, type SessionCapabilitiesActionPortV1 } from '@happier-dev/protocol/actions/executor/sessionCapabilities';
+import { readSessionCapabilitiesWithoutPreviewV1, resolveSessionCapabilityItemIdentityV1, resolveSessionCapabilitiesGetFailureV1, type SessionCapabilitiesActionPortV1 } from '@happier-dev/protocol/actions/executor/sessionCapabilities';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { readPendingProjectMcpPreviewFailureV1 } from '@happier-dev/protocol/mcp/servers/previewV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -158,11 +158,22 @@ export function createUiSessionCapabilityActionDeps(account: LazyActionAccountCo
                 const machineId = metadata.machineId;
                 const agentId = resolveAgentIdFromSessionMetadata(metadata);
                 if (!agentId) return { ok: false, code: 'session_unavailable' };
-                const response = record(await withActionAccountRequestSignal(account, context.signal, signal => machineRpcWithServerScope({ machineId, serverId: account.serverId, accountId: account.accountId,
+                const answer: unknown = await withActionAccountRequestSignal(account, context.signal, signal => machineRpcWithServerScope({ machineId, serverId: account.serverId, accountId: account.accountId,
                     method: RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, payload: { machineId, sessionId: input.sessionId, agentId,
-                        ...(metadata.path ? { directory: metadata.path } : {}) }, operationTimeoutMs: null, signal })));
+                        ...(metadata.path ? { directory: metadata.path } : {}) }, operationTimeoutMs: null, signal })).catch((failure: unknown) => failure);
                 assertCurrent(context);
-                if (response?.ok !== true) return readPendingProjectMcpPreviewFailureV1(response) ?? resolveSessionCapabilitiesGetFailureV1(response);
+                const response = record(answer);
+                if (response?.ok !== true) return readPendingProjectMcpPreviewFailureV1(response) ?? await readSessionCapabilitiesWithoutPreviewV1({
+                    failure: answer,
+                    readSession: async () => await port.readSession(input, context),
+                    readStartToolServers: async () => {
+                        const servers: unknown = await withActionAccountRequestSignal(account, context.signal, signal => machineRpcWithServerScope({ machineId, serverId: account.serverId, accountId: account.accountId,
+                            method: RPC_METHODS.DAEMON_SESSION_START_TOOL_SERVERS_READ, payload: { sessionId: input.sessionId },
+                            authorization: { kind: 'session.read', sessionId: input.sessionId }, operationTimeoutMs: null, signal }));
+                        assertCurrent(context);
+                        return servers;
+                    },
+                });
                 const mcp = record(response?.mcp);
                 const pending = readCapabilitySelectionApplyV1(metadata);
                 const detail = pending.mcp ?? pending.skills;

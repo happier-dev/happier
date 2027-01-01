@@ -104,6 +104,7 @@ import type { MachineSessionRpcFamily } from './rpcHandlers.sessions';
 import { registerProjectOpenRpcHandlers } from '@/rpc/handlers/projects/registerProjectOpenRpcHandlers';
 import type { ProjectOpenRuntime } from '@/workspaces/activation/openProject';
 import { registerMachineSessionGoalRpcHandlers } from './rpcHandlers.sessionGoals';
+import { registerMachineSessionStartToolServersRpcHandler, type ReadSessionStartToolServers } from './rpcHandlers.sessionStartToolServers';
 import { registerMachineSessionConfigOptionRpcHandlers, type WithSessionConfigOptionEnvironment } from './rpcHandlers.sessionConfigOptions';
 import { registerMachineConnectedServiceQuotaRpcHandlers } from './rpcHandlers.connectedServiceQuotas';
 import {
@@ -422,6 +423,7 @@ export type MachineRpcHandlerDeps = Readonly<{
   cancelTemporaryThrottleRecovery?: import('@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl').CancelTemporaryThrottleRecovery;
   currentMachineId?: string;
   withSessionConfigOptionEnvironment?: WithSessionConfigOptionEnvironment;
+  readSessionStartToolServers?: ReadSessionStartToolServers;
   withSessionAccountContext?: import('@/daemon/sessionEncryption/requesterSessionAccountContextCustody').RequesterSessionAccountContextCustody['withSessionAccountContext'];
   readSessionConnectedServiceAuthOptions?: ReadSessionConnectedServiceAuthOptions;
   switchScopedSessionConnectedAccount?: (request: SessionConnectedServiceAuthSwitchRpcParams, context?: RpcHandlerContext) =>
@@ -1021,6 +1023,9 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
   });
   if (params.deps?.withSessionConfigOptionEnvironment) registerMachineSessionConfigOptionRpcHandlers({
     rpcHandlerManager, withEnvironment: params.deps.withSessionConfigOptionEnvironment,
+  });
+  if (params.deps?.readSessionStartToolServers) registerMachineSessionStartToolServersRpcHandler({
+    rpcHandlerManager, read: params.deps.readSessionStartToolServers,
   });
 
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART, async (raw: unknown, context) => {

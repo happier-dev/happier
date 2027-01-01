@@ -35,12 +35,29 @@ const WITHOUT_SERVERS: SelectedMcpFacts = { kind: 'selected_mcp', mcpServers: {}
 
 const UNREADABLE_CATALOG = { kind: 'mcp_server', name: 'Saved MCP servers', code: 'mcp_catalog_unavailable' } as const;
 
-const notStarted = (servers: StartToolServers, code: string) => servers.map(({ id, name }) => ({ kind: 'mcp_server' as const, name, itemId: id, code }));
+type StartToolServerState = StartToolServers[number] & Readonly<{ code?: string }>;
+
+/**
+ * Which servers a start brought can start here, and the code for each other one. `hasSignIn`: the person's sign-in is here.
+ * One that came whole lost its key when Happier restarted here, and the next start of the Session brings it again.
+ * If that start was without it too, its saved secret is another one now or gone, as the Session said when it started.
+ */
+export function readStartToolServerStates(servers: StartToolServers, { hasSignIn, keys }: Readonly<{
+  hasSignIn: boolean; keys?: ReadonlyMap<string, string> }>): readonly StartToolServerState[] {
+  return servers.map(server => {
+    if (!hasSignIn || !server.entry) return { ...server, code: SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 };
+    if (listToolServerSecretRefsV1(server.entry).every(ref => keys?.has(ref))) return server;
+    return { ...server, code: keys ? 'saved_secret_unavailable' : SESSION_RESTART_REFUSAL.code };
+  });
+}
+
+const notStarted = (servers: readonly StartToolServerState[]) => servers.flatMap(({ id, name, code }) =>
+  code ? [{ kind: 'mcp_server' as const, name, itemId: id, code }] : []);
 
 /** A Session without its person's sign-in starts none of their servers. It says so once. */
 export async function refuseStartToolServers(tools: RestrictedStartToolServersV1 | undefined, publishNotice: PublishNotice): Promise<SelectedMcpFacts> {
   if (tools) await publishNotice({ v: 1, items: 'unreadable' in tools ? [UNREADABLE_CATALOG]
-    : notStarted(tools.servers, SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1) });
+    : notStarted(readStartToolServerStates(tools.servers, { hasSignIn: false })) });
   return WITHOUT_SERVERS;
 }
 
@@ -79,16 +96,14 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
   let startCatalog: Extract<McpServerCatalogSnapshotV1, { status: 'ready' }> | undefined;
   if (bootstrap.settingsWithheld) {
     const { selection, keys, announce = false } = input.startTools ?? {};
-    const servers = selection?.servers ?? [];
-    const startable = servers.flatMap(({ entry }) => entry && listToolServerSecretRefsV1(entry).every(ref => keys?.has(ref)) ? [entry] : []);
+    const servers = readStartToolServerStates(selection?.servers ?? [], { hasSignIn: true, keys });
+    const startable = servers.flatMap(({ entry, code }) => entry && !code ? [entry] : []);
     const startableIds = new Set(startable.map(({ id }) => id));
     const missing = servers.filter(({ id }) => !startableIds.has(id)
       && (askedFor?.managedServersEnabled !== false || askedFor.forceIncludeServerIds.includes(id))
       && !askedFor?.forceExcludeServerIds.includes(id));
-    // One that came whole lost its key when Happier restarted here, and the next start of the Session brings it again.
-    // If that start was without it too, its saved secret is another one now or gone, as the Session said when it started.
-    const items = [...(announce || !keys ? notStarted(missing.filter(({ entry }) => entry), keys ? 'saved_secret_unavailable' : SESSION_RESTART_REFUSAL.code) : []),
-      ...(announce ? notStarted(missing.filter(({ entry }) => !entry), SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1) : [])];
+    const items = [...(announce || !keys ? notStarted(missing.filter(({ entry }) => entry)) : []),
+      ...(announce ? notStarted(missing.filter(({ entry }) => !entry)) : [])];
     if (announce && selection && 'unreadable' in selection) await input.publishNotice({ v: 1, items: [UNREADABLE_CATALOG] });
     else if (items.length > 0) await input.publishNotice({ v: 1, items });
     // Nothing a Run was asked for with goes missing without a word.

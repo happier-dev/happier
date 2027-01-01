@@ -254,6 +254,7 @@ function getAuthenticatedMachineIngressMethods(hasCredentials: boolean): Readonl
       RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS,
       RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_CHOICES,
       RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_SET,
+      RPC_METHODS.DAEMON_SESSION_START_TOOL_SERVERS_READ,
       // Native account reads use the daemon custodian’s Account. Enter Home's
       // custodian-only route unless the exact receiver admission is retained.
       CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD,

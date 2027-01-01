@@ -6145,6 +6145,21 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "actionSpecId": "session.capabilities.get",
+    "method": "daemon.sessionStartToolServers.read",
+    "ownerPacket": "PMS-5",
+    "rationale": "Name the tool servers the Session owner’s own start brought.",
+    "routeClass": "server_required",
+    "rpcClassification": "action_spec_bound",
+    "scope": {
+      "accountRequired": true,
+      "machineRequired": true,
+      "serverRequired": true,
+    },
+    "serverRequiredReason": "auth",
+    "sharedMachineAccess": "use",
+  },
+  {
     "agentMachineReach": "outside",
     "method": "daemon.sessionGoal.get",
     "ownerPacket": "PMS-5",

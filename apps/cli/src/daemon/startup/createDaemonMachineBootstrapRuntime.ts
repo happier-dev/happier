@@ -381,6 +381,7 @@ export function createDaemonMachineBootstrapRuntime(
     readMaterializedStateObservationBinding?: BootstrapRuntime['readMaterializedStateObservationBinding'];
     resolveExecutionRunLiveBrokerAuthority?: BootstrapRuntime['resolveExecutionRunLiveBrokerAuthority'];
     withSessionConfigOptionEnvironment?: BootstrapRuntime['withSessionConfigOptionEnvironment'];
+    readSessionStartToolServers?: BootstrapRuntime['readSessionStartToolServers'];
     readSessionConnectedServiceAuthOptions?: BootstrapRuntime['readSessionConnectedServiceAuthOptions'];
   switchScopedSessionConnectedAccount?: BootstrapRuntime['switchScopedSessionConnectedAccount'];
     externalActionIngressOwner?: ExternalActionIngressOwner;
@@ -1476,6 +1477,7 @@ export function createDaemonMachineBootstrapRuntime(
       ? { readMaterializedStateObservationBinding: params.readMaterializedStateObservationBinding }
       : {}),
     withSessionConfigOptionEnvironment: params.withSessionConfigOptionEnvironment,
+    readSessionStartToolServers: params.readSessionStartToolServers,
     readSessionConnectedServiceAuthOptions: params.readSessionConnectedServiceAuthOptions,
     switchScopedSessionConnectedAccount: params.switchScopedSessionConnectedAccount,
     ...(params.resolveExecutionRunLiveBrokerAuthority

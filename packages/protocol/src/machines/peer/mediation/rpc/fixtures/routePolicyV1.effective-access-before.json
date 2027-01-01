@@ -403,6 +403,7 @@
   ["daemon.sessionConnectedServiceAuth.options","use"],
   ["daemon.sessionConfigOption.choices","use"],
   ["daemon.sessionConfigOption.set","use"],
+  ["daemon.sessionStartToolServers.read","use"],
   ["daemon.sessionGoal.get","use"],
   ["daemon.sessionGoal.set","use"],
   ["daemon.sessionGoal.setIfCurrent","use"],

@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { Server } from 'socket.io';
+import nacl from 'tweetnacl';
 import { describe, expect, it } from 'vitest';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { resolveAdmittedConfiguredAcpLaunchForAgent } from '@/agent/runtime/registry/engineRegistry/accountConfiguredAcp';
@@ -27,7 +28,15 @@ import { createMcpOwnerRpcContext } from '@/api/machine/mcpServers.testkit';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { createSessionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessRequestFixture, createEncryptedSessionContentFixture, createSessionRecordFixture,
+  createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { createSessionStartToolServersReader, registerMachineSessionStartToolServersRpcHandler } from '@/api/machine/rpcHandlers.sessionStartToolServers';
+import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
+import { createRequesterSessionRuntimeContextResolver, type AdmittedRequesterSessionBootstrap, type RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { mintSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import type { TrackedSession } from '@/daemon/types';
+import { resolveSocketRpcSessionAuthorization } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
+import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -54,7 +63,8 @@ describe('Session capabilities composed Account and Machine seam', () => {
   it.each([
     { title: 'previews Off items through real HTTP/Socket.IO and writes Account metadata while the machine is offline', exerciseClaudeController: false },
     { title: 'previews Claude Controller and configured ACP Sessions through their own Agent declarations', exerciseClaudeController: true },
-  ])('$title', async ({ exerciseClaudeController }) => {
+    { title: "names only the tool servers a member's own start brought to another person's computer", exerciseClaudeController: true, exerciseMember: true },
+  ])('$title', async ({ exerciseClaudeController, exerciseMember }) => {
     await withTempDir('happier-impl-p2c-machine-composed-', async home => {
       const db = new DatabaseSync(':memory:');
       db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, metadata TEXT NOT NULL, revision INTEGER NOT NULL, ownerMetadata TEXT NOT NULL, agentState TEXT, agentRevision INTEGER NOT NULL)');
@@ -87,6 +97,22 @@ describe('Session capabilities composed Account and Machine seam', () => {
       const failures: unknown[] = [];
       const rpcResponses: unknown[] = [];
       let machineRpcCalls = 0;
+      // People with limited access to this computer. Home serves each Session to its own person alone.
+      const createMember = (accountId: string, encrypted: boolean) => {
+        const machineKey = new Uint8Array(32).fill(41);
+        const contentRoot = new Uint8Array(32).fill(42);
+        const memberCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId,
+          provenance: { v: 1, kind: 'terminal', authority: AUTH_TOKEN_KIND_AUTHORITIES.terminal },
+        })).toString('base64url')}.signature`, encryption: encrypted ? { type: 'dataKey' as const, machineKey, contentRoot,
+          publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey } : null };
+        return { accountId, encrypted, machineKey, contentRoot, credentials: memberCredentials,
+          readCurrentness: createAccountEncryptionCurrentnessRequestFixture(memberCredentials) };
+      };
+      type Member = ReturnType<typeof createMember>;
+      const members = new Map<string, Member>();
+      const memberSessions = new Map<string, Readonly<{ member: Member; content: Record<string, unknown> }>>();
+      let memberProvisioning: 'linuxUsersV1' | 'shared' | 'off' = 'linuxUsersV1';
+      let startToolServersUnknown = false;
       let machineOnline = true;
       let sessionActive = false;
       let accountSessionReadable = true;
@@ -110,9 +136,15 @@ describe('Session capabilities composed Account and Machine seam', () => {
           : undefined;
         let result: unknown;
         let status = 200;
+        const member = members.get(String(request.headers.authorization).replace('Bearer ', ''));
+        const memberSession = memberSessions.get(path.replace('/v2/sessions/', ''));
         if (availability) result = availability;
         else if ((request.method === 'HEAD' || request.method === 'GET') && path === '/') result = {};
         else if (request.method === 'GET' && path === '/v2/changes') result = { changes: [], nextCursor: 0 };
+        else if (member && path === '/v1/account/encryption/currentness') result = (await member.readCurrentness()).data;
+        else if (member && path === '/v2/sessions/lookup-by-tags') result = { sessions: [] };
+        else if (member && (path === '/v2/sessions' || path === '/v2/sessions/archived')) result = { sessions: [], nextCursor: null, hasNext: false };
+        else if (member && path === '/v1/account/encryption') result = { mode: member.encrypted ? 'e2ee' : 'plain', updatedAt: 0 };
         else if (path === '/v1/account/encryption/currentness') result = { mode: 'plain', version: 0,
           signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 };
         else if (path === '/v1/account/encryption') result = { mode: 'plain', updatedAt: 0 };
@@ -155,7 +187,16 @@ describe('Session capabilities composed Account and Machine seam', () => {
           else { status = 404; result = { error: 'not_found' }; }
         }
         else if (path === `/v1/machines/${machineId}`) result = { machine: { id: machineId, kind: 'persistent', active: machineOnline,
-          managedMachineRef: null, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null } };
+          managedMachineRef: null, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null,
+          // Home names whose computer it is to everybody it is shared with.
+          ...(member ? { access: { custodian: { accountId: machineAdmission.custodianAccountId, displayName: 'Computer owner' },
+            role: 'use', resourceMode: 'plain', accessState: 'ready' } } : {}) } };
+        else if (memberSession && request.method === 'GET') {
+          const id = path.replace('/v2/sessions/', '');
+          if (memberSession.member !== member) { status = 404; result = { error: 'not_found' }; }
+          else result = { session: V2SessionRecordSchema.parse(createSessionRecordFixture({ id, active: true, share: null,
+            effectiveAccess: createSessionNotificationContextFixture(id).effectiveAccess, ...memberSession.content })) };
+        }
         else if (path === `/v2/sessions/${sessionId}` && request.method === 'GET') {
           const row = db.prepare('SELECT * FROM sessions WHERE id = ?').get(sessionId);
           if (!row) throw new Error('Missing test Session');
@@ -198,15 +239,24 @@ describe('Session capabilities composed Account and Machine seam', () => {
           resolveInstallationId: () => machineAdmission.installationId,
           resolveHomeServerIdentityId: async () => homeServerIdentityId,
           verifyMachineAdmission: async () => true,
+          ...(exerciseMember ? { readAgentIsolation: () => ({ enabled: memberProvisioning !== 'off',
+            ...(memberProvisioning === 'linuxUsersV1' ? { memberProvisioning } : {}) }) } : {}),
         }) });
       socketServer.on('connection', socket => socket.on(SOCKET_RPC_EVENTS.CALL, (request, ack) => {
         machineRpcCalls++;
         if (!machineOnline) { ack({ ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable' }); return; }
         if (relayMethodNotFound) { ack({ ok: false, error: RPC_ERROR_MESSAGES.METHOD_NOT_FOUND, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }); return; }
         if (relayRequestTimeout) { ack({ ok: false, error: 'Deadline exceeded', errorCode: 'RPC_REQUEST_TIMEOUT' }); return; }
-        // Home stamps its authenticated owner admission at the relay boundary.
+        const member = members.get(socket.handshake.auth.token);
+        if (member && resolveSocketRpcSessionAuthorization(request.method)?.serverMintedContext === 'session.read'
+          && (startToolServersUnknown || memberSessions.get(request.authorization?.sessionId)?.member !== member)) {
+          ack(startToolServersUnknown ? { ok: false, error: RPC_ERROR_MESSAGES.METHOD_NOT_FOUND, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }
+            : { ok: false, error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN });
+          return;
+        }
+        // Home stamps the authenticated caller's Machine admission at the relay boundary.
         void manager.handleRequest({ ...request, callerAuthority: ownerAdmission.callerAuthority,
-          machineAdmission }, undefined, 'authenticated_home_socket').then(result => { rpcResponses.push(result); ack({ ok: true, result }); }, error => ack({
+          machineAdmission: member ? { ...machineAdmission, actorAccountId: member.accountId, role: 'use' } : machineAdmission }, undefined, 'authenticated_home_socket').then(result => { rpcResponses.push(result); ack({ ok: true, result }); }, error => ack({
           ok: false, error: error instanceof Error ? error.message : 'RPC call failed',
           ...(readRpcErrorCode(error) ? { errorCode: readRpcErrorCode(error) } : {}),
         }));
@@ -244,6 +294,163 @@ describe('Session capabilities composed Account and Machine seam', () => {
         const deps = createCliActionDeps({ credentials, token: credentials.token, sessionId: 'cli-global', mode: 'plain', ctx: null });
         const executor = createActionExecutor(deps);
         const context = { surface: 'ui', authority: 'present_user' } as const;
+        if (exerciseMember) {
+          const tracked = new Map<SessionTrackingKey, TrackedSession>();
+          const signIns = new Map<string, 'settings_closed' | 'settings_readable' | 'gone' | Error>();
+          const signInReads: string[] = [];
+          const resolveRequesterSessionRuntimeContext = createRequesterSessionRuntimeContextResolver({ trackedSessions: tracked,
+            getCreateRuntime: () => async bootstrap => ({ bootstrap, isCurrent: async () => true, dispose: async () => {} }) as unknown as RequesterSessionRuntimeContext,
+            // Home and the kept sign-in are the boundary: what comes back for the Session's person, or why nothing does.
+            recoverBootstrap: async ({ sessionId: id, attribution }) => {
+              signInReads.push(id);
+              const signIn = signIns.get(id) ?? 'settings_closed';
+              if (signIn instanceof Error) throw signIn;
+              return signIn === 'gone' ? null : { attribution: attribution ?? findTrackedSessionByHappySessionId(tracked.values(), id)?.scopedSessionRequester?.attribution,
+                getBoundSessionId: () => id, dispose: async () => {}, ...(signIn === 'settings_closed' ? { settingsWithheld: true } : {}) } as unknown as AdmittedRequesterSessionBootstrap;
+            } });
+          const custody = createRequesterSessionAccountContextCustody({ trackedSessions: tracked, resolveRequesterSessionRuntimeContext,
+            serverId: homeServerIdentityId, machineId, externalActionAccountId: machineAdmission.custodianAccountId, isRetired: () => false });
+          registerMachineSessionStartToolServersRpcHandler({ rpcHandlerManager: manager, read: createSessionStartToolServersReader({
+            machineId, serverId: homeServerIdentityId, ...custody,
+            findTrackedSession: id => findTrackedSessionByHappySessionId(tracked.values(), id),
+          }) });
+          const plain = createMember('member-plain', false);
+          const encrypted = createMember('member-encrypted', true);
+          for (const member of [plain, encrypted]) members.set(member.credentials.token, member);
+          type Start = NonNullable<NonNullable<TrackedSession['scopedSessionRequester']>['startValues']>['mcp'];
+          /** The Session as its person's Account has it, and the running process this computer keeps for it. */
+          const startSession = (member: Member, id: string, flavor: string, mcp?: Start) => {
+            const metadata = createTestMetadata({ path: home, machineId, flavor,
+              agentRuntimeCapabilitiesV1: { capabilitySelection: { vendorResume: 'supported', skillsLiveReload: 'supported' } } });
+            const owner = createSessionOwnerMetadataV1({ metadata });
+            if (!owner.ok) throw new Error('Invalid member Session fixture');
+            memberSessions.set(id, { member, content: member.encrypted ? createEncryptedSessionContentFixture({ sessionId: id, metadata,
+              machineKey: member.machineKey, contentRoot: member.contentRoot, keyMadeByAccount: true })
+              : { encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata })),
+                ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata) } });
+            const trackingKey = mintSessionTrackingKey();
+            const session: TrackedSession = { trackingKey, pid: process.pid, startedBy: 'daemon', happySessionId: id,
+              scopedSessionRequester: { homeServerIdentityId,
+              // The start Home signed for this person. An encrypted one with Full access brought their sign-in along.
+              start: { v: 1, token: 'signed-start', binding: { actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 },
+                accountEncryptionMode: member.encrypted ? 'e2ee' : 'plain', accountId: member.accountId, custodianAccountId: machineAdmission.custodianAccountId,
+                serverIdentityId: homeServerIdentityId, machineId, installationId: machineAdmission.installationId, requestId: `start-${id}`,
+                requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
+                ...(member.encrypted ? { restrictedSessionSpawnCodec: true, sealsRequesterSignIn: true, restrictedSpawnBeforeActionSelection: [] }
+                  : { restrictedTarget: true }) } },
+                attribution: { serverId: homeServerIdentityId, accountId: member.accountId, machineId,
+                installationId: machineAdmission.installationId }, ...(mcp ? { startValues: { mcp } } : {}) } };
+            tracked.set(trackingKey, session);
+            return session;
+          };
+          const openConnections = async (member: Member, id: string) => await createActionExecutor(createCliActionDeps({
+            credentials: member.credentials, token: member.credentials.token, sessionId: 'cli-global', mode: 'plain', ctx: null,
+          })).execute('session.capabilities.get', { sessionId: id }, context);
+          const shows = (servers: readonly (readonly [id: string, code?: string])[]) => ({ ok: true, result: { ok: true, skillsUnavailable: true,
+            mcp: { items: servers.map(([id]) => expect.objectContaining({ id, name: `${id}-name`, selected: true })),
+              ...(servers.some(([, code]) => code) ? { notice: { v: 1, items: servers.flatMap(([id, code]) => code
+                ? [{ kind: 'mcp_server', itemId: id, name: `${id}-name`, code }] : []) } } : {}) } } });
+          const check = async (member: Member, id: string, expected: unknown, label: string) => {
+            const outcome = await openConnections(member, id);
+            expect.soft(outcome, `${label} ${JSON.stringify([outcome, failures.map(String)])}`).toMatchObject(expected as object);
+            return outcome;
+          };
+          const named = (id: string) => ({ id, name: `${id}-name` });
+          const whole = (id: string) => ({ ...named(id), entry: McpServerCatalogEntryV1Schema.parse({ ...settings.servers[0], ...named(id),
+            remote: { url: 'https://member-private.test/mcp', headers: { 'x-member-header': { t: 'savedSecret', secretId: 'member-key-reference' } } } }) });
+          const answers: unknown[] = [];
+
+          // A start that brought none says so, for each Agent and each way this computer keeps people apart.
+          for (const [index, flavor] of ['claude', 'acp:claude'].entries()) {
+            const id = `c22222222222222222222222${index}`;
+            startSession(plain, id, flavor);
+            for (const placement of ['linuxUsersV1', 'shared', 'off'] as const) {
+              memberProvisioning = placement;
+              const outcome = await check(plain, id, shows([]), `${flavor} ${placement}`);
+              if (outcome.ok) expect.soft(outcome.result).not.toHaveProperty('mcp.notice');
+            }
+          }
+          memberProvisioning = 'linuxUsersV1';
+          // Limited access without a sign-in here: the server is named with why it can't start.
+          startSession(plain, 'c333333333333333333333331', 'claude', { servers: [named('notes')] });
+          answers.push(await check(plain, 'c333333333333333333333331', shows([['notes', 'session_on_others_machine']]), 'plain, one server'));
+          // Another Session of the same person has its own choice.
+          startSession(plain, 'c333333333333333333333332', 'claude', { servers: [named('calendar')] });
+          answers.push(await check(plain, 'c333333333333333333333332', shows([['calendar', 'session_on_others_machine']]), 'plain, second Session'));
+
+          startSession(encrypted, 'c444444444444444444444440', 'claude');
+          await check(encrypted, 'c444444444444444444444440', shows([]), 'encrypted, none');
+          const running = startSession(encrypted, 'c444444444444444444444441', 'claude', { servers: [whole('journal')] });
+          running.startToolKeys = new Map([['member-key-reference', 'synthetic-member-key']]);
+          const started = await check(encrypted, 'c444444444444444444444441', shows([['journal']]), 'encrypted, one server');
+          if (started.ok) expect.soft(started.result).not.toHaveProperty('mcp.notice');
+          // A restart of the service forgets the key and the opened sign-in. The server stays named, with how it comes back.
+          const restartService = (session: TrackedSession) => {
+            delete session.startToolKeys;
+            delete session.requesterSessionRuntimeContext;
+            session.reattachedFromDiskMarker = true;
+            signInReads.length = 0;
+          };
+          restartService(running);
+          answers.push(started, await check(encrypted, 'c444444444444444444444441', shows([['journal', 'lent_accounts_session_restart_required']]), 'encrypted, restarted'));
+          expect.soft(signInReads, 'one look reads the sign-in once').toEqual(['c444444444444444444444441']);
+          const unavailable = { ok: false, errorCode: 'session_unavailable' };
+          // "None" stays "none" after a restart where the person's Settings are closed here.
+          restartService(findTrackedSessionByHappySessionId(tracked.values(), 'c444444444444444444444440')!);
+          await check(encrypted, 'c444444444444444444444440', shows([]), 'encrypted, none, restarted');
+          // A start whose Settings were readable brought no list. After a restart that is not "none",
+          // whether their sign-in is still here or their access was limited since.
+          for (const [index, signIn] of (['settings_readable', 'gone'] as const).entries()) {
+            const id = `c55555555555555555555555${index}`;
+            signIns.set(id, signIn);
+            restartService(startSession(encrypted, id, 'claude'));
+            await check(encrypted, id, unavailable, `no list, ${signIn}`);
+          }
+          // The sign-in can't be read right now: the page says it couldn't check, with or without a list.
+          for (const [index, mcp] of [undefined, { servers: [whole('journal')] }].entries()) {
+            const id = `c66666666666666666666666${index}`;
+            signIns.set(id, Object.assign(new Error('Home is away'), { code: 'ECONNREFUSED' }));
+            const session = startSession(encrypted, id, 'claude', mcp);
+            restartService(session);
+            await check(encrypted, id, unavailable, `Home away, ${mcp ? 'one server' : 'no list'}`);
+            expect.soft(signInReads).toEqual([id]);
+            // It is asked again when the person tries again.
+            signIns.delete(id);
+            await check(encrypted, id, shows(mcp ? [['journal', 'lent_accounts_session_restart_required']] : []), `Home back, ${mcp ? 'one server' : 'no list'}`);
+          }
+          // A kept person without the start itself: nothing here says what it brought.
+          const withoutStart = startSession(plain, 'c777777777777777777777771', 'claude');
+          const { start: _start, ...person } = withoutStart.scopedSessionRequester!;
+          withoutStart.scopedSessionRequester = person;
+          await check(plain, 'c777777777777777777777771', unavailable, 'no kept start');
+          // An unreadable list, and a Session this computer doesn't run, are not "none".
+          const unreadable = startSession(encrypted, 'c444444444444444444444442', 'claude', { servers: [], unreadable: true });
+          await check(encrypted, 'c444444444444444444444442', unavailable, 'unreadable list');
+          tracked.delete(unreadable.trackingKey);
+          await check(encrypted, 'c444444444444444444444442', unavailable, 'not running here');
+
+          // Nobody else's Session: Home refuses the read, and so does the computer by the admitted person.
+          await check(encrypted, 'c333333333333333333333331', { ok: false }, 'another member');
+          const foreign = await manager.handleRequest({ method: `${machineId}:${RPC_METHODS.DAEMON_SESSION_START_TOOL_SERVERS_READ}`,
+            params: { sessionId: 'c333333333333333333333331' }, authorization: { kind: 'session.read', sessionId: 'c333333333333333333333331' },
+            callerAuthority: ownerAdmission.callerAuthority,
+            machineAdmission: { ...machineAdmission, actorAccountId: encrypted.accountId, role: 'use' } }, undefined, 'authenticated_home_socket');
+          expect.soft(typeof foreign === 'string' ? JSON.parse(foreign) : foreign).toEqual({ ok: false, errorCode: 'session_start_tool_servers_unavailable' });
+          // The computer's own preview stays closed to a member.
+          const preview: unknown = await callExactMachineRpc({ credentials: plain.credentials, machineId, serverUrl: base,
+            method: RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, request: { machineId, agentId: 'claude', sessionId: 'c333333333333333333333331' }, timeoutMs: null,
+          }).catch((error: unknown) => error);
+          expect.soft(readRpcErrorCode(preview) ?? Reflect.get(Object(preview), 'errorCode')).toBe('agent_isolation_unavailable');
+          // A computer that doesn't know the read keeps the message people have today.
+          startToolServersUnknown = true;
+          await check(plain, 'c333333333333333333333331', unavailable, 'older computer');
+
+          for (const leaked of ['linear', 'example.test', 'member-private', 'x-member-header', 'member-key-reference', 'synthetic-member-key']) {
+            expect.soft(JSON.stringify([answers, rpcResponses])).not.toContain(leaked);
+          }
+          expect(failures, JSON.stringify(failures.map(error => error instanceof Error ? error.message : error))).toEqual([]);
+          return;
+        }
         if (exerciseClaudeController) {
           const workspace = { v: 2, kind: 'managed', serverId: homeServerIdentityId, workspaceId: 'claude-checkout',
             managedId: 'claude-guest', rootPath: '/guest/project', controller: { machineId, installationId: machineAdmission.installationId } } as const;

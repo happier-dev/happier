@@ -883,6 +883,8 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
     'Read the Session owner’s effective configuration choices.', ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, 'use'),
   actionSpecServerRequired(RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_SET, 'durable_session_write',
     'Write configuration intent under the current Session owner’s authorization.', SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, 'use'),
+  actionSpecServerRequired(RPC_METHODS.DAEMON_SESSION_START_TOOL_SERVERS_READ, 'auth',
+    'Name the tool servers the Session owner’s own start brought.', 'session.capabilities.get', 'use'),
   serverRequired(RPC_METHODS.DAEMON_SESSION_GOAL_GET, 'durable_session_write',
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
   serverRequired(RPC_METHODS.DAEMON_SESSION_GOAL_SET, 'durable_session_write',

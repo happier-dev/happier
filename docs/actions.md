@@ -2652,6 +2652,11 @@ that evidence requirement. Home authorization, currentness and authoritative
 catalog reads still precede this decision, so it is not a local no-read refusal.
 `session.capabilities.get` reaches that same Machine producer after resolving
 the owned Session, so an online Machine can answer for a stopped Session.
+On another person's computer that preview stays closed. The Action then asks
+`daemon.sessionStartToolServers.read`, which Home admits only for the Session's
+owner: it names the tool servers the Session's start brought, and a code for each
+one that can't start there. `mcp.notice` carries those codes, and
+`skillsUnavailable` says that the empty `skills` is no answer about Skills.
 Preview preparation uses the containing Action's cancellation lifetime in both
 the app and CLI. A real preview deadline returns `preview_timeout`; it does not
 establish that the Session is unavailable. The app retains its existing check

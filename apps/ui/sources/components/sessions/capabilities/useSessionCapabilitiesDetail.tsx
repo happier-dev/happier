@@ -22,6 +22,7 @@ import { useMcpServerSignIn } from '@/components/settings/mcpServers/signIn/useM
 import { useReachMachines } from '@/sync/domains/capabilities/reach/useReachProjection';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { describeCapabilityNoticeReason, readCapabilityNoticeReason } from '@/components/capabilities/status/capabilityNoticeReason';
 import { mcpServerStatus } from '@/components/settings/mcpServers/status/mcpServerStatus';
 import { skillStatus } from '@/components/settings/skills/status/skillStatus';
 import { useSkillPlaces } from '@/components/settings/skills/useSkillPlaces';
@@ -389,6 +390,8 @@ export function useSessionCapabilitiesDetail(
     const delivery = projectMcpToolPromptDeliveryV1(loading, baselineTokens);
     return { onDemand: delivery.loading === 'on_demand', toolCount, tokensPerTurn: delivery.effectivePromptTokens ?? undefined };
   }, [skills, servers, mcpCatalog?.pluginServers, agentId, machine?.agentDeclarationsById, codeModeEnabled, isDraft]);
+  const mcpView = modelInput.view?.mcp;
+  const startNotice = mcpView && 'notice' in mcpView ? mcpView.notice : undefined;
   const detail = React.useMemo<Detail>(
     () => ({
       rules,
@@ -411,7 +414,12 @@ export function useSessionCapabilitiesDetail(
         : undefined,
       mcpStatus: (serverId) => {
         const entry = servers.get(serverId);
-        if (!entry) return NO_STATUSES;
+        // What the Session says now comes before what its transcript said at an earlier start.
+        const notStarted = startNotice?.items.find(item => item.itemId === serverId);
+        if (!entry) {
+          const reason = notStarted ? readCapabilityNoticeReason(notStarted) : null;
+          return notStarted ? [{ kind: 'error', machineName, ...(reason ? { detail: describeCapabilityNoticeReason(reason) } : {}) }] : NO_STATUSES;
+        }
         const open = destination.available ? () => router.push(mcpServerRoute(serverId) as never) : undefined;
         return mcpServerStatus({
           entry,
@@ -425,7 +433,7 @@ export function useSessionCapabilitiesDetail(
           ),
           tests: {},
           machines: signInMachines,
-          sessionNotices: notices,
+          sessionNotices: startNotice && notStarted ? [startNotice] : notices,
           savedSecretCatalog,
           fixes: {
             signIn: () => setSignInRequest({ id: serverId, stepUp: false }),
@@ -438,7 +446,7 @@ export function useSessionCapabilitiesDetail(
         });
       },
     }),
-    [context, nativeSkills, freshCost, lastKnownCosts, notices, machineName, modelInput.view?.skills.plan, signInRequest, signIn.fact, signIn.view, signIn.cancel,
+    [context, nativeSkills, freshCost, lastKnownCosts, notices, startNotice, machineName, modelInput.view?.skills.plan, signInRequest, signIn.fact, signIn.view, signIn.cancel,
       signInMachines, diagnostics, rules, pluginAvailability, names, skills, servers, savedSecretCatalog, grants, machineOnline, destination.available, router],
   );
   const renderMark = React.useCallback(

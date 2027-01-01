@@ -27,6 +27,8 @@ export type SessionCapabilitiesPresentation = Omit<SessionCapabilitiesModelInput
 export type SessionCapabilitiesPopoverOptions = Readonly<{
     /** Compute only scalar chip facts (skip building groups/rows/addItems while the popover is closed). */
     summaryOnly?: boolean;
+    /** This surface shows one kind. Another person's computer names only a Session's servers, which is an answer for `mcp` alone. */
+    kind?: 'skills' | 'mcp';
 }>;
 
 /** Detail hooks belong inside the open popover/sheet leaf; P2 remains the only selection store. */
@@ -71,15 +73,16 @@ export function useExistingSessionCapabilitiesPopover(
         } else if (!result.ok) setUndoOffer(null);
         return result;
     }, [target.readOnly, state.setItem, state.preview, key]);
+    const unanswered = state.preview?.skillsUnavailable === true && options?.kind !== 'mcp';
     const modelInput = React.useMemo(() => ({
-        view: state.preview ? { ...state.preview, pendingApply: state.pendingApply } : null, selection: state.selection,
+        view: state.preview && !unanswered ? { ...state.preview, pendingApply: state.pendingApply } : null, selection: state.selection,
         applyState: { pendingApply: state.pendingApply, applyTiming: state.applyTiming },
         // A check that failed while the session's machine is offline is the machine being away, not a failure.
         // Presence can remain unknown independently of a settled capability read.
         // Only the read's lifecycle decides whether the sheet is still resolving.
-        state: state.status === 'ready' ? 'ready' as const : state.status === 'unavailable'
+        state: state.status === 'ready' && !unanswered ? 'ready' as const : state.status === 'unavailable' || state.status === 'ready'
             ? presentation.machineOnline === false ? 'machine_unreachable' as const : 'error' as const : 'resolving' as const,
-        readOnly: target.readOnly, change: changeForTarget }), [state.preview, state.pendingApply, state.applyTiming, state.selection, state.status,
+        readOnly: target.readOnly, change: changeForTarget }), [state.preview, unanswered, state.pendingApply, state.applyTiming, state.selection, state.status,
         presentation.machineOnline, target.readOnly, changeForTarget]);
     const summaryOnly = options?.summaryOnly === true;
     const summary = React.useMemo(

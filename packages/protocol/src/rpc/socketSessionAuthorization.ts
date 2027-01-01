@@ -301,6 +301,7 @@ const SOCKET_RPC_SESSION_WRITE_AUTHORIZATION: ReadonlyMap<string, SocketRpcSessi
     { method: RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS, authority: 'sessionOwner', routeToSessionOwnerDaemon: false, serverMintedContext: 'session.read' },
     { method: RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_CHOICES, authority: 'sessionOwner', routeToSessionOwnerDaemon: false, serverMintedContext: 'session.read' },
     { method: RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_SET, authority: 'sessionOwner', routeToSessionOwnerDaemon: false },
+    { method: RPC_METHODS.DAEMON_SESSION_START_TOOL_SERVERS_READ, authority: 'sessionOwner', routeToSessionOwnerDaemon: false, serverMintedContext: 'session.read' },
     // Child-agent rosters and transcripts are Session content on the custodian's daemon:
     // a Machine Use grant never stands in for access to the parent Session.
     { method: RPC_METHODS.SESSIONS_SUBAGENTS_LIST, authority: 'readTranscript', routeToSessionOwnerDaemon: false, serverMintedContext: 'session.read' },

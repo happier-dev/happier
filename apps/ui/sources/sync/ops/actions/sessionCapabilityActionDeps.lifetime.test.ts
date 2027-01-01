@@ -90,3 +90,29 @@ it('returns a typed preview timeout for a reachable Session instead of claiming 
         expect(SessionCapabilitiesGetOutputV1Schema.parse(result)).toEqual(result);
     } finally { account.dispose(); }
 });
+
+it.each([
+    { title: 'names the servers a start brought when the computer refuses its own preview', known: true },
+    { title: 'keeps the refusal of a computer that does not know the read', known: false },
+    // The computer couldn't read the person's own sign-in, for example while their Home is slow after a restart.
+    { title: 'says it could not check when the computer cannot tell what the start brought', known: false, failure: { name: 'PluginError',
+        code: 'project_requester_home_unavailable', message: 'Requester Home is temporarily unavailable.', retryable: true } },
+])('$title', async ({ known, failure }) => {
+    const requests: unknown[] = [];
+    boundary.setRpcAckResponder(async request => {
+        if (request.method === RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW) return { ok: false, error: 'Protection is unavailable', errorCode: 'agent_isolation_unavailable' };
+        requests.push(request);
+        if (failure) return { ok: true, result: failure };
+        return known ? { ok: true, result: { ok: true, servers: [{ id: 'notes', name: 'Notes' }, { id: 'mail', name: 'Mail', code: 'session_on_others_machine' }] } }
+            : { ok: false, error: 'RPC method not found', errorCode: 'RPC_METHOD_NOT_FOUND' };
+    });
+    const account = await captureLazyActionAccountContext(home.id);
+    try {
+        const result = await createUiSessionCapabilityActionDeps(account).sessionCapabilitiesGet!({ sessionId: 'session-1' }, { surface: 'ui', serverId: home.id });
+        expect(requests).toMatchObject([{ method: RPC_METHODS.DAEMON_SESSION_START_TOOL_SERVERS_READ }]);
+        expect(SessionCapabilitiesGetOutputV1Schema.parse(result)).toEqual(result);
+        if (!known) { expect(result).toEqual({ ok: false, code: 'session_unavailable' }); return; }
+        expect(result).toMatchObject({ ok: true, skillsUnavailable: true, mcp: { items: [{ id: 'notes', selected: true }, { id: 'mail', selected: true }],
+            notice: { v: 1, items: [{ kind: 'mcp_server', itemId: 'mail', name: 'Mail', code: 'session_on_others_machine' }] } } });
+    } finally { account.dispose(); }
+});
