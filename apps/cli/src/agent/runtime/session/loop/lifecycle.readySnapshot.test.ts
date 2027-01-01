@@ -123,7 +123,7 @@ describe('host ready after a provider successor starts', () => {
       } };
       if (String(url).endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session:
         createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', active: true, metadata: '{}' }) } };
-      if (String(url).endsWith('/reply')) return { status: 200, data: { v: 1, status: 'none' } };
+      if (new URL(String(url), 'http://home.test').pathname.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'none' } };
       if (String(url).includes('/messages/by-local-id/')) return { status: 200, data: { message: {
         id: 'original-input', localId: 'host-input', seq: 1, createdAt: 1, updatedAt: 1,
         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'host input' } } },
