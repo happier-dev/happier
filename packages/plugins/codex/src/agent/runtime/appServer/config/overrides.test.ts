@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { parse as parseToml } from 'smol-toml';
 import { listHappierToolAutoApprovedNamesV1 } from '@happier-dev/protocol/tools/happierToolAutoApprovalV1';
 
-import { buildCodexAppServerConfigOverrides, buildCodexNativeHelperConfig, buildCodexShellSessionConfig, buildCodexUserMcpServerDisableConfig, buildCodexUserMcpServerDisableOverrides } from './overrides';
+import { CODEX_PROVIDER_OWNED_ENV_KEYS, CODEX_PROVIDER_SECRET_ENV_KEY } from '../../../providerBinding/adapter.js';
+import { buildCodexProviderShellOverrides, buildCodexAppServerConfigOverrides, buildCodexNativeHelperConfig, buildCodexShellSessionConfig, buildCodexUserMcpServerDisableConfig, buildCodexUserMcpServerDisableOverrides } from './overrides';
 
 function listOverrides(...args: Parameters<typeof buildCodexAppServerConfigOverrides>): readonly string[] {
     const { processOverrides, mcpOverrides } = buildCodexAppServerConfigOverrides(...args);
@@ -62,6 +63,27 @@ describe("the Session's name in the Agent's shell", () => {
                 'shell_environment_policy.include_only': ['PATH', 'HOME', contextFile],
             });
         });
+    });
+
+    it('extends shell policy with empty connected credential values', async () => {
+        await withConfig('[shell_environment_policy]\nexclude = ["PERSON_PRIVATE_*"]\ninclude_only = ["PATH"]\n', env => {
+            const credentials = Object.fromEntries(CODEX_PROVIDER_OWNED_ENV_KEYS.map(key => [key, 'fixture']));
+            expect(buildCodexProviderShellOverrides({ ...env, ...credentials })).toEqual([
+                'features.shell_snapshot=false',
+                ...CODEX_PROVIDER_OWNED_ENV_KEYS.map(key => `shell_environment_policy.set.${key}=""`),
+            ]);
+        });
+    });
+
+    it('leaves shell startup and filtering alone for machine sign-in', () => {
+        expect(buildCodexProviderShellOverrides({ OPENAI_API_KEY: 'personal', CODEX_ACCESS_TOKEN: 'personal' })).toEqual([]);
+    });
+
+    it('only adds shell values for credentials present in the launch', () => {
+        expect(buildCodexProviderShellOverrides({ [CODEX_PROVIDER_SECRET_ENV_KEY]: 'fixture' })).toEqual([
+            'features.shell_snapshot=false',
+            `shell_environment_policy.set.${CODEX_PROVIDER_SECRET_ENV_KEY}=""`,
+        ]);
     });
 
     it('leaves the policy alone outside a Session', async () => {

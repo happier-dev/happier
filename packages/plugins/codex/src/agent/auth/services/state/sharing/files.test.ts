@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -9,7 +9,27 @@ import {
   resolveCodexRuntimeStore,
 } from './files.js';
 
+import { sanitizeCodexRetainedMaterializedHome } from './sanitizeRetainedMaterializedHome.js';
+
 describe('Codex state sharing files', () => {
+  it('keeps rollout state when the stopped native home drops shell snapshots', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-codex-retained-home-'));
+    try {
+      const home = join(root, 'codex');
+      const snapshotDirectory = join(home, 'shell_snapshots');
+      const rolloutDirectory = join(home, 'sessions');
+      await mkdir(snapshotDirectory, { recursive: true });
+      await mkdir(rolloutDirectory);
+      await writeFile(join(snapshotDirectory, 'shell.sh'), 'export EXAMPLE=value');
+      await writeFile(join(rolloutDirectory, 'rollout.jsonl'), '{}');
+
+      await sanitizeCodexRetainedMaterializedHome(root);
+
+      expect(await readdir(home)).toEqual(['sessions']);
+      expect(await readFile(join(rolloutDirectory, 'rollout.jsonl'), 'utf8')).toBe('{}');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('retains predecessor shared affinity and keeps isolated homes independent of ambient SQLite', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-codex-home-affinity-'));
     try {

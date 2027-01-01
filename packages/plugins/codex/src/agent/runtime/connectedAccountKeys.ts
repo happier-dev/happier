@@ -13,6 +13,7 @@ import {
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { CODEX_PROVIDER_SECRET_ENV_KEY, CODEX_PROVIDER_OWNED_ENV_KEYS } from '../providerBinding/adapter.js';
 import { buildCodexNativeUpstreamProvider, codexNativeUpstreamConfigOverrides, CODEX_NATIVE_UPSTREAM_CONFIG_ENV } from '../providerBinding/runtimeConfig.js';
+import { buildCodexProviderShellOverrides } from './appServer/config/overrides.js';
 import { CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE, CODEX_WORKSPACE_ACCESS_TOKEN_SERVICE } from '../../connectedAccounts/workspaceAccessToken.js';
 
 const OPENAI_API_KEY_ACCOUNT = {
@@ -160,7 +161,10 @@ export const prepareCodexConnectedAccountKeyPreflight: NonNullable<AgentPrefligh
   if (row) {
     const { launchEnvironment: prepared } = prepareEnvironment({ values: environment, unset: [] }, row);
     return { environment: prepared.values, unset: prepared.unset, catalogConfidence: 'account_unverified',
-      commandArgsSuffix: codexNativeUpstreamConfigOverrides(prepared.values, modelId).flatMap(value => ['-c', value]), dispose() {} };
+      commandArgsSuffix: [
+        ...codexNativeUpstreamConfigOverrides(prepared.values, modelId),
+        ...buildCodexProviderShellOverrides(prepared.values),
+      ].flatMap(value => ['-c', value]), dispose() {} };
   }
   return { environment, dispose() {} };
 };

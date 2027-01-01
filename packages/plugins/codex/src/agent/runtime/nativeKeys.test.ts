@@ -3,6 +3,7 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { materializeKimiCredentials } from '../../../../kimi/src/connectedAccounts/runtime.js';
 import { activate } from '../../activate.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
+import { CODEX_PROVIDER_SECRET_ENV_KEY } from '../providerBinding/adapter.js';
 import { buildCodexAppServerArgs } from './appServer/client.js';
 import { prepareCodexConnectedAccountKeyRequest, prepareCodexConnectedAccountLaunchEnvironment } from './connectedAccountKeys.js';
 import { resolveCodexAcpSpawnWithOptions } from '../acp/command.js';
@@ -43,6 +44,10 @@ it('prepares selected Kimi Responses configuration through the registered Codex 
     expect(launch.commandArgsSuffix?.join('\n')).not.toContain('fake-kimi-key');
     const acp = resolveCodexAcpSpawnWithOptions({ env: launch.environment }, { resolveExistingManagedBinPath: () => '/fake/codex-acp' });
     expect(acp.args.join('\n')).toContain('https://api.kimi.com/coding/v1');
+    for (const argv of [args, acp.args, launch.commandArgsSuffix ?? []]) {
+      expect(argv).toContain('features.shell_snapshot=false');
+      expect(argv).toContain(`shell_environment_policy.set.${CODEX_PROVIDER_SECRET_ENV_KEY}=""`);
+    }
     await launch.dispose();
   } finally { await activation.dispose(); }
 });

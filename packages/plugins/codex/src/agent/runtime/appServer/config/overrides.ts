@@ -10,6 +10,7 @@ import { isCodexTextOnlyToolRestriction } from '../client/toolRestriction.js';
 import { readCodexAppServerStartupRpcTimeoutMs } from '../client/timeout.js';
 import { buildCodexReasoningSummaryConfig, type CodexReasoningSummaries } from '../../../../agentSettings/reasoningSummaries.js';
 import { readCodexMcpServerKeysFromConfigToml, readCodexShellIncludeOnlyFromConfigToml } from '../../../mcp/configServers.js';
+import { CODEX_PROVIDER_OWNED_ENV_KEYS, CODEX_PROVIDER_SECRET_ENV_KEY } from '../../../providerBinding/adapter.js';
 import { resolveCodexTerminalPermissionPolicy } from '../../terminal/permissionPolicy.js';
 
 export type CodexAppServerMcpServerConfig = AgentSessionMcpLaunchConfig;
@@ -163,6 +164,17 @@ export function buildCodexShellSessionConfig(env: Readonly<Record<string, string
 /** {@link buildCodexShellSessionConfig} as command-line overrides. */
 export function buildCodexShellSessionOverrides(env: Readonly<Record<string, string | undefined>>): string[] {
     return serializeTomlConfigEntries(buildCodexShellSessionConfig(env));
+}
+
+export function buildCodexProviderShellOverrides(env: Readonly<Record<string, string | undefined>>): string[] {
+    if (!env[CODEX_PROVIDER_SECRET_ENV_KEY]) return [];
+    // A connected model source keeps its settings in the model process; commands start from the person's shell.
+    // Values are set one by one so Codex keeps the exclusions of every config layer.
+    return serializeTomlConfigEntries({
+        'features.shell_snapshot': false,
+        ...Object.fromEntries(CODEX_PROVIDER_OWNED_ENV_KEYS.filter(key => env[key])
+            .map(key => [`shell_environment_policy.set.${key}`, ''])),
+    });
 }
 
 export function assignInjectedServerKeys(

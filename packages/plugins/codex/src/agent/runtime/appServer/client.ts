@@ -30,7 +30,7 @@ import {
 import { withCodexNativeStartupLock } from './nativeStartupLock.js';
 import { applyCodexRuntimeStoreEnvironment, proveCodexNativeRuntimeStore, resolveCodexDaemonProxyStore, type CodexRuntimeStore } from '../../auth/services/state/sharing/files.js';
 import { reconcileCodexResumeRolloutPath } from '../../auth/services/state/sharing/reconcileResumeRolloutPath.js';
-import { buildCodexUserMcpServerDisableOverrides } from './config/overrides.js';
+import { buildCodexProviderShellOverrides, buildCodexUserMcpServerDisableOverrides } from './config/overrides.js';
 import { assertCodexToolRestrictionRuntimeSupported } from './client/toolRestriction.js';
 import { parseCodexCliStableVersion } from '../../cli/detect.js';
 import { isCodexAppServerDefinitiveMethodNotFoundError } from './compatibility.js';
@@ -180,6 +180,7 @@ export function buildCodexAppServerArgs(params: Readonly<{
         ...userMcpOverrides,
         ...(params.configOverrides ?? []),
         ...codexNativeUpstreamConfigOverrides(params.env),
+        ...buildCodexProviderShellOverrides(params.env),
     ]);
 }
 
