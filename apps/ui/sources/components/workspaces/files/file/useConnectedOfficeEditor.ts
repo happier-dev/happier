@@ -157,7 +157,9 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
     const open = async ({ title, destination, selection }: ConnectedOfficeEditorSelection) => {
         if (!input || !mount || mounted.current !== mount || !mount.lifetime.isCurrent()) return;
         const previous = attempt.current;
-        if (previous && (previous.watching || (previous.state.kind !== 'ended' && previous.state.kind !== 'unreachable'))) return;
+        // An opening that its computer never recorded may be asked for again; a recorded one is still being followed.
+        if (previous && ((previous.watching && previous.operation)
+            || (previous.state.kind !== 'ended' && previous.state.kind !== 'unreachable'))) return;
         previous?.controller.abort();
 
         const review = { title, destination };

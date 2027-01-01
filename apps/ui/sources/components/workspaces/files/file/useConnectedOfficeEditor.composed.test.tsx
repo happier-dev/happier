@@ -533,6 +533,40 @@ it('stops the guest operation whose launch arrives after Close during Opening wi
     } finally { fixture.withdraw(); }
 });
 
+it('opens again on Retry after the computer went away, and a late first opening leaves the second alone', async () => {
+    const fixture = await arrange(launch, { snapshot: null, terminal: new Promise(() => {}) });
+    const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
+    let lost = false;
+    setRuntimeFetch(async (input, init) => {
+        const answer = await homes.request(input, init);
+        if (new URL(String(input)).pathname !== '/v1/actions/action.invoke' || lost) return answer;
+        lost = true;
+        return Response.json({
+            error: 'invalid_request',
+            code: 'action_outcome_unknown',
+            diagnostic: { reason: 'daemon_acknowledgement_lost' },
+        }, { status: 502 });
+    });
+    try {
+        await act(async () => { await hook.getCurrent().open(connection); });
+        const firstRequestId = await fixture.admitted.promise;
+        await waitFor(() => expect(homes.requestsFor('/v1/actions/action.operations.list')).toHaveLength(1));
+        expect(resolveConnectedEditorView(hook.getCurrent().state)).toEqual(
+            { kind: 'viewer', news: { kind: 'notOpened', why: 'cannotLoad' } });
+
+        await act(async () => { await hook.getCurrent().open(connection); });
+        expect(hook.getCurrent().state).toEqual({ kind: 'open', launch });
+        for (const late of [{ state: 'running', revision: 1, settledAt: undefined, result: undefined } as const, {}]) {
+            await act(async () => { fixture.publish(firstRequestId, 'late-operation', accountId, late); });
+            expect(hook.getCurrent().state).toEqual({ kind: 'open', launch });
+        }
+        expect(homes.requestsFor('/v1/actions/action.operations.cancel')).toHaveLength(0);
+    } finally {
+        setRuntimeFetch((input, init) => homes.request(input, init));
+        fixture.withdraw();
+    }
+});
+
 it('ends as unchanged after a definite unreachable response to an opening the guest closed', async () => {
     const reply = createDeferred<typeof launch>();
     const fixture = await arrange(reply.promise, { snapshot: null, terminal: new Promise(() => {}), unavailable: true });
