@@ -1,3 +1,4 @@
+import type { MediaAnnotationApplyInputV1 } from '@happier-dev/protocol/actions/mediaAnnotationAction';
 import type { ImageMarkV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import { expect, it, vi } from 'vitest';
 
@@ -37,6 +38,53 @@ it('refuses to update an unknown Voice mark and leaves both layers intact', () =
         target: { kind: 'capture', captureRef: picture.id }, operations: [{ kind: 'mark.update', mark }],
     } })).toEqual({ status: 'unavailable', reason: 'annotation.targetUnavailable' });
     expect(marks.read()).toBe(held);
+});
+
+function drawingsOnSuccessivePictures() {
+    const marks = createVoicePictureMarks(new AbortController().signal);
+    const image = { width: 640, height: 480, scale: 1 };
+    const earlier = { id: 'chosen', image, chosen: true };
+    const current = { id: 'live', image };
+    const makeMark = (id: string, x: number): ImageMarkV1 => ({
+        id, kind: 'arrow', color: 'blue', size: 'm', from: { x, y: 10 }, to: { x, y: 30 },
+    });
+    const earlierPerson = [makeMark('question', 10)];
+    const currentVoice = [makeMark('reused', 400)];
+    marks.present(earlier);
+    marks.update(earlier, 'person', earlierPerson);
+    marks.update(earlier, 'voice', [makeMark('reused', 100), makeMark('other', 200)]);
+    marks.present(current);
+    marks.update(current, 'voice', currentVoice);
+    const apply = (captureRef: string, edits: Pick<MediaAnnotationApplyInputV1, 'operations' | 'reset'>) =>
+        executeComputerAnnotation(marks, { actionId: 'media.annotation.apply', input: {
+            scope: { serverId: 'home', accountId: 'requester' }, target: { kind: 'capture', captureRef }, ...edits,
+        } });
+    return { marks, earlier, current, earlierPerson, currentVoice, apply };
+}
+
+it('undoes two marks on the earlier chosen picture without touching the displayed drawing with a reused id', () => {
+    const { marks, earlier, earlierPerson, currentVoice, apply } = drawingsOnSuccessivePictures();
+    const displayed = marks.read();
+    expect(apply(earlier.id, { operations: [{ kind: 'mark.remove', id: 'reused' }] })).toEqual({ status: 'replaced' });
+    expect(marks.read()).toBe(displayed);
+    expect(marks.readChosen()?.voice.marks).toMatchObject([{ id: 'other' }]);
+    expect(apply(earlier.id, { operations: [{ kind: 'mark.remove', id: 'reused' }] })).toEqual({ status: 'replaced' });
+    expect(marks.read()).toBe(displayed);
+    expect(apply(earlier.id, { operations: [{ kind: 'mark.remove', id: 'other' }] })).toEqual({ status: 'replaced' });
+    expect(marks.read()).toMatchObject({ person: { marks: [] }, voice: { marks: currentVoice } });
+    expect(marks.readChosen()).toMatchObject({ person: { marks: earlierPerson }, voice: { marks: [] } });
+});
+
+it.each([
+    { reset: true as const },
+    { operations: [{ kind: 'reset' as const }] },
+])('resets the addressed earlier drawing while a different one is displayed (%j)', edits => {
+    const { marks, earlier, current, earlierPerson, currentVoice, apply } = drawingsOnSuccessivePictures();
+    expect(apply(earlier.id, edits)).toMatchObject({ status: 'reset' in edits ? 'reverted' : 'replaced' });
+    expect(marks.read()).toMatchObject({ person: { marks: [] }, voice: { marks: currentVoice } });
+    expect(apply(current.id, { reset: true })).toEqual({ status: 'reverted' });
+    expect(marks.read()?.person.marks).toEqual([]);
+    expect(marks.readChosen()).toMatchObject({ person: { marks: earlierPerson }, voice: { marks: [] } });
 });
 
 it('keeps both authors on one picture and retires late edits even when the next picture has the same size', () => {

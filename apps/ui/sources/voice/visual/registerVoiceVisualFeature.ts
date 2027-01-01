@@ -5,6 +5,7 @@ import { presentBrowserRecordingActionFailure, presentRecordingStopOutcome } fro
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createComputerControlClient, getComputerSessionProjection, type ComputerOutcome, type ComputerSourceRetirementReason } from '@/sync/domains/computer/computerControlClient';
 import { isRunningComputerRecording, readAnsweredComputerRecording } from '@/sync/domains/computer/computerRecording';
+import { projectComputerCopresence } from '@/sync/domains/computer/presence';
 import { readPrivateEntryMediaSignal, subscribeToPrivateEntry } from '@/components/ui/forms/privateEntry';
 import type { DirectedVoicePlaybackControl } from '@/voice/runtime/input/resolveBackchannelDecision';
 import type { VoiceAgentSpokenPicture } from '@/voice/agent/types';
@@ -20,7 +21,7 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ComputerRecordingSessionV1 } from '@happier-dev/protocol/computer/recording';
-import type { ComputerActionResultV1 } from '@happier-dev/protocol/computer/v1';
+import type { ComputerActionResultV1, ComputerControlStatusResponseV1 } from '@happier-dev/protocol/computer/v1';
 import type { ImageMarksDocumentV1, ImageMarksImageV1, ImagePointV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import { getVoiceActionToolName, VOICE_ACTION_EXECUTE_TOOL_NAME, VOICE_ACTION_FUNCTION_NAME } from '@happier-dev/protocol/voice/actions';
 import {
@@ -84,6 +85,15 @@ export type {
 
 const executeSharedComputerAction = createFrontDoorActionExecute();
 
+function readComputerHolder(status: ComputerControlStatusResponseV1 | null): 'person' | 'stopping' | null {
+    switch (projectComputerCopresence({ status, stopRequested: false }).kind) {
+        case 'stopping': return 'stopping';
+        case 'human':
+        case 'unconfirmed': return 'person';
+        default: return null;
+    }
+}
+
 function buildPictureDrawingGuidance(captureRef?: string): string {
     const tool = getVoiceActionToolName(getActionSpec('media.annotation.apply'));
     const target = { kind: 'capture', captureRef: captureRef ?? '<current capture ID>' };
@@ -137,7 +147,7 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     retireComputerShare(selection: VoiceVisualComputerBinding, reason?: ComputerSourceRetirementReason): void;
     readComputerWindowClosed(): boolean;
     /** Who works the shared window: the person while the computer says they have it; Voice, after its own step in this turn. */
-    readComputerActor(selection: VoiceVisualComputerBinding): 'voice' | 'person' | null;
+    readComputerActor(selection: VoiceVisualComputerBinding): 'voice' | 'person' | 'stopping' | null;
     subscribeComputerActor(selection: VoiceVisualComputerBinding, listener: () => void): () => void;
     readComputerControlResult(selection: VoiceVisualComputerBinding): ComputerOutcome<ComputerActionResultV1> | null;
     subscribeComputerControlResult(listener: () => void): () => void;
@@ -912,8 +922,8 @@ export async function registerVoiceVisualFeature(
             executeSharedComputerAction);
     const readComputerActor: RegisteredVoiceVisualFeature['readComputerActor'] = selection => {
         const { status } = readComputerProjection(selection).getSnapshot();
-        if (status?.sourceId === selection.sourceId && status.controller === 'human') return 'person';
-        return workedByVoice === selection ? 'voice' : null;
+        return readComputerHolder(status?.sourceId === selection.sourceId ? status : null)
+            ?? (workedByVoice === selection ? 'voice' : null);
     };
     const settleComputerControl = (selection: VoiceVisualComputerBinding, outcome: ComputerOutcome<ComputerActionResultV1>, byVoice: boolean) => {
         if (selection.signal.aborted || registered.readComputerShare() !== selection) return;
@@ -1007,7 +1017,7 @@ export async function registerVoiceVisualFeature(
                 if (control === 'continue' && options?.continueOnlyIfHeld) {
                     // The person can take or return the window on another device, so only its Machine knows who holds it.
                     const status = await client.status(identity);
-                    if (!status.ok || status.value.controller !== 'human') return false;
+                    if (!status.ok || readComputerHolder(status.value) !== 'person') return false;
                 }
                 const outcome = await (control === 'continue' ? client.handBack(identity) : client.interrupt(identity));
                 settleComputerControl(computer, outcome, false);

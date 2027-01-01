@@ -193,10 +193,11 @@ function SharedComputer({ feature, share, processor, working, onStop }: Readonly
         <PoliteAccessibilityStatus statusTestID="voice-computer-share-announcement"
             transitionKey={controlStatus ?? 'computer-shared'} announcement={controlStatus ?? t('computerUse.request.shared', { target: name })} />
         <View style={styles.row}>
-            {!uses ? <AllowControl feature={feature} selection={share} name={name} />
-                : <RoundButton size="small" display="secondary" style={styles.action} testID={held ? 'voice-glance-computer-hand-back' : 'voice-glance-computer-take'}
+            {!uses ? <AllowControl feature={feature} selection={share} name={name} /> : actor !== 'stopping'
+                ? <RoundButton size="small" display="secondary" style={styles.action} testID={held ? 'voice-glance-computer-hand-back' : 'voice-glance-computer-take'}
                     title={t(held ? 'browserPresence.handBack' : 'browserPresence.takeControl')} onPress={() => control(held ? 'continue' : 'take_over')}
-                    leading={held ? undefined : <Icon name="hand" size={ICON_SIZE.xs} color={theme.colors.text.primary} />} />}
+                    leading={held ? undefined : <Icon name="hand" size={ICON_SIZE.xs} color={theme.colors.text.primary} />} />
+                : null}
             <RoundButton size="small" display="secondary" style={styles.action} testID="voice-glance-computer-stop"
                 title={t('computerUse.picker.stopSharing')} onPress={() => feature.stopSharing(share)} />
         </View>

@@ -169,6 +169,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     const transfers = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
     const registry = createMachineLiveStreamCaptureRegistry();
     let nativeCaptureId = 0;
+    let pendingNativeInput: Readonly<{ entered(): void; released: Promise<void> }> | undefined;
     const source = createComputerCaptureSource({ sourceIdentity: { kind: 'machine-person', personId: accountId },
         target: { kind: 'window', displayId: ':0', pid: 10, windowId: 20 }, ...(useComputer ? { access: 'use' } : {}),
         // The native program: a status read asks it for the grants of the desktop.
@@ -181,6 +182,11 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
                     accessibility: { complete: true, nodes: [] } } };
             },
             bindCapture() {},
+            async input() {
+                pendingNativeInput?.entered();
+                await pendingNativeInput?.released;
+                return { status: 'dispatched' };
+            },
             close: async () => {},
         }) as unknown as
             Awaited<ReturnType<NonNullable<Parameters<typeof createComputerCaptureSource>[0]['createDriver']>>> });
@@ -538,6 +544,21 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         onOtherDevice: (actionId: 'computer.control.interrupt' | 'computer.control.handBack') =>
             routes.dispatch(actionId, { machineId: SOURCE_MACHINE }, { surface: 'ui', authority: 'present_user', machineAdmission }),
         controller: () => source.status().controller,
+        async holdNativeInput() {
+            const entered = createDeferred<void>();
+            const release = createDeferred<void>();
+            const capture = await source.observe();
+            pendingNativeInput = { entered: entered.resolve, released: release.promise };
+            const input = source.input(capture.captureId, { kind: 'type', text: 'sample' }, 'agent');
+            await Promise.race([entered.promise, input.then(result => {
+                if (pendingNativeInput) throw new Error(`Input did not reach the driver: ${JSON.stringify(result)}`);
+            })]);
+            return async () => {
+                pendingNativeInput = undefined;
+                release.resolve();
+                await input;
+            };
+        },
         streamsStatus: () => publishComputerStatusFrame({ machineId: SOURCE_MACHINE, serverId: share.accountScope.serverId,
             source: { kind: 'machine-person', personId: share.accountScope.accountId } }, share.sourceId, {
             payloadKind: 'metadata', payloadBase64: encodeBase64(new TextEncoder().encode(JSON.stringify(source.status()))),
@@ -1569,6 +1590,38 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         expect(held.controller()).toBe('human');
         expect(await held.spokenContinue()).toBe(true);
         expect(held.controller()).toBe('idle');
+    });
+
+    it('offers Hand back only after the Machine drains the interrupted input', async () => {
+        await begin({ useComputer: true });
+        const { renderScreen } = await import('@/dev/testkit');
+        const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
+        const card = await renderScreen(createElement(VoiceVisualControls, { canUseBrowserTools: false, processor: 'Voice' }));
+        const handBack = () => card.findByTestId('voice-glance-computer-hand-back');
+        const release = await held.holdNativeInput();
+        const interrupted = held.onOtherDevice('computer.control.interrupt');
+        try {
+            // A stale control may still submit. The Machine keeps its own refusal.
+            await act(async () => { expect(await held.control('continue')).toMatchObject({
+                ok: true, value: { status: 'failed', code: 'control_not_drained' },
+            }); });
+            await act(async () => held.streamsStatus());
+            expect.soft(handBack()).toBeNull();
+            expect.soft(await held.spokenContinue()).toBe(false);
+
+            await act(async () => {
+                await release();
+                expect(await interrupted).toMatchObject({ status: 'interrupted', completion: 'known' });
+                held.streamsStatus();
+            });
+            expect(handBack()).not.toBeNull();
+            await card.pressByTestIdAsync('voice-glance-computer-hand-back');
+            expect(held.controller()).toBe('idle');
+        } finally {
+            await release();
+            await interrupted;
+            await card.unmount();
+        }
     });
 
     it('says who has the window as the computer says it, also when that changed beside Voice', async () => {
