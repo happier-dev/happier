@@ -1297,7 +1297,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
                 workspaceMode: 'reference_only', finalOpen: 'suppressed',
                 take: { expectedVersion: 3 }, takeKey: 'one-take',
             };
-            if (predecessorState === 'done without branch') {
+            if (predecessorState !== 'returned branch') {
                 expect(await handler(TriageStartEntrySessionInputV1Schema.parse({
                     ...input, destination: NEW_DESTINATION,
                 }), context)).toMatchObject({
@@ -1314,13 +1314,6 @@ describe('the Session-start Action a mounted header can actually press', () => {
                 }), context));
 
             const first = await press('Change this.', 'first-words');
-            if (predecessorState === 'review without branch') {
-                expect(first).toHaveProperty('takeRefusal', 'blocker_not_terminal');
-                expect(first).not.toHaveProperty('baseUnavailable');
-                expect(invoker.calls).toEqual([]);
-                expect(row.version).toBe(3);
-                return;
-            }
             expect(first).toMatchObject({ type: 'linked', disposition: 'existing', delivery: 'accepted' });
             expect(invoker.callsFor('session.spawn_new')).toEqual([]);
             const taken = row;
