@@ -24,13 +24,13 @@ export type SessionReadInFlightEntry = Readonly<{
     accountId: string;
     encryption: SessionContentReader | null;
     isCurrent(): boolean;
-    invalidate(): void;
 } & (
     | { kind: 'full'; promise: Promise<EnsureSessionVisibleForRouteResult>;
+        invalidate(missing?: Extract<EnsureSessionVisibleForRouteResult, { kind: 'missing' }>): void;
         /** This read's response carries the first main transcript page. */
         initialTranscript: boolean;
         readSessionEncryption(): ReturnType<Encryption['getSessionEncryption']> }
-    | { kind: 'list-projection'; promise: Promise<void> }
+    | { kind: 'list-projection'; promise: Promise<void>; invalidate(): void }
 )>;
 
 type ScopedRead = Parameters<typeof fetchSessionByIdWithServerScope>[0];

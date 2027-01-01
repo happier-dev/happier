@@ -1633,6 +1633,41 @@ describe('SessionWidgetHost installed surface placements', () => {
         expect(screen.findByTestId('widget-state-diagnostic-widget_session_hydrating')).toBeNull();
     });
 
+    it('shows a cold widget’s Session refusal when a concurrent exact read proves it absent first', async () => {
+        const sessionId = 'revoked-widget-session';
+        item = createInstalledItem(sessionId);
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const { sync } = await import('@/sync/sync');
+        const parkedWidgetRead = createDeferred<Response>();
+        const missing = () => Response.json({ error: 'Session not found' }, { status: 404 });
+        state.sessionResponses[sessionId] = parkedWidgetRead.promise;
+        try {
+            const screen = await renderPlacement({ host: 'details', density: 'full' });
+            await vi.waitFor(() => {
+                expect(state.sessionRequests).toContainEqual(sessionContextRequest(sessionId));
+                expect(screen.findByTestId('widget-state-diagnostic-widget_session_hydrating')).not.toBeNull();
+            });
+
+            // Start the full Session projection after the widget's detail-only request is on the wire.
+            // That projection gets the Home's 404 while the separate widget snapshot is still pending.
+            state.sessionResponses[sessionId] = Promise.resolve(missing());
+            await act(async () => {
+                await expect(sync.ensureSessionVisibleForMessageRoute(sessionId, {
+                    serverId: state.serverId, includeTurnsProjection: true, hydrateMessages: false,
+                })).resolves.toMatchObject({ kind: 'missing', cause: 'not_found' });
+                parkedWidgetRead.resolve(missing());
+            });
+
+            await vi.waitFor(async () => {
+                await flushHookEffects();
+                expect(screen.findByTestId('widget-state-diagnostic-widget_session_unavailable')).not.toBeNull();
+            });
+            expect(state.activeMountKeys.size).toBe(0);
+        } finally {
+            parkedWidgetRead.resolve(missing());
+        }
+    });
+
     it.each(['inactive', 'other-home', 'malformed'] as const)('does not hydrate an $0 target that cannot be admitted', async (refusal) => {
         const { renderHook } = await import('@/dev/testkit');
         const { WidgetInstanceV1Schema } = await import('@happier-dev/protocol/widgets');

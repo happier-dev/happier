@@ -5184,6 +5184,7 @@ class Sync {
             }
 
             let hydrationCurrent = true;
+            let confirmedAbsence: Extract<EnsureSessionVisibleForRouteResult, { kind: 'missing' }> | undefined;
             const hydrationController = new AbortController();
             const hydrationCancellation = mergeAbortSignals([hydrationController.signal, options?.signal]);
             const snapshotRead = createSessionReadObservation();
@@ -5277,6 +5278,7 @@ class Sync {
                                 this.retireLocalSession(normalized, serverId, {
                                     accountScope: embedScope ? null
                                         : options?.authority?.scope ?? createServerAccountScope(serverId, reader.accountId),
+                                    exactNotFound: true,
                                 });
                             }
                             if (code === 'metadata_unavailable') {
@@ -5365,6 +5367,8 @@ class Sync {
                     ), ...(err instanceof HappyError && err.code ? { errorCode: err.code } : {}) };
                 }
             })().then((result) => {
+                // A sibling read proved absence before aborting this read's transport.
+                if (confirmedAbsence && isHydrationScopeCurrent() && !options?.signal?.aborted) return confirmedAbsence;
                 if (result.kind !== 'available') restoreDeferredSessionState();
                 return result;
             });
@@ -5379,8 +5383,9 @@ class Sync {
                 isCurrent: isHydrationCurrent,
                 promise: inFlight,
                 readSessionEncryption,
-                invalidate: () => {
-                    restoreDeferredSessionState();
+                invalidate: (missing?: Extract<EnsureSessionVisibleForRouteResult, { kind: 'missing' }>) => {
+                    if (!missing) restoreDeferredSessionState();
+                    confirmedAbsence = missing;
                     hydrationCurrent = false;
                     hydrationController.abort();
                     if (this.sessionByIdHydrationInFlight.get(inFlightKey) === inFlightEntry) {
@@ -5403,13 +5408,21 @@ class Sync {
             return finishMessageHydration(result);
         }
 
-    private invalidateSessionByIdHydration = (sessionId: string): void => {
+    private invalidateSessionByIdHydration = (sessionId: string, absentFrom?: ServerAccountScope | null): void => {
         const normalized = String(sessionId ?? '').trim();
         if (!normalized) return;
         this.activeServerSessionIds.delete(normalized);
         for (const [key, entry] of this.sessionByIdHydrationInFlight) {
             if (entry.sessionId !== normalized) continue;
-            entry.invalidate();
+            if (absentFrom && entry.kind === 'full' && entry.accountId === absentFrom.accountId
+                && areServerProfileIdentifiersEquivalent(entry.serverId, absentFrom.serverId)) {
+                entry.invalidate({
+                    ...createMissingSessionRouteResult(normalized, entry.serverId, 'not_found'),
+                    errorCode: 'not_found',
+                });
+            } else {
+                entry.invalidate();
+            }
             this.sessionByIdHydrationInFlight.delete(key);
         }
         this.sessionDataKeys.delete(normalized);
@@ -5448,7 +5461,7 @@ class Sync {
                     },
                     pendingReads: this.sessionByIdHydrationInFlight,
                     isScopeCurrent: () => this.readSessionAtAddress({ serverId, sessionId }) !== null,
-                    retireSession: () => this.retireLocalSession(sessionId, serverId, { accountScope: authority.scope }),
+                    retireSession: () => this.retireLocalSession(sessionId, serverId, { accountScope: authority.scope, exactNotFound: true }),
                     deferHydration: () => this.markSessionStateHydrationDeferred(sessionId),
                 });
             } finally { await releaseCompletedServerRequest(authority); }
@@ -5476,7 +5489,7 @@ class Sync {
             currentnessSource: suppliedCurrentnessSource,
             isScopeCurrent: () => this.serverScopeGeneration === generation && this.isAppliedTransportTargetCurrent(target)
                 && this.credentials === credentials && this.encryption === encryption,
-            retireSession: () => this.retireLocalSession(sessionId, serverId),
+            retireSession: () => this.retireLocalSession(sessionId, serverId, { exactNotFound: true }),
             deferHydration: () => this.markSessionStateHydrationDeferred(sessionId),
         });
     };
@@ -5657,8 +5670,8 @@ class Sync {
         return 'retired';
     };
 
-    private invalidateDeletedSessionHydration = (sessionId: string): void => {
-        this.invalidateSessionByIdHydration(sessionId);
+    private invalidateDeletedSessionHydration = (sessionId: string, absentFrom?: ServerAccountScope | null): void => {
+        this.invalidateSessionByIdHydration(sessionId, absentFrom);
         this.invalidateSessionListSnapshot();
     };
 
@@ -8760,7 +8773,7 @@ class Sync {
                             sessionDataKeyEnvelopes: this.sessionDataKeyEnvelopes, applySessions: this.applySessions },
                         pendingReads: this.sessionByIdHydrationInFlight, currentnessSource: currentness,
                         isScopeCurrent: () => isSessionListRowVisible(sessionId, serverId),
-                        retireSession: () => this.retireLocalSession(sessionId, serverId, { accountScope: authority.scope }),
+                        retireSession: () => this.retireLocalSession(sessionId, serverId, { accountScope: authority.scope, exactNotFound: true }),
                         deferHydration: () => this.markSessionStateHydrationDeferred(sessionId),
                     })));
                     for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
@@ -9049,7 +9062,7 @@ class Sync {
                                 stagedSessionDataKeyEnvelopes.delete(sessionId);
                                 // The row's retirement fence also protects concurrent list reads.
                                 // This census already knows the absence and can finish applying siblings.
-                                this.retireLocalSession(sessionId, activeServerId, { observedBySessionList: true });
+                                this.retireLocalSession(sessionId, activeServerId, { observedBySessionList: true, exactNotFound: true });
                             } else {
                                 const teamAuthenticationRefused = result !== undefined && !result.ok
                                     && result.error instanceof SessionSnapshotReadError
@@ -16246,9 +16259,19 @@ class Sync {
       public retireLocalSession(
           sessionId: string,
           serverId?: string | null,
-          options?: Readonly<{ observedBySessionList?: true; accountScope?: ServerAccountScope | null; authoritativeDeletion?: boolean }>,
+          options?: Readonly<{
+              observedBySessionList?: true;
+              accountScope?: ServerAccountScope | null;
+              authoritativeDeletion?: boolean;
+              exactNotFound?: true;
+          }>,
       ): void {
           const normalizedServerId = String(serverId ?? '').trim() || null;
+          const absentFrom = options?.exactNotFound
+              ? options.accountScope === undefined
+                  ? createServerAccountScope(normalizedServerId, this.serverID)
+                  : options.accountScope
+              : null;
           handleDeleteSessionSocketUpdate({
               sessionId,
               serverId: normalizedServerId,
@@ -16262,9 +16285,10 @@ class Sync {
                   normalizedServerId,
                   retireActiveCarrier,
               ),
-              invalidateSessionHydration: options?.observedBySessionList
-                  ? this.invalidateSessionByIdHydration
-                  : this.invalidateDeletedSessionHydration,
+              invalidateSessionHydration: (targetSessionId) => {
+                  if (options?.observedBySessionList) this.invalidateSessionByIdHydration(targetSessionId, absentFrom);
+                  else this.invalidateDeletedSessionHydration(targetSessionId, absentFrom);
+              },
               resetSessionTranscriptState: (targetSessionId) => this.releaseSessionTranscriptState(targetSessionId, true, options?.accountScope),
               deleteSession: (targetSessionId, targetServerId) => storage.getState().deleteSession(targetSessionId, targetServerId),
               removeSessionEncryption: (targetSessionId) => this.readSessionContentReader(this.encryption,
@@ -17684,7 +17708,7 @@ class Sync {
                             activeRequest: authority.request, sessionDataKeys: this.sessionDataKeys,
                             sessionDataKeyEnvelopes: this.sessionDataKeyEnvelopes, applySessions: this.applySessions },
                         pendingReads: this.sessionByIdHydrationInFlight, isScopeCurrent: currentDemand,
-                        retireSession: () => this.retireLocalSession(sessionId, serverId, { accountScope: authority.scope }),
+                        retireSession: () => this.retireLocalSession(sessionId, serverId, { accountScope: authority.scope, exactNotFound: true }),
                         deferHydration: () => this.markSessionStateHydrationDeferred(sessionId) });
             },
         });
@@ -18591,7 +18615,9 @@ class Sync {
             } catch (error) {
                 assertAuthorityCurrent();
                 if (receivedAuthoritativeSessionNotFound) {
-                    this.retireLocalSession(input.sessionId, authority.scope.serverId, { accountScope: authority.scope });
+                    this.retireLocalSession(input.sessionId, authority.scope.serverId, {
+                        accountScope: authority.scope, exactNotFound: true,
+                    });
                 }
                 throw error;
             }
