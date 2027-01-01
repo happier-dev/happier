@@ -23,6 +23,7 @@ import { encodeRequesterCredentials, updateSettings, writeStoredCredentialsForSe
 import { configuration } from '@/configuration';
 import { withCliApiToken } from '@/auth/cliApiToken';
 import { createRequesterSessionCredentialCustody, readRequesterSessionCredentialsForChild } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { admitSessionSpawnNewActionInputV2, isSessionSpawnNewHomeActionInputV2, SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -664,7 +665,7 @@ describe('managed continuation through the ordinary public Action transport', ()
                 installationXWing: installationXWingFixture(keyPair.secretKey), includeInvocation: true })?.invocation };
             return { status: 409, data: { code: 'action_not_admitted', requestId: 'creation' } };
         });
-        const sent = await dispatchManagedSessionStart({ input: { ...input, agentTarget, creationKey: 'creation', startSettings: { approvalInvolvement: 'ask' } },
+        const sent = await dispatchManagedSessionStart({ input: { ...input, agentTarget, creationKey: SessionCreationKeyV1Schema.parse('creation'), startSettings: { approvalInvolvement: 'ask' } },
             continuation, authorization: parent,
             invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
                 sessionCreationDefaults: { context: {}, authoredChoices: {} } },

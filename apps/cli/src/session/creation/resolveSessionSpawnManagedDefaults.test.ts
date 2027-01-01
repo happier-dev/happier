@@ -23,8 +23,8 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
-import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
+import { deriveSessionCreationTagV1, SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { buildManagedSessionDefaultsContext, ManagedSessionDefaultsV1Schema } from '@happier-dev/protocol/teams/managedDefaults';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
@@ -71,7 +71,7 @@ const requesterPool = { id: 'requester-pool', label: 'Requester private fallback
   { group: { service, groupId: 'requester-secondary-group' }, fallback: { agentTarget: target, modelId: 'pool-model', effort: { optionId: 'effort', valueId: 'high' } } },
 ], models: [] };
 const model = (modelId: string) => ({ v: 1 as const, updatedAt: 1, ref: { agentTargetKey: targetKey, providerConnectionId: null, modelId } });
-const values = (permissionMode: 'read-only' | 'safe-yolo' | 'yolo', modelId: string) => ({
+const values = (permissionMode: 'read-only' | 'safe-yolo' | 'yolo', modelId: string) => ManagedSessionDefaultsV1Schema.parse({
   permissionModeByAgentTargetKey: { [targetKey]: permissionMode }, modelByAgentTargetKey: { [targetKey]: model(modelId) },
   connectedServicesByAgentTargetKey: { [targetKey]: [{ purpose: purpose.purpose, service, target: { kind: 'account', account: { service, accountId: modelId.replace('-model', '-account') } }, teamResource: null }] },
 });
@@ -79,6 +79,11 @@ const team = () => teamWithDefaults({
   managedDefaults: { team: values('safe-yolo', 'team-model'), groups: { group: values('yolo', 'group-model') } },
   homeDefaults: values('read-only', 'home-model'),
 });
+
+function buildCommittedApprovalMetadata(options: Parameters<typeof buildCommittedLaunchMetadata>[0]['options']) {
+  const { permissionMode, approvalProfileId, approvalProfileTeamOrGroupDerived } = buildCommittedLaunchMetadata({ options });
+  return { permissionMode, approvalProfileId, approvalProfileTeamOrGroupDerived };
+}
 
 const initialPolicy = configuration.organizationPolicy;
 afterEach(() => { Object.defineProperty(configuration, 'organizationPolicy', { value: initialPolicy, configurable: true }); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -97,7 +102,7 @@ describe('Session spawn defaults at admission', () => {
         const managed = { memberDefaults: { settings: { approvalInvolvement: saved } } };
         const settings = { approvalInvolvement: picked };
         const projected = projectSessionSpawnStartV1({
-          creationKey: picked, agentTarget, executionTarget, ...(from === 'New Session' ? { startSettings: settings } : {}),
+          creationKey: SessionCreationKeyV1Schema.parse(picked), agentTarget, executionTarget, ...(from === 'New Session' ? { startSettings: settings } : {}),
         }, { routingFor: () => ({ target: agentTarget, key }), managed: {}, ...(from === 'a Preset' ? { documents: { preset: LaunchProfileV2Schema.parse({
           v: SESSION_PRESET_BODY_VERSION, id: 'preset', name: 'Preset', createdAt: 1, updatedAt: 1, settings }) } } : {}) });
         if (!projected.ok) throw new Error(JSON.stringify(projected.refusal));
@@ -106,9 +111,9 @@ describe('Session spawn defaults at admission', () => {
           permissionMode: projected.input.permissionMode, approvalProfileId: projected.input.approvalProfileId,
         }, { agentId, accountSettings: null, organizationPolicy: { status: 'absent' }, capturedContext: managed,
           admittedInput: projected.input });
-        const metadata = buildCommittedLaunchMetadata({ options: {
+        const metadata = buildCommittedApprovalMetadata({
           permissionMode: defaults.permissionMode, approvalProfileId: defaults.approvalProfileId, startProvenance: projected.provenance,
-        } });
+        });
         seen.push([metadata.permissionMode, metadata.approvalProfileId, readSessionApprovalInvolvementV1(metadata)]);
       }
       expect(seen, from).toEqual([['default', ASK_ME_APPROVAL_PROFILE_ID, 'ask'], ['safe-yolo', null, 'own']]);
@@ -117,22 +122,22 @@ describe('Session spawn defaults at admission', () => {
 
   it('writes null for an unchosen approval profile and reads the committed level as important', async () => {
     const executionTarget = { serverId: 'home', machineId: 'machine' };
-    const projected = projectSessionSpawnStartV1({ creationKey: 'default-birth', agentTarget: target, executionTarget },
+    const projected = projectSessionSpawnStartV1({ creationKey: SessionCreationKeyV1Schema.parse('default-birth'), agentTarget: target, executionTarget },
       { routingFor: () => ({ target, key: buildBackendTargetKeyV2(target) }), managed: {} });
     if (!projected.ok) throw new Error(JSON.stringify(projected.refusal));
     const defaults = await resolveSessionSpawnManagedDefaults({ agentTarget: target, executionTarget }, {
       agentId: 'codex', accountSettings: null, organizationPolicy: { status: 'absent' },
     });
-    const metadata = buildCommittedLaunchMetadata({ options: {
+    const metadata = buildCommittedApprovalMetadata({
       approvalProfileId: defaults.approvalProfileId, startProvenance: projected.provenance,
-    } });
+    });
     expect(metadata.approvalProfileId).toBeNull();
     expect(readSessionApprovalInvolvementV1(metadata)).toBe('imp');
   });
 
   it('starts exactly as before where nobody chose how much it asks', async () => {
     const executionTarget = { serverId: 'home', machineId: 'machine' };
-    const projected = projectSessionSpawnStartV1({ creationKey: 'nobody-chose', agentTarget: target, executionTarget, directory: { kind: 'path', path: '/tmp' } },
+    const projected = projectSessionSpawnStartV1({ creationKey: SessionCreationKeyV1Schema.parse('nobody-chose'), agentTarget: target, executionTarget, directory: { kind: 'path', path: '/tmp' } },
       { routingFor: () => ({ target, key: targetKey }), managed: {} });
     if (!projected.ok) throw new Error(JSON.stringify(projected.refusal));
     let bytes = '';
@@ -157,7 +162,7 @@ describe('Session spawn defaults at admission', () => {
       const actionId = 'session.status.set_reason';
       const open = async (chosen: Pick<SessionSpawnNewActionAuthoringInputV2, 'permissionMode' | 'approvalProfileId'>,
         documents?: Parameters<typeof projectSessionSpawnStartV1>[1]['documents']) => {
-        const sent = projectSessionSpawnStartV1({ creationKey: 'limited', agentTarget: target, executionTarget, ...chosen }, {
+        const sent = projectSessionSpawnStartV1({ creationKey: SessionCreationKeyV1Schema.parse('limited'), agentTarget: target, executionTarget, ...chosen }, {
           routingFor: () => ({ target, key: targetKey }), documents,
           managed: { policyDefaults: { organization: 'Example', ...sessionDefaults } } });
         if (!sent.ok) throw new Error(JSON.stringify(sent.refusal));

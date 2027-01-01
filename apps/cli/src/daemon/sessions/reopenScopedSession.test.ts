@@ -15,7 +15,7 @@ import { projectRequesterRolesV1, readRequesterRoleSourcesV1 } from '@happier-de
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { createPlainSessionOwnerMetadataEnvelopeV1, readSessionMessageCollectV1, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, readSessionMessageCollectV1, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readSessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import { resolveSessionBirthSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
@@ -502,7 +502,9 @@ describe('reopening a stopped Session of another person', () => {
   it('asks for an unlisted write after a guest refresh and reopen', async () => {
     const birthSettings = await startWithTeamAsk();
     expectTeamAsk(birthSettings);
-    await stopGuestSession({ birthSettings });
+    const birth = createSessionOwnerMetadataV1({ metadata: birthSettings });
+    if (!birth.ok || !birth.ownerMetadata.runtime) throw new Error('Expected owner runtime metadata from the guest birth');
+    await stopGuestSession({ birthSettings: birth.ownerMetadata.runtime });
     answer = () => detail({});
     pending = [waitingRow('next-message', 30)];
     await (await machine()).ended();

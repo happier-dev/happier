@@ -2979,7 +2979,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
             accountId, token: credentials.token, serverBaseUrl: serverHttpBaseUrl,
           });
           onTestFinished(() => observation.dispose());
-          const currentness = await observation.read();
+          const currentness = await observation.readWitness();
           await channel?.settleTransport();
           const requester = createAdmittedRequesterAccountActionContext({
             authorization, currentness, observation, accountSettingsContext: null, onRetire: () => observation.dispose(),
