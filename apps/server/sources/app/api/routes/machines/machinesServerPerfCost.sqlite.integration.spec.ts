@@ -104,8 +104,8 @@ describe('Server hot-path DB query count contracts (SQLite)', () => {
         });
         const body = {
             v: 2,
-            kind: 'ephemeral_ed25519',
-            ephemeralPublicKeyBase64Url: Buffer.from(new Uint8Array(32).fill(7)).toString('base64url'),
+            kind: 'ephemeral_ml_dsa_65',
+            ephemeralPublicKeyBase64Url: Buffer.from(new Uint8Array(1952).fill(7)).toString('base64url'),
             machineId: target.id,
             flowKind: 'tcp_tunnel',
             routeKind: 'iroh_peer',

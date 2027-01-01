@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import tweetnacl from "tweetnacl";
+import { deriveMlDsa65PublicKey, verifyMlDsa65 } from "@happier-dev/protocol/crypto/mlDsa65";
 
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import { readPeerMediationFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
@@ -37,8 +37,8 @@ const grantTrustRoots = readPeerMediationFeatureEnv(peerMediationGrantSigningEnv
 
 const grantRequestV2 = {
     v: 2,
-    kind: "ephemeral_ed25519",
-    ephemeralPublicKeyBase64Url: toBase64Url(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11)).publicKey),
+    kind: "ephemeral_ml_dsa_65",
+    ephemeralPublicKeyBase64Url: toBase64Url(deriveMlDsa65PublicKey(new Uint8Array(32).fill(11))),
 } as const;
 
 const baseBody = {
@@ -141,7 +141,7 @@ describe("registerPeerMediationGrantRoutes", () => {
     it('signs the requester and opaque Machine export commitment for destination-owned admission', async () => {
         const route = createRoute();
         const request = route.createAuthenticatedRequest({ userId: 'account_1' });
-        request.body = { v: 2, kind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: toBase64Url(new Uint8Array(32).fill(11)),
+        request.body = { v: 2, kind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: toBase64Url(new Uint8Array(1952).fill(11)),
             machineId: 'machine_1', flowKind: 'tcp_tunnel', routeKind: 'iroh_peer', endpointFingerprint: 'b'.repeat(64), ttlMs: 60_000,
             iroh: { operationKind: 'tcp_tunnel', initiator: { kind: 'machine', machineId: 'machine_source', endpointId: 'a'.repeat(64) },
                 target: { machineId: 'machine_1', endpointId: 'b'.repeat(64) } },
@@ -154,7 +154,7 @@ describe("registerPeerMediationGrantRoutes", () => {
     it.each(["present_user", "account_automation"] as const)("signs verified %s authority for ordinary direct RPC", async (authority) => {
         const route = createRoute();
         const request = verifiedDirectRpcCaller(route, authority);
-        request.body = { v: 2, kind: "ephemeral_ed25519", ephemeralPublicKeyBase64Url: toBase64Url(new Uint8Array(32).fill(11)),
+        request.body = { v: 2, kind: "ephemeral_ml_dsa_65", ephemeralPublicKeyBase64Url: toBase64Url(new Uint8Array(1952).fill(11)),
             machineId: "machine_1", flowKind: "machine_rpc", routeKind: "loopback_direct", endpointFingerprint: "loopback_endpoint_1",
             ttlMs: 60_000, scope: { kind: "machine_rpc", rpcScopeId: "rpc_scope_1",
                 allowedMethods: [RPC_METHODS.DAEMON_MEMORY_STATUS], maxIdleMs: 1_000 } };
@@ -179,7 +179,7 @@ describe("registerPeerMediationGrantRoutes", () => {
     ] as const)("signs verified $authority authority for direct $method without elevating automation", async ({ authority, method }) => {
         const route = createRoute();
         const request = verifiedDirectRpcCaller(route, authority);
-        request.body = { v: 2, kind: "ephemeral_ed25519", ephemeralPublicKeyBase64Url: toBase64Url(new Uint8Array(32).fill(11)),
+        request.body = { v: 2, kind: "ephemeral_ml_dsa_65", ephemeralPublicKeyBase64Url: toBase64Url(new Uint8Array(1952).fill(11)),
             machineId: "machine_1", flowKind: "machine_rpc", routeKind: "loopback_direct", endpointFingerprint: "loopback_endpoint_1",
             ttlMs: 60_000, scope: { kind: "machine_rpc", rpcScopeId: "rpc_scope_1",
                 allowedMethods: [method], maxIdleMs: 1_000 } };
@@ -200,13 +200,13 @@ describe("registerPeerMediationGrantRoutes", () => {
 
     it("mints V2 only for an explicit strict ephemeral proof request", async () => {
         const route = createRoute();
-        const ephemeralKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+        const ephemeralKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(11)), secretKey: new Uint8Array(32).fill(11) };
 
         const { response } = await route.invoke({
             userId: "account_1",
             body: {
                 v: 2,
-                kind: "ephemeral_ed25519",
+                kind: "ephemeral_ml_dsa_65",
                 ephemeralPublicKeyBase64Url: toBase64Url(ephemeralKeyPair.publicKey),
                 machineId: "machine_1",
                 flowKind: "machine_rpc",
@@ -227,7 +227,7 @@ describe("registerPeerMediationGrantRoutes", () => {
             grant: {
                 payload: {
                     v: 2,
-                    proofKind: "ephemeral_ed25519",
+                    proofKind: "ephemeral_ml_dsa_65",
                     ephemeralPublicKeyBase64Url: toBase64Url(ephemeralKeyPair.publicKey),
                 },
             },
@@ -239,7 +239,7 @@ describe("registerPeerMediationGrantRoutes", () => {
             body: {
                 ...baseBody,
                 v: 2,
-                kind: "ephemeral_ed25519",
+                kind: "ephemeral_ml_dsa_65",
                 ephemeralPublicKeyBase64Url: toBase64Url(ephemeralKeyPair.publicKey),
                 extra: true,
             },
@@ -269,11 +269,11 @@ describe("registerPeerMediationGrantRoutes", () => {
             operationKind: "finite_transfer",
         },
     } as const;
-    const irohEphemeralKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+    const irohEphemeralKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(11)), secretKey: new Uint8Array(32).fill(11) };
     const irohBodyV2 = {
         ...irohBody,
         v: 2 as const,
-        kind: "ephemeral_ed25519" as const,
+        kind: "ephemeral_ml_dsa_65" as const,
         ephemeralPublicKeyBase64Url: toBase64Url(irohEphemeralKeyPair.publicKey),
     };
 
@@ -313,7 +313,7 @@ describe("registerPeerMediationGrantRoutes", () => {
                     machineId: "machine_1",
                     endpointFingerprint: "b".repeat(64),
                     iroh: irohBody.iroh,
-                    proofKind: "ephemeral_ed25519",
+                    proofKind: "ephemeral_ml_dsa_65",
                     ephemeralPublicKeyBase64Url: toBase64Url(irohEphemeralKeyPair.publicKey),
                 },
             },
@@ -660,7 +660,7 @@ describe("registerPeerMediationGrantRoutes", () => {
         expect(parsedAuthorization.success).toBe(true);
         if (!parsedAuthorization.success) return;
 
-        expect(tweetnacl.sign.detached.verify(
+        expect(verifyMlDsa65(
             Buffer.from(createPeerTcpTunnelRelayAuthorizationSigningInputV2(parsedAuthorization.data.payload), "utf8"),
             Buffer.from(parsedAuthorization.data.signature.valueBase64Url, "base64url"),
             Buffer.from(grantTrustRoots[0]!.publicKey, "base64url"),

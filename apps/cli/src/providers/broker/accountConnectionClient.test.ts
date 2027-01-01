@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { gzipSync } from 'node:zlib';
 import { once } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { createProviderBrokerRouteGrantSigningInputV2, type ProviderBrokerAccountOpenResponseV2 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { createProviderBrokerMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
@@ -34,20 +34,20 @@ describe('personal connection broker consumer', () => {
     const application = { agentTargetKey: 'backend:claude:built_in', protocol: 'anthropic',
       endpointTemplateId: 'http', implementationIdentity: { pluginId: 'happier.provider.gateway', localId: 'gateway' } } as const;
     const consumer = { kind: 'session', sessionId: 'session-1' } as const;
-    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const key = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(7)), secretKey: new Uint8Array(32).fill(7) };
     const payload = { v: 2, grantId: 'grant-1', aud: 'happier-provider-broker-route-v2',
       issuedAt: 100, expiresAt: 200, homeId: 'home-1', accountId: 'account-1',
       source: { kind: 'account_connection', connectionId, ...capturedFacts }, initiatorTokenEpoch: 0,
       initiator: { accountId: 'account-1', machineId: 'worker-1', endpointId: 'a'.repeat(64) },
       target: { custodianAccountId: 'account-1', machineId: 'hub-1', endpointId: 'b'.repeat(64) }, consumer, application } as const;
     const opened: Extract<ProviderBrokerAccountOpenResponseV2, { ok: true }> = {
-      ok: true, authority: { payload, signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+      ok: true, authority: { payload, signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: Buffer.from(signMlDsa65(
         Buffer.from(createProviderBrokerRouteGrantSigningInputV2(payload)), key.secretKey,
       )).toString('base64url') } },
       target: { custodianAccountId: 'account-1', brokerMachineId: 'hub-1', endpointId: 'b'.repeat(64), endpointRevision: 1,
         endpoint: { endpointId: 'b'.repeat(64) } },
     };
-    if (variant === 'signature') opened.authority.signature.valueBase64Url = Buffer.alloc(64).toString('base64url');
+    if (variant === 'signature') opened.authority.signature.valueBase64Url = Buffer.alloc(3309).toString('base64url');
     let publishedClosed = false;
     let retirementAcknowledged = false;
     let nativeOpens = 0;
@@ -150,12 +150,12 @@ describe('personal connection broker consumer', () => {
         source: { kind: 'account_connection', connectionId, ...capturedFacts }, initiatorTokenEpoch: 0,
         initiator: { accountId: 'account-1', machineId: 'worker-1', endpointId: 'a'.repeat(64) },
         target: { custodianAccountId: 'account-1', machineId: 'hub-1', endpointId: 'b'.repeat(64) }, consumer, application },
-        signature: { alg: 'Ed25519', keyId: 'key-1', valueBase64Url: Buffer.alloc(64).toString('base64url') } },
+        signature: { alg: 'ml-dsa-65', keyId: 'key-1', valueBase64Url: Buffer.alloc(3309).toString('base64url') } },
       target: { custodianAccountId: 'account-1', brokerMachineId: 'hub-1', endpointId: 'b'.repeat(64), endpointRevision: 1,
         endpoint: { endpointId: 'b'.repeat(64) } },
     };
-    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
-    opened.authority.signature = { alg: 'Ed25519', keyId: 'home', valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+    const key = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(7)), secretKey: new Uint8Array(32).fill(7) };
+    opened.authority.signature = { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: Buffer.from(signMlDsa65(
       Buffer.from(createProviderBrokerRouteGrantSigningInputV2(opened.authority.payload)), key.secretKey,
     )).toString('base64url') };
     let finishRetirement!: () => void;
@@ -243,7 +243,7 @@ describe('personal connection broker consumer', () => {
         source: { kind: 'account_connection', connectionId, ...capturedFacts }, initiatorTokenEpoch: 0,
         initiator: { accountId: 'account-1', machineId: 'worker-1', endpointId: 'a'.repeat(64) },
         target: { custodianAccountId: 'account-1', machineId: 'hub-1', endpointId: 'b'.repeat(64) }, consumer, application },
-        signature: { alg: 'Ed25519', keyId: 'key-1', valueBase64Url: Buffer.alloc(64).toString('base64url') } },
+        signature: { alg: 'ml-dsa-65', keyId: 'key-1', valueBase64Url: Buffer.alloc(3309).toString('base64url') } },
       target: { custodianAccountId: 'account-1', brokerMachineId: 'hub-1', endpointId: 'b'.repeat(64), endpointRevision: 1,
         endpoint: { endpointId: 'b'.repeat(64) } },
     };

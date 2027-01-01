@@ -36,7 +36,7 @@ describe('Team credential watcher reads', () => {
           source: { v: 1, kind: 'connected_account', target: { kind: 'account', account: { service, accountId: 'source' } },
             credentialIncarnation: 'current' },
         },
-        signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: Buffer.alloc(64).toString('base64url') },
+        signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: Buffer.alloc(3309).toString('base64url') },
       },
       target: { custodianAccountId: 'custodian', brokerMachineId: 'broker', endpointId: 'b'.repeat(64), endpointRevision: 1,
         endpoint: { endpointId: 'b'.repeat(64) } },

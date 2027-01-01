@@ -5,6 +5,7 @@ import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets
 import * as installationStore from '@/daemon/identity/store';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import nacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
 import { connect, createServer, type Socket } from 'node:net';
@@ -74,7 +75,7 @@ describe('credentialed deployment archive byte transport', () => {
         const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
         const nativeEffect = createPreparedFilesystemTransferActionExecutor({ lifecycle, workingDirectory: directory,
             accessPolicy: { kind: 'restrictedRoots', roots: [sourceRoot, destinationRoot, join(directory, 'receiver-deployments')] } });
-        const issuer = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(81));
+        const issuer = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(81)), secretKey: new Uint8Array(32).fill(81) };
         const trustRoot = { keyId: 'archive-issuer', publicKey: Buffer.from(issuer.publicKey).toString('base64url') };
         // The Home hands Ann the requester's key copy, which her computer can't open.
         const publishedKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: new Uint8Array(32).fill(82),
@@ -188,10 +189,10 @@ describe('credentialed deployment archive byte transport', () => {
             const payload = { v: 2, grantId: 'finite-archive-grant', accountId: 'ann', machineId: request.machineId,
                 flowKind: request.flowKind, routeKind: request.routeKind, scope: request.scope, iat: now, exp: now + request.ttlMs,
                 aud: DIRECT_ROUTE_GRANT_AUDIENCE_V1, endpointFingerprint: request.endpointFingerprint,
-                iroh: request.iroh, proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url } satisfies DirectRouteGrantPayloadV2;
+                iroh: request.iroh, proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url } satisfies DirectRouteGrantPayloadV2;
             grantActors.push(payload.accountId);
-            return { status: 200, data: { ok: true, grant: { payload, signature: { alg: 'Ed25519', keyId: trustRoot.keyId,
-                valueBase64Url: Buffer.from(nacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), issuer.secretKey)).toString('base64url') } } } };
+            return { status: 200, data: { ok: true, grant: { payload, signature: { alg: 'ml-dsa-65', keyId: trustRoot.keyId,
+                valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), issuer.secretKey)).toString('base64url') } } } };
         });
         const openTunnels = new Map<string, () => Promise<void>>();
         let tunnelSequence = 0;

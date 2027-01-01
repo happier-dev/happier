@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 
 import { readProviderBrokerResponseBody } from '@/providers/broker/providerBroker.testkit';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ManagedProviderEndpointHttpAccess } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 import {
@@ -26,7 +26,7 @@ import { readProviderBrokerEndpointUrl } from './providerBrokerPrivateProtocol';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 
-const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+const key = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(11)), secretKey: new Uint8Array(32).fill(11) };
 const payload: ProviderBrokerModelRouteGrantPayloadV1 = {
     v: 1, grantId: 'grant', aud: 'happier-provider-broker-route-v1', issuedAt: 100, expiresAt: 200,
     teamId: 'team', resourceId: 'resource',
@@ -50,8 +50,14 @@ const providerSource = TeamCredentialSourceBindingV1Schema.parse({
     connectionSecurityFingerprint: 'connection-security:v1:source',
     credentialSlotId: 'apiKey',
 });
+/** Two signatures over one content differ, so each content is signed once and compared as what was sent. */
+const signaturesByContent = new Map<string, string>();
 function authority(value = payload): SignedProviderBrokerModelRouteGrantV1 {
-    return { payload: value, signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createProviderBrokerRouteGrantSigningInputV1(value)), key.secretKey)).toString('base64url') } };
+    const content = createProviderBrokerRouteGrantSigningInputV1(value);
+    const valueBase64Url = signaturesByContent.get(content)
+        ?? Buffer.from(signMlDsa65(Buffer.from(content), key.secretKey)).toString('base64url');
+    signaturesByContent.set(content, valueBase64Url);
+    return { payload: value, signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url } };
 }
 function resourceTestRelayAuthorization(
     binding: ProviderBrokerResourceTestRelayBindingV1,
@@ -75,7 +81,7 @@ function resourceTestRelayAuthorization(
             exp: 200,
             aud: 'happier-tcp-tunnel-relay-authorization',
         },
-        signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'AA' },
+        signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: 'AA' },
     };
 }
 const expected = { teamId: payload.teamId, resourceId: payload.resourceId, sourceRevision: payload.sourceRevision, brokerPlacementFingerprint: payload.brokerPlacementFingerprint, initiator: payload.initiator, target: payload.target, consumer: payload.consumer, application: payload.application };

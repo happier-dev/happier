@@ -113,7 +113,7 @@ describe('browser live capture', () => {
                                 capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'view', canApprovePermissions: false }] }) },
                         },
                     },
-                    signature: { keyId: 'key', alg: 'Ed25519', valueBase64Url: 'AQID' },
+                    signature: { keyId: 'key', alg: 'ml-dsa-65', valueBase64Url: 'AQID' },
                 } } : {}),
             });
             const results: BrowserEventBatchV1[] = [];
@@ -733,7 +733,7 @@ describe('browser live capture', () => {
                     routeKind: 'server_relay', sourceMachineId: 'machine', targetMachineId: 'viewer', streamId: 'human',
                     streamFamily: 'browser.streamed', sourceId, iat: Date.now(), exp: Date.now() + 60_000,
                     aud: 'happier-live-stream-relay-authorization' },
-                    signature: { keyId: 'key', alg: 'Ed25519', valueBase64Url: 'AQID' } } }, 'present_user'))
+                    signature: { keyId: 'key', alg: 'ml-dsa-65', valueBase64Url: 'AQID' } } }, 'present_user'))
                 .toEqual({ ok: true, streamId: 'human' });
             const input = (eventId: string) => relay.applyControl({ v: 1, sourceMachineId: 'machine', targetMachineId: 'viewer',
                 message: { kind: 'sideband_control', control: { v: 1, streamId: 'human', sourceId,
@@ -812,7 +812,7 @@ describe('browser live capture', () => {
                     flowKind: 'live_stream' as const, routeKind: 'server_relay' as const,
                     sourceMachineId: 'machine', targetMachineId: 'viewer', streamId, streamFamily: 'browser.streamed',
                     sourceId, iat: 1_000, exp: 61_000, aud: 'happier-live-stream-relay-authorization' as const },
-                    signature: { keyId: 'key', alg: 'Ed25519' as const, valueBase64Url: 'AQID' } } };
+                    signature: { keyId: 'key', alg: 'ml-dsa-65' as const, valueBase64Url: 'AQID' } } };
             return handlers.get(RPC_METHODS.DAEMON_LIVE_STREAM_RELAY_START)?.({ protocolVersion: 1,
                 machineId: 'machine', startRequest }, callerAuthority
                 ? { signal: new AbortController().signal, callerAuthority } : undefined);
@@ -921,7 +921,7 @@ describe('browser live capture', () => {
                     routeKind: 'server_relay' as const, sourceMachineId: 'machine', targetMachineId: 'viewer',
                     streamId: 'stream', streamFamily: 'browser.streamed', sourceId, iat: Date.now(), exp: Date.now() + 60_000,
                     aud: 'happier-live-stream-relay-authorization' as const },
-                    signature: { keyId: 'key', alg: 'Ed25519' as const, valueBase64Url: 'AQID' } } };
+                    signature: { keyId: 'key', alg: 'ml-dsa-65' as const, valueBase64Url: 'AQID' } } };
             // Signature authentication belongs to server ingress. This test exercises the actual
             // daemon terminator, registry, frame pump and controller under its admitted contract.
             expect(await relay.start(start, 'present_user')).toEqual({ ok: true, streamId: 'stream' });

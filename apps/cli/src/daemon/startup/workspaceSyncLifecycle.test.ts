@@ -4,7 +4,7 @@ import { basename, dirname, join } from 'node:path';
 import { expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { computeWorkspaceSyncPolicyDigest, createDirectRouteGrantSigningInputV2 } from '@happier-dev/protocol';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { ProjectAccountRowV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -226,7 +226,7 @@ async function exerciseSharedSourceLifecycle(setPhase: (value: string) => void) 
   setPhase('construct the shared source and target runtimes');
   const actualSocket = await vi.importActual<typeof import('socket.io-client')>('socket.io-client');
   socketIo.mockImplementation(actualSocket.io);
-  const signingKey = tweetnacl.sign.keyPair();
+  const signingKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
   const setup = await createRequesterWorkspaceSyncFixture({
     role: 'use', isolationOff: true, gitReplica: 'existing', remoteTarget: true, remoteSeed: true,
     originalActionHomeHttp: true, socketIo, allowRelationshipAction: true, allowRelationshipControls: true,
@@ -239,8 +239,8 @@ async function exerciseSharedSourceLifecycle(setPhase: (value: string) => void) 
         const now = Date.now();
         const payload = { ...binding, grantId: 'shared-restart-grant', accountId: 'member-a', iat: now, exp: now + ttlMs,
           aud: 'happier-daemon-route-grant' as const, proofKind: kind };
-        return { payload, signature: { keyId: 'shared-home', alg: 'Ed25519' as const,
-          valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)),
+        return { payload, signature: { keyId: 'shared-home', alg: 'ml-dsa-65' as const,
+          valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createDirectRouteGrantSigningInputV2(payload)),
             signingKey.secretKey)).toString('base64url') } };
       },
       admitNativeTunnel: async ({ handshake }) => {

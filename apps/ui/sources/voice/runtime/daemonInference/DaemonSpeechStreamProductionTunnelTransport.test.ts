@@ -179,7 +179,7 @@ async function mint(input: RequestInfo | URL, init?: RequestInit) {
   grants.push(body);
   await holdGrantResponse?.(init?.signal ?? null);
   const request = body as { kind?: string; scope: { tunnelId: string; applicationAttemptId: string; applicationAuthorityDigest: string }; relaySocketId: string; machineId: string };
-  if (request.kind === 'ephemeral_ed25519') {
+  if (request.kind === 'ephemeral_ml_dsa_65') {
     const directRequest = DirectRouteGrantRequestV2Schema.parse(body);
     return Response.json({ ok: true, grant: {
       payload: { v: 2, grantId: 'grant-v2', accountId: 'artifact-account', machineId: directRequest.machineId,
@@ -187,7 +187,7 @@ async function mint(input: RequestInfo | URL, init?: RequestInit) {
         iat: Date.now(), exp: Date.now() + 600_000, aud: 'happier-daemon-route-grant',
         endpointFingerprint: directRequest.endpointFingerprint, proofKind: directRequest.kind,
         ephemeralPublicKeyBase64Url: directRequest.ephemeralPublicKeyBase64Url },
-      signature: { keyId: 'key-1', alg: 'Ed25519', valueBase64Url: Buffer.from(new Uint8Array(64).fill(2)).toString('base64url') },
+      signature: { keyId: 'key-1', alg: 'ml-dsa-65', valueBase64Url: Buffer.from(new Uint8Array(3309).fill(2)).toString('base64url') },
     } });
   }
   authorization = {
@@ -199,7 +199,7 @@ async function mint(input: RequestInfo | URL, init?: RequestInit) {
       capProfileId: 'default', maxFrameBytes: 65_536, maxIdleMs: 30_000, maxDurationMs: 300_000,
       maxTotalBytes: 8_388_608, iat: Date.now(), exp: Date.now() + 600_000,
       aud: PEER_TCP_TUNNEL_RELAY_AUTHORIZATION_AUDIENCE_V1 },
-    signature: { keyId: 'relay-key-1', alg: 'Ed25519', valueBase64Url: 'signature' },
+    signature: { keyId: 'relay-key-1', alg: 'ml-dsa-65', valueBase64Url: 'signature' },
   };
   return Response.json({ ok: true, relayAuthorization: authorization });
 }
@@ -704,7 +704,7 @@ describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
         applicationAuthorityDigest: createSpeechTranscriptionApplicationAuthorityDigestV1('request-1') } });
     expect(tunnel?.routeKind).toBe('loopback_direct');
     await tunnel?.close();
-    expect(opens[0]).toMatchObject({ v: 2, routeKind: 'loopback_direct', proof: { kind: 'ephemeral_ed25519' } });
+    expect(opens[0]).toMatchObject({ v: 2, routeKind: 'loopback_direct', proof: { kind: 'ephemeral_ml_dsa_65' } });
     expect(grants).toHaveLength(1);
   });
   it('settles an outstanding PCM packet when the loopback socket closes', async () => {

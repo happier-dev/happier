@@ -13,7 +13,7 @@ import { createMachineLiveStreamRelayTerminator } from '../../peer/mediation/str
 import { createDaemonMachineLiveStreamCaptureAdapter } from '../../peer/mediation/stream/captureAdapter';
 import { createBrowserCdpScreencastProducer } from './cdpScreencast';
 import { registerBrowserLiveCapture } from './registration';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { createMachineLiveStreamRelayAuthorizationSigningInputV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -48,7 +48,7 @@ describe('human browser input relay', () => {
     const registry = createMachineLiveStreamCaptureRegistry();
     const registration = registerBrowserLiveCapture({ registry, contextCapture, producer, automation: () => automation });
     const envelopes: MachineLiveStreamRelayEnvelopeV1[] = [];
-    const keys = tweetnacl.sign.keyPair();
+    const keys = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
     const relay = createMachineLiveStreamRelayTerminator({ captureAdapter: createDaemonMachineLiveStreamCaptureAdapter(registry), machineId: 'machine', nowMs: Date.now,
       accountId: 'account', sourceMachineInstallationId: 'installation', resolveRelayAuthorizationTrustRoots: () => [
         { keyId: 'home', publicKey: Buffer.from(keys.publicKey).toString('base64url') },
@@ -78,7 +78,7 @@ describe('human browser input relay', () => {
       };
       return relay.start({ v: 1, streamId, viewerSocketId: streamId,
       streamFamily: 'browser.streamed', sourceId, sourceMachineId: 'machine', targetMachineId: 'machine', routeKind: 'server_relay',
-      authorization: { payload, signature: { keyId: 'home', alg: 'Ed25519', valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+      authorization: { payload, signature: { keyId: 'home', alg: 'ml-dsa-65', valueBase64Url: Buffer.from(signMlDsa65(
         Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(payload)), keys.secretKey)).toString('base64url') } } }, authority,
         createMachineContentCodec({ encryptionMode: 'plain' }));
     };

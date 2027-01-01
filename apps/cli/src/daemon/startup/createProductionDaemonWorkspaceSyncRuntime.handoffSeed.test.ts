@@ -1,6 +1,6 @@
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import * as installationStore from '@/daemon/identity/store';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey } from '@happier-dev/protocol/crypto/mlDsa65';
 import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import type { WorkspaceSyncMachineTunnelOpenInput } from '@/workspaces/sync/workspaceSyncMachineCarrierStream';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -263,7 +263,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime session.handoff seed transp
     if (opened?.mode !== 'e2ee') throw new Error('Expected opened installed-key encryption');
     expect(await opened.cipher.decryptRaw(validCiphertext)).toEqual(payload);
     // Sealing carrierPublicKey into content breaks SOURCE opening once Home strips carrierPublicKey (B23 F4).
-    const wireSeedRoutingWithCarrier = { ...seedRouting, carrierPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url') };
+    const wireSeedRoutingWithCarrier = { ...seedRouting, carrierPublicKey: Buffer.from(deriveMlDsa65PublicKey(new Uint8Array(32).fill(101))).toString('base64url') };
     const brokenContent = createWorkspaceSyncTargetContent({ destination, recipient: installationRecipientFixture(sourceInstallation), method, routing: wireSeedRoutingWithCarrier });
     if (brokenContent.mode !== 'e2ee') throw new Error('Expected installed-key encryption');
     const brokenCiphertext = await brokenContent.cipher.encryptRaw(payload);

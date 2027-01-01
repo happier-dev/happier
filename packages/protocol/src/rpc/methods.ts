@@ -290,7 +290,7 @@ export const RPC_METHODS = {
   DAEMON_SIMULATOR_PREVIEW_ACTION: 'daemon.devices.simulator.preview.action',
   // Server-relayed live-stream start trigger (SIM-P0-1). The viewer cannot start a relay stream
   // on its own user-scoped socket (the relay handler only accepts starts from the source machine
-  // socket), so the UI delivers the server-minted, Ed25519-signed startRequest to the capture
+  // socket), so the UI delivers the server-minted, signed startRequest to the capture
   // daemon over the canonical machine-RPC channel; the daemon then emits the start on its own
   // machine-scoped socket where the server verifies the signature and creates relay state.
   DAEMON_LIVE_STREAM_RELAY_START: 'daemon.machines.liveStream.relay.start',

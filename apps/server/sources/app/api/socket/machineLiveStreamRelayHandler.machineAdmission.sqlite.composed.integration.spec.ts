@@ -2,7 +2,7 @@ import { installationKeyPairFixture } from '../../../../../../packages/protocol/
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import Fastify from 'fastify';
 import { Server } from 'socket.io';
 import { MachineLiveStreamRelayAuthorizationV1Schema, MachineLiveStreamRelayEnvelopeV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
@@ -356,7 +356,7 @@ describe('Live stream current Machine admission (real SQLite)', () => {
         const viewerMessages: unknown[] = [];
         const sourceMessages: unknown[] = [];
         const sourceOccurrenceId = randomUUID();
-        const keys = tweetnacl.sign.keyPair();
+        const keys = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(23)), secretKey: new Uint8Array(32).fill(23) };
         const publicKey = Buffer.from(keys.publicKey).toString('base64url');
         machineLiveStreamRelayHandler(owner.id, source as unknown as Parameters<typeof machineLiveStreamRelayHandler>[1], {
             // Socket.IO is the transport boundary; grant mutation, publication and relay logic remain real.
@@ -378,8 +378,8 @@ describe('Live stream current Machine admission (real SQLite)', () => {
             aud: MACHINE_LIVE_STREAM_RELAY_AUTHORIZATION_AUDIENCE_V1,
             personalSourceAdmission: { homeServerIdentityId: 'home', actorAccountId: guest.id, streamFamily, sourceId, sourceOccurrenceId },
         };
-        const authorization = { payload, signature: { keyId: 'guest-access-loss', alg: 'Ed25519' as const,
-            valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(payload)), keys.secretKey)).toString('base64url'),
+        const authorization = { payload, signature: { keyId: 'guest-access-loss', alg: 'ml-dsa-65' as const,
+            valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(payload)), keys.secretKey)).toString('base64url'),
         } };
         const startRequest = { v: 1 as const, streamId, streamFamily, routeKind: 'server_relay' as const,
             sourceMachineId: machine.id, targetMachineId: machine.id, sourceId,
@@ -432,7 +432,7 @@ describe('Live stream current Machine admission (real SQLite)', () => {
         const forwarded: unknown[] = [];
         const recipientInstallations = new Set([target.installationId]);
         const deliveredFrames: string[] = [];
-        const key = tweetnacl.sign.keyPair();
+        const key = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(23)), secretKey: new Uint8Array(32).fill(23) };
         const caps = { maxBitrateBps: 64_000, maxFramesPerSecond: 12, maxFrameBytes: 32_000, maxDurationMs: 60_000, maxTotalBytes: 1000 };
         let streamId = randomUUID();
         let admissionReads = 0;
@@ -442,8 +442,8 @@ describe('Live stream current Machine admission (real SQLite)', () => {
             ...caps, iat: 900, exp: 61_000, aud: MACHINE_LIVE_STREAM_RELAY_AUTHORIZATION_AUDIENCE_V1,
         };
         const authorization = { payload, signature: {
-            keyId: 'current-admission', alg: 'Ed25519' as const,
-            valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(payload), 'utf8'), key.secretKey)).toString('base64url'),
+            keyId: 'current-admission', alg: 'ml-dsa-65' as const,
+            valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(payload), 'utf8'), key.secretKey)).toString('base64url'),
         } };
         machineLiveStreamRelayHandler(owner.id, socket as unknown as Parameters<typeof machineLiveStreamRelayHandler>[1], {
             io: { to: (room: string) => ({ emit: (_event: string, envelope: unknown) => {
@@ -475,7 +475,7 @@ describe('Live stream current Machine admission (real SQLite)', () => {
             return send({ ...envelope, message: { kind: 'start', startRequest: {
                 v: 1, streamId, streamFamily: 'screen', routeKind: 'server_relay', sourceMachineId: source.id, targetMachineId: target.id,
                 ...caps, authorization: { ...authorization, payload: currentPayload, signature: { ...authorization.signature,
-                    valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(currentPayload), 'utf8'), key.secretKey)).toString('base64url'),
+                    valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(currentPayload), 'utf8'), key.secretKey)).toString('base64url'),
                 } },
             } } });
         };

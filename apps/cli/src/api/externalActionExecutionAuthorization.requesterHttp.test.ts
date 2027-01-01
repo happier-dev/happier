@@ -1884,7 +1884,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     });
 
     await expect(executionAuthorizationOwner.prepareAdmittedExternalActionHandoffCarrier({
-      authorization: admitted, carrierPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
+      authorization: admitted, carrierPublicKey: Buffer.from(keys.publicKey).toString('base64url'),
       installation: { machineId: target.machineId, installationId: 'alice-installation', privateKey: keys.secretKey },
       installedAccountToken: accountToken, serverHttpBaseUrl: 'https://bob-home.test',
     })).resolves.toEqual({ kind: 'unavailable', allowServerRelay: true });

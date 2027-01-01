@@ -3,11 +3,8 @@ import { basename, join, resolve } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:net';
 
-import {
-  createEd25519PublicKeyId,
-  createEd25519SigningKeyPairFromSeed,
-  deriveEd25519SigningSeed,
-} from '../../../../../../apps/server/sources/app/crypto/derivedEd25519SigningKey';
+import { deriveMlDsa65PublicKey } from '@happier-dev/protocol/crypto/mlDsa65';
+import { deriveEd25519SigningSeed } from '../../../../../../apps/server/sources/app/crypto/derivedEd25519SigningKey';
 import {
   scrubKnownSecretValues,
 } from '../../artifactSecretSafety';
@@ -41,7 +38,7 @@ import type {
 const stressServerImageNamePrefix = 'happier-stress-compose-server';
 const stressServerImageFingerprintPattern = /^[a-f0-9]{40}$/u;
 /** The Home's own derivation, so the scenario signs with the key this topology's Homes accept. */
-const relayRouteGrantSigningDomain = 'happier.machine-route-grant.v1';
+const relayRouteGrantSigningDomain = 'happier.machine-route-grant.v2';
 const relayAllowedPorts = [3000] as const;
 
 function randomSecret(): string {
@@ -410,7 +407,7 @@ export async function startFullComposeStressTarget(
   };
   const relaySigningSeed = deriveEd25519SigningSeed(secrets.masterSecret, relayRouteGrantSigningDomain);
   const routeGrantSigning = {
-    keyId: createEd25519PublicKeyId(createEd25519SigningKeyPairFromSeed(relaySigningSeed).publicKey),
+    keyId: createHash('sha256').update(deriveMlDsa65PublicKey(relaySigningSeed)).digest('hex'),
     privateKeySeedBase64Url: Buffer.from(relaySigningSeed).toString('base64url'),
   };
   const peerMediation = { allowedPorts: relayAllowedPorts };

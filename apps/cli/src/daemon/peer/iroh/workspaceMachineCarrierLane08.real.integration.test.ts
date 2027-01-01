@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { describe, expect, it, vi } from 'vitest';
 import { createHomeIrohRealIntegrationPlan } from '../../../../../../packages/iroh-native/scripts/run-home-iroh-real-integration.mjs';
 
@@ -85,7 +85,7 @@ function createGrantMint(
       aud: 'happier-daemon-route-grant' as const,
       proofKind: kind,
     };
-    const signature = tweetnacl.sign.detached(
+    const signature = signMlDsa65(
       Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'),
       signingSecretKey,
     );
@@ -94,7 +94,7 @@ function createGrantMint(
       payload,
       signature: {
         keyId: 'composed-signing-key',
-        alg: 'Ed25519' as const,
+        alg: 'ml-dsa-65' as const,
         valueBase64Url: base64url(signature),
       },
     };
@@ -136,7 +136,7 @@ describe('production workspace opener -> native machine/1 -> Lane 08 ingress', (
     const native = createIrohNodeNativeModule(rawAddon);
     const nativeStartMachineTunnel = vi.spyOn(native, 'startMachineTunnel');
     const nativeStartMachineAcceptor = vi.spyOn(native, 'startMachineAcceptor');
-    const signingKeyPair = tweetnacl.sign.keyPair();
+    const signingKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(102)), secretKey: new Uint8Array(32).fill(102) };
     const trustRoots = [{ keyId: 'composed-signing-key', publicKey: base64url(signingKeyPair.publicKey) }];
     const rootedAgents: PassThrough[] = [];
     const rootOwnershipManager = createWorkspaceRootOwnershipManager({ lockDirectory });
@@ -356,7 +356,7 @@ it('moves a cross-Account Agent bundle and managed seed over native machine/1 wi
   const rawAddon = loadMachineCarrierFixtureAddon();
   const native = createIrohNodeNativeModule(rawAddon);
   const testController = createIrohTestControllerFromNativeAddon(rawAddon);
-  const signing = tweetnacl.sign.keyPair();
+  const signing = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
   const trustRoots = [{ keyId: 'composed-signing-key', publicKey: base64url(signing.publicKey) }];
   const listener = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
   let exporter: Awaited<ReturnType<typeof createDaemonMachineIrohRuntime>> | undefined;
@@ -392,7 +392,7 @@ it('moves a cross-Account Agent bundle and managed seed over native machine/1 wi
       openCarrier,
       // Home signs the receiver-generated proof key and supplies the source's exact prepared export.
       prepare: async publicKey => {
-        const grant = await createGrantMint(signing.secretKey)({ v: 2, kind: 'ephemeral_ed25519',
+        const grant = await createGrantMint(signing.secretKey)({ v: 2, kind: 'ephemeral_ml_dsa_65',
           ephemeralPublicKeyBase64Url: publicKey, machineId: sourceMachineId, endpointFingerprint: exporterEndpoint.endpointId,
           ttlMs: 300_000, routeKind: 'iroh_peer', flowKind: 'bounded_transfer', scope: { kind: 'bounded_transfer', mode: 'carrier' },
           iroh: { initiator: { kind: 'machine', machineId: targetMachineId, endpointId: receiverEndpoint.endpointId },

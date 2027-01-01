@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { describe, expect, it } from 'vitest';
 import { FeaturesResponseSchema, type ActionExecutorContext, type MachineLiveStreamStartRequestV1, type SimulatorDeviceResourceV1 } from '@happier-dev/protocol';
 import { simulatorCaptureStreamFamilyV1 } from '@happier-dev/protocol/devices/simulator/v1';
@@ -105,7 +105,7 @@ describe('Device Pool installed fixture', () => {
                 }));
             },
         });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
         const machineId = 'machine';
         const accountId = 'guest';
         const installation = await readOrCreateInstallationIdentity(join(fixture.happyHomeDir, 'installation-identity.json'));
@@ -182,8 +182,8 @@ describe('Device Pool installed fixture', () => {
                     v: 1, streamId, streamFamily, sourceId, sourceMachineId: machineId, targetMachineId: machineId,
                     routeKind: 'server_relay', viewerSocketId: 'viewer',
                     ...(maxDurationMs === undefined ? {} : { maxDurationMs }),
-                    authorization: { payload, signature: { keyId: 'home-key', alg: 'Ed25519',
-                        valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(
+                    authorization: { payload, signature: { keyId: 'home-key', alg: 'ml-dsa-65',
+                        valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(
                             createMachineLiveStreamRelayAuthorizationSigningInputV1(payload),
                         ), keys.secretKey)).toString('base64url') } },
                 };

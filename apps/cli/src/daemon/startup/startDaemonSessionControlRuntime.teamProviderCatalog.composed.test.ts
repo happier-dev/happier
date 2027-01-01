@@ -15,6 +15,7 @@ import { Agent, createServer, request as requestHttp } from 'node:http';
 import { join, resolve } from 'node:path';
 import { readFile, rm } from 'node:fs/promises';
 import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { MACHINE_CONTROL_TIMEOUT_MS } from '@happier-dev/iroh-native';
 import { IrohNativeOperationError } from '@happier-dev/iroh-native/node';
 import { createProviderBrokerRouteGrantSigningInputV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -1273,7 +1274,7 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
   let disconnectUpstream = false;
   let holdNextRefresh: (() => Promise<void>) | undefined;
   let daemonAccount: 'custodian' | 'requester' = 'custodian';
-  const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(91));
+  const signingKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(91)), secretKey: new Uint8Array(32).fill(91) };
   const signedBrokerResponse = (request: ProviderBrokerOpenRequestV1) => {
     if (!workerEndpoint || !brokerEndpoint) throw new Error('Missing native endpoints');
     const issuedAt = Date.now();
@@ -1286,8 +1287,8 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
       consumer: request.consumer, application: request.application };
     return { ok: true as const, target: { custodianAccountId: 'source-owner', brokerMachineId: 'broker',
       endpointId: brokerEndpoint.endpointId, endpointRevision: 1, endpoint: brokerEndpoint },
-      authority: { payload, signature: { alg: 'Ed25519' as const, keyId: 'home', valueBase64Url: Buffer.from(
-        tweetnacl.sign.detached(Buffer.from(createProviderBrokerRouteGrantSigningInputV1(payload)), signingKey.secretKey),
+      authority: { payload, signature: { alg: 'ml-dsa-65' as const, keyId: 'home', valueBase64Url: Buffer.from(
+        signMlDsa65(Buffer.from(createProviderBrokerRouteGrantSigningInputV1(payload)), signingKey.secretKey),
       ).toString('base64url') } } };
   };
   const cleanup: Array<() => Promise<void>> = [];
@@ -1346,7 +1347,7 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
               initiator: { accountId: 'requester', machineId: 'machine', endpointId: 'a'.repeat(64) },
               target: { custodianAccountId: 'source-owner', machineId: 'broker', endpointId: 'b'.repeat(64) },
               consumer: request.consumer, application: request.application },
-              signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'A'.repeat(86) } } };
+              signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: 'A'.repeat(4412) } } };
         },
         openTunnel: async request => {
           if (metadata === 'tunnel start failed' && brokerOpens === 1) {

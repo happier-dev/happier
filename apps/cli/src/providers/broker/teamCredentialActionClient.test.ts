@@ -44,7 +44,7 @@ function opened(): Extract<ProviderBrokerActionOpenResponseV3, { ok: true }> {
         declaration: { version: '1.0.0', manifestDigestSha256: `sha256:${'a'.repeat(64)}` },
         initiator: { accountId: 'requester', machineId: 'consumer', endpointId: 'a'.repeat(64) },
         target: { custodianAccountId: 'custodian', machineId: 'broker', endpointId: 'b'.repeat(64) } },
-      signature: { alg: 'Ed25519', keyId: 'key', valueBase64Url: Buffer.alloc(64).toString('base64url') },
+      signature: { alg: 'ml-dsa-65', keyId: 'key', valueBase64Url: Buffer.alloc(3309).toString('base64url') },
     },
     target: { custodianAccountId: 'custodian', brokerMachineId: 'broker', endpointId: 'b'.repeat(64),
       endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } },

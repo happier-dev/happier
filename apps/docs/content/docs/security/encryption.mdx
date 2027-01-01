@@ -93,8 +93,8 @@ Existing sign-in tokens follow the usual expiry and revocation rules.
 
 Once your Account has its new keys, it signs in with ML-DSA-65, a post-quantum
 signature, and so do your computers. An Account with encryption off that signs in with
-a recovery key gets the new signature key too, and no encryption keys. Connection
-permissions still use Ed25519 signatures, which are not post-quantum.
+a recovery key gets the new signature key too, and no encryption keys. The permissions
+for connections between your devices and computers are signed with ML-DSA-65 too.
 
 Replacing your recovery key gives new writes fresh keys and keeps your history
 readable. It signs you out everywhere: sign in to the app again with the new key, or

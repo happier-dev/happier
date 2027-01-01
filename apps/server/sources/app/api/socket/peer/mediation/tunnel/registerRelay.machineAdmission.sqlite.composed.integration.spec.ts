@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { Server } from 'socket.io';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import {
     MACHINE_PLAIN_DATA_KEY_MARKER, PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2, PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT,
     createPeerTcpTunnelRelayAuthorizationSigningInputV2, decodeBase64, decodePeerTcpTunnelBinaryFrameV2,
@@ -43,7 +43,7 @@ describe('Tunnel current Machine admission (real SQLite)', () => {
         } });
         const io = Object.assign(new EventEmitter(), { to, local: { to }, sockets: { sockets: new Map() } });
         const coordinator = createPeerTcpTunnelRelayCoordinator({ io: io as unknown as Server, config: { mode: 'memory' } });
-        const key = tweetnacl.sign.keyPair();
+        const key = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(102)), secretKey: new Uint8Array(32).fill(102) };
         const tunnelId = randomUUID();
         const destination = { host: '127.0.0.1', port: 3000 };
         const payload = {
@@ -61,8 +61,8 @@ describe('Tunnel current Machine admission (real SQLite)', () => {
             scopeUserId: owner.id, relaySocketId: socket.id,
             open: { v: 1, kind: 'open', tunnelId, targetMachineId: machine.id, routeKind: 'server_relay', destination,
                 selectedEncoding: PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2, relayAuthorization: { payload, signature: {
-                    keyId: 'current-admission', alg: 'Ed25519',
-                    valueBase64Url: Buffer.from(tweetnacl.sign.detached(new TextEncoder().encode(createPeerTcpTunnelRelayAuthorizationSigningInputV2(payload)), key.secretKey)).toString('base64url'),
+                    keyId: 'current-admission', alg: 'ml-dsa-65',
+                    valueBase64Url: Buffer.from(signMlDsa65(new TextEncoder().encode(createPeerTcpTunnelRelayAuthorizationSigningInputV2(payload)), key.secretKey)).toString('base64url'),
                 } } },
             send: (_event, envelope) => { pending = Promise.resolve(send(envelope)); },
             onEnvelope: handler => { receive = handler; return () => { receive = null; }; },
@@ -104,7 +104,7 @@ describe('Tunnel current Machine admission (real SQLite)', () => {
         } });
         const coordinator = createPeerTcpTunnelRelayCoordinator({ io: io as unknown as Server, config: { mode: 'memory' } });
         const socket = createFakeSocket({ id: randomUUID(), data: { clientType: 'user-scoped' } });
-        const key = tweetnacl.sign.keyPair();
+        const key = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
         const tunnelId = randomUUID();
         const destination = { host: '127.0.0.1', port: 3000 };
         const payload = {
@@ -113,8 +113,8 @@ describe('Tunnel current Machine admission (real SQLite)', () => {
             maxFrameBytes: 64 * 1024, iat: 900, exp: 61_000, aud: 'happier-tcp-tunnel-relay-authorization' as const,
         };
         const relayAuthorization = { payload, signature: {
-            keyId: 'current-admission', alg: 'Ed25519' as const,
-            valueBase64Url: Buffer.from(tweetnacl.sign.detached(new TextEncoder().encode(createPeerTcpTunnelRelayAuthorizationSigningInputV2(payload)), key.secretKey)).toString('base64url'),
+            keyId: 'current-admission', alg: 'ml-dsa-65' as const,
+            valueBase64Url: Buffer.from(signMlDsa65(new TextEncoder().encode(createPeerTcpTunnelRelayAuthorizationSigningInputV2(payload)), key.secretKey)).toString('base64url'),
         } };
         registerPeerTcpTunnelRelaySocketHandler(owner.id, socket, {
             io, coordinator, nowMs: () => 1000, serverRoutedEnabled: true, allowedPorts: [3000],

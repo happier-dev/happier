@@ -50,7 +50,7 @@ import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/acti
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import * as irohNative from '@happier-dev/iroh-native/node';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { createServer } from 'node:net';
 import { createHash, randomUUID } from 'node:crypto';
 import { DirectRouteGrantRequestV2Schema, DirectRouteGrantPayloadV2Schema, createDirectRouteGrantSigningInputV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
@@ -761,7 +761,7 @@ describe('exact-machine filesystem Actions', () => {
         happierHomeDir: builderHome, serverId: fixture.profileId, environmentId });
       const originDeploymentId = local ? job.deploymentId : 'original-build';
       vi.spyOn(persistence, 'readStoredCredentialsForServerId').mockResolvedValue(fixture.ann);
-      const issuer = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(87));
+      const issuer = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(87)), secretKey: new Uint8Array(32).fill(87) };
       const trustRoot = { keyId: 'archive-home', publicKey: Buffer.from(issuer.publicKey).toString('base64url') };
       const nativeFetch = globalThis.fetch;
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args: Parameters<typeof fetch>) => {
@@ -779,8 +779,8 @@ describe('exact-machine filesystem Actions', () => {
         const now = Date.now();
         const payload = DirectRouteGrantPayloadV2Schema.parse({ ...binding, grantId: `archive-grant-${now}`, accountId: 'ann',
           iat: now, exp: now + ttlMs, aud: 'happier-daemon-route-grant', proofKind: kind });
-        return { status: 200, data: { ok: true, grant: { payload, signature: { alg: 'Ed25519', keyId: trustRoot.keyId,
-          valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), issuer.secretKey)).toString('base64url') } } } };
+        return { status: 200, data: { ok: true, grant: { payload, signature: { alg: 'ml-dsa-65', keyId: trustRoot.keyId,
+          valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), issuer.secretKey)).toString('base64url') } } } };
       });
       const requesterAuthorization = local ? await projectRequesterAccountActionAuthorization({
         authorization: fixture.root, serverIdentityId: fixture.homeIdentityId,
@@ -1681,7 +1681,7 @@ describe('exact-machine filesystem Actions', () => {
         const spec = getActionSpec(ActionIdSchema.parse(id));
         return { actionId: spec.id, title: spec.title, operation: spec.operation };
       } });
-    const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const signingKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(7)), secretKey: new Uint8Array(32).fill(7) };
     const endpointId = 'b'.repeat(64);
     const tunnels: Awaited<ReturnType<typeof startAdmittedTransferTcpProxy>>[] = [];
     const home = (url: string) => new URL(url).hostname.split('.')[0];
@@ -1735,8 +1735,8 @@ describe('exact-machine filesystem Actions', () => {
       const now = Date.now();
       const payload = DirectRouteGrantPayloadV2Schema.parse({ ...binding, accountId: account(id), grantId: `${id}-grant`,
         iat: now, exp: now + ttlMs, aud: 'happier-daemon-route-grant', proofKind: kind });
-      return { status: 200, data: { ok: true, grant: { payload, signature: { alg: 'Ed25519', keyId: 'home-key',
-        valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), signingKey.secretKey)).toString('base64url') } } } };
+      return { status: 200, data: { ok: true, grant: { payload, signature: { alg: 'ml-dsa-65', keyId: 'home-key',
+        valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), signingKey.secretKey)).toString('base64url') } } } };
     });
     const nativeFetch = globalThis.fetch;
     const network = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {

@@ -106,10 +106,10 @@ async function enableDirectRoute(method: string) {
                 v: 2, grantId: 'r16-grant', accountId: 'account-a', machineId: 'machine-1',
                 flowKind: 'machine_rpc', routeKind: 'loopback_direct', scope: request.scope,
                 iat: now, exp: now + 300_000, aud: 'happier-daemon-route-grant',
-                endpointFingerprint: endpoint.endpointFingerprint, proofKind: 'ephemeral_ed25519',
+                endpointFingerprint: endpoint.endpointFingerprint, proofKind: 'ephemeral_ml_dsa_65',
                 ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url,
-            }, signature: { keyId: 'r16-key', alg: 'Ed25519',
-                valueBase64Url: Buffer.from(new Uint8Array(64).fill(2)).toString('base64url') } } });
+            }, signature: { keyId: 'r16-key', alg: 'ml-dsa-65',
+                valueBase64Url: Buffer.from(new Uint8Array(3309).fill(2)).toString('base64url') } } });
         }
         return url.pathname === '/v1/machines/machine-1'
             ? Response.json({ machine: { id: 'machine-1', dataEncryptionKey: null } }) : null;

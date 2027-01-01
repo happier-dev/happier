@@ -5,7 +5,7 @@ import {
     PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2,
     PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT,
 } from '@happier-dev/protocol';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { describe, expect, it, vi } from 'vitest';
 import * as registerRelayModule from './registerRelay';
 import { eventRouter } from '@/app/events/eventRouter';
@@ -125,7 +125,7 @@ function createIsolatedReplicaCoordinator(
     };
 }
 
-const relayKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(6));
+const relayKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(6)), secretKey: new Uint8Array(32).fill(6) };
 const relayAuthorizationTrustRoots = [{
     keyId: 'relay_key_1',
     publicKey: Buffer.from(relayKeyPair.publicKey).toString('base64url'),
@@ -177,9 +177,9 @@ function createRelayAuthorization(
         payload,
         signature: {
             keyId: 'relay_key_1',
-            alg: 'Ed25519',
+            alg: 'ml-dsa-65',
             valueBase64Url: overrides?.signatureBase64Url
-                ?? Buffer.from(tweetnacl.sign.detached(
+                ?? Buffer.from(signMlDsa65(
                     new TextEncoder().encode(createPeerTcpTunnelRelayAuthorizationSigningInputV2(payload)),
                     relayKeyPair.secretKey,
                 )).toString('base64url'),
@@ -892,7 +892,7 @@ describe('registerPeerTcpTunnelRelaySocketHandler', () => {
                 open: {
                     ...createOpenEnvelope('tun_bad_signature').frame.open,
                     relayAuthorization: createRelayAuthorization('tun_bad_signature', destination, {
-                        signatureBase64Url: Buffer.from(new Uint8Array(64).fill(1)).toString('base64url'),
+                        signatureBase64Url: Buffer.from(new Uint8Array(3309).fill(1)).toString('base64url'),
                     }),
                 },
             },

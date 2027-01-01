@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { PassThrough } from 'node:stream';
 import { once } from 'node:events';
 
+import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature';
 import {
     createDirectRouteGrantSigningInputV2,
-    createEphemeralPeerRouteProofHandleV2,
     createSpeechTranscriptionApplicationAuthorityDigestV1,
     PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2,
     type DirectRouteGrantPayloadV2,
@@ -29,7 +29,7 @@ function toBase64Url(bytes: Uint8Array): string {
 }
 
 const signingSeed = new Uint8Array(32).fill(7);
-const signingKeyPair = tweetnacl.sign.keyPair.fromSeed(signingSeed);
+const signingKeyPair = { publicKey: deriveMlDsa65PublicKey(signingSeed), secretKey: signingSeed };
 
 function createOpen(
     overrides: Partial<PeerTcpTunnelOpenV2> = {},
@@ -41,13 +41,13 @@ function createOpen(
         flowKind: scope.kind, routeKind: 'loopback_direct',
         scope,
         iat: 1_000, exp: 601_000, aud: 'happier-daemon-route-grant', endpointFingerprint: 'endpoint_1',
-        proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: handle.publicKeyBase64Url,
+        proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: handle.publicKeyBase64Url,
     };
     const grant = {
         payload,
         signature: {
-            keyId: 'key_1', alg: 'Ed25519' as const,
-            valueBase64Url: toBase64Url(tweetnacl.sign.detached(
+            keyId: 'key_1', alg: 'ml-dsa-65' as const,
+            valueBase64Url: toBase64Url(signMlDsa65(
                 Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'), signingKeyPair.secretKey,
             )),
         },
@@ -100,10 +100,10 @@ describe('openPeerTcpTunnel', () => {
             scope: { kind: 'tcp_tunnel', tunnelId: 'viewer-tunnel', allowedPorts: [5173], preview: binding },
             iat: 1_000, exp: null, aud: 'happier-daemon-route-grant', endpointFingerprint: 'b'.repeat(64),
             iroh: { initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, target: { machineId: 'machine_1', endpointId: 'b'.repeat(64) }, operationKind: 'tcp_tunnel' },
-            proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: handle.publicKeyBase64Url,
+            proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: handle.publicKeyBase64Url,
         };
-        const grant = { payload, signature: { keyId: 'key_1', alg: 'Ed25519' as const,
-            valueBase64Url: toBase64Url(tweetnacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), signingKeyPair.secretKey)) } };
+        const grant = { payload, signature: { keyId: 'key_1', alg: 'ml-dsa-65' as const,
+            valueBase64Url: toBase64Url(signMlDsa65(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), signingKeyPair.secretKey)) } };
         const input = {
             open: { v: 2, kind: 'open', tunnelId: 'viewer-tunnel', targetMachineId: 'machine_1', routeKind: 'iroh_peer',
                 destination: { host: '127.0.0.1', port: 5173 }, grant, proof: handle.sign(grant) },
@@ -148,10 +148,10 @@ describe('openPeerTcpTunnel', () => {
             } },
             iat: 1_000, exp: null, aud: 'happier-daemon-route-grant', endpointFingerprint: 'b'.repeat(64),
             iroh: { initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, target: { machineId: 'machine_1', endpointId: 'b'.repeat(64) }, operationKind: 'tcp_tunnel' },
-            proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: handle.publicKeyBase64Url,
+            proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: handle.publicKeyBase64Url,
         };
-        const grant = { payload, signature: { keyId: 'key_1', alg: 'Ed25519' as const,
-            valueBase64Url: toBase64Url(tweetnacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), signingKeyPair.secretKey)) } };
+        const grant = { payload, signature: { keyId: 'key_1', alg: 'ml-dsa-65' as const,
+            valueBase64Url: toBase64Url(signMlDsa65(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), signingKeyPair.secretKey)) } };
         try {
             const result = await mod.openPeerTcpTunnel({
                 open: { v: 2, kind: 'open', tunnelId: 'preview-tunnel', targetMachineId: 'machine_1', routeKind: 'iroh_peer',
@@ -193,13 +193,13 @@ describe('openPeerTcpTunnel', () => {
                 target: { machineId: 'machine_1', endpointId: 'b'.repeat(64) },
                 operationKind: 'tcp_tunnel' as const,
             } } : {}),
-            proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: handle.publicKeyBase64Url,
+            proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: handle.publicKeyBase64Url,
         };
         const grant = {
             payload,
             signature: {
-                keyId: 'key_1', alg: 'Ed25519' as const,
-                valueBase64Url: toBase64Url(tweetnacl.sign.detached(
+                keyId: 'key_1', alg: 'ml-dsa-65' as const,
+                valueBase64Url: toBase64Url(signMlDsa65(
                     Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'), signingKeyPair.secretKey,
                 )),
             },

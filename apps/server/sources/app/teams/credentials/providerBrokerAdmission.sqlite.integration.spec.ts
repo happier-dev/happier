@@ -3,6 +3,7 @@ import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/action
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { routeGrantKeyFixture } from '@/app/machines/peer/mediation/routeGrantKey.testkit';
 import { Server, type Socket } from 'socket.io';
 
 import {
@@ -274,7 +275,7 @@ async function createBrokerFixture(
         },
         operationProtocolCapabilitiesRevision: 1,
     } });
-    const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+    const signingKey = routeGrantKeyFixture(new Uint8Array(32).fill(41));
     const workerPresence = { state: 'partial' as const, machineIds: new Set([worker.id]) };
     const brokerPresence = { state: 'partial' as const, machineIds: new Set([broker.id]) };
     type FixtureResource = Readonly<{ id: string; revision: number; sourceBindingJson: string }>;
@@ -1586,7 +1587,7 @@ describe('Team credential Provider broker admission', () => {
         const session = await db.session.create({ data: { id: `personal-session-${account.id}`, tag: account.id,
             accountId: account.id, metadata: '{}', active: true } });
         await db.accessKey.create({ data: { accountId: account.id, machineId: worker.id, sessionId: session.id, data: '{}' } });
-        const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+        const key = routeGrantKeyFixture(new Uint8Array(32).fill(41));
         const verifyAuthority = (authority: unknown) => verifyProviderBrokerRouteGrantSignatureV2({ authority, nowMs: 100,
             trustRoots: [{ keyId: 'personal-home', publicKey: Buffer.from(key.publicKey).toString('base64url'), expiresAt: null }] });
         const connectedPresence = { state: 'partial' as const, machineIds: new Set([worker.id, hub.id]) };
@@ -1809,7 +1810,7 @@ describe('Team credential Provider broker admission', () => {
                 return { initiatorPresence: { state: 'partial' as const, machineIds: new Set([fixture.worker.id]) },
                     targetPresence: { state: 'partial' as const, machineIds: new Set([hub.id]) } };
             } };
-        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(49));
+        const signing = routeGrantKeyFixture(new Uint8Array(32).fill(49));
         const verifyAuthority = (authority: unknown) => verifyProviderBrokerRouteGrantSignatureV2({ authority, nowMs: 100,
             trustRoots: [{ keyId: common.homeId, publicKey: Buffer.from(signing.publicKey).toString('base64url'), expiresAt: null }] });
         const opened = await openAccountConnectionProviderBroker({ ...common, tokenEpoch: 0, nowMs: 100,
@@ -1865,7 +1866,7 @@ describe('Team credential Provider broker admission', () => {
                 irohMachineEndpoint: { protocolVersions: [1], endpointId: '3'.repeat(64) } },
             operationProtocolCapabilitiesRevision: 1,
         } });
-        const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(47));
+        const key = routeGrantKeyFixture(new Uint8Array(32).fill(47));
         const verifyAuthority = (authority: unknown) => verifyProviderBrokerRouteGrantSignatureV2({ authority, nowMs: 100,
             trustRoots: [{ keyId: 'personal-transaction-home', publicKey: Buffer.from(key.publicKey).toString('base64url'), expiresAt: null }] });
         let presenceReads = 0;
@@ -1946,7 +1947,7 @@ describe('Team credential Provider broker admission', () => {
                 return { initiatorPresence: { state: 'partial' as const, machineIds: new Set([fixture.worker.id]) },
                     targetPresence: { state: 'partial' as const, machineIds: new Set([hub.id]) } };
             } };
-        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51));
+        const signing = routeGrantKeyFixture(new Uint8Array(32).fill(51));
         const verifyAuthority = (authority: unknown) => verifyProviderBrokerRouteGrantSignatureV2({ authority, nowMs: 100,
             trustRoots: [{ keyId: common.homeId, publicKey: Buffer.from(signing.publicKey).toString('base64url'), expiresAt: null }] });
         const opened = await openAccountConnectionProviderBroker({ ...common, tokenEpoch: 0, nowMs: 100,
@@ -2204,7 +2205,7 @@ describe('Team credential Provider broker admission', () => {
         await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
         const eligibilityDemand: string[][] = [];
         const projectionDemand: string[] = [];
-        const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+        const signingKey = routeGrantKeyFixture(new Uint8Array(32).fill(41));
         const opened = await openTeamCredentialProviderBroker({
             actorAccountId: fixture.requester.id, authentication: TEST_AUTHENTICATION,
             request: {
@@ -2782,7 +2783,7 @@ describe('Team credential Provider broker admission', () => {
         await expect(tryOpen(openRequest, projection(true))).resolves.toMatchObject(unavailable('provider_catalog_unavailable'));
         expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(0);
 
-        const currentnessSigningKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+        const currentnessSigningKey = routeGrantKeyFixture(new Uint8Array(32).fill(29));
         await db.session.update({ where: { id: session.id }, data: { active: false } });
         let inactiveProjectionReads = 0;
         await expect(openTeamCredentialProviderBroker({
@@ -2832,7 +2833,7 @@ describe('Team credential Provider broker admission', () => {
         })).resolves.toMatchObject({ ok: true, target: { brokerMachineId: broker.id } });
         expect(presenceReads).toBe(1);
 
-        const detachedSigningKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(30));
+        const detachedSigningKey = routeGrantKeyFixture(new Uint8Array(32).fill(30));
         await db.session.update({ where: { id: session.id }, data: { active: false } });
         const detachedOpen = await openTeamCredentialProviderBroker({
             actorAccountId: requester.id,
@@ -2997,7 +2998,7 @@ describe('Team credential Provider broker admission', () => {
             where: { teamCredentialResourceId: resource.id, externalKey: 'detached-active-generation' },
         });
 
-        const runSigningKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+        const runSigningKey = routeGrantKeyFixture(new Uint8Array(32).fill(31));
         await expect(openTeamCredentialProviderBroker({
             actorAccountId: requester.id,
             authentication: TEST_AUTHENTICATION,
@@ -3447,7 +3448,7 @@ describe('Team credential Provider broker admission', () => {
             brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
             nowMs: 1,
             grantId: crypto.randomUUID(),
-            signingKey: { keyId: 'fixture-home', secretKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43)).secretKey },
+            signingKey: { keyId: 'fixture-home', secretKey: routeGrantKeyFixture(new Uint8Array(32).fill(43)).secretKey },
             readProviderProjection: async () => fixtureProviderProjection('connection-policy'),
         });
         const opened = await open();
@@ -3580,7 +3581,7 @@ describe('Team credential Provider broker admission', () => {
             grantId: `grant-revision-${requester.id}`,
             signingKey: {
                 keyId: 'fixture-home',
-                secretKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43)).secretKey,
+                secretKey: routeGrantKeyFixture(new Uint8Array(32).fill(43)).secretKey,
             },
             readProviderProjection: async () => fixtureProviderProjection('connection-revision'),
         });
@@ -3783,7 +3784,7 @@ describe('Team credential Provider broker admission', () => {
                 }],
             }],
         };
-        const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+        const signingKey = routeGrantKeyFixture(new Uint8Array(32).fill(41));
         expect(() => DaemonProviderModelProjectionResponseV1Schema.parse(projection)).not.toThrow();
 
         await db.machinePoolMember.update({

@@ -159,7 +159,7 @@ it.skipIf(!executable).each(['producer', 'relay'] as const)(
                         routeKind: 'server_relay', sourceMachineId: 'machine', targetMachineId: 'viewer', streamId,
                         streamFamily: 'browser.streamed', sourceId, iat: now, exp: now + 150_000,
                         aud: 'happier-live-stream-relay-authorization' },
-                        signature: { keyId: 'key', alg: 'Ed25519', valueBase64Url: 'AQID' } } }, 'present_user'))
+                        signature: { keyId: 'key', alg: 'ml-dsa-65', valueBase64Url: 'AQID' } } }, 'present_user'))
                     .toEqual({ ok: true, streamId });
                 stopViewer = () => relay.stop(streamId);
             }

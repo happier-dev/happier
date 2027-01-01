@@ -816,7 +816,7 @@ describe('production Ephemeral Runner composition under an e2ee bootstrap', () =
           consumer: { kind: 'session' as const, sessionId: 'session-1' },
           application: applicationBinding,
         },
-        signature: { alg: 'Ed25519' as const, keyId: 'home', valueBase64Url: 'A'.repeat(86) },
+        signature: { alg: 'ml-dsa-65' as const, keyId: 'home', valueBase64Url: 'A'.repeat(4412) },
       },
       target: {
         custodianAccountId: 'account-2',

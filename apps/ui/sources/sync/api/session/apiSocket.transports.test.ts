@@ -157,7 +157,7 @@ describe('apiSocket transports and roles', () => {
                 targetMachineId: machineId, flowKind: 'live_stream', routeKind: 'server_relay', streamId,
                 streamFamily: 'screen', sourceId: 'computer-display', iat: Date.now(), exp: Date.now() + 60_000,
                 aud: 'happier-live-stream-relay-authorization' },
-                signature: { keyId: 'relay', alg: 'Ed25519', valueBase64Url: 'AbCdEf012_-' } },
+                signature: { keyId: 'relay', alg: 'ml-dsa-65', valueBase64Url: 'AbCdEf012_-' } },
         };
         const input: UseSimulatorRelayIngestionInput = {
             transport: { send: (_event, envelope) => apiSocket.sendMachineLiveStreamRelayEnvelope(envelope),

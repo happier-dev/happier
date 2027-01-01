@@ -1,15 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { request as requestHttp } from 'node:http';
 import { connect, createServer } from 'node:net';
 
+import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature';
 import {
   DIRECT_ROUTE_GRANT_AUDIENCE_V1,
   createDirectRouteGrantSigningInputV2,
   createTcpTunnelServiceExportCommitmentV1,
-  createEphemeralPeerRouteProofHandleV2,
   IrohMachineHandshakeV1Schema,
   PEER_MEDIATION_RECEIPTS,
   PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2,
@@ -57,7 +57,7 @@ function createCurrentProof(grant: SignedDirectRouteGrantV2) {
   }
 }
 
-const DIRECT_PROOF_PUBLIC_KEY = toBase64Url(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey);
+const DIRECT_PROOF_PUBLIC_KEY = toBase64Url(deriveMlDsa65PublicKey(new Uint8Array(32).fill(9)));
 
 function createSignedMachineRpcGrant(input: Readonly<{
   signingSecretKey: Uint8Array;
@@ -83,15 +83,15 @@ function createSignedMachineRpcGrant(input: Readonly<{
     exp: 601_000,
     aud: 'happier-daemon-route-grant',
     endpointFingerprint: input.endpointFingerprint,
-    proofKind: 'ephemeral_ed25519',
+    proofKind: 'ephemeral_ml_dsa_65',
     ephemeralPublicKeyBase64Url: DIRECT_PROOF_PUBLIC_KEY,
   };
   return {
     payload,
     signature: {
       keyId: input.keyId,
-      alg: 'Ed25519',
-      valueBase64Url: toBase64Url(tweetnacl.sign.detached(
+      alg: 'ml-dsa-65',
+      valueBase64Url: toBase64Url(signMlDsa65(
         Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'),
         input.signingSecretKey,
       )),
@@ -124,15 +124,15 @@ function createSignedLiveStreamGrant(input: Readonly<{
     exp: 601_000,
     aud: 'happier-daemon-route-grant',
     endpointFingerprint: input.endpointFingerprint,
-    proofKind: 'ephemeral_ed25519',
+    proofKind: 'ephemeral_ml_dsa_65',
     ephemeralPublicKeyBase64Url: DIRECT_PROOF_PUBLIC_KEY,
   };
   return {
     payload,
     signature: {
       keyId: input.keyId,
-      alg: 'Ed25519',
-      valueBase64Url: toBase64Url(tweetnacl.sign.detached(
+      alg: 'ml-dsa-65',
+      valueBase64Url: toBase64Url(signMlDsa65(
         Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'),
         input.signingSecretKey,
       )),
@@ -151,14 +151,14 @@ function createSignedLiveStreamGrantV2(input: Readonly<{
     flowKind: 'live_stream', routeKind: 'loopback_direct',
     scope: { kind: 'live_stream', streamId: 'stream_v2', streamFamily: 'screen', maxBitrateBps: 64_000, maxDurationMs: 60_000 },
     iat: 1_000, exp: 601_000, aud: 'happier-daemon-route-grant', endpointFingerprint: input.endpointFingerprint,
-    proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: input.ephemeralPublicKeyBase64Url,
+    proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: input.ephemeralPublicKeyBase64Url,
   };
   return {
     payload,
     signature: {
       keyId: input.keyId,
-      alg: 'Ed25519' as const,
-      valueBase64Url: toBase64Url(tweetnacl.sign.detached(
+      alg: 'ml-dsa-65' as const,
+      valueBase64Url: toBase64Url(signMlDsa65(
         Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'), input.signingSecretKey,
       )),
     },
@@ -166,7 +166,7 @@ function createSignedLiveStreamGrantV2(input: Readonly<{
 }
 
 // --- machine/1 Iroh admission fixtures: canonical handshake + real signed V2 `iroh_peer` grant ---
-const IROH_SIGNING_KEY_PAIR = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+const IROH_SIGNING_KEY_PAIR = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(11)), secretKey: new Uint8Array(32).fill(11) };
 const IROH_TRUST_ROOTS = [{ keyId: 'iroh-key-1', publicKey: toBase64Url(IROH_SIGNING_KEY_PAIR.publicKey) }];
 // Strict endpoint-id grammar (64 lowercase hex = 32-byte Iroh endpoint identity).
 const IROH_SOURCE_ENDPOINT_ID = 'a'.repeat(64);
@@ -216,7 +216,7 @@ function createIrohMachineHandshake(input: Readonly<{
       target,
       operationKind: flow,
     },
-    proofKind: 'ephemeral_ed25519',
+    proofKind: 'ephemeral_ml_dsa_65',
     ephemeralPublicKeyBase64Url: '',
     ...input.grantOverrides,
   };
@@ -226,8 +226,8 @@ function createIrohMachineHandshake(input: Readonly<{
     payload: signedPayload,
     signature: {
       keyId: 'iroh-key-1',
-      alg: 'Ed25519',
-      valueBase64Url: toBase64Url(tweetnacl.sign.detached(
+      alg: 'ml-dsa-65',
+      valueBase64Url: toBase64Url(signMlDsa65(
         Buffer.from(createDirectRouteGrantSigningInputV2(signedPayload), 'utf8'),
         IROH_SIGNING_KEY_PAIR.secretKey,
       )),
@@ -310,7 +310,7 @@ describe('peer mediation loopback server', () => {
   });
 
   it('answers browser CORS and private-network preflight for signed loopback requests', async () => {
-    const grantKeyPair = tweetnacl.sign.keyPair();
+    const grantKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(109)), secretKey: new Uint8Array(32).fill(109) };
     const app = createPeerMediationLoopbackApp({
       nowMs: () => 2_000,
       expected: {
@@ -347,7 +347,7 @@ describe('peer mediation loopback server', () => {
   });
 
   it('verifies current direct live-stream grants before refusing the unavailable channel without capture', async () => {
-    const grantKeyPair = tweetnacl.sign.keyPair();
+    const grantKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(108)), secretKey: new Uint8Array(32).fill(108) };
     const grant = createSignedLiveStreamGrant({
       signingSecretKey: grantKeyPair.secretKey,
       keyId: 'grant-key-1',
@@ -454,7 +454,7 @@ describe('peer mediation loopback server', () => {
   });
 
   it('refuses a valid V2 direct live stream without capturing or consuming its grant when the channel is unavailable', async () => {
-    const grantKeyPair = tweetnacl.sign.keyPair();
+    const grantKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(107)), secretKey: new Uint8Array(32).fill(107) };
     const handle = createEphemeralPeerRouteProofHandleV2({
       randomBytes: (length) => new Uint8Array(length).fill(length === 32 ? 5 : 6),
     });
@@ -507,7 +507,7 @@ describe('peer mediation loopback server', () => {
 
     const invalidProof = await app.inject({
       method: 'POST', url: '/peer-mediation/v2/live-stream/start',
-      payload: { ...payload, proof: { ...proof, signatureBase64Url: toBase64Url(new Uint8Array(64)) } },
+      payload: { ...payload, proof: { ...proof, signatureBase64Url: toBase64Url(new Uint8Array(3309)) } },
     });
     expect(invalidProof.json()).toMatchObject({ v: 2, ok: false, reasonCode: 'proof_bad_signature' });
     const refused = await app.inject({ method: 'POST', url: '/peer-mediation/v2/live-stream/start', payload });
@@ -522,7 +522,7 @@ describe('peer mediation loopback server', () => {
   });
 
   it('refuses the unavailable direct live-stream channel without requiring a capture adapter', async () => {
-    const grantKeyPair = tweetnacl.sign.keyPair();
+    const grantKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(106)), secretKey: new Uint8Array(32).fill(106) };
     const grant = createSignedLiveStreamGrant({
       signingSecretKey: grantKeyPair.secretKey,
       keyId: 'grant-key-1',
@@ -728,7 +728,7 @@ describe('peer mediation loopback server', () => {
   });
 
   it('composes direct machine RPC JSON with its strict consumer after grant, proof, method policy, and endpoint binding verify', async () => {
-    const grantKeyPair = tweetnacl.sign.keyPair();
+    const grantKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(105)), secretKey: new Uint8Array(32).fill(105) };
     const grant = createSignedMachineRpcGrant({
       signingSecretKey: grantKeyPair.secretKey,
       keyId: 'grant-key-1',
@@ -828,7 +828,7 @@ describe('peer mediation loopback server', () => {
       env.patch({ HAPPIER_HOME_DIR: home });
       reloadConfiguration();
       try {
-        const grantKeyPair = tweetnacl.sign.keyPair();
+        const grantKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(104)), secretKey: new Uint8Array(32).fill(104) };
         const initMethod = RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT;
         const chunkMethod = RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK;
         const finalizeMethod = RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_FINALIZE;
@@ -899,7 +899,7 @@ describe('peer mediation loopback server', () => {
 
           const contentBase64 = audio.toString('base64');
           const params = { uploadId: init.uploadId, index: 0, contentBase64 };
-          const invalidProof = { ...createCurrentProof(grant), signatureBase64Url: toBase64Url(new Uint8Array(64).fill(8)) };
+          const invalidProof = { ...createCurrentProof(grant), signatureBase64Url: toBase64Url(new Uint8Array(3309).fill(8)) };
           const refused = await post(createRequestBody(chunkMethod, 'refused_voice_chunk', params, invalidProof));
           expect(refused.receipt).toMatchObject({ ok: false, reasonCode: 'nonce_bad_signature' });
 
@@ -962,7 +962,7 @@ describe('peer mediation loopback server', () => {
   });
 
   it('does not invoke direct machine RPC handlers for server-required methods', async () => {
-    const grantKeyPair = tweetnacl.sign.keyPair();
+    const grantKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(103)), secretKey: new Uint8Array(32).fill(103) };
     const grant = createSignedMachineRpcGrant({
       signingSecretKey: grantKeyPair.secretKey,
       keyId: 'grant-key-1',
@@ -1025,7 +1025,7 @@ describe('peer mediation loopback server', () => {
   });
 
   it('does not invoke direct machine RPC handlers when the request route differs from the verified grant route', async () => {
-    const grantKeyPair = tweetnacl.sign.keyPair();
+    const grantKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(102)), secretKey: new Uint8Array(32).fill(102) };
     const grant = createSignedMachineRpcGrant({
       signingSecretKey: grantKeyPair.secretKey,
       keyId: 'grant-key-1',
@@ -1089,7 +1089,7 @@ describe('peer mediation loopback server', () => {
 
   // SIMPLIFY-RPC-1109: each request verifies its proof without latching endpoint policy.
   it('refuses repeated invalid proofs and still admits a valid direct machine RPC request', async () => {
-    const grantKeyPair = tweetnacl.sign.keyPair();
+    const grantKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
     const grant = createSignedMachineRpcGrant({
       signingSecretKey: grantKeyPair.secretKey,
       keyId: 'grant-key-1',
@@ -1098,7 +1098,7 @@ describe('peer mediation loopback server', () => {
     });
     const badProof = {
       ...createCurrentProof(grant),
-      signatureBase64Url: toBase64Url(new Uint8Array(64).fill(8)),
+      signatureBase64Url: toBase64Url(new Uint8Array(3309).fill(8)),
     };
     const app = createPeerMediationLoopbackApp({
       nowMs: () => 2_000,

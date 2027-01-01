@@ -1,6 +1,5 @@
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
-import { DirectRouteGrantRequestV2Schema, SignedDirectRouteGrantV2Schema } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
-import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2';
+import { PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2, DirectRouteGrantRequestV2Schema, SignedDirectRouteGrantV2Schema } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { IrohMachineHandshakeV1Schema } from '@happier-dev/protocol/connectivity/iroh/machineHandshakeV1';
 import type { MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 
@@ -19,9 +18,12 @@ export async function mintFiniteAccountClientTransferHandshake<Endpoint extends 
   if (!target) throw new Error('Target Iroh endpoint is unavailable');
   const initiatorEndpointId = await input.resolveInitiatorEndpointId(target.relayUrls ?? []);
   input.signal?.throwIfAborted();
+  // The App loads the signature library on first use.
+  const { createEphemeralPeerRouteProofHandleV2 } = await import('@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature');
+  input.signal?.throwIfAborted();
   const proofHandle = createEphemeralPeerRouteProofHandleV2({ randomBytes: input.randomBytes });
   try {
-    const request = DirectRouteGrantRequestV2Schema.parse({ v: 2, kind: 'ephemeral_ed25519',
+    const request = DirectRouteGrantRequestV2Schema.parse({ v: 2, kind: PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2,
       ephemeralPublicKeyBase64Url: proofHandle.publicKeyBase64Url, machineId: input.machineId,
       flowKind: 'bounded_transfer', routeKind: 'iroh_peer', endpointFingerprint: target.endpointId,
       ttlMs: DIRECT_ROUTE_GRANT_TTL_MS.finiteTransferCarrier, scope: { kind: 'bounded_transfer', mode: 'carrier' },

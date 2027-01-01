@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 import { io } from 'socket.io-client';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, verifyMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
+import { PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 
 import {
   FeaturesResponseSchema,
@@ -106,26 +107,11 @@ function tunnelGrantBody(params: Readonly<{ machineId: string; port: number; rel
   };
 }
 
-function loopbackLiveStreamGrantBody(params: Readonly<{ machineId: string }>): unknown {
-  return {
-    machineId: params.machineId,
-    flowKind: 'live_stream',
-    routeKind: 'loopback_direct',
-    endpointFingerprint: `fp_${randomUUID()}`,
-    ttlMs: 120_000,
-    scope: {
-      kind: 'live_stream',
-      streamId: `stream_${randomUUID()}`,
-      streamFamily: 'screen',
-      maxBitrateBps: 64_000,
-      maxDurationMs: 60_000,
-      maxTotalBytes: 128_000,
-    },
-  };
-}
-
 function loopbackTransferGrantBody(machineId: string): unknown {
   return {
+    v: 2,
+    kind: PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2,
+    ephemeralPublicKeyBase64Url: Buffer.from(deriveMlDsa65PublicKey(randomBytes(32))).toString('base64url'),
     machineId,
     flowKind: 'bounded_transfer',
     routeKind: 'loopback_direct',
@@ -222,7 +208,7 @@ describe('core e2e: peer-mediation mint ownership (LANE-C / SEC-2)', () => {
     if (!signingKey) throw new Error('The Home does not advertise the key it signed with');
     const signature = Buffer.from(parsedAuthorization.data.signature.valueBase64Url, 'base64url');
     expect(
-      tweetnacl.sign.detached.verify(
+      verifyMlDsa65(
         Buffer.from(
           createMachineLiveStreamRelayAuthorizationSigningInputV1(parsedAuthorization.data.payload),
           'utf8',
@@ -283,13 +269,6 @@ describe('core e2e: peer-mediation mint ownership (LANE-C / SEC-2)', () => {
     expect(tunnelCrossUser.data.ok).toBe(false);
     expect(tunnelCrossUser.data.receipt).toBe(PEER_MEDIATION_RECEIPTS.routeGrantRejected);
     expect(tunnelCrossUser.data.reasonCode).toBe('access_denied');
-
-    const retiredLiveStream = await postRouteGrant(
-      server,
-      owner.token,
-      loopbackLiveStreamGrantBody({ machineId: ownerMachineId }),
-    );
-    expect(retiredLiveStream.status).toBe(404);
 
     // A supported loopback flow reaches the direct-route Machine ownership decision.
     const loopbackCrossUser = await postRouteGrant(

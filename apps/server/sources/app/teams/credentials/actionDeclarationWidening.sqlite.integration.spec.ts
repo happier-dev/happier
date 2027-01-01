@@ -1,6 +1,6 @@
 /** Composed real-SQLite negatives for declared optionsAction widening (adopted from SEC-BATCH-25-1204). */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import nacl from 'tweetnacl';
+import { routeGrantKeyFixture } from '@/app/machines/peer/mediation/routeGrantKey.testkit';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { encodePlainMachineStoredContent, decodeBase64, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { db } from '@/storage/db';
@@ -44,7 +44,7 @@ describe('SEC-25 optionsAction widening keeps cross-person and cross-plugin refu
         await db.accountPluginIntent.create({ data: { accountId: outsider.id, pluginId: 'example.cloud', enabled: true, writableCollections: [],
             desiredVersion: null, releaseLessDeclaration: (await db.accountPluginIntent.findUniqueOrThrow({
                 where: { accountId_pluginId: { accountId: shared.recipient.id, pluginId: 'example.cloud' } } })).releaseLessDeclaration as never } });
-        const keys = nacl.sign.keyPair();
+        const keys = routeGrantKeyFixture();
         const presence = async (accountId: string, machineId: string) => await getMachineDaemonPresenceInventory({
             accountId, machineIds: [machineId], io: { in: () => ({ fetchSockets: async () => [
                 { data: { clientType: 'machine-scoped', userId: accountId, machineId } }] }) } });

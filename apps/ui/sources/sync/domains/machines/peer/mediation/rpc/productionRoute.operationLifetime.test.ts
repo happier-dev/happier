@@ -16,13 +16,13 @@ const request: PeerMachineRpcDirectRequestV2 = {
             flowKind: 'machine_rpc', routeKind: 'loopback_direct',
             scope: { kind: 'machine_rpc', rpcScopeId: 'scope-a', allowedMethods: [RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ], maxIdleMs: 30_000 },
             iat: 1_000, exp: 301_000, aud: 'happier-daemon-route-grant', endpointFingerprint: 'endpoint-a',
-            proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: Buffer.alloc(32, 1).toString('base64url'),
+            proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: Buffer.alloc(1952, 1).toString('base64url'),
         },
-        signature: { keyId: 'key-a', alg: 'Ed25519', valueBase64Url: Buffer.alloc(64, 2).toString('base64url') },
+        signature: { keyId: 'key-a', alg: 'ml-dsa-65', valueBase64Url: Buffer.alloc(3309, 2).toString('base64url') },
     },
     proof: {
-        v: 2, kind: 'ephemeral_ed25519', signedGrantDigestBase64Url: Buffer.alloc(32, 1).toString('base64url'),
-        nonceBase64Url: 'nonce-a', signatureBase64Url: Buffer.alloc(64, 2).toString('base64url'),
+        v: 2, kind: 'ephemeral_ml_dsa_65', signedGrantDigestBase64Url: Buffer.alloc(32, 1).toString('base64url'),
+        nonceBase64Url: 'nonce-a', signatureBase64Url: Buffer.alloc(3309, 2).toString('base64url'),
     },
     routeKind: 'loopback_direct', flowKind: 'machine_rpc', endpointFingerprint: 'endpoint-a',
 };

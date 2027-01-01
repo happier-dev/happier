@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import {
     MACHINE_LIVE_STREAM_RELAY_AUTHORIZATION_AUDIENCE_V1,
     MACHINE_LIVE_STREAM_SOCKET_EVENT,
@@ -112,7 +112,7 @@ vi.mock('@/app/session/changeTracking/markSessionProjectionRecipientsChanged', (
     markSessionProjectionRecipientsChanged: vi.fn(async () => []),
 }));
 
-const relaySigningKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+const relaySigningKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(29)), secretKey: new Uint8Array(32).fill(29) };
 const relayTrustRoots = [{
     keyId: 'w30m-key-1',
     publicKey: Buffer.from(relaySigningKeyPair.publicKey).toString('base64url'),
@@ -143,8 +143,8 @@ function buildSignedRelayAuthorization(streamId: string, nowMs = 1_000_000) {
         payload,
         signature: {
             keyId: 'w30m-key-1',
-            alg: 'Ed25519' as const,
-            valueBase64Url: Buffer.from(tweetnacl.sign.detached(signingInput, relaySigningKeyPair.secretKey)).toString('base64url'),
+            alg: 'ml-dsa-65' as const,
+            valueBase64Url: Buffer.from(signMlDsa65(signingInput, relaySigningKeyPair.secretKey)).toString('base64url'),
         },
     };
 }

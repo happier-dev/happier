@@ -2,10 +2,11 @@ import { once } from 'node:events';
 import { createServer, type Socket } from 'node:net';
 import { expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import type { WebSocket } from 'ws';
-import { createDirectRouteGrantSigningInputV2, createEphemeralPeerRouteProofHandleV2,
-    encodePeerTcpTunnelBinaryFrameV2, createTcpTunnelServiceExportCommitmentV1, type DirectRouteGrantPayloadV2,
-    type TcpTunnelServiceExportBindingV1 } from '@happier-dev/protocol';
+import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature';
+import { createDirectRouteGrantSigningInputV2, encodePeerTcpTunnelBinaryFrameV2, createTcpTunnelServiceExportCommitmentV1, type DirectRouteGrantPayloadV2,
+    type TcpTunnelServiceExportBindingV1  } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MACHINE_ACCESS_LOSS_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -53,7 +54,7 @@ it.each(['requester access loss', 'applied export retirement'] as const)(
                 installationId: 'installation-c', privateKey: nacl.sign.keyPair.fromSeed(custody.installations[0]!.seed).secretKey,
                 targetMachineId: host.machineId,
             });
-            const key = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+            const key = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(7)), secretKey: new Uint8Array(32).fill(7) };
             const endpointId = 'b'.repeat(64);
             const app = createPeerMediationLoopbackApp({ nowMs: () => 2_000, expected: {
                 accountId: 'custodian', machineId: host.machineId, flowKind: 'tcp_tunnel', routeKind: 'iroh_peer', endpointFingerprint: endpointId,
@@ -71,12 +72,12 @@ it.each(['requester access loss', 'applied export retirement'] as const)(
                 const payload: DirectRouteGrantPayloadV2 = { v: 2, grantId: id, accountId, machineId: host.machineId,
                     flowKind: 'tcp_tunnel', routeKind: 'iroh_peer', scope: { kind: 'tcp_tunnel', tunnelId: id,
                         allowedPorts: [binding.destination.port], serviceExport: { commitment: createTcpTunnelServiceExportCommitmentV1(binding, nonce) } }, iat: 1_000, exp: 61_000,
-                    aud: 'happier-daemon-route-grant', endpointFingerprint: endpointId, proofKind: 'ephemeral_ed25519',
+                    aud: 'happier-daemon-route-grant', endpointFingerprint: endpointId, proofKind: 'ephemeral_ml_dsa_65',
                     ephemeralPublicKeyBase64Url: proof.publicKeyBase64Url, iroh: { operationKind: 'tcp_tunnel',
                         initiator: { kind: 'machine', machineId: 'consumer', endpointId: 'a'.repeat(64) },
                         target: { machineId: host.machineId, endpointId } } };
-                const grant = { payload, signature: { keyId: 'key', alg: 'Ed25519' as const,
-                    valueBase64Url: Buffer.from(nacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), key.secretKey)).toString('base64url') } };
+                const grant = { payload, signature: { keyId: 'key', alg: 'ml-dsa-65' as const,
+                    valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), key.secretKey)).toString('base64url') } };
                 try { return { v: 2, kind: 'open', tunnelId: id, targetMachineId: host.machineId, routeKind: 'iroh_peer',
                     destination: binding.destination, serviceExport: { binding, nonce }, grant, proof: proof.sign(grant) }; }
                 finally { proof.dispose(); }

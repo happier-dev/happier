@@ -1,13 +1,13 @@
-import tweetnacl from 'tweetnacl';
 import { describe, expect, it } from 'vitest';
 
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '../../../crypto/mlDsa65.js';
 import { verifyRouteGrantSignature } from './routeGrantSignature';
 
 const toBase64Url = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
 
 function fixture() {
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21));
-  const other = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22));
+  const key = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(21)), secretKey: new Uint8Array(32).fill(21) };
+  const other = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(22)) };
   const signingInput = '{"grantId":"grant-1"}';
   return {
     key,
@@ -16,7 +16,7 @@ function fixture() {
       signingInput,
       signature: {
         keyId: 'retained',
-        valueBase64Url: toBase64Url(tweetnacl.sign.detached(new TextEncoder().encode(signingInput), key.secretKey)),
+        valueBase64Url: toBase64Url(signMlDsa65(new TextEncoder().encode(signingInput), key.secretKey)),
       },
       trustRoots: [
         { keyId: 'active', publicKey: toBase64Url(other.publicKey), expiresAt: null },
@@ -32,7 +32,7 @@ describe('verifyRouteGrantSignature', () => {
     expect(verifyRouteGrantSignature(fixture().input)).toEqual({ valid: true });
   });
 
-  it('refuses a key that is missing, past its end, or not an Ed25519 public key', () => {
+  it('refuses a key that is missing, past its end, or not an ML-DSA-65 public key', () => {
     const { input, key } = fixture();
     const publicKey = toBase64Url(key.publicKey);
     for (const trustRoots of [

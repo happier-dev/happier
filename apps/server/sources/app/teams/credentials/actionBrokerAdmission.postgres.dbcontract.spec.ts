@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import nacl from 'tweetnacl';
+import { routeGrantKeyFixture } from '@/app/machines/peer/mediation/routeGrantKey.testkit';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { db, getDbProviderFromEnv, initDbPostgres } from '@/storage/db';
@@ -106,7 +106,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('T
                         brokerPresence: await presence(shared.custodian.id, broker.id) };
                 },
                 nowMs: Date.now(), grantId: crypto.randomUUID(),
-                signingKey: { keyId: 'test-home', secretKey: nacl.sign.keyPair().secretKey },
+                signingKey: { keyId: 'test-home', secretKey: routeGrantKeyFixture().secretKey },
             });
             expect(opened).toMatchObject({ ok: true });
             expect(fences, 'The real admission must exercise the Account serialization fence').toBeGreaterThan(0);

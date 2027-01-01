@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature';
 import {
     createDirectRouteGrantSigningInputV2,
-    createEphemeralPeerRouteProofHandleV2,
     createSpeechTranscriptionApplicationAuthorityDigestV1,
     createPeerMediationObservabilityFlowStore,
     decodePeerTcpTunnelBinaryFrameV2,
@@ -15,7 +15,7 @@ import { Agent, request as httpRequest } from 'node:http';
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { WebSocket } from 'ws';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { localServicePreviewDirectBindingV1, type LocalServicePreviewDirectBindingV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import { createLocalServicePreviewRoutes } from '@/daemon/local/services/preview/routes';
 import {
@@ -61,7 +61,7 @@ const testVoiceMediaApplicationAuthority = {
         createSpeechTranscriptionApplicationAuthorityDigestV1('request_1'),
 };
 
-const routeGrantKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+const routeGrantKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(7)), secretKey: new Uint8Array(32).fill(7) };
 const routeTrustRoots = [{
     keyId: 'key_1',
     publicKey: Buffer.from(routeGrantKeyPair.publicKey).toString('base64url'),
@@ -112,7 +112,7 @@ function createSignedDirectOpen(input: Readonly<{
         exp: input.preview ? null : input.exp ?? 601_000,
         aud: 'happier-daemon-route-grant',
         endpointFingerprint,
-        proofKind: 'ephemeral_ed25519',
+        proofKind: 'ephemeral_ml_dsa_65',
         ephemeralPublicKeyBase64Url: proofHandle.publicKeyBase64Url,
         ...(input.preview ? { iroh: {
             initiator: { kind: 'account_client' as const, endpointId: 'a'.repeat(64) },
@@ -123,8 +123,8 @@ function createSignedDirectOpen(input: Readonly<{
         payload,
         signature: {
             keyId: 'key_1',
-            alg: 'Ed25519' as const,
-            valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+            alg: 'ml-dsa-65' as const,
+            valueBase64Url: Buffer.from(signMlDsa65(
                 Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'),
                 routeGrantKeyPair.secretKey,
             )).toString('base64url'),

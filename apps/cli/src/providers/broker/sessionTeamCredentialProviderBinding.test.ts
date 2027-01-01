@@ -33,7 +33,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { evaluateTeamCredentialRequestPolicyV1 } from './requestPolicyV1';
 import { PROVIDER_BROKER_ENDPOINT_PATH_HEADER, PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH } from './providerBrokerPrivateProtocol';
 import type { PluginApi } from '@happier-dev/plugin-sdk';
@@ -166,7 +166,7 @@ const authority = {
     consumer: { kind: 'session' as const, sessionId: 'session-1' },
     application: row.application,
   },
-  signature: { alg: 'Ed25519' as const, keyId: 'home', valueBase64Url: 'A'.repeat(86) },
+  signature: { alg: 'ml-dsa-65' as const, keyId: 'home', valueBase64Url: 'A'.repeat(4412) },
 };
 
 describe('Session Team credential Provider binding', () => {
@@ -201,9 +201,9 @@ describe('Session Team credential Provider binding', () => {
     }] }) };
     const occurrence = consumer.kind === 'execution_run' ? { executionRunOccurrenceId: 'occurrence-1' } : {};
     const payload = { ...authority.payload, application, consumer, ...occurrence };
-    const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+    const signingKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(11)), secretKey: new Uint8Array(32).fill(11) };
     const selectedAuthority = { payload, signature: { ...authority.signature,
-      valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+      valueBase64Url: Buffer.from(signMlDsa65(
         Buffer.from(createProviderBrokerRouteGrantSigningInputV1(payload)), signingKey.secretKey)).toString('base64url'),
     } };
     const policySnapshot = {
@@ -332,9 +332,9 @@ describe('Session Team credential Provider binding', () => {
       compatibilityOverrides: row.sourceFacts.compatibilityOverrides?.map(override => ({ ...override, agentTargetKey, protocol })),
     });
     const payload = { ...authority.payload, application };
-    const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+    const signingKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(11)), secretKey: new Uint8Array(32).fill(11) };
     const selectedAuthority = { payload, signature: { ...authority.signature,
-      valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+      valueBase64Url: Buffer.from(signMlDsa65(
         Buffer.from(createProviderBrokerRouteGrantSigningInputV1(payload)), signingKey.secretKey)).toString('base64url'),
     } };
     const policySnapshot = {
@@ -1744,10 +1744,10 @@ describe('Session Team credential Provider binding', () => {
       const diagnostic = vi.spyOn(logger, 'warnLocalFile');
       onTestFinished(() => diagnostic.mockRestore());
       const readFailureDiagnostic = vi.fn(async () => ({ closingSide: 'initiator' as const, closingStage: 'stream_decision' as const }));
-      const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+      const key = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(7)), secretKey: new Uint8Array(32).fill(7) };
       const payload = { ...authority.payload, issuedAt: 100, expiresAt: 10_000 };
-      const signed = { payload, signature: { alg: 'Ed25519' as const, keyId: 'home',
-        valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+      const signed = { payload, signature: { alg: 'ml-dsa-65' as const, keyId: 'home',
+        valueBase64Url: Buffer.from(signMlDsa65(
           Buffer.from(createProviderBrokerRouteGrantSigningInputV1(payload)), key.secretKey,
         )).toString('base64url') } };
       const opened = { ok: true as const, authority: signed,

@@ -1,4 +1,4 @@
-export * from './authorization.js';
+export * from './authorizationSchemas.js';
 export * from './encoding.js';
 export * from './v1.js';
 export * from './v2.js';

@@ -35,7 +35,7 @@ const relayAuthorization: MachineLiveStreamRelayAuthorizationV1 = {
         maxDurationMs: 60_000, maxTotalBytes: 128_000, iat: 1_000, exp: 61_000,
         aud: MACHINE_LIVE_STREAM_RELAY_AUTHORIZATION_AUDIENCE_V1,
     },
-    signature: { keyId: 'relay_key_1', alg: 'Ed25519', valueBase64Url: 'AbCdEf012_-' },
+    signature: { keyId: 'relay_key_1', alg: 'ml-dsa-65', valueBase64Url: 'AbCdEf012_-' },
 };
 
 async function withHeldFeatureResponse(run: (peer: {

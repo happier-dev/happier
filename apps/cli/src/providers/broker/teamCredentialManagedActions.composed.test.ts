@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import nacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { Server } from 'socket.io';
 import { beforeEach, beforeAll, describe, expect, it, onTestFinished, vi, type TestContext } from 'vitest';
 import { decodeBase64, encodeBase64, ExternalActionExecutionAuthorizationV1Schema, sealEncryptedDataKeyEnvelopeV1,
@@ -182,10 +183,10 @@ describe('Hetzner custodian guest host key admission', () => {
       source: { v: 1, kind: 'connected_account', credentialIncarnation: 'credential-row',
         target: { kind: 'account', account: { service: { pluginId: manifest.id, localId: 'hetzner-account' }, accountId: 'cloud' } } },
     });
-    const signingKey = nacl.sign.keyPair();
+    const signingKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
     const authority = SignedProviderBrokerActionRouteGrantV3Schema.parse({ payload, signature: {
-      alg: 'Ed25519', keyId: 'fixture-home',
-      valueBase64Url: Buffer.from(nacl.sign.detached(Buffer.from(createProviderBrokerActionRouteGrantSigningInputV3(payload)),
+      alg: 'ml-dsa-65', keyId: 'fixture-home',
+      valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createProviderBrokerActionRouteGrantSigningInputV3(payload)),
         signingKey.secretKey)).toString('base64url'),
     } });
     const unexpected = () => { throw new Error('Guest key refusal must precede credential access'); };

@@ -2,7 +2,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createServer, request as requestHttp } from 'node:http';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 
 import {
   createProviderBrokerRouteGrantSigningInputV1,
@@ -55,7 +55,7 @@ vi.mock('expo-updates', async () => {
 installVitestRnShim();
 const { presentSessionTeamCredentialDenial } = await import('../../../../../ui/sources/components/sessions/presentation/sessionTeamCredentialDenialPresentation');
 
-const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+const key = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(7)), secretKey: new Uint8Array(32).fill(7) };
 const root = { keyId: 'home', publicKey: Buffer.from(key.publicKey).toString('base64url') };
 const initiatorEndpoint = 'a'.repeat(64);
 const targetEndpoint = 'b'.repeat(64);
@@ -86,9 +86,9 @@ function authority(overrides: Partial<ProviderBrokerModelRouteGrantPayloadV1> = 
   return {
     payload,
     signature: {
-      alg: 'Ed25519',
+      alg: 'ml-dsa-65',
       keyId: 'home',
-      valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+      valueBase64Url: Buffer.from(signMlDsa65(
         Buffer.from(createProviderBrokerRouteGrantSigningInputV1(payload)),
         key.secretKey,
       )).toString('base64url'),
@@ -252,8 +252,8 @@ describe('createProviderBrokerMachineCarrierTunnelOpen', () => {
         consumer: { kind: 'execution_run', executionRunId: 'run-1' }, executionRunOccurrenceId: 'occurrence-1',
         application: authority().payload.application,
       };
-      return { payload, signature: { alg: 'Ed25519', keyId: root.keyId,
-        valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createProviderBrokerRouteGrantSigningInputV2(payload)), key.secretKey)).toString('base64url') } };
+      return { payload, signature: { alg: 'ml-dsa-65', keyId: root.keyId,
+        valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createProviderBrokerRouteGrantSigningInputV2(payload)), key.secretKey)).toString('base64url') } };
     };
     const opened = (signed: SignedProviderBrokerRouteGrantV2): Extract<ProviderBrokerAccountOpenResponseV2, { ok: true }> => ({
       ok: true, authority: signed, target: { custodianAccountId: 'account-worker', brokerMachineId: 'machine-broker',

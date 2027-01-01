@@ -7,7 +7,7 @@ import { createDeferred, waitForTestEvent } from '@/dev/testkit';
 import { installVoiceWebRtcBrowserBoundary, TestVoiceAudioContext } from '@/dev/testkit/harness/voiceWebRtcHarness';
 import { presentVoiceAgentFailure } from '@/voice/agent/presentVoiceAgentFailure.testSupport';
 import { readLocalConversationVoiceSettings, voiceSettingsParse, writeLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { createPeerTcpTunnelApplicationSubstreamSession } from '@happier-dev/peer-transport';
 import { decodePeerTcpTunnelBinaryFrameV2} from '@happier-dev/protocol/machines/peer/mediation/tunnel/v2';
 import { PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2} from '@happier-dev/protocol/machines/peer/mediation/tunnel/encoding';
@@ -103,9 +103,9 @@ describe('sender → Account-mode relay framing → daemon STT intake', () => {
       applicationAuthorityDigest: authority.applicationAuthorityDigest,
       iat: 1, exp: 60_001, aud: 'happier-tcp-tunnel-relay-authorization' as const,
     };
-    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5));
-    const relayAuthorization = { payload: authorizationPayload, signature: { keyId: 'fixture', alg: 'Ed25519' as const,
-      valueBase64Url: Buffer.from(tweetnacl.sign.detached(new TextEncoder().encode(createPeerTcpTunnelRelayAuthorizationSigningInputV2(authorizationPayload)), key.secretKey)).toString('base64url'),
+    const key = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(5)), secretKey: new Uint8Array(32).fill(5) };
+    const relayAuthorization = { payload: authorizationPayload, signature: { keyId: 'fixture', alg: 'ml-dsa-65' as const,
+      valueBase64Url: Buffer.from(signMlDsa65(new TextEncoder().encode(createPeerTcpTunnelRelayAuthorizationSigningInputV2(authorizationPayload)), key.secretKey)).toString('base64url'),
     } };
     const application = createPeerTcpTunnelApplicationSubstreamSession({ tunnelId: binding.tunnelId,
       maxBinaryHeaderBytes: maxFrameBytes, maxFrameBytes, maxConcurrentSubstreams: 1,

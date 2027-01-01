@@ -279,7 +279,7 @@ describe('SessionHostBridge current custom Agent (integration)', () => {
               initiator: { accountId: 'recipient', machineId: 'worker', endpointId: 'a'.repeat(64) },
               target: { custodianAccountId: 'custodian', machineId: 'broker', endpointId: 'b'.repeat(64) },
               consumer: request.consumer, application: request.application },
-              signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'A'.repeat(86) } } }),
+              signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: 'A'.repeat(4412) } } }),
           openTunnel: async () => {
             return { localPort: address.port, localCapability: 'synthetic-consumer-token', observedPath: 'direct',
               retire: async () => undefined, close: async () => undefined };

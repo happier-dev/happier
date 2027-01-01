@@ -67,7 +67,7 @@ describe('streamed browser human input composition', () => {
                     routeKind: 'server_relay', sourceMachineId: 'machine', targetMachineId: 'machine', streamId: 'human',
                     streamFamily: 'browser.streamed', sourceId, iat: now, exp: now + 60_000,
                     aud: 'happier-live-stream-relay-authorization' },
-                    signature: { keyId: 'key', alg: 'Ed25519', valueBase64Url: 'AQID' } } }, 'present_user'))
+                    signature: { keyId: 'key', alg: 'ml-dsa-65', valueBase64Url: 'AQID' } } }, 'present_user'))
                 .toEqual({ ok: true, streamId: 'human' });
             for (const listener of listeners) listener({ method: 'Page.screencastFrame', sessionId: 'cdp-page',
                 params: { sessionId: 1, data: 'AQID', metadata: { deviceWidth: 400, deviceHeight: 200 } } });

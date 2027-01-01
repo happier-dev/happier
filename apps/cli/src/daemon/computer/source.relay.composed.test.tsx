@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import {
   MACHINE_LIVE_STREAM_SOCKET_EVENT,
   MACHINE_LIVE_STREAM_RELAY_AUTHORIZATION_AUDIENCE_V1,
@@ -106,7 +106,7 @@ describe.skipIf(process.platform !== 'linux')('Computer capture through the serv
       emit: envelope => { jobs.push(async () => getSocketHandler(viewerSocket, MACHINE_LIVE_STREAM_SOCKET_EVENT)(envelope)); },
       deliver(envelope) { received.push(envelope); for (const listener of listeners) listener(envelope); },
     });
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const keys = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(17)), secretKey: new Uint8Array(32).fill(17) };
     const now = Date.now();
     const payload = { v: 1 as const, grantId: 'computer-relay-grant', accountId: 'user-1',
       sourceMachineId: 'machine-source', targetMachineId: 'machine-source', viewerSocketId: viewerSocket.id,
@@ -116,8 +116,8 @@ describe.skipIf(process.platform !== 'linux')('Computer capture through the serv
     const request: MachineLiveStreamStartRequestV1 = { v: 1, streamId: payload.streamId, streamFamily: 'screen',
       sourceId: source.sourceId, routeKind: 'server_relay', sourceMachineId: payload.sourceMachineId,
       targetMachineId: payload.targetMachineId, viewerSocketId: viewerSocket.id, codecId: 'image.frame.v1',
-      authorization: { payload, signature: { keyId: 'computer-relay-key', alg: 'Ed25519',
-        valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(payload)), keys.secretKey)).toString('base64url') } } };
+      authorization: { payload, signature: { keyId: 'computer-relay-key', alg: 'ml-dsa-65',
+        valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(payload)), keys.secretKey)).toString('base64url') } } };
     const context: Parameters<typeof machineLiveStreamRelayHandler>[2] = {
       io: { to: (room: string) => ({ emit: (_event: string, raw: unknown) => {
         const envelope = MachineLiveStreamRelayEnvelopeV1Schema.parse(raw);

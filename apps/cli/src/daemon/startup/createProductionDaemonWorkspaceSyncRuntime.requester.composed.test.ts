@@ -23,6 +23,7 @@ import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createApiSessionSocketStub, resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, MachineUpdateOperationProtocolCapabilitiesResponseV1Schema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
@@ -1690,7 +1691,7 @@ it.skipIf(process.platform !== 'linux').each(['member-a', 'requester'] as const)
 
 it.skipIf(process.platform !== 'linux')('restores requester target custody through the controller reconnect after target daemon restart', async () => {
   executionBoundary.member = false;
-  const signingKey = tweetnacl.sign.keyPair();
+  const signingKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
   let holdTunnel = false;
   let releaseTunnel!: () => void;
   const tunnelRelease = new Promise<void>(resolve => { releaseTunnel = resolve; });
@@ -1709,8 +1710,8 @@ it.skipIf(process.platform !== 'linux')('restores requester target custody throu
         const now = Date.now();
         const payload = { ...binding, grantId: 'reconnect-grant', accountId: 'member-a', iat: now, exp: now + ttlMs,
           aud: 'happier-daemon-route-grant' as const, proofKind: kind };
-        return { payload, signature: { keyId: 'reconnect-home', alg: 'Ed25519' as const,
-          valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)),
+        return { payload, signature: { keyId: 'reconnect-home', alg: 'ml-dsa-65' as const,
+          valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createDirectRouteGrantSigningInputV2(payload)),
             signingKey.secretKey)).toString('base64url') } };
       },
       admitNativeTunnel: async ({ handshake }) => {

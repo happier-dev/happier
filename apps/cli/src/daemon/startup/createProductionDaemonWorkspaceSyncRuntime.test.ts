@@ -12,7 +12,7 @@ import { requesterSessionCredentialPath } from '@/daemon/sessionEncryption/reque
 import { tmpdir } from 'node:os';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
-import nacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { IrohError } from '@happier-dev/iroh-native/node';
 import { createDirectRouteGrantSigningInputV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { z } from 'zod';
@@ -2173,9 +2173,9 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       Buffer.from(JSON.stringify({ sub: 'target-owner' })).toString('base64url'), 'fixture-signature'].join('.'), encryption: null };
     const targetApi = await ApiClient.create(targetCredentials);
     const nativeDial = vi.fn(async () => { throw new IrohError('transport_timeout', 'private native address'); });
-    const signingIdentity = nacl.sign.keyPair();
+    const signingIdentity = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(102)), secretKey: new Uint8Array(32).fill(102) };
     const rotatedSigningIdentity = refusal === 'Home signing key renews before the trust snapshot refreshes'
-      ? nacl.sign.keyPair() : undefined;
+      ? { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) } : undefined;
     let targetReads = 0;
     const sourceEndpoint = { endpointId: 'a'.repeat(64), directAddresses: ['127.0.0.1:7777'] };
     let targetRpc: RpcHandlerManager | undefined;
@@ -2195,7 +2195,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
         ...(refusal === 'Missing verified Home binding' ? { resolveVerifiedHomeId: async () => undefined } : {}),
         mintGrant: async (request, signal) => {
           if (refusal === 'Home carrier refusal') return await targetApi.mintPeerMediationRouteGrant(request, { signal });
-          if (request.kind !== 'ephemeral_ed25519') throw new Error('Expected the finite-carrier grant request');
+          if (request.kind !== 'ephemeral_ml_dsa_65') throw new Error('Expected the finite-carrier grant request');
           grantScopes.push(request.scope);
           const { kind, ttlMs, ...binding } = request;
           const otherMachine = code === 'transport_identity_mismatch' ? 'different-source-machine' : undefined;
@@ -2207,7 +2207,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
             aud: 'happier-daemon-route-grant' as const, proofKind: kind };
           const grant = { payload, signature: {
             keyId: rotatedSigningIdentity ? 'renewed' : 'current',
-            alg: 'Ed25519' as const, valueBase64Url: Buffer.from(nacl.sign.detached(
+            alg: 'ml-dsa-65' as const, valueBase64Url: Buffer.from(signMlDsa65(
               Buffer.from(createDirectRouteGrantSigningInputV2(payload)), (rotatedSigningIdentity ?? signingIdentity).secretKey)).toString('base64url'),
           } };
           return refusal === 'Source endpoint renews during grant issuance' ? grant : { grant, targetEndpoint: sourceEndpoint };

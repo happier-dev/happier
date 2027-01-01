@@ -163,7 +163,7 @@ function createSourceAdmission(): MachineLiveStreamSourceAdmissionV1 {
             },
         },
         proof: {
-            alg: 'Ed25519',
+            alg: 'ml-dsa-65',
             signatureBase64Url: 'AbCdEf012_-',
         },
     } as unknown as MachineLiveStreamSourceAdmissionV1;
@@ -194,7 +194,7 @@ function createRelayAuthorization(streamId: string, viewerSocketId: string): Mac
         },
         signature: {
             keyId: 'relay_key_1',
-            alg: 'Ed25519',
+            alg: 'ml-dsa-65',
             valueBase64Url: 'AbCdEf012_-',
         },
     };

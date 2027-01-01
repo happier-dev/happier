@@ -60,6 +60,7 @@ import { prepareSignedWorkspaceSyncSeed } from '../../../../../../cli/src/worksp
 import type { FastifyRequest, InjectOptions } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import tweetnacl from "tweetnacl";
+import { deriveMlDsa65PublicKey } from '@happier-dev/protocol/crypto/mlDsa65';
 import { signMachineInstallationMessage, signMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { encodeBase64 as encodeProtocolBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -20612,7 +20613,7 @@ describe("external Action execution authorization", () => {
                             expect(Reflect.get(effect.mock.lastCall?.[1] as object, 'workspaceSyncSeedRouting')).not.toHaveProperty('carrierPublicKey');
                             callback.mockClear();
                             await call(carrierRouting, targetKey.secretKey, {
-                                ...routing, carrierPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url'),
+                                ...routing, carrierPublicKey: Buffer.from(deriveMlDsa65PublicKey(new Uint8Array(32).fill(103))).toString('base64url'),
                             });
                             expect(callback).toHaveBeenLastCalledWith(expect.objectContaining({ ok: false }));
                             expectedCarrier.onGranted(carrier);
@@ -23178,7 +23179,7 @@ describe("external Action execution authorization", () => {
                         operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] }, irohMachineEndpoint } } })));
                 const targetToken = await auth.createToken(custodian.id, undefined,
                     { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
-                const carrierPublicKey = Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url');
+                const carrierPublicKey = Buffer.from(deriveMlDsa65PublicKey(new Uint8Array(32).fill(102))).toString('base64url');
                 const claim = { v: 1, kind: 'handoff_finite_carrier', authorization: held, carrierPublicKey };
                 const redeem = (payload: typeof claim, privateKey = targetKey.secretKey, bearer = targetToken) => app.inject({ method: 'POST', url: path,
                     headers: { authorization: `Bearer ${bearer}`, ...currentAccountStoredContentCompatibilityHeaders }, payload: { ...payload,
@@ -23297,7 +23298,7 @@ describe("external Action execution authorization", () => {
             const path = bindExternalActionExecutionAuthorizationHttpPathV1(method);
             const claim = { v: 1, kind: 'owned_handoff_finite_carrier', handoffId: 'owned-handoff', sessionId: 'owned-session',
                 sourceMachineId: fixture.machine.id, targetMachineId: receiver.id, targetInstallationId: receiver.installationId!,
-                carrierPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url'),
+                carrierPublicKey: Buffer.from(deriveMlDsa65PublicKey(new Uint8Array(32).fill(101))).toString('base64url'),
             };
             const admissionDrain = createDaemonAdmissionDrain();
             const exportHandlers = new Map<string, (params: unknown) => Promise<unknown>>();

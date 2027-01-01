@@ -2,7 +2,7 @@ import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmis
 import { describe, expect, it, vi } from 'vitest';
 import { request as requestHttp } from 'node:http';
 import { connect } from 'node:net';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import {
   IROH_MACHINE_ADMISSION_PATH,
   IROH_MACHINE_REMOTE_ENDPOINT_HEADER,
@@ -26,7 +26,7 @@ import { createManagedProviderExplicitStartCustody } from '@/providers/connectio
 import { createBrokerProviderRegistry } from '@/providers/broker/providerBroker.testkit';
 import { PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH, PROVIDER_BROKER_ENDPOINT_PATH_HEADER } from '@/providers/broker/providerBrokerPrivateProtocol';
 
-const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+const key = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(11)), secretKey: new Uint8Array(32).fill(11) };
 const sourceEndpoint = 'a'.repeat(64);
 const targetEndpoint = 'b'.repeat(64);
 
@@ -50,8 +50,8 @@ function signedAuthority(): SignedProviderBrokerModelRouteGrantV1 {
   return {
     payload,
     signature: {
-      alg: 'Ed25519', keyId: 'home',
-      valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+      alg: 'ml-dsa-65', keyId: 'home',
+      valueBase64Url: Buffer.from(signMlDsa65(
         Buffer.from(createProviderBrokerRouteGrantSigningInputV1(payload)), key.secretKey,
       )).toString('base64url'),
     },
@@ -117,9 +117,9 @@ describe('provider-broker machine/1 admission', () => {
         target: { custodianAccountId: 'account-b', machineId: 'machine-b', endpointId: targetEndpoint },
         consumer: { kind: 'session', sessionId: 'session' }, application: signedAuthority().payload.application,
       };
-      const authority: SignedProviderBrokerRouteGrantV2 = { payload, signature: { alg: 'Ed25519', keyId: 'home',
-        valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createProviderBrokerRouteGrantSigningInputV2(payload)), key.secretKey)).toString('base64url') } };
-      if (reason === 'grant_invalid') authority.signature.valueBase64Url = Buffer.alloc(64).toString('base64url');
+      const authority: SignedProviderBrokerRouteGrantV2 = { payload, signature: { alg: 'ml-dsa-65', keyId: 'home',
+        valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createProviderBrokerRouteGrantSigningInputV2(payload)), key.secretKey)).toString('base64url') } };
+      if (reason === 'grant_invalid') authority.signature.valueBase64Url = Buffer.alloc(3309).toString('base64url');
       try {
         const response = await app.inject({ method: 'POST', url: IROH_MACHINE_ADMISSION_PATH,
           headers: { [IROH_MACHINE_REMOTE_ENDPOINT_HEADER]: reason === 'binding_invalid' ? 'c'.repeat(64) : sourceEndpoint },
@@ -163,7 +163,7 @@ describe('provider-broker machine/1 admission', () => {
       application: signedAuthority().payload.application,
     };
     const authority = { payload, signature: {
-      alg: 'Ed25519', keyId: 'home', valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+      alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: Buffer.from(signMlDsa65(
         Buffer.from(createCanonicalJsonSigningInput(payload)), key.secretKey,
       )).toString('base64url'),
     } };

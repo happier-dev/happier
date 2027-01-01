@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import type { Socket } from 'socket.io';
 import {
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
@@ -130,8 +130,8 @@ function buildRelayAuthorization(
         payload,
         signature: {
             keyId,
-            alg: 'Ed25519' as const,
-            valueBase64Url: Buffer.from(tweetnacl.sign.detached(new Uint8Array(signingInput), secretKey)).toString('base64url'),
+            alg: 'ml-dsa-65' as const,
+            valueBase64Url: Buffer.from(signMlDsa65(new Uint8Array(signingInput), secretKey)).toString('base64url'),
         },
     };
 }
@@ -416,7 +416,7 @@ describe('Machines Server Wave 2 Perf & DB Waterfall Cost Contracts (SQLite)', (
                 dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
             },
         })));
-        const signingKey = tweetnacl.sign.keyPair();
+        const signingKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
         const keyId = 'w2-relay-key';
         const nowMs = 10_000;
         const streamId = randomUUID();

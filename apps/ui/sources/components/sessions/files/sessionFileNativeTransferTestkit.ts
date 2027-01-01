@@ -9,7 +9,7 @@ import {
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { FilesystemDownloadInputSchema, FilesystemDownloadOutputSchema, FilesystemReadFileOutputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
-import nacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import type { FileViewRpcRequest } from './views/sessionFilesViewTestkit';
 
@@ -196,10 +196,10 @@ export function createSessionFileNativeTransferBoundary(input: Readonly<{
                 const payload = { v: 2 as const, grantId: `preview-grant-${grantRequests.length}`, accountId: input.owner?.accountId ?? 'alice', machineId: request.machineId,
                     flowKind: request.flowKind, routeKind: request.routeKind, scope: request.scope, iat: Date.now(), exp: Date.now() + request.ttlMs,
                     aud: 'happier-daemon-route-grant' as const, endpointFingerprint: request.endpointFingerprint,
-                    proofKind: 'ephemeral_ed25519' as const, ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url, iroh: request.iroh };
-                const serverKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(6));
-                const signature = nacl.sign.detached(new TextEncoder().encode(createDirectRouteGrantSigningInputV2(payload)), serverKey.secretKey);
-                const grant = SignedDirectRouteGrantV2Schema.parse({ payload, signature: { keyId: 'preview-home-signing-key', alg: 'Ed25519', valueBase64Url: Buffer.from(signature).toString('base64url') } });
+                    proofKind: 'ephemeral_ml_dsa_65' as const, ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url, iroh: request.iroh };
+                const serverKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(6)), secretKey: new Uint8Array(32).fill(6) };
+                const signature = signMlDsa65(new TextEncoder().encode(createDirectRouteGrantSigningInputV2(payload)), serverKey.secretKey);
+                const grant = SignedDirectRouteGrantV2Schema.parse({ payload, signature: { keyId: 'preview-home-signing-key', alg: 'ml-dsa-65', valueBase64Url: Buffer.from(signature).toString('base64url') } });
                 return Response.json({ ok: true, grant });
             }
             if (parsed.origin !== SESSION_FILE_MACHINE_CARRIER_ORIGIN) return new Response('{}', { status: 404 });

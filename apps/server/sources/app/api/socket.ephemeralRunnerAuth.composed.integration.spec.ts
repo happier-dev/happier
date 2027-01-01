@@ -631,7 +631,7 @@ describe("ephemeral Runner socket admission", () => {
                             ...invalidGrantAuthorization,
                             signature: {
                                 ...invalidGrantAuthorization.signature,
-                                valueBase64Url: Buffer.from(new Uint8Array(64).fill(1)).toString("base64url"),
+                                valueBase64Url: Buffer.from(new Uint8Array(3309).fill(1)).toString("base64url"),
                             },
                         },
                     },

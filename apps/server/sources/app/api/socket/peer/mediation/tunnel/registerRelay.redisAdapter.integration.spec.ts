@@ -15,7 +15,7 @@ import { Redis } from "ioredis";
 import { Server } from "socket.io";
 import { ClusterAdapter, MessageType, type ClusterMessage } from 'socket.io-adapter';
 import { io as createClient, type Socket as ClientSocket } from "socket.io-client";
-import tweetnacl from "tweetnacl";
+import { deriveMlDsa65PublicKey, signMlDsa65 } from "@happier-dev/protocol/crypto/mlDsa65";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { startRedisAdapterRecoveryCluster } from "@/testkit/redisAdapterRecoveryCluster";
@@ -47,7 +47,7 @@ const MACHINE_ID = "relay-cluster-machine";
 const SOCKET_PATH = "/v1/updates";
 const ownershipByIo = new WeakMap<Server, ReturnType<typeof createMachineSocketOwnershipRegistry>>();
 const admissionRedisByIo = new WeakMap<Server, Redis>();
-const relayKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+const relayKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(29)), secretKey: new Uint8Array(32).fill(29) };
 const relayAuthorizationTrustRoots = [{
     keyId: "relay-cluster-key",
     publicKey: Buffer.from(relayKeyPair.publicKey).toString("base64url"),
@@ -530,8 +530,8 @@ function createOpenEnvelope(input: Readonly<{
                     payload,
                     signature: {
                         keyId: "relay-cluster-key",
-                        alg: "Ed25519",
-                        valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+                        alg: "ml-dsa-65",
+                        valueBase64Url: Buffer.from(signMlDsa65(
                             new TextEncoder().encode(
                                 createPeerTcpTunnelRelayAuthorizationSigningInputV2(payload),
                             ),

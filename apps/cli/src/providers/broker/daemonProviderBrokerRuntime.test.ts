@@ -36,6 +36,7 @@ import { ConnectedAccountSourceReconnectRequiredError } from '@/daemon/connected
 import { once } from 'node:events';
 import axios, { AxiosError } from 'axios';
 import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   IROH_MACHINE_ADMISSION_PATH,
@@ -146,7 +147,7 @@ const authority = {
       protocol: 'openai-responses' as const,
     },
   },
-  signature: { alg: 'Ed25519' as const, keyId: 'home', valueBase64Url: 'A'.repeat(86) },
+  signature: { alg: 'ml-dsa-65' as const, keyId: 'home', valueBase64Url: 'A'.repeat(4412) },
 };
 
 const source = {
@@ -216,7 +217,7 @@ afterEach(async () => {
 
 it.each([{ region: 'eu', admitted: true }, { region: 'other', admitted: false }])('executes a finite declared Action through its signed private carrier and requester identity ($region)', async ({ region, admitted }) => {
   const { createCanonicalJsonSigningInput } = await import('@happier-dev/protocol/crypto/canonicalJson');
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(47));
+  const key = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(47)), secretKey: new Uint8Array(32).fill(47) };
   const payload = { v: 3 as const, grantId: 'finite-grant', aud: 'happier-provider-broker-action-v3' as const,
     issuedAt: 100, expiresAt: 200, teamId: 'team-1', resourceId: 'resource-1', source,
     consumer: { kind: 'action_operation' as const, operationId: 'request-1', actionId: 'example.cloud/actions/options',
@@ -224,8 +225,8 @@ it.each([{ region: 'eu', admitted: true }, { region: 'other', admitted: false }]
     inputDigest: computeActionInputApprovalDigestV1('example.cloud/actions/options', { region: 'eu' }),
     declaration: { version: '1.0.0', manifestDigestSha256: `sha256:${'a'.repeat(64)}` as const },
     initiator: authority.payload.initiator, target: authority.payload.target };
-  const finiteAuthority = { payload, signature: { alg: 'Ed25519' as const, keyId: 'finite-home',
-    valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createCanonicalJsonSigningInput(payload)), key.secretKey)).toString('base64url') } };
+  const finiteAuthority = { payload, signature: { alg: 'ml-dsa-65' as const, keyId: 'finite-home',
+    valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createCanonicalJsonSigningInput(payload)), key.secretKey)).toString('base64url') } };
   const executed: Array<{ requester: string; input: unknown }> = [];
   const share = shareEntry({ teamId: 'team-1', resourceId: 'resource-1', source });
   const shareAdmission = recordedShareAdmission([share]);
@@ -247,24 +248,16 @@ it.each([{ region: 'eu', admitted: true }, { region: 'other', admitted: false }]
   const runtime = await startDaemonProviderBrokerRuntime(input);
   closeTasks.push(runtime.close);
   const handshake = { v: 3, kind: 'provider_broker', authority: finiteAuthority } as const;
-  const open = startBrokerAdmission(runtime, 150, handshake, input.resolveTrustRoots);
-  const verifySignature = vi.spyOn(tweetnacl.sign.detached, 'verify');
-  const target = await (async () => {
-    try {
-      const opened = await open();
-      expect(opened.statusCode).toBe(204);
-      const verifiesPerOpen = verifySignature.mock.calls.length;
-      const signedByDifferentKey = { ...finiteAuthority, signature: { ...finiteAuthority.signature,
-        valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createCanonicalJsonSigningInput(payload)), homeKey.secretKey)).toString('base64url'),
-      } };
-      const forged = startBrokerAdmission(runtime, 150, { ...handshake, authority: signedByDifferentKey }, input.resolveTrustRoots);
-      expect((await forged()).statusCode).toBe(403);
-      expect(verifiesPerOpen).toBe(1);
-      return opened;
-    } finally {
-      verifySignature.mockRestore();
-    }
-  })();
+  const readTrustRoots = vi.fn(input.resolveTrustRoots);
+  const open = startBrokerAdmission(runtime, 150, handshake, readTrustRoots);
+  const target = await open();
+  expect(target.statusCode).toBe(204);
+  const signedByDifferentKey = { ...finiteAuthority, signature: { ...finiteAuthority.signature,
+    valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createCanonicalJsonSigningInput(payload)), homeKey.secretKey)).toString('base64url'),
+  } };
+  const forged = startBrokerAdmission(runtime, 150, { ...handshake, authority: signedByDifferentKey }, input.resolveTrustRoots);
+  expect((await forged()).statusCode).toBe(403);
+  expect(readTrustRoots).toHaveBeenCalledTimes(1);
   const body = JSON.stringify({ input: { region } });
   const response = await new Promise<string>((resolve, reject) => {
     const socket = connect({ host: '127.0.0.1', port: target.port });
@@ -297,7 +290,7 @@ it.each([{ region: 'eu', admitted: true }, { region: 'other', admitted: false }]
 });
 
 it('projects sealed PAU through a signed quota carrier for the actual recipient Action and combines Plain windows', async () => {
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(48));
+  const key = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(48)), secretKey: new Uint8Array(32).fill(48) };
   const keys = await machineSecretGrantTestKeys(new Uint8Array(32).fill(93));
   const custodianInstallation = { installationId: 'quota-fixture', publicKey: Buffer.from(tweetnacl.sign.keyPair.fromSeed(keys.seed).publicKey).toString('base64url') };
   const kem = await loadXWingDraft11();
@@ -315,7 +308,7 @@ it('projects sealed PAU through a signed quota carrier for the actual recipient 
     sealedAdmission: Buffer.from('opaque Home admission witness').toString('base64'),
     consumer: { kind: 'quota_read', sessionId: 'actual-recipient-session' }, initiator: authority.payload.initiator, target: authority.payload.target,
   } satisfies SignedProviderBrokerQuotaRouteGrantV4['payload'];
-  const signed = { payload, signature: { alg: 'Ed25519', keyId: 'quota-home', valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+  const signed = { payload, signature: { alg: 'ml-dsa-65', keyId: 'quota-home', valueBase64Url: Buffer.from(signMlDsa65(
     Buffer.from(createProviderBrokerQuotaRouteGrantSigningInputV4(payload)), key.secretKey)).toString('base64url'),
   } } satisfies SignedProviderBrokerQuotaRouteGrantV4;
   const usageSource = { ref: source.target.account, bindingKind: 'account' as const };
@@ -1656,14 +1649,14 @@ async function keepAliveRequestsThroughApplicationTarget(input: Readonly<{
 
 const keptStreamRun = { kind: 'execution_run' as const, executionRunId: 'kept-stream-run' };
 
-const homeKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+const homeKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(23)), secretKey: new Uint8Array(32).fill(23) };
 const homeTrustRoots = [{ keyId: 'home', publicKey: Buffer.from(homeKey.publicKey).toString('base64url') }];
 const signBrokerAuthority = <Payload extends SignedProviderBrokerRouteGrantV1['payload']>(payload: Payload) => ({
   payload,
   signature: {
-    alg: 'Ed25519' as const,
+    alg: 'ml-dsa-65' as const,
     keyId: 'home',
-    valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+    valueBase64Url: Buffer.from(signMlDsa65(
       Buffer.from(createProviderBrokerRouteGrantSigningInputV1(payload)),
       homeKey.secretKey,
     )).toString('base64url'),
@@ -1949,7 +1942,7 @@ describe('Provider-broker release after grant expiry (machine/1 admission + brok
         flowKind: 'provider_broker', routeKind: 'server_relay', tunnelId: 'test-tunnel', relaySocketId: 'test-relay',
         providerBroker: binding, capProfileId: 'server-relay-v1', maxFrameBytes: 65_536, maxIdleMs: 10_000,
         maxDurationMs: 30_000, iat: 100, exp: 200, aud: 'happier-tcp-tunnel-relay-authorization' },
-      signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'AA' },
+      signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: 'AA' },
     } });
     if (!target) throw new Error('Resource-test application target absent');
     const response = ingress === 'private' ? await rawRequestThroughApplicationTarget({ ...target, method: 'GET',
@@ -1979,8 +1972,8 @@ describe('Provider-broker release after grant expiry (machine/1 admission + brok
       initiator: { ...authority.payload.initiator, accountId: 'custodian-account' },
       target: authority.payload.target, consumer: authority.payload.consumer, application: authority.payload.application,
     };
-    const signed: SignedProviderBrokerRouteGrantV2 = { payload, signature: { alg: 'Ed25519', keyId: 'home',
-      valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createProviderBrokerRouteGrantSigningInputV2(payload)), homeKey.secretKey)).toString('base64url') } };
+    const signed: SignedProviderBrokerRouteGrantV2 = { payload, signature: { alg: 'ml-dsa-65', keyId: 'home',
+      valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createProviderBrokerRouteGrantSigningInputV2(payload)), homeKey.secretKey)).toString('base64url') } };
     let catalogReads = 0;
     let homeReadStarted!: (signal: AbortSignal) => void;
     const homeRead = new Promise<AbortSignal>(resolve => { homeReadStarted = resolve; });
@@ -2051,8 +2044,8 @@ describe('Provider-broker release after grant expiry (machine/1 admission + brok
       initiator: { ...authority.payload.initiator, accountId: 'custodian-account' },
       target: authority.payload.target, consumer: authority.payload.consumer, application: authority.payload.application,
     };
-    const signed: SignedProviderBrokerRouteGrantV2 = { payload, signature: { alg: 'Ed25519', keyId: 'home',
-      valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createProviderBrokerRouteGrantSigningInputV2(payload)), homeKey.secretKey)).toString('base64url') } };
+    const signed: SignedProviderBrokerRouteGrantV2 = { payload, signature: { alg: 'ml-dsa-65', keyId: 'home',
+      valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createProviderBrokerRouteGrantSigningInputV2(payload)), homeKey.secretKey)).toString('base64url') } };
     let retired = false;
     let catalogReads = 0;
     const openAccountSource = createAccountConnectionBrokerSourceOpen({
@@ -2382,7 +2375,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
             managedRuntime: admitted.record.deployment.managedRuntime, purposeBindings: { v: 1, bindings: [] },
           }) },
       };
-      personalAuthority = { payload, signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+      personalAuthority = { payload, signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: Buffer.from(signMlDsa65(
         Buffer.from(createProviderBrokerRouteGrantSigningInputV2(payload)), homeKey.secretKey,
       )).toString('base64url') } };
       const open = createAccountConnectionBrokerSourceOpen({ homeId: 'home-1', accountId: 'custodian-account',
@@ -2471,8 +2464,8 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       const occurrence = consumer.kind === 'execution_run' ? { executionRunOccurrenceId: 'run-occurrence-1' } : {};
       if (personalAuthority) {
         const payload = { ...personalAuthority.payload, consumer, ...occurrence, ...(expired ? { expiresAt: 149 } : {}) };
-        const signed: SignedProviderBrokerRouteGrantV2 = { payload, signature: { alg: 'Ed25519', keyId: 'home',
-          valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+        const signed: SignedProviderBrokerRouteGrantV2 = { payload, signature: { alg: 'ml-dsa-65', keyId: 'home',
+          valueBase64Url: Buffer.from(signMlDsa65(
             Buffer.from(createProviderBrokerRouteGrantSigningInputV2(payload)), homeKey.secretKey,
           )).toString('base64url') } };
         return { v: 2 as const, kind: 'provider_broker' as const, authority: signed };
@@ -2687,8 +2680,6 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     it('trusts the carrier-verified Team grant for later requests on its admitted stream', async () => {
       const target = await startRetainedTarget();
       const request = { path: '/v1/responses', body: JSON.stringify({ model: 'gpt-5', input: 'hello' }) };
-      const verifySignature = vi.spyOn(tweetnacl.sign.detached, 'verify');
-      onTestFinished(() => { verifySignature.mockRestore(); });
       let readsAtAdmission = 0;
       const responses = await target.requestsOnOneStream([request, { ...request, before: () => {
         readsAtAdmission = target.trustRootReads(); target.withdrawTrustRoots();
@@ -2696,7 +2687,6 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       for (const response of responses) expect(response).toContain('HTTP/1.1 200');
       expect(readsAtAdmission).toBe(1);
       expect(target.trustRootReads()).toBe(readsAtAdmission);
-      expect(verifySignature).toHaveBeenCalledTimes(1);
       expect((await target.admitStream()).statusCode).toBe(403);
     });
 

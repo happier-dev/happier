@@ -1,4 +1,4 @@
-import nacl from 'tweetnacl';
+import { routeGrantKeyFixture } from '@/app/machines/peer/mediation/routeGrantKey.testkit';
 import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -61,7 +61,7 @@ describe('finite Team Action single-use Home admission', () => {
         const shared = await createTeamDirectActionMaterialFixture({ deliveryMode: 'brokered' });
         if (!shared.broker) throw new Error('Missing fixture broker');
         const broker = shared.broker;
-        const keys = nacl.sign.keyPair();
+        const keys = routeGrantKeyFixture();
         const signingKey = { keyId: 'test-home', secretKey: keys.secretKey };
         // Socket.IO is the genuine network boundary; use the real presence classifier.
         const readCurrentPresence = async () => {
@@ -139,7 +139,7 @@ describe('finite Team Action single-use Home admission', () => {
                 releaseLessDeclaration: createReleaseLessDeclarationV1(PluginManifestV2Schema.parse(railwayManifest)),
             } });
         }
-        const keys = nacl.sign.keyPair();
+        const keys = routeGrantKeyFixture();
         const optionsAction = 'target-options-read';
         const createId = shared.consumer.actionId;
         const open = (rootActionId: string, localId: string, reviewedActionId?: string) => {
@@ -264,7 +264,7 @@ describe('finite Team Action single-use Home admission', () => {
                 authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: verified.effectiveAuthority }),
                 readCurrentPresence: async () => ({ initiatorPresence: { state: 'known', machineIds: new Set([shared.machine.id]) },
                     brokerPresence: { state: 'known', machineIds: brokerIds } }),
-                nowMs: Date.now(), grantId: crypto.randomUUID(), signingKey: { keyId: 'test-home', secretKey: nacl.sign.keyPair().secretKey },
+                nowMs: Date.now(), grantId: crypto.randomUUID(), signingKey: { keyId: 'test-home', secretKey: routeGrantKeyFixture().secretKey },
             });
         };
         await expect(open('providerAccountId', crypto.randomUUID())).resolves.toBeNull();
@@ -291,7 +291,7 @@ describe('finite Team Action single-use Home admission', () => {
         const shared = await createTeamDirectActionMaterialFixture({ deliveryMode: 'brokered', personalShare });
         const broker = shared.broker;
         if (!broker) throw new Error('Missing fixture broker');
-        const keys = nacl.sign.keyPair();
+        const keys = routeGrantKeyFixture();
         const signingKey = { keyId: 'test-home', secretKey: keys.secretKey };
         const authentication = readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user', authTokenAuthenticationEvidence: [] });
         await expect(inTx(tx => upsertTeamCredentialUsageLimitInTx(tx, {
@@ -364,7 +364,7 @@ describe('finite Team Action single-use Home admission', () => {
         const choice = readDeclaredConnectedAccountActionSelection(value, { path: 'credentialRef', purpose: shared.purpose.purpose }, [service]);
         if (choice.kind !== 'team_resource') throw new Error('Expected the shared selection');
         const authentication = readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user', authTokenAuthenticationEvidence: [] });
-        const keys = nacl.sign.keyPair();
+        const keys = routeGrantKeyFixture();
         const signingKey = { keyId: 'test-home', secretKey: keys.secretKey };
         const broker = shared.broker;
         const run = (actorAccountId: string) => choice.selection.deliveryMode === 'direct'
@@ -526,7 +526,7 @@ describe('finite Team Action single-use Home admission', () => {
                 brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
             }),
             nowMs: Date.now(), grantId: crypto.randomUUID(),
-            signingKey: { keyId: 'test-home', secretKey: nacl.sign.keyPair().secretKey },
+            signingKey: { keyId: 'test-home', secretKey: routeGrantKeyFixture().secretKey },
         });
 
         expect(await listOptions()).toEqual([]);
@@ -586,7 +586,7 @@ describe('finite Team Action single-use Home admission', () => {
             request: { v: 3 as const, resourceId: shared.resource.id, initiatorMachineId: shared.machine.id,
                 consumer: shared.consumer, inputDigest: computeActionInputApprovalDigestV1(shared.consumer.actionId, {}) },
             readCurrentPresence, readPoolSourceEligibility, nowMs: Date.now(), grantId: crypto.randomUUID(),
-            signingKey: { keyId: 'test-home', secretKey: nacl.sign.keyPair().secretKey } };
+            signingKey: { keyId: 'test-home', secretKey: routeGrantKeyFixture().secretKey } };
         expect(await openTeamCredentialActionBroker(openInput))
             .toEqual({ ok: false, reasonCode: 'connected_service_credential_reconnect_required' });
         expect(readPoolSourceEligibility).toHaveBeenCalledOnce();
@@ -643,7 +643,7 @@ describe('finite Team Action single-use Home admission', () => {
                     memberGrants: [{ teamMembershipId: membership.id, allowedRoutes: ['brokered'] }] },
             }))).resolves.toMatchObject({ ok: true });
         }
-        const keys = nacl.sign.keyPair();
+        const keys = routeGrantKeyFixture();
         const signingKey = { keyId: 'test-home', secretKey: keys.secretKey };
         const readCurrentPresence = async () => {
             const presence = async (accountId: string, machineId: string) => await getMachineDaemonPresenceInventory({

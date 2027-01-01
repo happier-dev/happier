@@ -176,7 +176,7 @@ describe('Team Pi brokered native Session continuity', () => {
           sourceRevision: 'catalog:1', initiator: { accountId: 'member', machineId: 'worker', endpointId: 'a'.repeat(64) },
           target: { custodianAccountId: 'owner', machineId: 'broker', endpointId: 'b'.repeat(64) },
           consumer: { kind: 'session', sessionId }, application,
-        }, signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'A'.repeat(86) } },
+        }, signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: 'A'.repeat(4412) } },
         target: { custodianAccountId: 'owner', brokerMachineId: 'broker', endpointId: 'b'.repeat(64), endpointRevision: 1,
           endpoint: { endpointId: 'b'.repeat(64) } } }),
         openTunnel: async () => ({ localPort: 43123, localCapability: 'c'.repeat(64), observedPath: 'relay',

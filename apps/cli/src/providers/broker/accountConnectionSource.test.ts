@@ -98,7 +98,7 @@ describe('personal hub source admission', () => {
       source, initiatorTokenEpoch: 0, initiator: { accountId: 'account-1', machineId: 'worker-1', endpointId: 'a'.repeat(64) },
       target: { custodianAccountId: 'account-1', machineId: 'hub-1', endpointId: 'b'.repeat(64) },
       consumer: { kind: 'session', sessionId: 'session-1' }, application },
-      signature: { alg: 'Ed25519', keyId: 'key-1', valueBase64Url: Buffer.alloc(64).toString('base64url') } };
+      signature: { alg: 'ml-dsa-65', keyId: 'key-1', valueBase64Url: Buffer.alloc(3309).toString('base64url') } };
     let projectionReads = 0;
     let registryReads = 0;
     const failureCause = { phase: 'provider.registry', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;

@@ -98,7 +98,7 @@ describe('createMachineLiveStreamSession', () => {
                         },
                         signature: {
                             keyId: 'relay_key_1',
-                            alg: 'Ed25519' as const,
+                            alg: 'ml-dsa-65' as const,
                             valueBase64Url: 'AbCdEf012_-',
                         },
                     },

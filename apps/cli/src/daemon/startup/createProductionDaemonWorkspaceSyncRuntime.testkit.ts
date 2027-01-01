@@ -9,7 +9,7 @@ import { PassThrough } from 'node:stream';
 import { WorkspaceSyncController } from '@/workspaces/sync/workspaceSyncController';
 import { expect, onTestFinished, vi } from 'vitest';
 import axios, { type AxiosRequestConfig } from 'axios';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { createIrohNodeNativeModule, IROH_MACHINE_ADMISSION_PATH, IROH_MACHINE_APPLICATION_CAPABILITY_HEADER,
   IROH_MACHINE_APPLICATION_PORT_HEADER, IROH_MACHINE_REMOTE_ENDPOINT_HEADER } from '@happier-dev/iroh-native/node';
 import { readSettings, updateSettings, type StoredCredentials } from '@/persistence';
@@ -617,7 +617,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
     pluginRuntimeLease = await acquireWorkspaceSyncTestScmRuntime(options.onCompositionPhase);
   }
   let seedGrantCount = 0;
-  const seedCarrierKey = tweetnacl.sign.keyPair();
+  const seedCarrierKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(102)), secretKey: new Uint8Array(32).fill(102) };
   const seedCarrierTrustRoots = [{ keyId: 'seed-carrier-key', publicKey: Buffer.from(seedCarrierKey.publicKey).toString('base64url') }];
   const seedEndpointId = (machineId: string) => (machineId === sourceRef.machineId ? 'a' : 'b').repeat(64);
   const transferLifecycles = new Map<string, import('@/machines/transfer/directTransferServerLifecycle').DirectTransferServerLifecycle>();
@@ -653,8 +653,8 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
     const now = Date.now();
     const payload = { ...binding, grantId: `seed-carrier-grant-${++seedGrantCount}`, accountId, iat: now, exp: now + ttlMs,
       aud: 'happier-daemon-route-grant' as const, proofKind: kind };
-    return { payload, signature: { keyId: 'seed-carrier-key', alg: 'Ed25519',
-      valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), seedCarrierKey.secretKey)).toString('base64url') } };
+    return { payload, signature: { keyId: 'seed-carrier-key', alg: 'ml-dsa-65',
+      valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), seedCarrierKey.secretKey)).toString('base64url') } };
   };
   /** Home answers an admitted export with the grant that opens its carrier; the receiver dials the exporter. */
   const mintAdmittedSeedCarrier = (carrierPublicKey: string, exporter: 'source' | 'target' = 'source') => {
@@ -662,7 +662,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
       : [targetRef.machineId, sourceRef.machineId, targetCredentials.token];
     const endpointId = seedEndpointId(exporterId);
     return WorkspaceSyncSeedCarrierV1Schema.parse({ endpoint: { endpointId, directAddresses: ['127.0.0.1:7777'] },
-      grant: signSeedCarrierGrant({ v: 2, kind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: carrierPublicKey,
+      grant: signSeedCarrierGrant({ v: 2, kind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: carrierPublicKey,
         machineId: exporterId, flowKind: 'bounded_transfer', routeKind: 'iroh_peer', endpointFingerprint: endpointId,
         ttlMs: DIRECT_ROUTE_GRANT_TTL_MS.finiteTransferCarrier, scope: { kind: 'bounded_transfer', mode: 'carrier' },
         iroh: { operationKind: 'finite_transfer',
@@ -875,7 +875,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
       expect(request).toMatchObject({ sourceMachineId: machineId, targetMachineId: other, flow: 'file_transfer' });
       return await openSeedCarrier(request);
     }
-    const signingKeyPair = options.nativeCarrierDialFailure ? tweetnacl.sign.keyPair() : undefined;
+    const signingKeyPair = options.nativeCarrierDialFailure ? { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) } : undefined;
     const localEndpointId = (machineId === sourceRef.machineId ? 'a' : 'b').repeat(64);
     const remoteEndpointId = (machineId === sourceRef.machineId ? 'b' : 'a').repeat(64);
     const unexpectedNativeOperation = async (): Promise<never> => { throw new Error('Unexpected native operation'); };
@@ -933,8 +933,8 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
         const now = Date.now();
         const payload = { ...binding, grantId: 'carrier-grant', accountId: 'owner', iat: now, exp: now + ttlMs,
           aud: 'happier-daemon-route-grant' as const, proofKind: kind };
-        return { payload, signature: { keyId: 'carrier-key', alg: 'Ed25519' as const,
-          valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), signingKeyPair.secretKey)).toString('base64url') } };
+        return { payload, signature: { keyId: 'carrier-key', alg: 'ml-dsa-65' as const,
+          valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), signingKeyPair.secretKey)).toString('base64url') } };
       },
       ...options.nativeCarrierHome,
     });

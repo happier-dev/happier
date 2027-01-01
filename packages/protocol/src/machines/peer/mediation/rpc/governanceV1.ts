@@ -440,7 +440,7 @@ const TEAM_CREDENTIAL_BROKER_INTERNAL_METHODS = new Set<string>([
 ]);
 
 // L1 simulator-relay (SIM-P0-1): the viewer→daemon delivery of the server-minted, signed
-// live-stream startRequest is bounded internal transport (the server re-verifies the Ed25519
+// live-stream startRequest is bounded internal transport (the server re-verifies the
 // authorization when the daemon echoes the start), not an ActionSpec action surface.
 const SIMULATOR_RELAY_INTERNAL_METHODS = new Set<string>([
   RPC_METHODS.DAEMON_LIVE_STREAM_RELAY_START,

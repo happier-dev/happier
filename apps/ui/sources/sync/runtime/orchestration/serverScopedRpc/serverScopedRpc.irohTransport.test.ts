@@ -276,7 +276,7 @@ describe('scoped transport authority for non-focused Iroh Homes', () => {
         await prepareHome();
         const clientEndpointId = 'a'.repeat(64);
         const machineEndpointId = 'b'.repeat(64);
-        const ephemeralPublicKeyBase64Url = Buffer.from(new Uint8Array(32).fill(7)).toString('base64url');
+        const ephemeralPublicKeyBase64Url = Buffer.from(new Uint8Array(1952).fill(7)).toString('base64url');
         operationFetch.mockImplementation(async (url, init) => {
             if (url !== `${LEASE_RUNTIME_ORIGIN}/v1/machines/peer/mediation/route-grants`) throw new Error(`Unexpected grant request: ${url}`);
             expect(init?.method).toBe('POST');
@@ -286,13 +286,13 @@ describe('scoped transport authority for non-focused Iroh Homes', () => {
                     v: 2, grantId: 'grant-v2', accountId: 'account-b', machineId: 'machine-b',
                     flowKind: 'bounded_transfer', routeKind: 'iroh_peer', scope: { kind: 'bounded_transfer', mode: 'carrier' },
                     iat: 1_000, exp: 301_000, aud: 'happier-daemon-route-grant', endpointFingerprint: machineEndpointId,
-                    proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url,
+                    proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url,
                     iroh: {
                         initiator: { kind: 'account_client', endpointId: clientEndpointId },
                         target: { machineId: 'machine-b', endpointId: machineEndpointId }, operationKind: 'finite_transfer',
                     },
                 },
-                signature: { keyId: 'key-1', alg: 'Ed25519', valueBase64Url: Buffer.from(new Uint8Array(64).fill(4)).toString('base64url') },
+                signature: { keyId: 'key-1', alg: 'ml-dsa-65', valueBase64Url: Buffer.from(new Uint8Array(3309).fill(4)).toString('base64url') },
             } });
         });
         const result = await requestPeerRouteGrantV2({
@@ -300,7 +300,7 @@ describe('scoped transport authority for non-focused Iroh Homes', () => {
                 serverId: HOME_B_ID, activeRequest: async () => { throw new Error('non-focused grant must not use active request'); },
             }) },
             request: {
-                v: 2, kind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url, machineId: 'machine-b',
+                v: 2, kind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url, machineId: 'machine-b',
                 flowKind: 'bounded_transfer', routeKind: 'iroh_peer', endpointFingerprint: machineEndpointId,
                 ttlMs: 300_000, scope: { kind: 'bounded_transfer', mode: 'carrier' },
                 iroh: {

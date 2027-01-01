@@ -2,7 +2,6 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { type AddressInfo } from 'node:net';
 
 import { SignedDirectRouteGrantV2Schema } from '@happier-dev/protocol';
-import tweetnacl from 'tweetnacl';
 import fastify from 'fastify';
 
 import { registerPeerMediationGrantRoutes } from '@/app/api/routes/machines/peer/mediation/registerPeerMediationGrantRoutes';
@@ -129,7 +128,7 @@ export async function startMachineCarrierGrantIntegrationFixture(input: Readonly
                         ...(routeResponse.grant as Record<string, unknown>),
                         signature: {
                             ...((routeResponse.grant as Record<string, unknown>).signature as Record<string, unknown>),
-                            valueBase64Url: Buffer.alloc(tweetnacl.sign.signatureLength, 4).toString('base64url'),
+                            valueBase64Url: Buffer.alloc(3309, 4).toString('base64url'),
                         },
                     },
                 }

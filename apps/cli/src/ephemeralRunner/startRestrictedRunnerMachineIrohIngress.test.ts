@@ -57,21 +57,21 @@ const finiteTransferHandshake = IrohMachineHandshakeV1Schema.parse({
         },
         operationKind: 'finite_transfer',
       },
-      proofKind: 'ephemeral_ed25519',
-      ephemeralPublicKeyBase64Url: 'A'.repeat(43),
+      proofKind: 'ephemeral_ml_dsa_65',
+      ephemeralPublicKeyBase64Url: 'A'.repeat(2603),
     },
     signature: {
       keyId: 'runner-test-key',
-      alg: 'Ed25519',
-      valueBase64Url: 'A'.repeat(86),
+      alg: 'ml-dsa-65',
+      valueBase64Url: 'A'.repeat(4412),
     },
   },
   proof: {
     v: 2,
-    kind: 'ephemeral_ed25519',
+    kind: 'ephemeral_ml_dsa_65',
     signedGrantDigestBase64Url: 'A'.repeat(43),
     nonceBase64Url: 'A'.repeat(22),
-    signatureBase64Url: 'A'.repeat(86),
+    signatureBase64Url: 'A'.repeat(4412),
   },
 });
 

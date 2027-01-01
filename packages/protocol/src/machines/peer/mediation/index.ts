@@ -1,8 +1,8 @@
 export { createCanonicalJsonSigningInput } from '../../../crypto/canonicalJson.js';
-export { verifyRouteGrantSignature, type DirectRouteGrantTrustRoot, type RouteGrantSignatureResult } from './routeGrantSignature.js';
+export type { DirectRouteGrantTrustRoot, RouteGrantSignatureResult } from './routeGrantSignature.js';
 export {
   DIRECT_ROUTE_GRANT_AUDIENCE_V1,
-  PEER_ROUTE_EPHEMERAL_ED25519_KIND_V2,
+  PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2,
   IROH_PEER_ROUTE_OPERATION_KINDS_V2,
   IrohPeerRouteOperationKindV2Schema,
   IrohPeerInitiatorV2Schema,
@@ -29,10 +29,8 @@ export {
 export {
   PEER_ROUTE_PROOF_DOMAIN_V2,
   PeerRouteEphemeralProofV2Schema,
-  createEphemeralPeerRouteProofHandleV2,
   createPeerRouteProofSigningInputV2,
   digestSignedDirectRouteGrantV2,
-  verifyPeerRouteEphemeralProofV2,
   type EphemeralPeerRouteProofHandleV2,
   type PeerRouteEphemeralProofV2,
   type PeerRouteEphemeralProofV2VerifyReasonCode,

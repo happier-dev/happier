@@ -1,7 +1,7 @@
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import {
   createProviderBrokerRouteGrantSigningInputV1,
@@ -218,7 +218,7 @@ it('keeps admitted Team custody through a missing Home resource on wakes and clo
     }),
     openProviderConnectionSource: unused,
   });
-  const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+  const signingKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(23)), secretKey: new Uint8Array(32).fill(23) };
   const trustRoots = [{ keyId: 'home', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }];
   const runtime = await startDaemonProviderBrokerRuntimeWithCustody({ apiMachine, custody, runtime: {
     shareAdmission: plainShareAdmission(), machineId: 'broker-machine', nowMs: () => 150, createRequestId: () => 'request-1', sourceOwner,
@@ -240,8 +240,8 @@ it('keeps admitted Team custody through a missing Home resource on wakes and clo
       target: { custodianAccountId: 'custodian-account', machineId: 'broker-machine', endpointId: 'b'.repeat(64) },
       consumer: { kind: 'session', sessionId }, application,
     };
-    const authority: SignedProviderBrokerModelRouteGrantV1 = { payload, signature: { alg: 'Ed25519', keyId: 'home',
-      valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createProviderBrokerRouteGrantSigningInputV1(payload)), signingKey.secretKey)).toString('base64url') } };
+    const authority: SignedProviderBrokerModelRouteGrantV1 = { payload, signature: { alg: 'ml-dsa-65', keyId: 'home',
+      valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createProviderBrokerRouteGrantSigningInputV1(payload)), signingKey.secretKey)).toString('base64url') } };
     return await admitProviderBrokerTestStream(runtime, { v: 1, kind: 'provider_broker', authority }, trustRoots, 150);
   };
   const infer = async (sessionId: string) => {
@@ -344,7 +344,7 @@ it('keeps personal gateway custody after transport closes and retires it on daem
     const api = await ApiClient.create({ token: 'token', encryption: null });
     const apiMachine = await api.machineSyncClient({ id: fixture.machineId, encryptionMode: 'plain', metadata: null,
       metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
-    const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+    const signingKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(29)), secretKey: new Uint8Array(32).fill(29) };
     const trustRoots = [{ keyId: 'home', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }];
     const current = new Map([['selected-connection', true], ['unrelated-connection', true]]);
     const reads: string[] = [];
@@ -372,7 +372,7 @@ it('keeps personal gateway custody after transport closes and retires it on daem
           }),
         },
       };
-      return { payload, signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+      return { payload, signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: Buffer.from(signMlDsa65(
         Buffer.from(createProviderBrokerRouteGrantSigningInputV2(payload)), signingKey.secretKey,
       )).toString('base64url') } };
     };

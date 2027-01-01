@@ -15,8 +15,8 @@ describe('machineRpcWithPeerMediationRoute', () => {
     it('keeps contribution-registry admission available through the Home when loopback is unreachable', async () => {
         const { machineRpcWithPeerMediationRoute } = await import('./client');
         const method = RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE;
-        const key = Buffer.from(new Uint8Array(32).fill(1)).toString('base64url');
-        const signature = Buffer.from(new Uint8Array(64).fill(2)).toString('base64url');
+        const publicKey = 'A'.repeat(2603);
+        const signature = 'A'.repeat(4412);
         const projection = { protocolVersion: 1, projection: {
             v: 2, generation: 1, familiesById: {}, agentsById: {}, installedPackagesById: {},
             actionsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [],
@@ -28,9 +28,9 @@ describe('machineRpcWithPeerMediationRoute', () => {
                 flowKind: 'machine_rpc' as const, routeKind: 'loopback_direct' as const,
                 scope: { kind: 'machine_rpc' as const, rpcScopeId: 'scope_1', allowedMethods: [method], maxIdleMs: 10_000 },
                 iat: 1_000, exp: 601_000, aud: 'happier-daemon-route-grant' as const, endpointFingerprint: 'endpoint_1',
-                proofKind: 'ephemeral_ed25519' as const, ephemeralPublicKeyBase64Url: key },
-                signature: { keyId: 'key_1', alg: 'Ed25519' as const, valueBase64Url: signature } },
-            proof: { v: 2 as const, kind: 'ephemeral_ed25519' as const, signedGrantDigestBase64Url: key,
+                proofKind: 'ephemeral_ml_dsa_65' as const, ephemeralPublicKeyBase64Url: publicKey },
+                signature: { keyId: 'key_1', alg: 'ml-dsa-65' as const, valueBase64Url: signature } },
+            proof: { v: 2 as const, kind: 'ephemeral_ml_dsa_65' as const, signedGrantDigestBase64Url: 'A'.repeat(43),
                 nonceBase64Url: Buffer.from(new Uint8Array(16).fill(3)).toString('base64url'), signatureBase64Url: signature },
         }));
         const postDirect = vi.fn(async (input: { onDispatched?: () => void }) => {
@@ -52,17 +52,17 @@ describe('machineRpcWithPeerMediationRoute', () => {
     it.each([RPC_METHODS.DAEMON_LIVE_STREAM_RELAY_START, RPC_METHODS.DAEMON_BROWSER_VIEW_LIST,
         RPC_METHODS.DAEMON_BROWSER_CONTROL_DISPATCH])('uses direct delivery for a legacy live-viewer %s grant and preserves signed automation authority', async (method) => {
         const { machineRpcWithPeerMediationRoute } = await import('./client');
-        const key = Buffer.from(new Uint8Array(32).fill(1)).toString('base64url');
-        const signature = Buffer.from(new Uint8Array(64).fill(2)).toString('base64url');
+        const publicKey = 'A'.repeat(2603);
+        const signature = 'A'.repeat(4412);
         const route = { kind: 'selected' as const, receipt: 'peer.route.selected' as const,
             endpoint: { url: 'http://127.0.0.1:3000', endpointFingerprint: 'endpoint_1' },
             grant: { payload: { v: 2 as const, grantId: 'grant_v2', accountId: 'account_1', machineId: 'machine_1',
                 flowKind: 'machine_rpc' as const, routeKind: 'loopback_direct' as const,
                 scope: { kind: 'machine_rpc' as const, rpcScopeId: 'rpc_1', allowedMethods: [method], maxIdleMs: 10_000 },
                 iat: 1_000, exp: 601_000, aud: 'happier-daemon-route-grant' as const, endpointFingerprint: 'endpoint_1',
-                proofKind: 'ephemeral_ed25519' as const, ephemeralPublicKeyBase64Url: key },
-                signature: { keyId: 'key_1', alg: 'Ed25519' as const, valueBase64Url: signature } },
-            proof: { v: 2 as const, kind: 'ephemeral_ed25519' as const, signedGrantDigestBase64Url: key,
+                proofKind: 'ephemeral_ml_dsa_65' as const, ephemeralPublicKeyBase64Url: publicKey },
+                signature: { keyId: 'key_1', alg: 'ml-dsa-65' as const, valueBase64Url: signature } },
+            proof: { v: 2 as const, kind: 'ephemeral_ml_dsa_65' as const, signedGrantDigestBase64Url: 'A'.repeat(43),
                 nonceBase64Url: Buffer.from(new Uint8Array(16).fill(3)).toString('base64url'), signatureBase64Url: signature } };
         const serverFallback = vi.fn(async () => ({ started: 'relay' }));
         const postDirect = vi.fn(async (_input: { onDispatched?: () => void }) => ({ v: 2 as const, ok: true as const,
@@ -87,8 +87,8 @@ describe('machineRpcWithPeerMediationRoute', () => {
         const module = await import('./client');
         const secret = 'd26-recognizable-private-value';
         const method = 'daemon.approval.request.secretContinue.v1';
-        const publicKey = Buffer.from(new Uint8Array(32).fill(1)).toString('base64url');
-        const signature = Buffer.from(new Uint8Array(64).fill(2)).toString('base64url');
+        const publicKey = 'A'.repeat(2603);
+        const signature = 'A'.repeat(4412);
         const recordReceipt = vi.fn();
         const serverFallback = vi.fn(async () => ({ status: 'filled', code: 'filled' }));
         const route = { kind: 'selected' as const, receipt: 'peer.route.selected' as const,
@@ -97,9 +97,9 @@ describe('machineRpcWithPeerMediationRoute', () => {
                 callerAuthority: 'present_user' as const, flowKind: 'machine_rpc' as const, routeKind: 'loopback_direct' as const,
                 scope: { kind: 'machine_rpc' as const, rpcScopeId: 'rpc_1', allowedMethods: [method], maxIdleMs: 10_000 },
                 iat: 1_000, exp: 601_000, aud: 'happier-daemon-route-grant' as const, endpointFingerprint: 'endpoint_1',
-                proofKind: 'ephemeral_ed25519' as const, ephemeralPublicKeyBase64Url: publicKey },
-                signature: { keyId: 'key_1', alg: 'Ed25519' as const, valueBase64Url: signature } },
-            proof: { v: 2 as const, kind: 'ephemeral_ed25519' as const, signedGrantDigestBase64Url: publicKey,
+                proofKind: 'ephemeral_ml_dsa_65' as const, ephemeralPublicKeyBase64Url: publicKey },
+                signature: { keyId: 'key_1', alg: 'ml-dsa-65' as const, valueBase64Url: signature } },
+            proof: { v: 2 as const, kind: 'ephemeral_ml_dsa_65' as const, signedGrantDigestBase64Url: 'A'.repeat(43),
                 nonceBase64Url: Buffer.from(new Uint8Array(16).fill(3)).toString('base64url'), signatureBase64Url: signature } };
         const postDirect = vi.fn(async (_input: { request: unknown }) => ({ v: 2 as const, ok: false as const,
             receipt: 'peer.rpc.fell_back_to_server' as const, requestId: 'request_v2', method, reasonCode: 'handler_unavailable' as const }));
@@ -372,17 +372,17 @@ describe('machineRpcWithPeerMediationRoute', () => {
                         exp: 601_000,
                         aud: 'happier-daemon-route-grant',
                         endpointFingerprint: 'endpoint_1',
-                        proofKind: 'ephemeral_ed25519',
-                        ephemeralPublicKeyBase64Url: Buffer.from(new Uint8Array(32).fill(1)).toString('base64url'),
+                        proofKind: 'ephemeral_ml_dsa_65',
+                        ephemeralPublicKeyBase64Url: Buffer.from(new Uint8Array(1952).fill(1)).toString('base64url'),
                     },
                     signature: {
                         keyId: 'key_1',
-                        alg: 'Ed25519',
+                        alg: 'ml-dsa-65',
                         valueBase64Url: 'AbCdEf012_-',
                     },
                 },
                 proof: {
-                    v: 2, kind: 'ephemeral_ed25519',
+                    v: 2, kind: 'ephemeral_ml_dsa_65',
                     signedGrantDigestBase64Url: Buffer.from(new Uint8Array(32).fill(1)).toString('base64url'),
                     nonceBase64Url: 'nonce_1',
                     signatureBase64Url: 'AbCdEf012_-',
@@ -425,8 +425,8 @@ describe('machineRpcWithPeerMediationRoute', () => {
             routeKind: 'loopback_direct' as const,
             result: { routed: 'direct-v2' },
         }));
-        const publicKey = Buffer.from(new Uint8Array(32).fill(1)).toString('base64url');
-        const signature = Buffer.from(new Uint8Array(64).fill(2)).toString('base64url');
+        const publicKey = 'A'.repeat(2603);
+        const signature = 'A'.repeat(4412);
 
         const result = await module.machineRpcWithPeerMediationRoute({
             machineId: 'machine_1',
@@ -442,12 +442,12 @@ describe('machineRpcWithPeerMediationRoute', () => {
                         flowKind: 'machine_rpc', routeKind: 'loopback_direct',
                         scope: { kind: 'machine_rpc', rpcScopeId: 'rpc_1', allowedMethods: [RPC_METHODS.DAEMON_MEMORY_STATUS], maxIdleMs: 10_000 },
                         iat: 1_000, exp: 601_000, aud: 'happier-daemon-route-grant', endpointFingerprint: 'endpoint_1',
-                        proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: publicKey,
+                        proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: publicKey,
                     },
-                    signature: { keyId: 'key_1', alg: 'Ed25519', valueBase64Url: signature },
+                    signature: { keyId: 'key_1', alg: 'ml-dsa-65', valueBase64Url: signature },
                 },
                 proof: {
-                    v: 2, kind: 'ephemeral_ed25519', signedGrantDigestBase64Url: publicKey,
+                    v: 2, kind: 'ephemeral_ml_dsa_65', signedGrantDigestBase64Url: 'A'.repeat(43),
                     nonceBase64Url: Buffer.from(new Uint8Array(16).fill(3)).toString('base64url'), signatureBase64Url: signature,
                 },
             }),
@@ -501,17 +501,17 @@ describe('machineRpcWithPeerMediationRoute', () => {
                         exp: 601_000,
                         aud: 'happier-daemon-route-grant',
                         endpointFingerprint: 'endpoint_1',
-                        proofKind: 'ephemeral_ed25519',
-                        ephemeralPublicKeyBase64Url: Buffer.from(new Uint8Array(32).fill(1)).toString('base64url'),
+                        proofKind: 'ephemeral_ml_dsa_65',
+                        ephemeralPublicKeyBase64Url: Buffer.from(new Uint8Array(1952).fill(1)).toString('base64url'),
                     },
                     signature: {
                         keyId: 'key_1',
-                        alg: 'Ed25519',
+                        alg: 'ml-dsa-65',
                         valueBase64Url: 'AbCdEf012_-',
                     },
                 },
                 proof: {
-                    v: 2, kind: 'ephemeral_ed25519',
+                    v: 2, kind: 'ephemeral_ml_dsa_65',
                     signedGrantDigestBase64Url: Buffer.from(new Uint8Array(32).fill(1)).toString('base64url'),
                     nonceBase64Url: 'nonce_1',
                     signatureBase64Url: 'AbCdEf012_-',
@@ -578,17 +578,17 @@ describe('machineRpcWithPeerMediationRoute', () => {
                         exp: 601_000,
                         aud: 'happier-daemon-route-grant',
                         endpointFingerprint: 'endpoint_1',
-                        proofKind: 'ephemeral_ed25519',
-                        ephemeralPublicKeyBase64Url: Buffer.from(new Uint8Array(32).fill(1)).toString('base64url'),
+                        proofKind: 'ephemeral_ml_dsa_65',
+                        ephemeralPublicKeyBase64Url: Buffer.from(new Uint8Array(1952).fill(1)).toString('base64url'),
                     },
                     signature: {
                         keyId: 'key_1',
-                        alg: 'Ed25519',
+                        alg: 'ml-dsa-65',
                         valueBase64Url: 'AbCdEf012_-',
                     },
                 },
                 proof: {
-                    v: 2, kind: 'ephemeral_ed25519',
+                    v: 2, kind: 'ephemeral_ml_dsa_65',
                     signedGrantDigestBase64Url: Buffer.from(new Uint8Array(32).fill(1)).toString('base64url'),
                     nonceBase64Url: 'nonce_1',
                     signatureBase64Url: 'AbCdEf012_-',

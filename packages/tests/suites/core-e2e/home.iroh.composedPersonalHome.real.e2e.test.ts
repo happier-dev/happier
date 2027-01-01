@@ -57,13 +57,13 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
-import tweetnacl from 'tweetnacl';
+import { verifyMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { readProjectDaemonHomeProfile } from '../../src/testkit/daemon/projectDaemon';
 
+import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature';
 import {
   createDirectRouteGrantSigningInputV2,
-  createEphemeralPeerRouteProofHandleV2,
   DIRECT_ROUTE_GRANT_TTL_MS,
   FeaturesResponseSchema,
   IrohMachineHandshakeV1Schema,
@@ -610,7 +610,7 @@ describe.skipIf(!shouldRunComposedHomeIrohJourney)('core e2e: composed Personal 
         },
         body: JSON.stringify({
           v: 2,
-          kind: 'ephemeral_ed25519',
+          kind: 'ephemeral_ml_dsa_65',
           ephemeralPublicKeyBase64Url: proofHandle.publicKeyBase64Url,
           machineId: registeredMachine.id,
           flowKind: 'bounded_transfer',
@@ -634,7 +634,7 @@ describe.skipIf(!shouldRunComposedHomeIrohJourney)('core e2e: composed Personal 
     const signingKey = signingKeys.find((key) => key.keyId === grant.signature.keyId);
     expect(signingKey).toBeDefined();
     if (!signingKey) throw new Error('Fresh Home grant was not signed by its advertised key');
-    expect(tweetnacl.sign.detached.verify(
+    expect(verifyMlDsa65(
       new TextEncoder().encode(createDirectRouteGrantSigningInputV2(grant.payload)),
       Buffer.from(grant.signature.valueBase64Url, 'base64url'),
       Buffer.from(signingKey.publicKey, 'base64url'),

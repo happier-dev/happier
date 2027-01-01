@@ -89,7 +89,7 @@ Worth thirty seconds, because every failure below is one of these three steps re
 
 1. **The machine registers a preview.** Its daemon tells the relay "session X can reach
    `127.0.0.1:5173` on this machine".
-2. **The relay mints a route grant.** A short-lived Ed25519-signed token that names the
+2. **The relay mints a route grant.** A short-lived ML-DSA-65-signed token that names the
    account, the machine, the flow, the route and the exact destination port. This is the
    step that needs a usable signer. In 0.3 development, the Home derives it automatically.
 3. **Bytes ride the existing machine connection.** The relay forwards the HTTP request
@@ -244,8 +244,8 @@ still requires the agent to ask through the normal Browser open Action.
 
 ### 1. Keep the Home's server secret
 
-In 0.3 development, every Home derives a stable Ed25519 signer from its server secret under the
-`happier.machine-route-grant.v1` domain. There is nothing to configure. Local-data server
+In 0.3 development, every Home derives a stable ML-DSA-65 signer from its server secret under the
+`happier.machine-route-grant.v2` domain. There is nothing to configure. Local-data server
 runtimes load or create the existing `handy-master-secret.txt` in their data directory; managed
 stacks retain the same master secret. Servers using external backends already require
 `HANDY_MASTER_SECRET` for authentication.

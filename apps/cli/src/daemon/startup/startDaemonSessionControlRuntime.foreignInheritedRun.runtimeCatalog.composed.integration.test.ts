@@ -249,7 +249,7 @@ it.each(['Full', 'Restricted'] as const)('runs a foreign recipient’s applied T
       target: { custodianAccountId: 'model-lender', machineId: 'broker', endpointId },
       consumer: { kind: 'execution_run', executionRunId: request.consumer.executionRunId },
       executionRunOccurrenceId: authority.occurrenceId, application: request.application,
-    }, signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'A'.repeat(86) } },
+    }, signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: 'A'.repeat(4412) } },
       target: { custodianAccountId: 'model-lender', brokerMachineId: 'broker', endpointId, endpointRevision: 1, endpoint: { endpointId } } } };
   });
   let ambientPurposeUnavailable = false;

@@ -1084,8 +1084,8 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                         machineId: request.machineId, flowKind: request.flowKind, routeKind: request.routeKind,
                         scope: request.scope, iat: now, exp: now + request.ttlMs,
                         aud: 'happier-daemon-route-grant', endpointFingerprint: request.endpointFingerprint,
-                        iroh: request.iroh, proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url },
-                    signature: { keyId: 'test-home', alg: 'Ed25519', valueBase64Url: Buffer.from(new Uint8Array(64)).toString('base64url') },
+                        iroh: request.iroh, proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url },
+                    signature: { keyId: 'test-home', alg: 'ml-dsa-65', valueBase64Url: Buffer.from(new Uint8Array(3309)).toString('base64url') },
                 }) });
             }
             if (path === AUTHORING_MEMORY_ROUTE_V1) return Response.json(AuthoringMemoryListResponseV1Schema.parse({ rows: [] }));

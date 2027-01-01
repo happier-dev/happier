@@ -4,7 +4,7 @@ import { z } from '../../../../zodRuntimePolicy.js';
 import {
   PeerTcpTunnelRelayAuthorizationSchema,
   type PeerTcpTunnelRelayAuthorization,
-} from './authorization.js';
+} from './authorizationSchemas.js';
 import { PeerTcpTunnelEncodingSchema } from './encoding.js';
 
 export const PEER_TCP_TUNNEL_OPEN_PATH = '/peer-mediation/v1/tunnel/open' as const;

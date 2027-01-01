@@ -27,7 +27,7 @@ import { decodeTerminalStreamBytesFrame, TerminalStreamReadResponseSchema } from
 import { createProjectServiceDeclarationTargetIdV1, LocalServiceActionResultV1Schema, LocalServiceCopyUrlResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import type { LocalServiceManagedServiceActionTargetV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol';
+import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { LocalServicePreviewNativeDirectAccessV1Schema } from '@happier-dev/protocol/local/services/preview/nativeDirect';

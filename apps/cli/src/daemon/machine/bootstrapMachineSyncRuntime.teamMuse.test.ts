@@ -170,7 +170,7 @@ it('reads custodian Muse models for a Team member without impersonating requeste
           sourceFacts: model.sourceFacts, application: authority.application, sourceRevision: catalog.sourceRevision },
         materializationBaseDir: join(fixture.happyHomeDir, 'team-member-materialization'), signal: new AbortController().signal,
         openBroker: async () => ({ ok: true, authority: { payload: authority,
-          signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'A'.repeat(86) } },
+          signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: 'A'.repeat(4412) } },
           target: { custodianAccountId: 'owner-a', brokerMachineId: machineId, endpointId: 'b'.repeat(64),
             endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } } }),
         openTunnel: async () => ({ localPort: address.port, localCapability: 'c'.repeat(64), observedPath: 'relay',

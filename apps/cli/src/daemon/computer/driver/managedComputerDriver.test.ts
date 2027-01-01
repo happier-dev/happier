@@ -220,7 +220,7 @@ describe('native primary-display and macOS contract', () => {
         authorization: { payload: { v: 1, grantId: 'hover-grant', accountId: 'account', sourceMachineId: 'machine',
           targetMachineId: 'machine', flowKind: 'live_stream', routeKind: 'server_relay', streamId: 'hover',
           streamFamily: 'screen', sourceId: source.sourceId, codecId: 'image.frame.v1', iat: now, exp: now + 60_000,
-          aud: 'happier-live-stream-relay-authorization' }, signature: { keyId: 'key', alg: 'Ed25519', valueBase64Url: 'AQID' } },
+          aud: 'happier-live-stream-relay-authorization' }, signature: { keyId: 'key', alg: 'ml-dsa-65', valueBase64Url: 'AQID' } },
       }, 'present_user')).toEqual({ ok: true, streamId: 'hover' });
       await vi.waitFor(() => expect(native.tools.some(tool => tool.name === 'get_desktop_state')).toBe(true));
       const before = source.status();
@@ -938,7 +938,7 @@ describe.skipIf(process.platform !== 'linux')('managed native computer driver (X
         authorization: { payload: { v: 1, grantId: 'grant', accountId: 'account', sourceMachineId: 'machine_source',
           targetMachineId: 'machine_target', flowKind: 'live_stream', routeKind: 'server_relay', streamId: 'stream',
           streamFamily: 'screen', codecId: 'image.frame.v1', iat: now, exp: now + 60_000, aud: 'happier-live-stream-relay-authorization' },
-          signature: { keyId: 'key', alg: 'Ed25519', valueBase64Url: 'AbCdEf012_-' } },
+          signature: { keyId: 'key', alg: 'ml-dsa-65', valueBase64Url: 'AbCdEf012_-' } },
       });
       if (!started.ok) throw new Error(started.reasonCode);
       await vi.advanceTimersByTimeAsync(25);

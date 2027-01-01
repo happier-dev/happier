@@ -133,7 +133,9 @@ function buildMachine(machineId: string, endpoint: Readonly<{
         updatedAt: Date.now(),
         active: true,
         activeAt: Date.now(),
-        metadata: null,
+        // The App has opened this computer's row, so the route needs no Sync engine.
+        availability: { kind: 'available' },
+        metadata: { host: 'target.local', platform: 'linux', happyCliVersion: '0.0.0-test', happyHomeDir: '/home/tester/.happier', homeDir: '/home/tester' },
         metadataVersion: 1,
         operationProtocolCapabilities: {
             finiteTransferRpc: { protocolVersions: [1] },

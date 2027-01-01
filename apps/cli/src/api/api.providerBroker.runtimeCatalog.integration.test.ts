@@ -135,7 +135,7 @@ describe('ApiClient Team credential Provider broker methods', () => {
             protocol: 'openai-responses' as const,
           },
         },
-        signature: { alg: 'Ed25519' as const, keyId: 'home', valueBase64Url: 'A'.repeat(86) },
+        signature: { alg: 'ml-dsa-65' as const, keyId: 'home', valueBase64Url: 'A'.repeat(4412) },
       },
       expectedResourceRevision: 1,
       sourceMemberKey: 'source-member-1',

@@ -130,6 +130,7 @@ import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverH
 import { symbols, type DestinationStream } from 'pino';
 import { logger } from '@/utils/logging/log';
 import nacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey } from '@happier-dev/protocol/crypto/mlDsa65';
 import * as privacyKit from 'privacy-kit';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowMutationResponseV1Schema,
@@ -13288,8 +13289,8 @@ describe('deployment children retain their controller Action authority', () => {
             const packet = f.rpc();
             const archiveOrigin = { environmentId: f.environment.id, deploymentId: f.receipt.id,
                 holderMachineId: f.builder.id, holderInstallationId: f.builder.installationId };
-            const peerBody = DirectRouteGrantRequestV2Schema.parse({ v: 2, kind: 'ephemeral_ed25519', machineId: f.outsider.id,
-                ephemeralPublicKeyBase64Url: encodeBase64(nacl.sign.keyPair().publicKey, 'base64url'),
+            const peerBody = DirectRouteGrantRequestV2Schema.parse({ v: 2, kind: 'ephemeral_ml_dsa_65', machineId: f.outsider.id,
+                ephemeralPublicKeyBase64Url: encodeBase64(deriveMlDsa65PublicKey(new Uint8Array(32).fill(103)), 'base64url'),
                 flowKind: 'bounded_transfer', routeKind: 'iroh_peer', endpointFingerprint: 'a'.repeat(64),
                 ttlMs: DIRECT_ROUTE_GRANT_TTL_MS.finiteTransferCarrier, scope: { kind: 'bounded_transfer', mode: 'carrier' },
                 iroh: { initiator: { kind: 'account_client', endpointId: 'b'.repeat(64) },
@@ -16431,8 +16432,8 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await f.verify()).not.toBeNull();
         const archiveOrigin = { environmentId: f.environment.id, deploymentId: f.receipt.id,
             holderMachineId: f.builder.id, holderInstallationId: f.builder.installationId };
-        const body = DirectRouteGrantRequestV2Schema.parse({ v: 2, kind: 'ephemeral_ed25519', machineId: f.builder.id,
-            ephemeralPublicKeyBase64Url: encodeBase64(nacl.sign.keyPair().publicKey, 'base64url'),
+        const body = DirectRouteGrantRequestV2Schema.parse({ v: 2, kind: 'ephemeral_ml_dsa_65', machineId: f.builder.id,
+            ephemeralPublicKeyBase64Url: encodeBase64(deriveMlDsa65PublicKey(new Uint8Array(32).fill(102)), 'base64url'),
             flowKind: 'bounded_transfer', routeKind: 'iroh_peer', endpointFingerprint: endpointId,
             ttlMs: DIRECT_ROUTE_GRANT_TTL_MS.finiteTransferCarrier, scope: { kind: 'bounded_transfer', mode: 'carrier' },
             iroh: { initiator: { kind: 'account_client', endpointId: 'b'.repeat(64) },
@@ -16476,7 +16477,7 @@ describe('deployment children retain their controller Action authority', () => {
             expect(admitted.json()).toMatchObject({ ok: true, grant: { payload: { accountId: custodian.id,
                 machineId: f.builder.id, flowKind: 'bounded_transfer', scope: { kind: 'bounded_transfer', mode: 'carrier' },
                 iroh: body.iroh } } });
-            expect((await send({ ...body, ephemeralPublicKeyBase64Url: encodeBase64(nacl.sign.keyPair().publicKey, 'base64url') })).statusCode).toBe(401);
+            expect((await send({ ...body, ephemeralPublicKeyBase64Url: encodeBase64(deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), 'base64url') })).statusCode).toBe(401);
             const receiverSignature = (path: string, privateKey = f.member.keys.secretKey) => signExternalActionMachineRequestV1({
                 authorizationToken: f.authorization.token, effectActionId: 'deployments.deploy', target: f.authorization.binding.target,
                 installationId: f.member.installationId, requestId: f.authorization.binding.requestId,

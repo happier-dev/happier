@@ -57,7 +57,7 @@ describe('Peer grant current Machine admission (real SQLite)', () => {
             const relay = { v: 2, machineId: peer.id, routeKind: 'server_relay', relaySocketId: 'peer-relay',
                 destination: { host: '127.0.0.1', port: 3000 }, ttlMs: 60_000 };
             const tunnel = { kind: 'tcp_tunnel', tunnelId: randomUUID(), allowedPorts: [3000] };
-            const ephemeral = { v: 2, kind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: Buffer.alloc(32, 3).toString('base64url') };
+            const ephemeral = { v: 2, kind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: Buffer.alloc(1952, 3).toString('base64url') };
             const requests = {
                 'loopback-v2': { ...ephemeral, machineId: peer.id, flowKind: 'bounded_transfer', routeKind: 'loopback_direct',
                     endpointFingerprint: 'loopback', ttlMs: 60_000,
@@ -137,7 +137,7 @@ describe('Peer grant current Machine admission (real SQLite)', () => {
                 ...peerMediationGrantSigningEnv(),
             } }),
         });
-        const body = { v: 2, kind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: Buffer.from(new Uint8Array(32).fill(11)).toString('base64url'),
+        const body = { v: 2, kind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: Buffer.from(new Uint8Array(1952).fill(11)).toString('base64url'),
             machineId: target.id, flowKind: 'tcp_tunnel', routeKind: 'iroh_peer', endpointFingerprint: 'b'.repeat(64), ttlMs: 60_000,
             iroh: { operationKind: 'tcp_tunnel', initiator: { kind: 'machine', machineId: source.id, endpointId: 'a'.repeat(64) },
                 target: { machineId: target.id, endpointId: 'b'.repeat(64) } },
@@ -198,7 +198,7 @@ describe('Peer grant current Machine admission (real SQLite)', () => {
         });
         const request = {
             userId: actor.id,
-            body: { v: 2, kind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: Buffer.alloc(32, 3).toString('base64url'),
+            body: { v: 2, kind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: Buffer.alloc(1952, 3).toString('base64url'),
                 machineId: machine.id, flowKind, routeKind: 'loopback_direct',
                 endpointFingerprint: 'current-endpoint', ttlMs: 60_000,
                 scope: flowKind === 'machine_rpc'

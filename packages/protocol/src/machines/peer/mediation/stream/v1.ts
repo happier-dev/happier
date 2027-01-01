@@ -103,7 +103,7 @@ export const MachineLiveStreamRelayAuthorizationPayloadV1Schema = lazyZodSchema(
 
 export const MachineLiveStreamRelayAuthorizationSignatureV1Schema = lazyZodSchema(() => z.object({
   keyId: z.string().check(z.minLength(1)),
-  alg: z.literal('Ed25519'),
+  alg: z.literal('ml-dsa-65'),
   valueBase64Url: Base64UrlSchema,
 }));
 

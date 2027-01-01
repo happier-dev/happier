@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import {
     ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS,
     createProviderBrokerRouteGrantSigningInputV1,
@@ -9,7 +9,7 @@ import {
 import { GITHUB_BROKER_WATCHER_V1, type ProviderBrokerWatcherRouteGrantPayloadV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { providerBrokerRouteGrantExpectedBindingV1, verifyProviderBrokerRouteGrantV1 } from './verifyProviderBrokerRouteGrantV1';
 
-const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+const key = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(7)), secretKey: new Uint8Array(32).fill(7) };
 const payload: ProviderBrokerModelRouteGrantPayloadV1 = {
     v: 1, grantId: 'grant', aud: 'happier-provider-broker-route-v1', issuedAt: 100, expiresAt: 200,
     teamId: 'team', resourceId: 'resource',
@@ -29,7 +29,7 @@ const payload: ProviderBrokerModelRouteGrantPayloadV1 = {
 function sign<T extends ProviderBrokerModelRouteGrantPayloadV1 | ProviderBrokerWatcherRouteGrantPayloadV1>(value: T): {
     payload: T; signature: SignedProviderBrokerModelRouteGrantV1['signature'];
 } {
-    return { payload: value, signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createProviderBrokerRouteGrantSigningInputV1(value)), key.secretKey)).toString('base64url') } };
+    return { payload: value, signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createProviderBrokerRouteGrantSigningInputV1(value)), key.secretKey)).toString('base64url') } };
 }
 const input = {
     authority: sign(payload), nowMs: 150,
@@ -88,7 +88,7 @@ describe('verifyProviderBrokerRouteGrantV1', () => {
     });
 
     it('requires the current Home signing root, valid signature and admission time', () => {
-        expect(verifyProviderBrokerRouteGrantV1({ ...input, authority: { ...input.authority, signature: { ...input.authority.signature, valueBase64Url: 'A'.repeat(86) } } }).valid).toBe(false);
+        expect(verifyProviderBrokerRouteGrantV1({ ...input, authority: { ...input.authority, signature: { ...input.authority.signature, valueBase64Url: 'A'.repeat(4412) } } }).valid).toBe(false);
         expect(verifyProviderBrokerRouteGrantV1({ ...input, trustRoots: [] }).valid).toBe(false);
         expect(verifyProviderBrokerRouteGrantV1({ ...input, nowMs: 200 })).toEqual({ valid: false, reasonCode: 'grant_expired' });
         expect(verifyProviderBrokerRouteGrantV1({ ...input, trustRoots: [{ ...input.trustRoots[0]!, expiresAt: 150 }] }).valid).toBe(false);

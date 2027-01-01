@@ -23,7 +23,7 @@ import { ApiMachineClient } from './apiMachine';
 import type { Machine } from './types';
 import { decryptLegacy, decodeBase64 } from './encryption';
 import { publishServerHttpRuntimeOrigin } from './client/serverHttpBaseUrl';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { createMachineContentCodec } from './machine/machineStoredContent';
 import { createMachineLiveStreamRelayTerminator } from '@/daemon/peer/mediation/stream/relay';
 import { MACHINE_LIVE_STREAM_SOCKET_EVENT, createMachineLiveStreamRelayAuthorizationSigningInputV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
@@ -968,7 +968,7 @@ describe('ApiMachineClient transports', () => {
           aud: 'happier-live-stream-relay-authorization' as const };
         expect(await relay.start({ v: 1, streamId, streamFamily: 'simulator', routeKind: 'server_relay',
           sourceMachineId: 'source', targetMachineId: 'viewer', authorization: { payload,
-            signature: { keyId: 'home', alg: 'Ed25519', valueBase64Url: 'AbCdEf012_-' } } })).toEqual({ ok: true, streamId });
+            signature: { keyId: 'home', alg: 'ml-dsa-65', valueBase64Url: 'AbCdEf012_-' } } })).toEqual({ ok: true, streamId });
       }
       for (const [streamId, sequence, age] of [['aged', 1, 35], ['fresh', 1, 0], ['aged', 2, 90], ['aged', 3, 20]] as const) {
         const stamp = 2_000 + sequence * 1_000;
@@ -1054,7 +1054,7 @@ describe('ApiMachineClient transports', () => {
     const client = new ApiMachineClient('fake-token', { id: 'source', encryptionMode: 'e2ee',
       encryptionKey: new Uint8Array(32).fill(7), encryptionVariant: 'dataKey', metadata: null, metadataVersion: 0,
       daemonState: null, daemonStateVersion: 0 });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
     let captures = 0;
     const relay = createMachineLiveStreamRelayTerminator({ machineId: 'source', accountId: 'owner', sourceMachineInstallationId: 'installation',
       nowMs: Date.now, emitEnvelope() {}, resolveRelayAuthorizationTrustRoots: () => [{ keyId: 'home', publicKey: Buffer.from(keys.publicKey).toString('base64url') }],
@@ -1075,7 +1075,7 @@ describe('ApiMachineClient transports', () => {
         sourceId: 'browser-source', sourceOccurrenceId: 'occurrence', sessionBrowserSessionId: 'session' } };
     const request = { protocolVersion: 1, machineId: 'source', startRequest: { v: 1, streamId: payload.streamId, streamFamily: payload.streamFamily,
       sourceId: payload.sourceId, routeKind: 'server_relay', sourceMachineId: 'source', targetMachineId: 'source', viewerSocketId: payload.viewerSocketId,
-      authorization: { payload, signature: { keyId: 'home', alg: 'Ed25519', valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+      authorization: { payload, signature: { keyId: 'home', alg: 'ml-dsa-65', valueBase64Url: Buffer.from(signMlDsa65(
         Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(payload)), keys.secretKey)).toString('base64url') } } } };
     const context: RpcHandlerContext = { signal: new AbortController().signal, callerAuthority: 'present_user',
       authorization: access, sessionBrowserContent: sessionCodec };

@@ -104,16 +104,16 @@ function createDirectRequest(): PeerMachineRpcDirectRequestV2 {
                 flowKind: 'machine_rpc', routeKind: 'loopback_direct',
                 scope: { kind: 'machine_rpc', rpcScopeId: 'scope_1', allowedMethods: [RPC_METHODS.DAEMON_MEMORY_STATUS], maxIdleMs: 30_000 },
                 iat: 1_000, exp: 301_000, aud: 'happier-daemon-route-grant', endpointFingerprint: 'endpoint_1',
-                proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: Buffer.from(new Uint8Array(32).fill(1)).toString('base64url'),
+                proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: Buffer.from(new Uint8Array(1952).fill(1)).toString('base64url'),
             },
-            signature: { keyId: 'key_1', alg: 'Ed25519', valueBase64Url: Buffer.from(new Uint8Array(64).fill(2)).toString('base64url') },
+            signature: { keyId: 'key_1', alg: 'ml-dsa-65', valueBase64Url: Buffer.from(new Uint8Array(3309).fill(2)).toString('base64url') },
         },
         proof: {
             v: 2,
-            kind: 'ephemeral_ed25519',
+            kind: 'ephemeral_ml_dsa_65',
             signedGrantDigestBase64Url: Buffer.from(new Uint8Array(32).fill(1)).toString('base64url'),
             nonceBase64Url: 'nonce_1',
-            signatureBase64Url: Buffer.from(new Uint8Array(64).fill(2)).toString('base64url'),
+            signatureBase64Url: Buffer.from(new Uint8Array(3309).fill(2)).toString('base64url'),
         },
         routeKind: 'loopback_direct',
         flowKind: 'machine_rpc',
@@ -463,12 +463,12 @@ describe('production peer mediation machine RPC route adapter', () => {
                         exp: 301_000,
                         aud: 'happier-daemon-route-grant',
                         endpointFingerprint: 'endpoint_1',
-                        proofKind: 'ephemeral_ed25519',
+                        proofKind: 'ephemeral_ml_dsa_65',
                         ephemeralPublicKeyBase64Url: body.ephemeralPublicKeyBase64Url,
                     },
                     signature: {
-                        keyId: 'grant_key_1', alg: 'Ed25519',
-                        valueBase64Url: Buffer.from(new Uint8Array(64).fill(4)).toString('base64url'),
+                        keyId: 'grant_key_1', alg: 'ml-dsa-65',
+                        valueBase64Url: Buffer.from(new Uint8Array(3309).fill(4)).toString('base64url'),
                     },
                 },
             });
@@ -483,11 +483,11 @@ describe('production peer mediation machine RPC route adapter', () => {
 
         expect(result).toMatchObject({
             kind: 'selected',
-            grant: { payload: { v: 2, proofKind: 'ephemeral_ed25519' } },
-            proof: { v: 2, kind: 'ephemeral_ed25519' },
+            grant: { payload: { v: 2, proofKind: 'ephemeral_ml_dsa_65' } },
+            proof: { v: 2, kind: 'ephemeral_ml_dsa_65' },
         });
         const mintBody = JSON.parse(String(fetchSpy.mock.calls.find(([, init]) => init?.method === 'POST')?.[1]?.body));
-        expect(mintBody).toMatchObject({ v: 2, kind: 'ephemeral_ed25519' });
+        expect(mintBody).toMatchObject({ v: 2, kind: 'ephemeral_ml_dsa_65' });
     });
 
 

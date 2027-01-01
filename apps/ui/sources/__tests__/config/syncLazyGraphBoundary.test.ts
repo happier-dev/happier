@@ -106,7 +106,7 @@ it('does not allocate parallel lazy entries for Expo-owned workspace routes', ()
     expect(parallelEntries).toEqual([]);
 });
 
-it('starts with the shapes of a computer\'s proofs and without the ML-DSA library that checks them', async () => {
+it('starts with the shapes of computer and connection proofs and without the ML-DSA library that makes and checks them', async () => {
     const protocol = resolve(process.cwd(), '../../packages/protocol/src');
     const { metafile } = await build({
         entryPoints: [resolve(process.cwd(), 'index.ts'), resolve(process.cwd(), 'sources/app/(app)/_layout.tsx')],
@@ -123,7 +123,7 @@ it('starts with the shapes of a computer\'s proofs and without the ML-DSA librar
     const loaded = Object.entries(metafile!.inputs).map(([file, { imports }]) => ({ file: resolve(process.cwd(), file), imports }));
     const files = new Set(loaded.map(({ file }) => file));
     for (const shapes of ['machines/identity/installationKeySchemas.ts', 'machines/identity/installationIdentity.ts', 'crypto/accountMlDsa65.ts',
-        'machines/machineStoredContent.ts', 'ephemeralRunner/activation.ts']) {
+        'machines/machineStoredContent.ts', 'ephemeralRunner/activation.ts', 'machines/peer/mediation/ephemeralPeerRouteProofV2.ts']) {
         expect(files.has(resolve(protocol, shapes)), shapes).toBe(true);
     }
     for (const checker of ['ephemeralRunner/runnerStatements.ts', 'crypto/mlDsa65.ts']) {

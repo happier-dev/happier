@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import tweetnacl from "tweetnacl";
+import { verifyMlDsa65 } from "@happier-dev/protocol/crypto/mlDsa65";
 
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import {
@@ -193,12 +193,12 @@ describe("live-stream peer mediation grant route", () => {
         if (!parsedAuthorization.success) return;
 
         const signature = Buffer.from(parsedAuthorization.data.signature.valueBase64Url, "base64url");
-        expect(tweetnacl.sign.detached.verify(
+        expect(verifyMlDsa65(
             Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(parsedAuthorization.data.payload), "utf8"),
             signature,
             Buffer.from(grantTrustRoots[0]!.publicKey, "base64url"),
         )).toBe(true);
-        expect(tweetnacl.sign.detached.verify(
+        expect(verifyMlDsa65(
             Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1({
                 ...parsedAuthorization.data.payload, sourceId: "browser-view-b",
             }), "utf8"), signature, Buffer.from(grantTrustRoots[0]!.publicKey, "base64url"),
@@ -306,7 +306,7 @@ describe("live-stream peer mediation grant route", () => {
 
         // The signature must cover the viewerSocketId-bearing payload (canonical-JSON signing input).
         const signature = Buffer.from(parsedAuthorization.data.signature.valueBase64Url, "base64url");
-        expect(tweetnacl.sign.detached.verify(
+        expect(verifyMlDsa65(
             Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(parsedAuthorization.data.payload), "utf8"),
             signature,
             Buffer.from(grantTrustRoots[0]!.publicKey, "base64url"),

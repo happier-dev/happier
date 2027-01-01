@@ -365,7 +365,7 @@ describe('local service preview routes', () => {
                     .toMatchObject({ previewId: resource.previewId, machineId: resource.machineId });
             }
             const accessRequest = { userId: 'viewer_1', params: { previewId: resource.previewId }, body: {
-                v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(43),
+                v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(2603),
             } };
             const readsBeforeAccess = calls.filter(call => (call.params as { kind: string }).kind === 'read').length;
             machineFindUnique.mockClear();
@@ -1450,7 +1450,7 @@ describe('local service preview routes', () => {
                 const reply = createReplyStub();
                 await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access')({ userId, authAuthority: 'present_user',
                     params: { previewId: resource.previewId }, body: { v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) },
-                        ephemeralPublicKeyBase64Url: 'c'.repeat(43) } }, reply);
+                        ephemeralPublicKeyBase64Url: 'c'.repeat(2603) } }, reply);
                 return reply;
             };
             for (const userId of ['user_1', 'someone_else']) expect((await openDirectly(userId)).statusCode, userId).toBe(403);
@@ -1500,7 +1500,7 @@ describe('local service preview routes', () => {
         const reply = createReplyStub();
         await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access')({
             userId: 'viewer_1', authAuthority: 'present_user', params: { previewId: preview.previewId }, body: {
-                v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(43),
+                v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(2603),
             },
         }, reply);
         expect(reply.statusCode).toBe(403);
@@ -1675,7 +1675,7 @@ describe('local service preview routes', () => {
         const reply = createReplyStub();
         await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access')({
             userId: 'viewer_1', authAuthority: 'present_user', params: { previewId: preview.previewId },
-            body: { v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(43) },
+            body: { v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(2603) },
         }, reply);
         expect(reply.statusCode).not.toBe(403);
         expect(reply.send).toHaveBeenCalledWith(expect.objectContaining({
@@ -1694,7 +1694,7 @@ describe('local service preview routes', () => {
         const denied = createReplyStub();
         await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access')({
             userId: 'viewer_1', authAuthority: 'present_user', params: { previewId: preview.previewId },
-            body: { v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(43) },
+            body: { v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(2603) },
         }, denied);
         expect(denied.statusCode).toBe(403);
     });

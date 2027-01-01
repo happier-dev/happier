@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import tweetnacl from "tweetnacl";
+import { deriveMlDsa65PublicKey, signMlDsa65 } from "@happier-dev/protocol/crypto/mlDsa65";
 import { Server, type Socket } from "socket.io";
 import { ClusterAdapter } from "socket.io-adapter";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -123,7 +123,7 @@ describe("W89-SERVER-SCALE-WS-FANOUT-P7 Unit Cost Contracts (W1, W2, W3, W5, W9)
     });
 
     it("W2: machineLiveStreamRelayHandler checks concurrency caps and expiry in O(1) without scanning all active streams", async () => {
-        const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+        const keyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(29)), secretKey: new Uint8Array(32).fill(29) };
         const trustRoots = [{
             keyId: "w89-relay-key",
             publicKey: Buffer.from(keyPair.publicKey).toString("base64url"),
@@ -149,12 +149,12 @@ describe("W89-SERVER-SCALE-WS-FANOUT-P7 Unit Cost Contracts (W1, W2, W3, W5, W9)
                 aud: MACHINE_LIVE_STREAM_RELAY_AUTHORIZATION_AUDIENCE_V1,
             };
             const signingInput = Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(payload), "utf8");
-            const signature = tweetnacl.sign.detached(signingInput, keyPair.secretKey);
+            const signature = signMlDsa65(signingInput, keyPair.secretKey);
             return {
                 payload,
                 signature: {
                     keyId: "w89-relay-key",
-                    alg: "Ed25519" as const,
+                    alg: "ml-dsa-65" as const,
                     valueBase64Url: Buffer.from(signature).toString("base64url"),
                 },
             };

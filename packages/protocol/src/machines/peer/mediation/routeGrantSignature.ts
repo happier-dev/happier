@@ -1,4 +1,5 @@
-import { ED25519_PUBLIC_KEY_BYTES, ED25519_SIGNATURE_BYTES, verifyEd25519Signature } from '../../../crypto/ed25519.js';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../../../crypto/accountMlDsa65WireSizes.js';
+import { verifyMlDsa65 } from '../../../crypto/mlDsa65.js';
 import { decodeCanonicalBase64UrlFixedLength } from './strictBase64Url.js';
 
 /** One key a Home advertises for the permissions it signs. */
@@ -14,7 +15,8 @@ export type RouteGrantSignatureResult =
 
 /**
  * Checks who signed a route permission, for Home and computers alike. Callers own the strict
- * payload and its audience, Account, Machine, purpose and time.
+ * payload and its audience, Account, Machine, purpose and time. It loads the signature library, so
+ * the package entry exports only its types.
  */
 export function verifyRouteGrantSignature(input: Readonly<{
   signingInput: string;
@@ -24,10 +26,10 @@ export function verifyRouteGrantSignature(input: Readonly<{
 }>): RouteGrantSignatureResult {
   const root = input.trustRoots.find((entry) => entry.keyId === input.signature.keyId);
   if (!root || (root.expiresAt != null && input.nowMs >= root.expiresAt)) return { valid: false, reasonCode: 'unknown_key' };
-  const publicKey = decodeCanonicalBase64UrlFixedLength(root.publicKey, ED25519_PUBLIC_KEY_BYTES);
+  const publicKey = decodeCanonicalBase64UrlFixedLength(root.publicKey, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
   if (!publicKey) return { valid: false, reasonCode: 'unknown_key' };
-  const signature = decodeCanonicalBase64UrlFixedLength(input.signature.valueBase64Url, ED25519_SIGNATURE_BYTES);
-  return signature && verifyEd25519Signature(new TextEncoder().encode(input.signingInput), signature, publicKey)
+  const signature = decodeCanonicalBase64UrlFixedLength(input.signature.valueBase64Url, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
+  return signature && verifyMlDsa65(new TextEncoder().encode(input.signingInput), signature, publicKey)
     ? { valid: true }
     : { valid: false, reasonCode: 'bad_signature' };
 }

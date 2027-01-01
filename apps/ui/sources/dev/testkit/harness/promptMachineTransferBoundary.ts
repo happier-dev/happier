@@ -170,7 +170,7 @@ export async function createPromptMachineTransferFixture(options: Readonly<{
             machineId: request.machineId, flowKind: request.flowKind, routeKind: request.routeKind, scope: request.scope,
             iat: now, exp: now + request.ttlMs, aud: DIRECT_ROUTE_GRANT_AUDIENCE_V1, endpointFingerprint: request.endpointFingerprint,
             iroh: request.iroh, proofKind: request.kind, ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url },
-            signature: { keyId: 'fixture-key', alg: 'Ed25519', valueBase64Url: Buffer.alloc(64, 2).toString('base64url') } }) } };
+            signature: { keyId: 'fixture-key', alg: 'ml-dsa-65', valueBase64Url: Buffer.alloc(3309, 2).toString('base64url') } }) } };
     } });
     };
     serveMachineHome(serverId, 'account-a', options.serverIdentityId);

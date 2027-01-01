@@ -101,7 +101,7 @@ it.each(['socket reconnect', 'native decoder exit'] as const)('recovers an admit
                 viewerSocketId: request.viewerSocketId, codecId: request.codecId, viewerCodecs: request.viewerCodecs,
                 iat: now, exp: now + DIRECT_ROUTE_GRANT_TTL_MS.serverRelayedLiveStream,
                 aud: 'happier-live-stream-relay-authorization' },
-            signature: { keyId: 'network-boundary', alg: 'Ed25519', valueBase64Url: 'AbCdEf012_-' },
+            signature: { keyId: 'network-boundary', alg: 'ml-dsa-65', valueBase64Url: 'AbCdEf012_-' },
         }) });
     });
     network.setRpcResponder(async request => {

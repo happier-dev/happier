@@ -42,7 +42,7 @@ const nativeGrantEnv = { HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home', HANDY_M
 function mintNativeGrant(runtime: ReturnType<typeof createLocalServicePreviewRuntime>): string {
     const result = runtime.mintNativeDirectAccess({ previewId: resource.previewId,
         target: { endpointId: 'b'.repeat(64), revision: 1 },
-        request: { v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(43) } });
+        request: { v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(2603) } });
     if (!result.ok) throw new Error(result.reasonCode);
     return result.access.grant.payload.grantId;
 }
@@ -59,7 +59,7 @@ describe("local service preview runtime", () => {
         const input = { resource: native, accountId: 'starter_1', viewerAccountId: 'viewer_1' };
         const nativeInput = { previewId: native.previewId, actorAccountId: 'viewer_1',
             target: { endpointId: 'b'.repeat(64), revision: 1 }, request: { v: 1 as const,
-                initiator: { kind: 'account_client' as const, endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(43) } };
+                initiator: { kind: 'account_client' as const, endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(2603) } };
         try {
             runtime.retireMachineAccess({ machineId: native.machineId, accountId: lostAccountId });
             expect(other.signal.aborted).toBe(false);
@@ -89,7 +89,7 @@ describe("local service preview runtime", () => {
         const mint = (actorAccountId: string) => {
             const result = runtime.mintNativeDirectAccess({ previewId: native.previewId, actorAccountId,
                 target: { endpointId: 'b'.repeat(64), revision: 1 }, request: { v: 1,
-                    initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(43) } });
+                    initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(2603) } });
             if (!result.ok) throw new Error(result.reasonCode);
             // The computer admits grants that name its owner; whose view it is stays with this Home.
             expect(result.access.grant.payload.accountId).toBe('custodian_1');
@@ -125,7 +125,7 @@ describe("local service preview runtime", () => {
         const mint = () => {
             const result = runtime.mintNativeDirectAccess({ previewId: resource.previewId,
                 target: { endpointId: 'b'.repeat(64), revision: 1 },
-                request: { v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(43) } });
+                request: { v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(2603) } });
             if (!result.ok) throw new Error(result.reasonCode);
             return result.access.grant.payload.grantId;
         };

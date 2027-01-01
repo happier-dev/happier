@@ -77,8 +77,8 @@ beforeEach(async () => {
         return { body: { ok: true, grant: { payload: { v: 2, grantId: 'grant-a', accountId: 'account-a',
             machineId: request.machineId, flowKind: 'bounded_transfer', routeKind: 'iroh_peer', scope: request.scope,
             iat: Date.now(), exp: Date.now() + 60_000, aud: 'happier-daemon-route-grant', endpointFingerprint: request.endpointFingerprint,
-            proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url, iroh: request.iroh },
-            signature: { keyId: 'key-a', alg: 'Ed25519', valueBase64Url: Buffer.alloc(64, 4).toString('base64url') } } } };
+            proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url, iroh: request.iroh },
+            signature: { keyId: 'key-a', alg: 'ml-dsa-65', valueBase64Url: Buffer.alloc(3309, 4).toString('base64url') } } } };
     } });
     connection = await restoreServerAccountForTest({ serverUrl: 'https://media-transfer.test', accountId: 'account-a', request: homes.request });
     storage.getState().applyMachines(['source-machine', 'target-machine'].map(id => createAnsweredMachineFixture({ id,

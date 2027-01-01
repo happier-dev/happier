@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 
+import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature';
 import {
     DIRECT_ROUTE_GRANT_AUDIENCE_V1,
     createDirectRouteGrantSigningInputV2,
-    createEphemeralPeerRouteProofHandleV2,
     type DirectRouteGrantPayloadV2,
     type IrohMachineHandshakeV1,
     type SignedDirectRouteGrantV2,
@@ -20,7 +21,7 @@ function toBase64Url(bytes: Uint8Array): string {
     return Buffer.from(bytes).toString('base64url');
 }
 
-const signingKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+const signingKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(9)), secretKey: new Uint8Array(32).fill(9) };
 const trustRoots = [{
     keyId: 'key-1',
     publicKey: toBase64Url(signingKeyPair.publicKey),
@@ -73,7 +74,7 @@ function createGrantPayload(overrides: Partial<DirectRouteGrantPayloadV2> = {}):
             },
             operationKind: 'finite_transfer',
         },
-        proofKind: 'ephemeral_ed25519',
+        proofKind: 'ephemeral_ml_dsa_65',
         ephemeralPublicKeyBase64Url: '',
         ...overrides,
     };
@@ -84,8 +85,8 @@ function signGrant(payload: DirectRouteGrantPayloadV2): SignedDirectRouteGrantV2
         payload,
         signature: {
             keyId: 'key-1',
-            alg: 'Ed25519',
-            valueBase64Url: toBase64Url(tweetnacl.sign.detached(
+            alg: 'ml-dsa-65',
+            valueBase64Url: toBase64Url(signMlDsa65(
                 Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'),
                 signingKeyPair.secretKey,
             )),

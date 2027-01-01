@@ -18,7 +18,7 @@ import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { SOCKET_RPC_EVENTS, SocketRpcContinuationFrameV1Schema, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { DirectRouteGrantRequestV2Schema, SignedDirectRouteGrantV2Schema,
   type DirectRouteGrantRequestV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
-import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2';
+import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ApiClient } from '@/api/api';
 import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';

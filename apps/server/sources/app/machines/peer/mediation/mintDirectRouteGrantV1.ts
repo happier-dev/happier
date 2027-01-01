@@ -1,19 +1,15 @@
-import { randomUUID } from "node:crypto";
-import tweetnacl from "tweetnacl";
-import { DirectRouteGrantScopeV2Schema, DirectRouteGrantPayloadV2Schema, createDirectRouteGrantSigningInputV2, type DirectRouteGrantPayloadV2, type DirectRouteGrantScopeV2, type DirectRouteGrantSignatureV2, type IrohPeerRouteBindingV2, type SignedDirectRouteGrantV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
+import { createHash, randomUUID } from "node:crypto";
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
+import { PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2, DirectRouteGrantScopeV2Schema, DirectRouteGrantPayloadV2Schema, createDirectRouteGrantSigningInputV2, type DirectRouteGrantPayloadV2, type DirectRouteGrantScopeV2, type DirectRouteGrantSignatureV2, type IrohPeerRouteBindingV2, type SignedDirectRouteGrantV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { PEER_MEDIATION_RECEIPTS } from '@happier-dev/protocol/machines/peer/mediation/receipts';
 import { validateMachineRpcGrantAllowedMethods } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { type AuthorizedPeerEndpointRouteKindV1 } from '@happier-dev/protocol/machines/peer/mediation/routeKind';
 import { type PeerFlowKindV1 } from '@happier-dev/protocol/machines/peer/mediation/flowKind';
 
 import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret } from "@/modules/serverKeyring";
-import {
-    createEd25519PublicKeyId,
-    createEd25519SigningKeyPairFromSeed,
-    deriveEd25519SigningSeed,
-} from "@/app/crypto/derivedEd25519SigningKey";
+import { deriveEd25519SigningSeed as deriveSigningSeed } from "@/app/crypto/derivedEd25519SigningKey";
 
-const PEER_MEDIATION_ROUTE_GRANT_SIGNING_DOMAIN = "happier.machine-route-grant.v1";
+const PEER_MEDIATION_ROUTE_GRANT_SIGNING_DOMAIN = "happier.machine-route-grant.v2";
 const readPurposeKeys = createServerAuthPurposeKeyReader(PEER_MEDIATION_ROUTE_GRANT_SIGNING_DOMAIN);
 
 type SigningKeyCapability = Readonly<{
@@ -35,6 +31,7 @@ export type PeerMediationGrantSigningConfig =
     | Readonly<{
         ok: true;
         keyId: string;
+        /** The 32-byte ML-DSA-65 seed. */
         secretKey: Uint8Array;
         capability: SigningKeyCapability;
         /** Every key this Home's permissions may be signed with: the active one first, then the retained ones. */
@@ -82,13 +79,13 @@ function toBase64Url(bytes: Uint8Array): string {
 }
 
 function deriveGrantSigner(seed: Uint8Array) {
-    const keyPair = createEd25519SigningKeyPairFromSeed(seed);
+    const publicKey = deriveMlDsa65PublicKey(seed);
     const capability = {
-        keyId: createEd25519PublicKeyId(keyPair.publicKey),
-        publicKey: toBase64Url(keyPair.publicKey),
+        keyId: createHash("sha256").update(publicKey).digest("hex"),
+        publicKey: toBase64Url(publicKey),
         expiresAt: null,
     };
-    return { secretKey: keyPair.secretKey, capability };
+    return { secretKey: seed, capability };
 }
 
 function readDerivedSigningConfig(env: NodeJS.ProcessEnv): SigningConfig | undefined {
@@ -101,7 +98,7 @@ function readDerivedSigningConfig(env: NodeJS.ProcessEnv): SigningConfig | undef
     if (memoizedDerivedSigningConfig && memoizedDerivedSigningConfig.ring === ring && memoizedDerivedSigningConfig.legacy === legacy) {
         return memoizedDerivedSigningConfig.signing;
     }
-    const legacySeed = legacy && deriveEd25519SigningSeed(legacy, PEER_MEDIATION_ROUTE_GRANT_SIGNING_DOMAIN);
+    const legacySeed = legacy && deriveSigningSeed(legacy, PEER_MEDIATION_ROUTE_GRANT_SIGNING_DOMAIN);
     const activeSeed = ring?.active || legacySeed;
     if (!activeSeed) return undefined;
     const { secretKey, capability } = deriveGrantSigner(activeSeed);
@@ -203,8 +200,8 @@ export function signRouteGrantPayload(input: Readonly<{
 }>): DirectRouteGrantSignatureV2 {
     return {
         keyId: input.signingKey.keyId,
-        alg: "Ed25519",
-        valueBase64Url: toBase64Url(tweetnacl.sign.detached(Buffer.from(input.signingInput, "utf8"), input.signingKey.secretKey)),
+        alg: "ml-dsa-65",
+        valueBase64Url: toBase64Url(signMlDsa65(Buffer.from(input.signingInput, "utf8"), input.signingKey.secretKey)),
     };
 }
 
@@ -228,7 +225,7 @@ export function mintDirectRouteGrantV2(input: MintDirectRouteGrantV2Input): Mint
         aud: "happier-daemon-route-grant",
         ...(input.endpointFingerprint ? { endpointFingerprint: input.endpointFingerprint } : {}),
         ...(input.iroh ? { iroh: input.iroh } : {}),
-        proofKind: "ephemeral_ed25519",
+        proofKind: PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2,
         ephemeralPublicKeyBase64Url: input.ephemeralPublicKeyBase64Url,
     };
     const parsed = DirectRouteGrantPayloadV2Schema.safeParse(candidate);

@@ -1,6 +1,6 @@
 import { createHash, createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import tweetnacl from "tweetnacl";
+import { deriveMlDsa65PublicKey, verifyMlDsa65 } from "@happier-dev/protocol/crypto/mlDsa65";
 import * as derivedEd25519SigningKey from "@/app/crypto/derivedEd25519SigningKey";
 import {
     createDirectRouteGrantSigningInputV2,
@@ -17,8 +17,8 @@ function toBase64Url(bytes: Uint8Array): string {
 }
 
 const seed = new Uint8Array(32).fill(4);
-const keyPair = tweetnacl.sign.keyPair.fromSeed(seed);
-const ephemeralPublicKeyBase64Url = toBase64Url(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8)).publicKey);
+const keyPair = { publicKey: deriveMlDsa65PublicKey(seed), secretKey: seed };
+const ephemeralPublicKeyBase64Url = toBase64Url(deriveMlDsa65PublicKey(new Uint8Array(32).fill(8)));
 
 describe("mintDirectRouteGrantV2", () => {
     it.each([
@@ -36,7 +36,7 @@ describe("mintDirectRouteGrantV2", () => {
                 initiator: { kind: 'machine' as const, machineId: 'machine_source', endpointId: 'a'.repeat(64) },
                 target: { machineId: 'machine_target', endpointId: 'b'.repeat(64) }, operationKind: 'workspace_sync' as const,
             } } : {}),
-            ephemeralPublicKeyBase64Url: toBase64Url(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8)).publicKey),
+            ephemeralPublicKeyBase64Url: toBase64Url(deriveMlDsa65PublicKey(new Uint8Array(32).fill(8))),
             nowMs: 1_000, ttlMs: 60_000, serverGateEnabled: true,
             signingKey: { keyId: 'key_1', secretKey: keyPair.secretKey },
         });
@@ -45,7 +45,7 @@ describe("mintDirectRouteGrantV2", () => {
     });
 
     it("mints a strict V2 grant binding the caller ephemeral public key", () => {
-        const ephemeralKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
+        const ephemeralKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(8)) };
         const minted = mintDirectRouteGrantV2({
             accountId: "account_1",
             callerAuthority: "present_user",
@@ -72,13 +72,13 @@ describe("mintDirectRouteGrantV2", () => {
                 payload: {
                     v: 2,
                     callerAuthority: "present_user",
-                    proofKind: "ephemeral_ed25519",
+                    proofKind: "ephemeral_ml_dsa_65",
                     ephemeralPublicKeyBase64Url: toBase64Url(ephemeralKeyPair.publicKey),
                 },
             },
         });
         if (!minted.ok) throw new Error("expected V2 grant");
-        expect(tweetnacl.sign.detached.verify(
+        expect(verifyMlDsa65(
             Buffer.from(createDirectRouteGrantSigningInputV2(minted.grant.payload), "utf8"),
             Buffer.from(minted.grant.signature.valueBase64Url, "base64url"),
             keyPair.publicKey,
@@ -114,7 +114,7 @@ describe("mintDirectRouteGrantV2", () => {
         }));
         if (!minted.ok) throw new Error("expected grant");
         const signingInput = Buffer.from(createDirectRouteGrantSigningInputV2(minted.grant.payload), "utf8");
-        expect(tweetnacl.sign.detached.verify(
+        expect(verifyMlDsa65(
             signingInput,
             Buffer.from(minted.grant.signature.valueBase64Url, "base64url"),
             keyPair.publicKey,
@@ -122,7 +122,7 @@ describe("mintDirectRouteGrantV2", () => {
     });
 
     it("mints a V2 iroh_peer grant carrying the signed machine/1 endpoint-role binding and proof key", () => {
-        const ephemeralKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const ephemeralKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(9)) };
         const minted = mintDirectRouteGrantV2({
             accountId: "account_1",
             machineId: "machine_target",
@@ -164,7 +164,7 @@ describe("mintDirectRouteGrantV2", () => {
             },
             operationKind: "finite_transfer",
         });
-        expect(tweetnacl.sign.detached.verify(
+        expect(verifyMlDsa65(
             Buffer.from(createDirectRouteGrantSigningInputV2(minted.grant.payload), "utf8"),
             Buffer.from(minted.grant.signature.valueBase64Url, "base64url"),
             keyPair.publicKey,
@@ -190,7 +190,7 @@ describe("mintDirectRouteGrantV2", () => {
                 operationKind: "workspace_sync",
             },
             ephemeralPublicKeyBase64Url: toBase64Url(
-                tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8)).publicKey,
+                deriveMlDsa65PublicKey(new Uint8Array(32).fill(8)),
             ),
             nowMs: 1_000,
             ttlMs: 600_000,
@@ -286,11 +286,11 @@ describe("mintDirectRouteGrantV2", () => {
         expect(restored.capability.publicKey).toBe(first.capability.publicKey);
         expect(restored.secretKey).toEqual(first.secretKey);
 
-        const establishedSeed = createHmac("sha512", "happier.machine-route-grant.v1 Master Seed")
+        const establishedSeed = createHmac("sha512", "happier.machine-route-grant.v2 Master Seed")
             .update(env.HANDY_MASTER_SECRET!, "utf8").digest().subarray(0, 32);
-        expect(first.secretKey).toEqual(tweetnacl.sign.keyPair.fromSeed(establishedSeed).secretKey);
+        expect(first.secretKey).toEqual(new Uint8Array(establishedSeed));
 
-        const publicKey = tweetnacl.sign.keyPair.fromSecretKey(first.secretKey).publicKey;
+        const publicKey = deriveMlDsa65PublicKey(first.secretKey);
         expect(first.keyId).toBe(createHash("sha256").update(publicKey).digest("hex"));
         const minted = mintDirectRouteGrantV2({
             ephemeralPublicKeyBase64Url,
@@ -311,7 +311,7 @@ describe("mintDirectRouteGrantV2", () => {
         });
         expect(minted).toEqual(expect.objectContaining({ ok: true }));
         if (!minted.ok) throw new Error("expected derived signer to mint a route grant");
-        expect(tweetnacl.sign.detached.verify(
+        expect(verifyMlDsa65(
             Buffer.from(createDirectRouteGrantSigningInputV2(minted.grant.payload), "utf8"),
             Buffer.from(minted.grant.signature.valueBase64Url, "base64url"),
             publicKey,
@@ -355,7 +355,7 @@ describe("mintDirectRouteGrantV2", () => {
             .toEqual(resolvePeerMediationGrantSigningConfig(secret));
     });
 
-    it("memoizes derived Ed25519 signing config for the same HANDY_MASTER_SECRET and re-derives when secret changes", () => {
+    it("memoizes the derived signing config for the same HANDY_MASTER_SECRET and re-derives when secret changes", () => {
         const deriveSpy = vi.spyOn(derivedEd25519SigningKey, "deriveEd25519SigningSeed");
         try {
             const first = resolvePeerMediationGrantSigningConfig({

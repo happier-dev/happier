@@ -70,7 +70,7 @@ export type ProviderBrokerRelayApplicationBindingV1 = z.infer<
 
 export const PeerTcpTunnelRelayAuthorizationSignatureV1Schema = lazyZodSchema(() => z.object({
   keyId: z.string().check(z.minLength(1)),
-  alg: z.literal('Ed25519'),
+  alg: z.literal('ml-dsa-65'),
   valueBase64Url: Base64UrlSchema,
 }));
 export type PeerTcpTunnelRelayAuthorizationSignatureV1 = z.infer<

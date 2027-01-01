@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
-import tweetnacl from "tweetnacl";
+import { deriveMlDsa65PublicKey } from "@happier-dev/protocol/crypto/mlDsa65";
 
-import { PeerTcpTunnelRelayAuthorizationPayloadV2Schema, verifyPeerTcpTunnelRelayAuthorizationV2 } from "@happier-dev/protocol";
+import { verifyPeerTcpTunnelRelayAuthorizationV2 } from "@happier-dev/protocol/machines/peer/mediation/tunnel/authorization";
+import { PeerTcpTunnelRelayAuthorizationPayloadV2Schema } from "@happier-dev/protocol";
 import { TeamCredentialSourceBindingV1Schema } from "@happier-dev/protocol/teams";
 import { mintPeerTcpTunnelRelayAuthorizationV2, mintProviderBrokerRelayAuthorizationV2 } from "./authorization";
 
 it("mints TCP admission without application lifetime or cumulative byte budgets", () => {
-    const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const signing = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(7)), secretKey: new Uint8Array(32).fill(7) };
     const result = mintPeerTcpTunnelRelayAuthorizationV2({
         accountId: "account", targetMachineId: "machine", relaySocketId: "socket",
         destination: { host: "127.0.0.1", port: 3000 },
@@ -30,7 +31,7 @@ it("mints TCP admission without application lifetime or cumulative byte budgets"
 });
 
 it('signs an exact preview occurrence and rejects a retargeted binding', () => {
-    const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const signing = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(19)), secretKey: new Uint8Array(32).fill(19) };
     const preview = { previewId: 'preview-A', machineId: 'machine', owner: { kind: 'user' as const, id: 'account' },
         target: { scheme: 'http' as const, host: '127.0.0.1', port: 3000 } };
     const result = mintPeerTcpTunnelRelayAuthorizationV2({
@@ -51,7 +52,7 @@ it('signs an exact preview occurrence and rejects a retargeted binding', () => {
 });
 
 it('admits a product service and a person\'s own server on their port while other ports still need operator approval', () => {
-    const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(20));
+    const signing = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(20)), secretKey: new Uint8Array(32).fill(20) };
     const port = 45097;
     const preview = { previewId: 'product-preview', machineId: 'machine', owner: { kind: 'user' as const, id: 'account' },
         target: { scheme: 'http' as const, host: '127.0.0.1', port },
@@ -80,7 +81,7 @@ it('admits a product service and a person\'s own server on their port while othe
 });
 
 it("preserves explicit Voice application budgets independently of TCP admission", () => {
-    const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
+    const signing = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(8)), secretKey: new Uint8Array(32).fill(8) };
     const input = {
         accountId: "account", targetMachineId: "machine", relaySocketId: "socket",
         destination: { host: "127.0.0.1", port: 3000 },
@@ -138,7 +139,7 @@ it("preserves explicit Voice application budgets independently of TCP admission"
 
 describe("mintProviderBrokerRelayAuthorizationV2", () => {
     it("signs a resource-test consequence with value-free credential evidence and exact current source", () => {
-        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(12));
+        const signing = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(12)), secretKey: new Uint8Array(32).fill(12) };
         const binding = {
             v: 1 as const,
             kind: "resource_test" as const,
@@ -222,7 +223,7 @@ describe("mintProviderBrokerRelayAuthorizationV2", () => {
     });
 
     it("mints a destination-free grant bound to one external broker application", () => {
-        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const signing = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(9)), secretKey: new Uint8Array(32).fill(9) };
         const result = mintProviderBrokerRelayAuthorizationV2({
             accountId: "custodian-account",
             targetMachineId: "broker-machine",
@@ -269,7 +270,7 @@ describe("mintProviderBrokerRelayAuthorizationV2", () => {
     });
 
     it("fails closed when public Provider ingress is disabled", () => {
-        const signing = tweetnacl.sign.keyPair();
+        const signing = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
         expect(mintProviderBrokerRelayAuthorizationV2({
             accountId: "custodian-account",
             targetMachineId: "broker-machine",

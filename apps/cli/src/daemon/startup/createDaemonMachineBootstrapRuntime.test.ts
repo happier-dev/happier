@@ -2755,7 +2755,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
         authorization: { payload: { v: 1, grantId: 'grant', accountId: 'account', flowKind: 'live_stream',
           routeKind: 'server_relay', sourceMachineId: 'machine_source', targetMachineId: 'machine_target', streamId: 'stream',
           streamFamily: 'browser.streamed', sourceId: 'browser-source', iat: 1_000, exp: 61_000,
-          aud: 'happier-live-stream-relay-authorization' }, signature: { keyId: 'key', alg: 'Ed25519', valueBase64Url: 'AQID' } },
+          aud: 'happier-live-stream-relay-authorization' }, signature: { keyId: 'key', alg: 'ml-dsa-65', valueBase64Url: 'AQID' } },
       }, 'present_user')).toEqual({ ok: true, streamId: 'stream' });
       expect(relay.applyControl({ v: 1, sourceMachineId: 'machine_source', targetMachineId: 'machine_target',
         message: { kind: 'sideband_control', control: { v: 1, streamId: 'stream', sourceId: 'browser-source',

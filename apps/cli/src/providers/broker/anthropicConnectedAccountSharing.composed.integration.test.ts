@@ -7,6 +7,7 @@ import { join } from 'node:path';
 
 import { expect, it, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey } from '@happier-dev/protocol/crypto/mlDsa65';
 import { Agent, fetch as fetchWithDispatcher } from 'undici';
 import { PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER, ProviderBrokerRequestAdmissionResponseV1Schema, type ProviderBrokerOpenRequestV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { DaemonExecutionRunBrokerAuthorityRequestV1Schema } from '@happier-dev/protocol/daemon/executionRuns';
@@ -578,7 +579,8 @@ it.each([
     actorUserId: recipient.id, authentication: TEST_AUTHENTICATION,
     mutation: { v: 1, sessionId: session.id, mutationId: 'begin', turnId: 'turn', action: 'begin', observedAt: 1 },
   })).toMatchObject({ ok: true, didApply: true });
-  const signingKey = tweetnacl.sign.keyPair();
+  const signingSeed = tweetnacl.randomBytes(32);
+  const signingKey = { publicKey: deriveMlDsa65PublicKey(signingSeed), secretKey: signingSeed };
   const trustRoot = { keyId: 'home', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') };
   const trustRoots = [trustRoot];
   const resolveExecutionRunCurrentness = createExecutionRunBrokerCurrentnessResolver({

@@ -5,8 +5,9 @@ import {
   PeerMachineLiveStreamDirectStartRequestV2Schema,
 } from './directV2';
 
-const key32 = 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE';
-const signature64 = 'AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg';
+const digest = 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE';
+const publicKey = 'A'.repeat(2603);
+const signature = 'A'.repeat(4412);
 
 const request = {
   v: 2,
@@ -21,13 +22,13 @@ const request = {
       flowKind: 'live_stream', routeKind: 'loopback_direct',
       scope: { kind: 'live_stream', streamId: 'stream-1', streamFamily: 'screen', maxBitrateBps: 1_000, maxDurationMs: 5_000 },
       iat: 1_000, exp: 2_000, aud: 'happier-daemon-route-grant', endpointFingerprint: 'endpoint-1',
-      proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: key32,
+      proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: publicKey,
     },
-    signature: { keyId: 'server-key', alg: 'Ed25519', valueBase64Url: signature64 },
+    signature: { keyId: 'server-key', alg: 'ml-dsa-65', valueBase64Url: signature },
   },
   proof: {
-    v: 2, kind: 'ephemeral_ed25519', signedGrantDigestBase64Url: key32,
-    nonceBase64Url: 'AwMDAwMDAwMDAwMDAwMDAw', signatureBase64Url: signature64,
+    v: 2, kind: 'ephemeral_ml_dsa_65', signedGrantDigestBase64Url: digest,
+    nonceBase64Url: 'AwMDAwMDAwMDAwMDAwMDAw', signatureBase64Url: signature,
   },
   startRequest: {
     v: 1, streamId: 'stream-1', streamFamily: 'screen', routeKind: 'loopback_direct',

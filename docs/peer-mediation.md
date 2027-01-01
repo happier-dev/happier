@@ -605,7 +605,7 @@ The five moving parts and their canonical owners:
 | Part | Owner |
 | --- | --- |
 | Route decision (pure fold of feature bits, account preferences, daemon policy, grant state → a route or a typed refusal) | `packages/peer-mediation/src/route/**`, `.../flows/**` |
-| Route grants (Ed25519, bound to account + machine + flow + route + destination + expiry) | `packages/protocol/src/machines/peer/mediation/**`; minted at `apps/server/sources/app/machines/peer/mediation/**` |
+| Route grants (ML-DSA-65, bound to account + machine + flow + route + destination + expiry) | `packages/protocol/src/machines/peer/mediation/**`; minted at `apps/server/sources/app/machines/peer/mediation/**` |
 | `iroh_peer` machine/1 grant binding | `IrohPeerInitiatorV2Schema`, `IrohPeerTargetV2Schema`, and `SignedDirectRouteGrantV2Schema` in `packages/protocol/src/machines/peer/mediation/directRouteGrantV2.ts`; minted by `mintDirectRouteGrantV2` and verified by `verifyDirectRouteGrantV2`. Finite-transfer grants bind an authenticated Account/client or Machine initiator EndpointId to one target Machine + EndpointId and the `finite_transfer` carrier purpose for a bounded lifetime; the prepared-transfer capability remains the exact operation and byte authority. Workspace-sync grants retain the signed operation identity consumed by rooted workspace ingress. The authenticated Iroh transport EndpointId and ephemeral proof are checked before fixed-target ingress. A V1 grant cannot authorize `happier/machine/1` |
 | Direct transport (daemon loopback HTTP server, signed grant + ephemeral caller proof) | `apps/cli/src/daemon/peer/mediation/**`; `verifyDirectRouteGrant.ts` is the shared verification owner |
 | Relay transport (framed envelopes over the existing Socket.IO connection) | `apps/server/sources/app/api/socket/peer/mediation/**` |
@@ -895,8 +895,8 @@ or secret store.
 `resolvePeerMediationGrantSigningConfig`
 (`apps/server/sources/app/machines/peer/mediation/mintDirectRouteGrantV1.ts`) is the sole signer
 owner, and `signRouteGrantPayload` in the same file signs every permission: direct grants, Provider
-broker grants, and live-stream and tunnel relay authorizations. It derives a stable Ed25519 key under
-the `happier.machine-route-grant.v1` domain from the active key of `HAPPIER_SERVER_AUTH_KEYRING`, or
+broker grants, and live-stream and tunnel relay authorizations. It derives a stable ML-DSA-65 key under
+the `happier.machine-route-grant.v2` domain from the active key of `HAPPIER_SERVER_AUTH_KEYRING`, or
 from `HANDY_MASTER_SECRET` without a keyring. Homes behind one address share those secrets, so each
 accepts what another signed. The existing server master-secret owner loads or creates
 `handy-master-secret.txt` for local-data runtimes; managed full stacks retain their master secret
@@ -915,6 +915,16 @@ accepted until it expires.
 (`packages/protocol/src/machines/peer/mediation/routeGrantSignature.ts`) checks who signed, for Home
 and computers alike: the advertised key, its optional end, and the signature. Each caller checks its
 own strict payload: audience, Account, Machine, purpose, time and one-time use.
+
+The opener proves a one-connection ML-DSA-65 key that the permission names.
+`ephemeralPeerRouteProofSignature.ts` in the same folder makes and checks that proof over the
+permission's digest and a nonce. It and the signature check load the ML-DSA-65 library, so the
+package entry doesn't export them and the App imports the proof maker on first use.
+
+A public key takes 2,603 characters and a signature 4,412, so a permission with its proof takes about
+13 KB. Both travel in JSON request bodies, Socket.IO payloads and the 64 KiB first Iroh frame, never
+in a URL. One signed authority travels in a header: the Provider broker watcher's bearer, whose
+schema refuses an authority above the 16 KiB header budget.
 
 The Team quota admission that Home seals into a quota grant uses a key of its own purpose
 (`happier.provider-broker.quota-admission.v1`), derived from the same server secret.

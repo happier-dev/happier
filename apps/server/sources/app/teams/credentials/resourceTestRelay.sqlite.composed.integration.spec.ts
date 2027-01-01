@@ -1,12 +1,12 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import axios from "axios";
 
+import { verifyPeerTcpTunnelRelayAuthorizationV2 } from "@happier-dev/protocol/machines/peer/mediation/tunnel/authorization";
 import {
     PeerTcpTunnelRelayAuthorizationPayloadV2Schema,
     PeerTcpTunnelRelayEnvelopeSchema,
     decodePeerTcpTunnelBinaryFrameV2,
     PEER_TCP_TUNNEL_ACK_AFTER_MS,
-    verifyPeerTcpTunnelRelayAuthorizationV2,
     type PeerTcpTunnelRelayEnvelope,
 } from "@happier-dev/protocol";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";

@@ -72,7 +72,7 @@ function startRequest(): MachineLiveStreamStartRequestV1 {
                 exp: Date.now() + 60_000,
                 aud: 'happier-live-stream-relay-authorization',
             },
-            signature: { keyId: 'relay_key_1', alg: 'Ed25519', valueBase64Url: 'AbCdEf012_-' },
+            signature: { keyId: 'relay_key_1', alg: 'ml-dsa-65', valueBase64Url: 'AbCdEf012_-' },
         },
     };
 }

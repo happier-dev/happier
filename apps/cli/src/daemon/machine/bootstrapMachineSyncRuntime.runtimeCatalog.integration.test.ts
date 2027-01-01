@@ -2802,7 +2802,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                 },
                 signature: {
                     keyId: 'relay-key-1',
-                    alg: 'Ed25519',
+                    alg: 'ml-dsa-65',
                     valueBase64Url: 'signature',
                 },
             },
@@ -2972,8 +2972,8 @@ describe('bootstrapMachineSyncRuntime', () => {
                         },
                         signature: {
                             keyId: 'grant-key-1',
-                            alg: 'Ed25519',
-                            valueBase64Url: Buffer.from(new Uint8Array(64).fill(1)).toString('base64url'),
+                            alg: 'ml-dsa-65',
+                            valueBase64Url: Buffer.from(new Uint8Array(3309).fill(1)).toString('base64url'),
                         },
                     },
                 },
@@ -3249,11 +3249,11 @@ describe('bootstrapMachineSyncRuntime', () => {
                     scope: { kind: 'tcp_tunnel', tunnelId: 'tcp-1', allowedPorts: [3000] },
                     iat: 1000, exp: 301000, aud: 'happier-daemon-route-grant', endpointFingerprint: 'a'.repeat(64),
                     iroh: { initiator: { kind: 'account_client', endpointId: 'b'.repeat(64) }, target: { machineId: 'machine-1', endpointId: 'a'.repeat(64) }, operationKind: 'tcp_tunnel' },
-                    proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: 'A'.repeat(43),
+                    proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: 'A'.repeat(2603),
                 },
-                signature: { keyId: 'key-1', alg: 'Ed25519', valueBase64Url: 'A'.repeat(86) },
+                signature: { keyId: 'key-1', alg: 'ml-dsa-65', valueBase64Url: 'A'.repeat(4412) },
             },
-            proof: { v: 2, kind: 'ephemeral_ed25519', signedGrantDigestBase64Url: 'A'.repeat(43), nonceBase64Url: 'A'.repeat(22), signatureBase64Url: 'A'.repeat(86) },
+            proof: { v: 2, kind: 'ephemeral_ml_dsa_65', signedGrantDigestBase64Url: 'A'.repeat(43), nonceBase64Url: 'A'.repeat(22), signatureBase64Url: 'A'.repeat(4412) },
         });
         await expect(admission.resolveApplicationTarget({ handshake: tcpHandshake, authenticatedRemoteEndpointId: 'b'.repeat(64), signal: new AbortController().signal }))
             .resolves.toEqual({ port: 46012 });

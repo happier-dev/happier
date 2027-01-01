@@ -20,6 +20,7 @@ import {
     TeamCredentialResourceSummaryV1Schema,
     teamCredentialExternalApiKeyLabelPrivateLabelBindingV1,
 } from "@happier-dev/protocol/teams";
+import { verifyPeerTcpTunnelRelayAuthorizationV2 } from "@happier-dev/protocol/machines/peer/mediation/tunnel/authorization";
 import {
     PASSWORD_ENVELOPE_WRITER_PROFILE_V1,
     MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent,
@@ -27,7 +28,6 @@ import {
     encodePeerTcpTunnelBinaryFrameV2,
     encodePasswordCredentialFieldV1,
     PeerTcpTunnelRelayAuthorizationPayloadV2Schema,
-    verifyPeerTcpTunnelRelayAuthorizationV2,
     type AccountPasswordCredentialV1,
     type PeerTcpTunnelRelayEnvelope,
     API_TOKEN_FULL_GRANT_V1,

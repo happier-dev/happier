@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { routeGrantKeyFixture } from '@/app/machines/peer/mediation/routeGrantKey.testkit';
 import { openXWingBoxV1WithPortableKem } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
@@ -210,7 +211,7 @@ describe('quotaBrokerAdmission query cost', () => {
             operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1], endpointId: '1'.repeat(64) } },
             operationProtocolCapabilitiesRevision: 1,
         } });
-        const brokerKey = tweetnacl.sign.keyPair();
+        const brokerKey = routeGrantKeyFixture();
         const recipientKey = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
         const broker = await db.machine.create({ data: {
             id: 'quota-cost-broker', accountId: custodian.id, active: true, metadata: '{}',
@@ -280,7 +281,7 @@ describe('quotaBrokerAdmission query cost', () => {
         } });
 
         const nowMs = Date.now();
-        const homeKey = tweetnacl.sign.keyPair();
+        const homeKey = routeGrantKeyFixture();
         const signingKey = { keyId: 'quota-cost', secretKey: homeKey.secretKey };
         const grantId = 'quota-placement-cost';
         const open = async (resourceId: string) => {
@@ -325,7 +326,7 @@ describe('quotaBrokerAdmission query cost', () => {
             verifyAuthority: candidate => verifyProviderBrokerQuotaRouteGrantSignatureV4({
                 authority: candidate, nowMs, trustRoots: [{
                     // The Home signs with a newer key by now and still accepts what the earlier one signed.
-                    keyId: 'quota-cost-next', publicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url'), expiresAt: null,
+                    keyId: 'quota-cost-next', publicKey: Buffer.from(routeGrantKeyFixture().publicKey).toString('base64url'), expiresAt: null,
                 }, {
                     keyId: signingKey.keyId, publicKey: Buffer.from(homeKey.publicKey).toString('base64url'), expiresAt: null,
                 }],

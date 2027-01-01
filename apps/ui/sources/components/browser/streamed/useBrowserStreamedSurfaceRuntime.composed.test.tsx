@@ -38,7 +38,8 @@ import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessio
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { createMachineLiveStreamRelayAuthorizationSigningInputV1, MACHINE_LIVE_STREAM_SOCKET_EVENT } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { openMachineLiveStreamEnvelopeV1, sealMachineLiveStreamEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
-import tweetnacl from 'tweetnacl';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { selectBrowserCopresence } from '@/sync/domains/browser/automation/copresence';
 import { createBrowserSidecarCdpControlAdapter, type BrowserSidecarCdpEventSubscriber, type BrowserSidecarCdpControlTransport } from '../../../../../cli/src/daemon/browser/sidecar/controlAdapter';
 import { createBrowserSidecarCdpControlAdapterFactory } from '../../../../../cli/src/daemon/browser/sidecar/controlAdapterFactory';
@@ -863,7 +864,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                     viewerSocketId: request.viewerSocketId, codecId: request.codecId, viewerCodecs: request.viewerCodecs,
                     iat: now, exp: now + DIRECT_ROUTE_GRANT_TTL_MS.serverRelayedLiveStream,
                     aud: 'happier-live-stream-relay-authorization' },
-                signature: { keyId: 'network-boundary', alg: 'Ed25519', valueBase64Url: 'AbCdEf012_-' },
+                signature: { keyId: 'network-boundary', alg: 'ml-dsa-65', valueBase64Url: 'AbCdEf012_-' },
             }) });
         });
         boundary.views = [];
@@ -1270,9 +1271,10 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                 role, resourceMode: 'plain', accessState: 'ready' } } : {}),
         })], false, { sourceServerId: serverId });
         const { MachineInstallationIdentityV1Schema } = await import('@happier-dev/protocol/machines/identity/installationIdentity');
-        const keys = tweetnacl.sign.keyPair();
+        const keys = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
+        const installationKeys = installationKeyPairFixture(new Uint8Array(32).fill(102));
         const installation = MachineInstallationIdentityV1Schema.parse({ version: 1, installationId: 'installation', createdAt: 0,
-            publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+            publicKey: Buffer.from(installationKeys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(installationKeys.secretKey).toString('base64url') });
         const admission = { machineId: 'machine_1', installationId: 'installation', actorAccountId: home.accountId,
             custodianAccountId: 'machine-owner', role: role === 'owner' ? 'manage' as const : role, encryptionMode: 'plain' as const };
         boundary.watchViews = async ({ payload, signal }) => {
@@ -1301,15 +1303,15 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         boundary.sharedViewer = role === 'owner' ? false : role;
         const relay = createMachineLiveStreamRelayTerminator({ machineId: 'machine_1', nowMs: Date.now,
             accountId: 'machine-owner', sourceMachineInstallationId: 'installation',
-            resolveRelayAuthorizationTrustRoots: () => [{ keyId: 'viewer-test', publicKey: installation.publicKey }],
+            resolveRelayAuthorizationTrustRoots: () => [{ keyId: 'viewer-test', publicKey: Buffer.from(keys.publicKey).toString('base64url') }],
             captureAdapter: createDaemonMachineLiveStreamCaptureAdapter(registry),
             emitEnvelope: envelope => { for (const listener of boundary.listeners) listener(envelope); } });
         client.registerLiveStreamRelayRoutes(relay);
         boundary.startRelay = async payload => {
             const { startRequest } = DaemonMachineLiveStreamRelayStartRequestV1Schema.parse(payload);
             // The HTTP boundary returns the grant; the production daemon still verifies its signature.
-            if (startRequest.authorization) startRequest.authorization.signature = { keyId: 'viewer-test', alg: 'Ed25519',
-                valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(
+            if (startRequest.authorization) startRequest.authorization.signature = { keyId: 'viewer-test', alg: 'ml-dsa-65',
+                valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(
                     startRequest.authorization.payload)), keys.secretKey)).toString('base64url') };
             return rpc.invokeLocal(startRequest.authorization?.payload.v === 2
                 ? RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_PERSONAL_RELAY_START : RPC_METHODS.DAEMON_LIVE_STREAM_RELAY_START,
@@ -1599,7 +1601,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                         liveStreamSourceAdmission: { homeServerIdentityId: serverId, actorAccountId: home.accountId,
                             streamFamily: 'browser.streamed', sourceId: source.sourceId, sourceOccurrenceId: 'occurrence',
                             sessionBrowserSessionId: view.browserSessionId } },
-                    proof: { version: 1, algorithm: 'ed25519', signature: Buffer.alloc(64, 1).toString('base64url') },
+                    proof: { version: 1, algorithm: 'ml-dsa-65', signature: Buffer.alloc(3309, 1).toString('base64url') },
                 } },
             };
             if (request.method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_PERSONAL_RELAY_START) {
@@ -2522,7 +2524,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         sourceSocket.data = { clientType: 'machine-scoped', machineId: 'machine_1', verifiedMachineInstallationId: TEST_MACHINE_INSTALLATION_ID };
         const viewerSocket = createFakeSocket({ id: 'tab_1' });
         viewerSocket.data = { clientType: 'user-scoped' };
-        const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+        const signingKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(19)), secretKey: new Uint8Array(32).fill(19) };
         let transit = Promise.resolve();
         const enqueue = (work: () => Promise<void>) => { transit = transit.then(work); };
         const flushTransit = async () => {
@@ -2601,7 +2603,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             const { resolveMachineAdmission } = await import('../../../../../server/sources/app/machines/machineAccess');
             expect(await resolveMachineAdmission({ actorAccountId: home.accountId, machineId: 'machine_1' }))
                 .toMatchObject({ kind: 'admitted', installationId: TEST_MACHINE_INSTALLATION_ID });
-            startRequest.authorization.signature = { keyId: 'static-page-key', alg: 'Ed25519', valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+            startRequest.authorization.signature = { keyId: 'static-page-key', alg: 'ml-dsa-65', valueBase64Url: Buffer.from(signMlDsa65(
                 Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(startRequest.authorization.payload), 'utf8'), signingKey.secretKey,
             )).toString('base64url') };
             await act(async () => { expect(await relay.start(startRequest, 'present_user')).toEqual({ ok: true, streamId: admittedStreamId }); });
