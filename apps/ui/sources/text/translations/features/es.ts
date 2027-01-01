@@ -20556,7 +20556,7 @@ const es = {
         connectionTitle: 'Conexión', connectionFooter: 'Controla dónde se puede usar este proveedor y comprueba su estado actual.',
         accountAccess: 'Usar en todas las máquinas', onForAllMachines: 'Activado en todas las máquinas', accountAccessDescription: 'Disponible donde este proveedor se resuelva a un endpoint público. Actívalo por separado en un ordenador compartido contigo.',
         testConnection: 'Probar conexión', testDescription: 'Comprueba el endpoint y actualiza su catálogo de modelos', testSucceeded: 'Conexión correcta',
-        testNotSupported: 'Este proveedor no admite una prueba de conexión automática', machinesTitle: 'Máquinas', machinesFooter: 'Los endpoints locales y privados deben habilitarse por separado en cada máquina.',
+        testOnSelectedMachine: 'Solo la máquina seleccionada puede probar esta dirección. Guarda el proveedor e inicia una sesión en ella.', testNotSupported: 'Este proveedor no admite una prueba de conexión automática', machinesTitle: 'Máquinas', machinesFooter: 'Los endpoints locales y privados deben habilitarse por separado en cada máquina.',
         currentMachine: 'Máquina actual', selectMachineToManage: 'Selecciona esta máquina para revisar y cambiar su acceso', targetMachine: 'Máquina de destino',
         machineOnline: 'En línea', machineOffline: 'Sin conexión', apiKeyTitle: 'Clave API', apiKeyFooter: 'Las claves permanecen en Secretos guardados y nunca se muestran aquí.',
         accountApiKey: 'Clave API predeterminada', machineApiKey: 'Clave API en esta máquina', apiKeyConfigured: 'Configurada', apiKeyMissing: 'Añade una clave para conectar',

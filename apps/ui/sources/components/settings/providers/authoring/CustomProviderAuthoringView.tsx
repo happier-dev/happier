@@ -94,9 +94,15 @@ export function CustomProviderAuthoringView(props: Readonly<{
     const { theme } = useUnistyles();
     const saveBlocked = model.savedEndpointEnableFailed
         || !model.editing && draft.requiresApiKey && !model.savedSecretSelectionEnabled;
+    // The Account answered for the chosen Machine: nothing failed, this address is simply tested there.
+    // A Machine that could not be reached carries the cause of that failure instead.
+    const testNeedsMachine = model.probeError?.code === 'provider_machine_unavailable' && !model.probeError.failureCause;
+    const failedTest = testNeedsMachine ? null : model.probeError;
     // A failed test shows once, with its recovery, in the problem section below the header.
-    const probeResult = model.probeError || model.editing
+    const probeResult = failedTest || model.editing
         ? null
+        : testNeedsMachine
+            ? t('settingsProviders.detail.testOnSelectedMachine')
         : model.probeState === 'success'
             ? t('settingsProviders.detail.testSucceeded')
             : model.probeState === 'notSupported'
@@ -189,12 +195,12 @@ export function CustomProviderAuthoringView(props: Readonly<{
 
     function renderForm(): React.ReactElement {
         return (<>
-            {model.probeError ? (
+            {failedTest ? (
                 <ItemGroup>
                     {/* The Test's answer is a status row in the form, beside what it tested, not a page-sized card. */}
                     <ProviderErrorItems
                         layout="inline"
-                        error={model.probeError}
+                        error={failedTest}
                         retry={async () => { actions.onTest(); }}
                         reviewConnection={actions.onReviewConnection}
                         configureSecret={model.savedSecretSelectionEnabled ? actions.onPickSecret : undefined}

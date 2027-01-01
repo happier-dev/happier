@@ -22,7 +22,7 @@ import { addProviderConnectionV1, bindProviderConnectionSecretV1,
   addOrUpdateProviderManualModelsV1, removeProviderManualModelV1, deleteProviderConnectionV1,
   setProviderModelVisibilityV1, setProviderModelsVisibilityV1, resetProviderModelVisibilityV1, setProviderModelPickerVisibilityV1,
   removeProviderMachineGrantV1, resolveProviderAccountGrantV1, readSavedSecretSlotBindingIdAtScopeV1, resolveSavedSecretSlotBindingIdV1 } from '../settings/operationsV1.js';
-import type { ProviderSettingsV1, SavedSecretSlotBindingsV1 } from '../settings/v1.js';
+import { DEFAULT_PROVIDER_SETTINGS_V1, type ProviderSettingsV1, type SavedSecretSlotBindingsV1 } from '../settings/v1.js';
 import { ProviderConnectionV1Schema, type ProviderConnectionV1 } from './v1.js';
 import { prepareProviderConnectionCreationV1 } from './creationV1.js';
 import { projectProviderConnectionTombstoneV1 } from './tombstoneV1.js';
@@ -532,23 +532,31 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
       applyProviderCatalogRefreshV1({ snapshot: null, staleProbeModels: [] },
         { status: 'success', observedAt: host.now(), models: observation.models });
     const observeConnectionCatalog = async (connection: ProviderConnectionV1, source: ReturnType<typeof requireSource>,
-      intent: 'list' | 'picker' | 'refresh'): Promise<DaemonProviderProbeResponseV1> => {
+      intent: 'list' | 'picker' | 'refresh' | Readonly<{ machineId: string; slots: SavedSecretSlotBindingsV1 | undefined }>,
+    ): Promise<DaemonProviderProbeResponseV1> => {
+      const draft = typeof intent === 'string' ? undefined : intent;
       const { probe } = host;
       if (!probe || connection.deployment.kind !== 'external') return { status: 'not_supported' };
       const contributionKey = connection.source.kind === 'contribution' ? connection.source.contributionKey : null;
       const probes = readProviderConnectionSourceFactsV1(source.definition).catalogProbes;
       if (probes.length === 0) return { status: 'not_supported' };
       const candidates = accountCatalogProbeCandidates(probes, accountEndpoints(connection, source));
-      if (intent !== 'refresh' && !candidates.some(({ probe }) => !probe.supplemental)) return { status: 'not_supported' };
-      const authorization = resolveAccountConnectionGrant(connection, source,
-        settings.accountGrants.find(candidate => candidate.connectionId === connection.id));
-      if (!authorization.authorized) {
-        if (intent === 'picker' || (intent === 'list' && readAccountProviderConnectionCatalogV1({
-          catalog: captured.catalog, connection, source: source.definition,
-        }).rows.length > 0)) return { status: 'not_supported' };
-        refuse(authorization.errorCode, connection.id);
+      if (intent !== 'refresh' && !candidates.some(({ probe }) => !probe.supplemental)) {
+        return draft ? { status: 'error', error: createProviderErrorV1('provider_machine_unavailable', {
+          connectionId: connection.id, machineId: draft.machineId,
+        }) } : { status: 'not_supported' };
       }
-      const slots = readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id);
+      if (!draft) {
+        const authorization = resolveAccountConnectionGrant(connection, source,
+          settings.accountGrants.find(candidate => candidate.connectionId === connection.id));
+        if (!authorization.authorized) {
+          if (intent === 'picker' || (intent === 'list' && readAccountProviderConnectionCatalogV1({
+            catalog: captured.catalog, connection, source: source.definition,
+          }).rows.length > 0)) return { status: 'not_supported' };
+          refuse(authorization.errorCode, connection.id);
+        }
+      }
+      const slots = draft ? draft.slots : readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id);
       let lastFailure: Extract<DaemonProviderProbeResponseV1, { status: 'error' }> | undefined;
       let firstCandidateRefusal: ProviderErrorV1 | undefined;
       for (const candidate of candidates) {
@@ -733,6 +741,15 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
         case 'providers.models.refresh':
         case 'providers.probe': {
           mutation = false;
+          if (request.actionId === 'providers.probe' && 'draftConnectionId' in request.input) {
+            const { draftConnectionId, machineId, template, savedSecretId } = request.input;
+            const draft = prepareProviderConnectionCreationV1({ settings: DEFAULT_PROVIDER_SETTINGS_V1,
+              connectionId: draftConnectionId, source: { kind: 'custom', template }, savedSecretId, now });
+            output = await observeConnectionCatalog(draft.connection, requireSource(draft.connection), {
+              machineId, slots: readOwnRecordValue(draft.settings.secretBindingsByConnectionId, draftConnectionId),
+            });
+            break;
+          }
           const listing = request.actionId === 'providers.models.list';
           if (!('connectionId' in request.input) || (!listing && (!host.probe || !('scope' in request.input) || request.input.scope !== 'account'))) return {
             ok: false, errorCode: 'provider_account_action_unavailable', error: 'provider_account_action_unavailable',

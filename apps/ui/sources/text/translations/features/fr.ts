@@ -20828,7 +20828,7 @@ const fr = {
         connectionTitle: 'Connexion', connectionFooter: 'Contrôle où ce provider peut être utilisé et vérifie son statut actuel.',
         accountAccess: 'Utiliser sur toutes les machines', onForAllMachines: 'Activé sur toutes les machines', accountAccessDescription: 'Disponible partout où ce provider pointe vers un endpoint public. Activez-le séparément sur un ordinateur partagé avec vous.',
         testConnection: 'Tester la connexion', testDescription: 'Vérifier l’endpoint et actualiser son catalogue de modèles', testSucceeded: 'Connexion réussie',
-        testNotSupported: 'Ce provider ne prend pas en charge de test de connexion automatique', machinesTitle: 'Machines', machinesFooter: 'Les endpoints locaux et privés doivent être activés séparément sur chaque machine.',
+        testOnSelectedMachine: 'Seule la machine sélectionnée peut tester cette adresse. Enregistrez le provider, puis lancez-y une session.', testNotSupported: 'Ce provider ne prend pas en charge de test de connexion automatique', machinesTitle: 'Machines', machinesFooter: 'Les endpoints locaux et privés doivent être activés séparément sur chaque machine.',
         currentMachine: 'Machine actuelle', selectMachineToManage: 'Sélectionne cette machine pour vérifier et modifier son accès', targetMachine: 'Machine cible',
         machineOnline: 'En ligne', machineOffline: 'Hors ligne', apiKeyTitle: 'Clé API', apiKeyFooter: 'Les clés restent dans les secrets enregistrés et ne sont jamais affichées ici.',
         accountApiKey: 'Clé API par défaut', machineApiKey: 'Clé API sur cette machine', apiKeyConfigured: 'Configurés', apiKeyMissing: 'Ajoute une clé pour connecter',

@@ -45,6 +45,8 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
           authority: context.authority, actionCaller: context.actionCaller, signal, foreignTargetOnly: true,
           requesterContext: context,
           ...(request.actionId === 'providers.connections.enabled.set'
+            || request.actionId === 'providers.connections.describe'
+            || request.actionId === 'providers.probe' && 'draftConnectionId' in request.input
             || request.actionId === 'providers.models.projection' && (request.input.mode === undefined || request.input.mode === 'picker')
               && !request.input.application && !request.input.providerConnection && !request.input.connectedAccountTarget
             ? { answerOnOwnRestrictedMachine: () => executeAccount(request, { ...context, signal }, { machineId, ownRestricted: true }) }

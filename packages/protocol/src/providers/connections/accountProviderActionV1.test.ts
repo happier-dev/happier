@@ -106,6 +106,36 @@ describe('shared Provider Account Action producer', () => {
     expect(requests).toBe(2);
   });
 
+  it('probes the typed draft address with only its selected Account credential and leaves the catalog untouched', async () => {
+    const savedSecretId = formatSharedSavedSecretRefV1('draft-key');
+    const connectionId = 'pc_unsaved_draft';
+    const probe = vi.fn(async () => ({ status: 'success' as const, models: [{ id: 'found-model' }] }));
+    const row = accountRow(DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, undefined, probe);
+    const machine = { machineId: 'restricted-a', ownRestricted: true } as const;
+    const person = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const template = (baseUrl: string) => normalizeCustomProviderTemplateV1({
+      name: 'Draft provider', protocol: 'openai-chat', baseUrl, catalog: 'probe', credentialStyle: 'bearer',
+    });
+    const check = (baseUrl: string) => row.execute(parseProviderActionRequestV1('providers.probe', {
+      kind: 'draft', draftConnectionId: connectionId, machineId: machine.machineId, template: template(baseUrl), savedSecretId,
+    }), person, machine);
+
+    const publicUrl = 'https://models.example.com/v1';
+    await expect(check(publicUrl)).resolves.toMatchObject({ ok: true, result: { status: 'success',
+      models: [{ id: 'found-model' }], requestFingerprint: expect.any(String) } });
+    expect(probe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ connectionId, endpointUrl: publicUrl,
+      primary: { path: '/v1/models', parser: 'openai-models' },
+      credentials: [{ savedSecretId, destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } }],
+    }));
+    for (const url of ['http://127.0.0.1:8000/v1', 'https://10.2.3.4/v1']) {
+      await expect(check(url)).resolves.toMatchObject({ ok: true, result: { status: 'error',
+        error: { code: 'provider_machine_unavailable', machineId: machine.machineId } } });
+    }
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(row.writes).toBe(0);
+    expect(row.catalog.connections).toEqual([]);
+  });
+
   it('asks for a Machine for a saved catalog at a local address', async () => {
     const connectionId = 'pc_local_catalog';
     const row = accountRow(DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, undefined, async () => {

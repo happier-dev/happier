@@ -17,6 +17,7 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createMachineFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture, createSessionAccessFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderBatchJobV1Schema } from '@happier-dev/protocol/providers/contributions/v1';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
@@ -74,6 +75,111 @@ async function executeSourceVisibility(serverId: string, accountId: string, show
         serverId, expectedAccountId: accountId });
 }
 
+
+describe('Provider controls on the requester’s Restricted Machine', () => {
+    it.each([false, true])('reads and changes the single machine grant with a saved key: %s', async withKey => {
+        const guest = createMachineFixture({ id: 'restricted-guest', activeAt: Date.now(), accessClass: 'restricted' });
+        const connectionId = 'pc_member';
+        const savedSecretId = formatSharedSavedSecretRefV1('member-key');
+        const template = normalizeCustomProviderTemplateV1({
+            name: 'Member provider', protocol: 'openai-chat', baseUrl: 'https://models.example.com/v1', catalog: 'probe',
+            ...(withKey ? { credentialStyle: 'bearer' as const } : {}),
+        });
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({
+            ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [{ v: 1, id: connectionId, source: { kind: 'custom', template }, role: 'named',
+                displayName: template.name, displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+            ...(withKey ? { secretBindingsByConnectionId: {
+                [connectionId]: { account: { apiKey: savedSecretId } },
+            } } : {}),
+        });
+        const { serverId, accountId } = await account.restore({ accountId: 'member', catalog, machines: [guest],
+            waivedActions: ['providers.connections.enabled.set'] });
+        if (withKey) {
+            account.home.answer(serverId, 'GET /v1/account/saved-secrets/resources', { body: { resources: [{
+                ref: savedSecretId, source: 'shared_resource', relationship: 'owner', name: 'Member key', kind: 'apiKey',
+                revision: 1, materialStatus: 'ready',
+                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+            }] } });
+        }
+        for (const method of [RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE]) {
+            providerHarness.transformAcknowledgement(method, () => ({
+                ok: false, error: 'requester_account_context_unavailable', errorCode: 'requester_account_context_unavailable',
+            }));
+        }
+        const { describeProviderConnections, mutateProviderConnection } = await import('@/providers/actions/client');
+        const read = () => describeProviderConnections({ serverId, accountId, machineId: guest.id, connectionId });
+        const setEnabled = (enabled: boolean) => mutateProviderConnection({ serverId, request: {
+            action: 'setEnabled', connectionId, machineId: guest.id, scope: 'machine', enabled,
+        } });
+        const check = (machineState: 'absent' | 'valid') => expect(read()).resolves.toMatchObject({
+            status: 'success', connections: [{ connectionId, scope: 'machine', authorized: machineState === 'valid',
+                credential: withKey ? { accountBound: true } : null,
+                grants: { machineState, enabledMachineIds: machineState === 'valid' ? [guest.id] : [] } }],
+        });
+
+        if (!withKey) await check('absent'); // The picker reads the connection before offering Enable.
+        await expect(setEnabled(true)).resolves.toMatchObject({ status: 'success' });
+        await check('valid');
+        await expect(setEnabled(false)).resolves.toMatchObject({ status: 'success' });
+        await check('absent');
+        expect(account.readCatalogRow()?.content).toMatchObject({ t: 'plain', v: { machineGrants: [] } });
+        expect(providerHarness.state.requests.filter(({ method }) => method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE
+            || method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE)).toHaveLength(0);
+    });
+
+    it('never grants or describes another Account’s personal provider on a Restricted Machine', async () => {
+        const { describeProviderConnections, mutateProviderConnection } = await import('@/providers/actions/client');
+        const template = normalizeCustomProviderTemplateV1({
+            name: 'Personal provider', protocol: 'openai-chat', baseUrl: 'https://models.example.com/v1', catalog: 'probe',
+        });
+        providerHarness.transformAcknowledgement(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, () => ({
+            ok: false, error: 'requester_account_context_unavailable', errorCode: 'requester_account_context_unavailable',
+        }));
+        for (const [person, own, other] of [
+            ['member', 'pc_member', 'pc_owner'],
+            ['owner', 'pc_owner', 'pc_member'],
+            ['third', 'pc_third', 'pc_member'],
+        ]) {
+            const guest = createMachineFixture({ id: `restricted-${person}`, activeAt: Date.now(), accessClass: 'restricted' });
+            const catalog = ProviderConnectionsCatalogV1Schema.parse({
+                ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+                connections: [{ v: 1, id: own, source: { kind: 'custom', template }, role: 'named',
+                    displayName: template.name, displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+            });
+            const { serverId, accountId } = await account.restore({ accountId: person, catalog, machines: [guest],
+                waivedActions: ['providers.connections.enabled.set'] });
+            const target = { serverId, accountId, machineId: guest.id };
+            await expect(describeProviderConnections(target)).resolves.toMatchObject({
+                status: 'success', connections: [{ connectionId: own }],
+            });
+            await expect(describeProviderConnections({ ...target, connectionId: other })).resolves.toMatchObject({
+                status: 'success', connections: [],
+            });
+            await expect(mutateProviderConnection({ serverId, request: {
+                action: 'setEnabled', connectionId: other, machineId: guest.id, scope: 'machine', enabled: true,
+            } })).rejects.toMatchObject({ code: 'provider_connection_not_found' });
+            expect(account.catalogMutations).toHaveLength(0);
+        }
+    });
+
+    it('returns a Machine-needed result for a guest-local unsaved draft before talking to the daemon', async () => {
+        const guest = createMachineFixture({ id: 'restricted-draft-guest', activeAt: Date.now(), accessClass: 'restricted' });
+        const { serverId } = await account.restore({ machines: [guest], waivedActions: ['providers.probe'] });
+        providerHarness.transformAcknowledgement(RPC_METHODS.DAEMON_PROVIDERS_PROBE, () => ({
+            ok: false, error: 'requester_account_context_unavailable', errorCode: 'requester_account_context_unavailable',
+        }));
+        const { probeProviderDraft } = await import('@/providers/actions/client');
+        await expect(probeProviderDraft({ serverId, machineId: guest.id, draftConnectionId: 'pc_unsaved',
+            savedSecretId: null, template: normalizeCustomProviderTemplateV1({
+                name: 'Local catalog', protocol: 'openai-chat', baseUrl: 'http://127.0.0.1:8000/v1', catalog: 'probe',
+            }),
+        })).resolves.toMatchObject({ status: 'error', error: { code: 'provider_machine_unavailable',
+            machineId: guest.id, connectionId: 'pc_unsaved' } });
+        expect(account.catalogMutations).toHaveLength(0);
+        expect(providerHarness.state.requests.filter(({ method }) => method === RPC_METHODS.DAEMON_PROVIDERS_PROBE)).toHaveLength(0);
+    });
+});
 describe('Provider Account source visibility Action', () => {
     it.each(['account only', 'optional Machine'] as const)('creates the reviewed bundled OpenRouter connection with %s', async target => {
         const machine = createMachineFixture({ id: 'openrouter-probe-machine', activeAt: Date.now() });

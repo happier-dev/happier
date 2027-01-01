@@ -7651,6 +7651,8 @@ const enSettingsProviders = {
     testSucceeded: 'Connected successfully',
     testNotSupported:
       'This provider does not support an automatic connection test',
+    testOnSelectedMachine:
+      'Only the selected machine can test this address. Save the provider, then start a session there.',
     testOnFirstSession:
       'Automatic connection tests are unavailable for this provider. Start a session to try your model.',
     machinesTitle: 'Machines',

@@ -61,6 +61,18 @@ describe('dispatchProviderRecoveryAction', () => {
             params: { pluginId: 'acme.native', localId: 'login', accountId: 'account-a' } });
     });
 
+    it('opens the personal Provider named by a launch credential refusal', async () => {
+        const push = vi.fn();
+        const machine = { machineId: 'machine-a', serverIdentityId: 'srv_home_a' };
+        expect(await dispatchProviderRecoveryAction({
+            error: createProviderErrorV1('provider_secret_missing', { connectionId: 'pc_personal', machineId: machine.machineId }),
+            machine, router: { push },
+        })).toBe(true);
+        const route = new URL(push.mock.lastCall?.[0], 'https://app.test');
+        expect(route.pathname).toBe('/(app)/settings/providers/pc_personal');
+        expect(Object.fromEntries(route.searchParams)).toEqual(machine);
+    });
+
     it('refuses context-dependent recovery when the typed error has no connection id', async () => {
         const push = vi.fn();
         expect(await dispatchProviderRecoveryAction({
