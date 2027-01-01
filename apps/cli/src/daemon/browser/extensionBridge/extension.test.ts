@@ -499,7 +499,8 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       finishSetup();
       await expect(opening).resolves.toMatchObject(interruption === 'cancel'
         ? { status: 'failed', error: { code: 'user_revoked' } }
-        : { status: 'failed', error: { code: 'adapter_unavailable' } });
+        : { status: 'failed', error: { code: 'request_aborted' } });
+      if (interruption === 'abort') expect(await opening).not.toHaveProperty('completion');
       await vi.waitFor(() => {
         expect([...controller.getAttachedTabs().keys()]).toEqual([10]);
         expect(mock.tabs.has(11)).toBe(interruption === 'cancel');

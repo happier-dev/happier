@@ -16,6 +16,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createDeferred, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { Modal } from '@/modal';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -490,6 +491,7 @@ describe('BrowserSurfaceHost runtime control registration', () => {
         const sessionId = 'session-launchpad';
         const target = { kind: 'externalUrl', targetId: 'launchpad-page', url: 'https://example.com/docs' } satisfies BrowserViewTargetV1;
         const requests: unknown[] = [];
+        let refuseFirstOpen = browserTarget === 'userBrowser';
         const boundary = await createExternalActionAccountHttpBoundary({
             serverUrl: 'https://browser-control-home.example.test', serverIdentityId: 'srv_browser_fresh',
             accountId: 'account-a', machineId, actionId: 'browser.view.open', tokenEpoch: 1,
@@ -498,6 +500,11 @@ describe('BrowserSurfaceHost runtime control registration', () => {
             if (command.kind !== 'openView') throw new Error('Expected launchpad open');
             requests.push({ target: context.target, command });
             const adapterKind = command.engineOverride === 'userBrowser' ? 'userBrowserExtension' : 'chromiumSidecar';
+            if (refuseFirstOpen) {
+                refuseFirstOpen = false;
+                return { v: 1, commandId: command.commandId, status: 'failed', adapterKind,
+                    error: { code: 'permission_denied', message: 'Chrome refused the first address.' } };
+            }
             const view = { browserSessionId: command.browserSessionId, viewId: command.viewId };
             const opened = BrowserEventV1Schema.parse({ kind: 'viewOpened', eventId: `${command.commandId}:opened`,
                 ...view, target: command.target, platform: 'web', currentUrl: target.url, adapterKind, engineKind: 'streamedSurface',
@@ -529,7 +536,19 @@ describe('BrowserSurfaceHost runtime control registration', () => {
             await screen.pressByTestIdAsync('browser-target-switcher-trigger');
             await screen.pressByTestIdAsync(`browser-target-option-${choice}`);
         };
-        if (browserTarget === 'userBrowser') await choose('userBrowser');
+        if (browserTarget === 'userBrowser') {
+            await choose('userBrowser');
+            const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => undefined);
+            try {
+                await act(async () => { await screen.findByType(BrowserShell).props.onNavigateInPlace(target); });
+                expect.soft(alert).toHaveBeenCalledTimes(1);
+                expect(screen.findByType(BrowserShell).props.state.viewsById).toEqual({});
+                expect(requests).toHaveLength(1);
+                requests.length = 0;
+            } finally {
+                alert.mockRestore();
+            }
+        }
         let result: unknown;
         await act(async () => { result = await screen.findByType(BrowserShell).props.onNavigateInPlace(target); });
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'dispatched',

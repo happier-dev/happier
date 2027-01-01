@@ -100,7 +100,9 @@ function mapBridgeErrorToCommandFailure(
       bridgeCode === 'debugger_detached' ||
       bridgeCode === 'tab_still_open' ||
       bridgeCode === 'cdp_method_blocked' ||
-      bridgeCode === 'url_scheme_blocked'
+      bridgeCode === 'url_scheme_blocked' ||
+      bridgeCode === 'bridge_command_failed' ||
+      bridgeCode === 'request_aborted'
         ? bridgeCode
         : 'adapter_unavailable';
     const knownCompletion =

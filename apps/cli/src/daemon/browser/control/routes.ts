@@ -113,7 +113,7 @@ export function createBrowserDaemonControlRoutes(input: Readonly<{
     async dispatchCommand(command, context) {
       if (context?.signal?.aborted) {
         return browserCommandDispatchFailure({ commandId: command.commandId,
-          code: 'adapter_unavailable', message: 'Browser control request was cancelled.', completion: 'known' });
+          code: 'request_aborted', message: 'Browser control request was cancelled.', completion: 'known' });
       }
       // Controller commands bypass native dispatch; admit profile custody before
       // either those effects or executeControlCommand changes input ownership.

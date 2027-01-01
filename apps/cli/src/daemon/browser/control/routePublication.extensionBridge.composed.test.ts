@@ -312,8 +312,8 @@ describe('daemon live extension bridge wiring (composed)', () => {
             body: JSON.stringify({
               kind: 'bridge_reply',
               requestId: frame.requestId,
-              ok: true,
-              result: { targetId: 'chrome-tab-99', sessionId: 'cdp-sess-99', mine: true },
+              ...(frame.url === 'https://example.com/refused' ? { ok: false, errorCode: 'bridge_command_failed', error: 'Chrome refused to open the tab.' }
+                : { ok: true, result: { targetId: 'chrome-tab-99', sessionId: 'cdp-sess-99', mine: true } }),
             }),
           });
         }
@@ -351,6 +351,22 @@ describe('daemon live extension bridge wiring (composed)', () => {
         adapterKind: 'userBrowserExtension',
       });
       expect(receivedFrames.some((f) => f.kind === 'open_tab' && f.url === 'https://example.com/user-tab')).toBe(true);
+
+      const refusedOpen = {
+        kind: 'openView', commandId: 'cmd-refused-open', browserSessionId: 'sess-1', viewId: 'view-refused',
+        platform: 'desktop', engineOverride: 'userBrowser', focus: true,
+        target: { kind: 'externalUrl', targetId: 'ext-refused', url: 'https://example.com/refused' },
+      } as const;
+      const framesBeforeRefusal = receivedFrames.length;
+      expect.soft(await routes.dispatchCommand(refusedOpen, custodianScope)).toMatchObject({
+        status: 'failed', error: { code: 'bridge_command_failed', message: 'Chrome refused to open the tab.' },
+      });
+      expect(receivedFrames.slice(framesBeforeRefusal).filter(frame => frame.kind === 'open_tab')).toHaveLength(1);
+      const framesBeforeCancel = receivedFrames.length;
+      expect.soft(await routes.dispatchCommand({ ...refusedOpen, commandId: 'cmd-cancelled-open' }, {
+        ...custodianScope, signal: AbortSignal.abort(),
+      })).toMatchObject({ status: 'failed', completion: 'known', error: { code: 'request_aborted' } });
+      expect(receivedFrames).toHaveLength(framesBeforeCancel);
 
       // 4. Cross-person requester is refused even when connected.
       const guestResult = await routes.dispatchCommand(
