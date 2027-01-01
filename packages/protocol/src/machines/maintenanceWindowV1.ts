@@ -3,8 +3,10 @@ import { exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-export const MACHINE_MAINTENANCE_GET_ACTION_ID_V1 = 'machines.maintenance.get' as const;
-export const MACHINE_MAINTENANCE_SET_ACTION_ID_V1 = 'machines.maintenance.set' as const;
+export {
+  MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
+  MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
+} from './maintenanceActionIdsV1.js';
 
 export const MAINTENANCE_WINDOW_WEEKDAYS_V1 = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
 export type MaintenanceWindowWeekdayV1 = (typeof MAINTENANCE_WINDOW_WEEKDAYS_V1)[number];

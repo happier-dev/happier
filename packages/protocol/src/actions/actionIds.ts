@@ -86,11 +86,11 @@ export {
 import {
   MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
   MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
-} from '../machines/maintenanceWindowV1.js';
+} from '../machines/maintenanceActionIdsV1.js';
 export {
   MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
   MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
-} from '../machines/maintenanceWindowV1.js';
+} from '../machines/maintenanceActionIdsV1.js';
 export const BILLING_CHECKOUT_OPEN_ACTION_ID_V1 = 'billing.checkout.open' as const;
 export const BILLING_PLAN_CHANGE_ACTION_ID_V1 = 'billing.plan.change' as const;
 export const BILLING_PLAN_CANCEL_ACTION_ID_V1 = 'billing.plan.cancel' as const;
