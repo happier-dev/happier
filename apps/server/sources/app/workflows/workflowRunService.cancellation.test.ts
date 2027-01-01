@@ -193,10 +193,12 @@ it.each([null, new Date(now.getTime() + 1)])("keeps Stop as intent while the lea
         .resolves.toMatchObject({ intent: "cancel_requested", run: { state: "claimed", workflowCustodyState: "pending", finishedAt: null } });
 });
 
-it("refuses expired-claim settlement if the incumbent lease renewed without a revision bump", async () => {
+it("keeps Stop as intent instead of settling if the incumbent lease renewed without a revision bump", async () => {
+    // The replay waits on the real timer.
+    vi.useFakeTimers({ toFake: ["Date"], now });
     renewBeforeWrite = true;
     await expect(cancelWorkflowRun({ accountId: "account", runId: "run", expectedRevision: 140 }))
-        .rejects.toMatchObject({ code: "currentness_conflict" });
-    expect(row).toMatchObject({ state: "claimed", revision: 140, finishedAt: null });
-    expect(children.map(child => child.contentRevision)).toEqual([3n, 3n]);
+        .resolves.toMatchObject({ intent: "cancel_requested", run: { state: "claimed", workflowCustodyState: "pending", finishedAt: null } });
+    expect(row).toMatchObject({ state: "claimed", revision: 141, finishedAt: null });
+    expect(children.map(child => child.lifecycle)).toEqual(["cancel_requested", "cancel_requested"]);
 });

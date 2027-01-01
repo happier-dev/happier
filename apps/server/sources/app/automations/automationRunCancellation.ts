@@ -31,6 +31,8 @@ export async function cancelAutomationRunRowTx(params: Readonly<{
     /** Explicit per-Run Stop, rather than permanent target loss. */
     presentUserCancellation: boolean;
     stoppedByMachineOwner?: boolean;
+    /** The Run moved on after `previousRun` was read. */
+    progressedError: () => Error;
 }>) {
     const { previousRun } = params;
     if (previousRun.state !== "queued" && previousRun.state !== "claimed" && previousRun.state !== "running") return null;
@@ -59,7 +61,7 @@ export async function cancelAutomationRunRowTx(params: Readonly<{
             finishedAt: now, revision: { increment: 1 }, updatedAt: now,
         },
     });
-    if (updated.count !== 1) return null;
+    if (updated.count !== 1) throw params.progressedError();
     if (params.presentUserCancellation && outcomeUncertain) {
         const sessionId = await resolveAutomationPendingInputSessionIdTx({
             tx: params.tx, accountId: params.accountId, automationId: previousRun.automationId,

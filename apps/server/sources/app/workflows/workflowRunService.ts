@@ -5710,6 +5710,11 @@ export async function cancelWorkflowRunTx(
         },
     });
     if (!current) throw new WorkflowRunServiceError("currentness_conflict");
+    // This Stop reads the Run before it holds the Run's locks, so the Run can move on in between. Stop it where it is
+    // now: the replay checks access and the Run's state again. Callers that already hold the locks keep their refusal.
+    const progressedError = () => params.accountEncryptionMode === undefined
+        ? new TransactionReplayRequiredError("workflow-stop-progress")
+        : new WorkflowRunServiceError("currentness_conflict");
     const onStop = readWorkflowRunOnStop(current.workflowOnStop);
     // Acquire the Environment through the serving writer before this cancellation takes Account and Run locks.
     const withdraw = async () => {
@@ -5759,6 +5764,7 @@ export async function cancelWorkflowRunTx(
             accountEncryptionMode: mode,
             presentUserCancellation: params.cause !== "permanent_target_loss",
             stoppedByMachineOwner: params.cause === WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1,
+            progressedError,
         });
         if (!cancelled) throw new WorkflowRunServiceError("currentness_conflict");
         if (cancelled.state === 'cancelled') await applyManagedCreationScopeEndInTx(tx, {
@@ -5860,7 +5866,7 @@ export async function cancelWorkflowRunTx(
             ...(settlesCustody ? { workflowCustodyState: "settled" } : {}),
         },
     });
-    if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
+    if (changed.count !== 1) throw progressedError();
     await tx.workflowRunInvocation.updateMany({
         where: {
             runId: params.runId,
