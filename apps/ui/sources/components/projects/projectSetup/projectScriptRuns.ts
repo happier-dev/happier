@@ -38,7 +38,7 @@ export function useProjectScriptRun(
 }
 
 /**
- * Standalone preparation only; a Script's setup phase remains attached to its Script row.
+ * Checkout setup, including a failed setup phase from a Script.
  */
 export function useProjectSetupRun(
   workspace: WorkspaceAddressV1 | null,

@@ -80,7 +80,6 @@ export function isProjectSetupResultUnconfirmed(snapshot: ActionOperationSnapsho
 export function isFailedProjectSetup(snapshot: ActionOperationSnapshotV1): boolean {
     const { state, domainRef } = snapshot;
     return state === 'failed' && domainRef?.kind === 'projectCommand' && domainRef.purpose === 'setup'
-        && domainRef.script === undefined
         && (isProjectSetupResultUnconfirmed(snapshot) || domainRef.steps?.some(step => step.state === 'failed') === true);
 }
 
@@ -666,10 +665,12 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
 
     const selectForProjectSetup = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery) => {
         const latest = selectProjectOperation(state, query, snapshot => (
-            // Other operations, such as a Session start, run the same setup. An ended one counts for what its setup did.
-            (snapshot.actionId === 'projects.prepare' || !isActionOperationTerminal(snapshot.state)
-                || isFailedProjectSetup(snapshot) || isEndedStartWithRunSetup(snapshot))
-            && snapshot.domainRef?.kind === 'projectCommand' && snapshot.domainRef.purpose === 'setup' && snapshot.domainRef.script === undefined
+            // A Script's setup failure belongs to the checkout too. While the Script is live its own row controls it.
+            isFailedProjectSetup(snapshot) || (
+                snapshot.domainRef?.kind === 'projectCommand' && snapshot.domainRef.purpose === 'setup'
+                && snapshot.domainRef.script === undefined
+                && (snapshot.actionId === 'projects.prepare' || !isActionOperationTerminal(snapshot.state) || isEndedStartWithRunSetup(snapshot))
+            )
         ), (a, b) => Number(isLiveStartOf(b.snapshot, query.sessionId)) - Number(isLiveStartOf(a.snapshot, query.sessionId)) || compareOperations(a, b));
         // A setup that worked is read from the checkout's readiness, never from the start around it.
         return latest && !isFailedProjectSetup(latest.snapshot) && isEndedStartWithRunSetup(latest.snapshot) ? null : latest;

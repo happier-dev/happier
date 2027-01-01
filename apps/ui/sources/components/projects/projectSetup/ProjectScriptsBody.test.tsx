@@ -2465,7 +2465,8 @@ describe('ProjectScriptsBody setup row', () => {
     }) };
     const reviewedEffectDigest = 'b'.repeat(64);
     shared.inspection = { ...earlier, setupReadiness: { kind: 'unprepared', reviewedEffectDigest: 'a'.repeat(64) } };
-    const screen = await render('page', 'scripts.setup');
+    const outputScopeId = `project:${encodeURIComponent(workspace.serverId)}:w1`;
+    const screen = await render('page', 'scripts.setup', { outputScopeId });
     const publish = async (snapshot: unknown) => {
       await act(async () => actionOperationStore.mergeSnapshots({
         serverId: workspace.serverId, snapshots: [ActionOperationSnapshotV1Schema.parse(snapshot)],
@@ -2489,10 +2490,24 @@ describe('ProjectScriptsBody setup row', () => {
     expect(textOf(screen, 'scripts.setup')).toContain('projects.scripts.setup.readySince');
     expect(textOf(screen, 'scripts.setup.run')).toContain('projects.scripts.setup.runAgain');
 
-    // The last inspected success predates this retry, so it cannot hide the retry's failure.
-    await publish({ ...failed, operationId: 'setup-retry', createdAt: 4_000, startedAt: 4_100, settledAt: 4_200 });
+    // The next Script fails inside setup, before its own command starts.
+    shared.inspection = { ...updated, setupReadiness: { kind: 'unprepared', reviewedEffectDigest: 'c'.repeat(64) } };
+    await publish({
+      ...failed, actionId: 'projects.script.run', operationId: 'setup-retry', createdAt: 4_000, startedAt: 4_100, settledAt: 4_200,
+      error: { errorCode: 'project_setup_step_failed', error: 'project_setup_step_failed' },
+      domainRef: { ...failed.domainRef, script: { name: 'test', source: nativeRef('test') },
+        terminalId: 't-script-setup', exitCode: 7,
+        steps: [{ index: 0, source: { kind: 'command', command: 'exit 7' }, state: 'failed', terminalId: 't-script-setup', exitCode: 7 }] },
+    });
+    await vi.waitFor(() => expect(screen.findByType(ProjectScriptsContent).props.inspection.setupReadiness)
+      .toMatchObject({ kind: 'unprepared', reviewedEffectDigest: 'c'.repeat(64) }));
     await vi.waitFor(() => expect(screen.findByTestId('scripts.setup.failed')).not.toBeNull());
     expect(textOf(screen, 'scripts.setup')).toContain('projects.scripts.setup.failed');
+    await act(async () => { await screen.pressByTestIdAsync('scripts.setup.openOutput'); });
+    await vi.waitFor(() => expect(readSessionTerminalWorkspaceForScope(outputScopeId)?.tabs
+      .flatMap(tab => tab.terminals).map(terminal => terminal.target)).toEqual([
+        expect.objectContaining({ kind: 'terminal_view', terminalId: 't-script-setup' }),
+      ]));
   });
 
   it('swaps Run again for Stop while setup runs and requests the real cancellation', async () => {
