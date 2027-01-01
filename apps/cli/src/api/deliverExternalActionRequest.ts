@@ -13,7 +13,10 @@ import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionHttpErrorSchema, isE
 import { openExternalActionResponseV2, type ExternalActionEncryptionBindingV2, type ExternalActionEncryptionMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { readMachineActionAnswerV1 } from '@happier-dev/protocol/actions/executor/readMachineActionAnswerV1';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+
+const homeActionRefusal = answerReader(ExternalActionHttpErrorSchema);
 
 /** One response owner for original and installed Workflow Action delivery. */
 export async function deliverExternalActionRequest(input: Readonly<{
@@ -59,7 +62,7 @@ export async function deliverExternalActionRequest(input: Readonly<{
       return failHttp('outcome_unknown', response.status);
     }
     if (response.status < 200 || response.status >= 300) {
-      const refusal = ExternalActionHttpErrorSchema.safeParse(response.data);
+      const refusal = homeActionRefusal.safeParse(response.data);
       if (refusal.success && 'requestId' in refusal.data && refusal.data.requestId !== undefined
         && refusal.data.requestId !== input.envelope.requestId) return fail('invalid_action_output');
       if (refusal.success) {

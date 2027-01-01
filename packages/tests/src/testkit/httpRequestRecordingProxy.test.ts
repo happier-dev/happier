@@ -7,6 +7,9 @@ import type { Duplex } from 'node:stream';
 import { networkInterfaces } from 'node:os';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 
+import { EXECUTION_RUN_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1,
+  ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyResponseV1Schema, ExternalActionResponseEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { SERVER_HTTP_KEEP_ALIVE_TIMEOUT_MS_V1 } from '@happier-dev/protocol/server/http/connectionLifetimeV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes';
@@ -69,7 +72,16 @@ describe('startHttpRequestRecordingProxy', () => {
   });
 
   it.each(['/socket.io/', '/v1/updates/'])('adds fields to newer Home replies and %s updates around opaque parts', async (socketPath) => {
+    const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'fixture', binding: {
+        actionId: 'session.title.set', requestId: 'request', requestEnvelopeDigest: 'a'.repeat(43),
+        accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 },
+        serverIdentityId: 'home', machineId: 'machine', custodianAccountId: 'owner', installationId: 'installation',
+        target: { kind: 'machine', machineId: 'machine' },
+      },
+    });
     const row = {
+      executionAuthorization,
       id: 'session',
       requestedAction: { v: 1, kind: 'send_now' },
       content: { t: 'plain', v: { text: 'message' } },
@@ -158,6 +170,36 @@ describe('startHttpRequestRecordingProxy', () => {
       for (const client of updates.clients) client.terminate();
       await proxy.stop();
       updates.close();
+      await closeServer(target);
+    }
+  });
+
+  it('keeps the verification acknowledgement and encrypted Action reply exact', async () => {
+    const verificationPath = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(EXECUTION_RUN_GET_ACTION_ID_V1);
+    const verification = ExternalActionExecutionAuthorizationVerifyResponseV1Schema.parse({ ok: true });
+    const actionPath = EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 + EXECUTION_RUN_GET_ACTION_ID_V1;
+    const encryptedResponse = ExternalActionResponseEnvelopeV2Schema.parse({
+      v: 2, actionId: EXECUTION_RUN_GET_ACTION_ID_V1, requestId: 'request-1', payload: { t: 'encrypted', c: 'ciphertext' },
+    });
+    const target = createServer((req, res) => {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify(req.url === actionPath ? encryptedResponse : verification));
+    });
+    await listen(target);
+    const address = target.address();
+    if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+    const proxy = await startHttpRequestRecordingProxy({
+      targetBaseUrl: `http://127.0.0.1:${address.port}`, simulateNewerHome: true,
+    });
+    try {
+      const verified = await fetch(proxy.baseUrl + verificationPath, { method: 'POST' });
+      expect(await verified.json()).toEqual(verification);
+      const action = await fetch(proxy.baseUrl + actionPath, { method: 'POST' });
+      expect(await action.json()).toEqual(encryptedResponse);
+      const ordinary = await fetch(proxy.baseUrl + actionPath + '?ordinary', { method: 'POST' });
+      expect(await ordinary.json()).toEqual({ ok: true, zzNewField: true });
+    } finally {
+      await proxy.stop();
       await closeServer(target);
     }
   });

@@ -4,7 +4,9 @@ import { configuration } from '@/configuration';
 import { formatCliActionFailureText, normalizeActionExecuteResult } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { deliverExternalActionRequest } from './externalActionExecutionAuthorization';
 import { formatOfflineActionMachineMessage } from './machine/formatOfflineActionMachineMessage';
-import { ACTION_INVOKE_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { EXTERNAL_ACTION_ENVELOPE_ADMISSION_PHASE_V1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
+import type { ExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { settleActionOutput } from '@happier-dev/protocol/actions/actionExecutor';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import {
@@ -42,6 +44,56 @@ it.each([
     expect(failure).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: diagnostic });
     if (failure.ok) throw new Error('Expected the Home to refuse delivery');
     expect(formatCliActionFailureText(undefined, failure)).toContain(`${expected} isn’t answering. Try again once it’s back online.`);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+it('retains the Home Run refusal and its diagnostic through added reply fields', async () => {
+  const envelope = { v: 1 as const, requestId: 'run-wait', input: {} };
+  const failureCause = { phase: EXTERNAL_ACTION_ENVELOPE_ADMISSION_PHASE_V1, errorClass: 'Error',
+    errorCode: 'invalid_encrypted_envelope', httpStatus: null };
+  const refusal = { error: 'invalid_request', code: 'invalid_encrypted_envelope',
+    requestId: envelope.requestId, failureCause: { ...failureCause, zzNewField: true }, zzNewField: true };
+  let body: unknown = refusal;
+  const server = createServer((_request, response) => {
+    response.writeHead(400, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify(body));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing test listener');
+  const deliver = () => deliverExternalActionRequest({ actionId: EXECUTION_RUN_GET_ACTION_ID_V1,
+    serverHttpBaseUrl: `http://127.0.0.1:${address.port}`, headers: {}, body: envelope, envelope,
+    isCurrent: async () => true });
+  try {
+    expect.soft(await deliver()).toEqual({ ok: false, errorCode: refusal.code, error: refusal.code,
+      requestId: envelope.requestId, failureCause });
+    body = { ...refusal, requestId: 'another-run-wait' };
+    expect.soft(await deliver()).toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
+    body = { ...refusal, code: 'unknown_refusal' };
+    expect.soft(await deliver()).toMatchObject({ ok: false, errorCode: 'project_transport_unavailable' });
+    const otherRefusals = [
+      { error: 'invalid_request', code: 'action_outcome_unknown', diagnostic: { reason: 'managed_wake_unconfirmed' } },
+      { error: 'invalid_request', code: 'machine_reach_denied', details: { rule: { kind: 'own_machine' } } },
+      { error: 'invalid_request', code: 'target_not_local', phase: 'target_installation' },
+      { error: 'invalid_request', code: 'target_unavailable',
+        diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } },
+      { error: 'invalid_token', authorizationRefusal: 'principal' },
+      { error: 'credential_scope_denied',
+        diagnostic: { admissionStage: 'daemon_rpc', errorCode: 'RPC_FORBIDDEN', failureCause } },
+      { error: 'present_user_required' },
+    ] satisfies ExternalActionHttpError[];
+    for (const exact of otherRefusals) {
+      body = exact;
+      const expected = await deliver();
+      expect.soft(expected, JSON.stringify(exact)).toMatchObject({
+        ok: false, errorCode: 'code' in exact ? exact.code : exact.error,
+      });
+      body = { ...exact, zzNewField: true };
+      expect.soft(await deliver(), JSON.stringify(exact)).toEqual(expected);
+    }
   } finally {
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));

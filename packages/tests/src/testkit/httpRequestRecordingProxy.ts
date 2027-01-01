@@ -10,6 +10,7 @@ import { ManagedMachineBootstrapApprovalPromptV1Schema } from '@happier-dev/prot
 import { ProjectSetupConsentFailureDetailsV1Schema } from '@happier-dev/protocol/actions/projectSetupConsentFailure';
 import { MachineSessionTerminalAuthorityV1Schema } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
 import { SessionInputMachineTargetV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_VERIFY_HTTP_PATH_TEMPLATE_V1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionResponseEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SERVER_HTTP_KEEP_ALIVE_TIMEOUT_MS_V1 } from '@happier-dev/protocol/server/http/connectionLifetimeV1';
 
@@ -163,12 +164,15 @@ const newerHomeExclusions = {
     settings: 'Account settings document',
   },
   routes: [
+    { pattern: new RegExp(`^${EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_VERIFY_HTTP_PATH_TEMPLATE_V1.replace(':actionId', '[^/?]+')}(?:[?]|$)`), reason: 'exact Action authorization verification' },
     { pattern: /^\/v\d+\/(?:auth|account-directory|account-sign-ins|identity|keys)(?:[/?]|$)/, reason: 'identity, sign-in or key exchange' },
     { pattern: /^\/v\d+\/account\/(?:encryption|recovery|keys|auth|sign-ins|identity|security|password)(?:[/?-]|$)/, reason: 'Account encryption, identity or sign-in' },
     { pattern: /^\/v\d+\/machines\/[^/?]+\/(?:keys|key-basis|content-key|installation|data-key-envelopes)(?:[/?-]|$)/, reason: 'machine identity or key exchange' },
     { pattern: /^\/v\d+\/sessions\/(?:[^/?]+\/)?data-key\/envelopes(?:[/?]|$)/, reason: 'Session data key exchange' },
   ],
   objects: [
+    { matches: (record: Record<string, unknown>) => ExternalActionExecutionAuthorizationV1Schema.safeParse(record).success, reason: 'exact Action authorization and its restrictions' },
+    { matches: (record: Record<string, unknown>) => ExternalActionResponseEnvelopeV2Schema.safeParse(record).success, reason: 'exact encrypted Action response envelope' },
     { matches: (record: Record<string, unknown>) => record.t === 'plain' || record.t === 'encrypted', reason: 'exact stored-content envelope' },
     { matches: (record: Record<string, unknown>) => MachineSessionTerminalAuthorityV1Schema.safeParse(record).success, reason: 'exact Session close authority' },
     { matches: (record: Record<string, unknown>) => SessionInputMachineTargetV1Schema.safeParse(record).success, reason: 'exact Pending requester and installation identity' },
