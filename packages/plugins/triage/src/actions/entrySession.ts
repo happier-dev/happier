@@ -412,9 +412,17 @@ async function takeLinkedIssueForPullRequestImprove(
     const sourceRelations = createTriageSourceSessionRelations(context, collections);
     const linkRead = { collections, sourceRelations, signal: context.signal };
     const readChoices = (entryRef: typeof review.entryRef) => readFixPullRequestChoices({ ...linkRead, entryRef });
-    const readLinks = (entryRef: typeof review.entryRef) => readFixPullRequestSources({ ...linkRead, entryRef });
+    const refuseRead = (error: unknown): never => {
+        throwIfAborted(context.signal);
+        throw new PluginError(isPluginError(error) ? { ...error.data, effectAttempted: false }
+            : { code: 'action_failed', effectAttempted: false });
+    };
     const view = await sourceRelations.readSources({ entryRef: fixIssue?.entryRef ?? review.entryRef })
-        .catch(() => { throwIfAborted(context.signal); return undefined; });
+        .catch((error: unknown) => {
+            throwIfAborted(context.signal);
+            if (fixIssue !== undefined) refuseRead(error);
+            return undefined;
+        });
     if (view === undefined) return;
     const { sources, configured } = view;
     const workflowSubjectOf = (entryRef: typeof review.entryRef) => sources.get(renderSourceQualifiedId(entryRef.source))
@@ -439,9 +447,10 @@ async function takeLinkedIssueForPullRequestImprove(
         issue = { entryRef: only.entryRef, sourceInstanceId: only.sourceInstanceId };
     }
     const explicitLinks = fixIssue === undefined ? undefined
-        : await readLinks(fixIssue.entryRef).catch(() => { throwIfAborted(context.signal); return undefined; });
-    if (fixIssue !== undefined && (explicitLinks === undefined || explicitLinks.incomplete
-        || explicitLinks.dismissed.some(entryRef => sameTriageEntryReference(entryRef, review.entryRef)))) return;
+        : await readFixPullRequestSources({ ...linkRead, entryRef: fixIssue.entryRef, requireComplete: true }).catch(refuseRead);
+    if (explicitLinks?.dismissed.some(entryRef => sameTriageEntryReference(entryRef, review.entryRef))) {
+        throw new PluginError({ code: 'sourceUnavailable', effectAttempted: false });
+    }
 
     const source = await observeTriageOutsideTaskSource(issue, context);
     if (source.kind === 'unavailable') {
@@ -465,7 +474,11 @@ async function takeLinkedIssueForPullRequestImprove(
                 execute: (operation, input, options) => context.services.actions.executeAdmittedTargetedOperation(operation, input, options),
                 signal: context.signal,
             });
-            if (native.incomplete) return;
+            if (native.incomplete) {
+                throw new PluginError({ code: native.nativeFailure?.code ?? 'sourceUnavailable', effectAttempted: false,
+                    ...(native.nativeFailure === undefined ? {} : { details: projectNativeJsonValueForTransport(native.nativeFailure) }),
+                });
+            }
             if (!hasPullRequest({ ...explicitLinks, native: native.candidates })) {
                 throw new PluginError({ code: 'sourceUnavailable', effectAttempted: false });
             }

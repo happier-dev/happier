@@ -1,4 +1,5 @@
-import type { PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import {
     type TriageEntryPresentationStateV1,
@@ -57,11 +58,25 @@ export type TriageFixPullRequestSourcesV1 = Readonly<{
 type FixReadCollections = Pick<CorpusCollectionsV1, 'userMarks'>;
 type FixSessionRelations = Pick<ReturnType<typeof createTriageSourceSessionRelations>, 'read' | 'readSessions'>;
 
+function requireCompleteRelations(result: Awaited<ReturnType<FixSessionRelations['read']>>) {
+    if (result.kind === 'complete') return;
+    const failure = result.lanes?.map(lane => lane.health).find(health => health.kind === 'failed');
+    throw new PluginError({
+        code: failure?.failure.code ?? 'sessionLinksIncomplete',
+        effectAttempted: false,
+        ...(failure === undefined ? {} : {
+            retryable: failure.invocationError?.retryable,
+            details: projectNativeJsonValueForTransport(failure.failure),
+        }),
+    });
+}
+
 export async function readFixPullRequestSources(input: Readonly<{
     collections: FixReadCollections;
     sourceRelations: FixSessionRelations;
     entryRef: TriageEntryRefV1;
     signal?: AbortSignal;
+    requireComplete?: true;
 }>): Promise<TriageFixPullRequestSourcesV1> {
     const [choice, relations] = await Promise.all([
         readFixPullRequestChoices(input),
@@ -87,27 +102,29 @@ export async function readTriageCoLinkedEntries(input: Readonly<{
     sourceRelations: FixSessionRelations;
     entryRef: TriageEntryRefV1;
     signal?: AbortSignal;
+    requireComplete?: true;
 }>): Promise<Pick<TriageFixPullRequestSourcesV1, 'coLinked' | 'incomplete'>> {
-    const { entryRef } = input;
-    const sessionsOutcome = await input.sourceRelations.read({ entryRef })
-        .then((value) => ({ ok: true as const, value }))
-        .catch(() => ({ ok: false as const }));
-    if (!sessionsOutcome.ok) {
+    const { entryRef, requireComplete } = input;
+    const sessions = await input.sourceRelations.read({ entryRef }).catch((error: unknown) => {
         throwIfAborted(input.signal);
-        return { coLinked: [], incomplete: true };
-    }
-    const sessions = sessionsOutcome.value;
+        if (requireComplete) throw error;
+        return undefined;
+    });
+    if (sessions === undefined) return { coLinked: [], incomplete: true };
+    if (requireComplete) requireCompleteRelations(sessions);
     let incomplete = sessions.kind !== 'complete';
 
     const coLinked = new Map<string, TriageCoLinkedEntryV1>();
     const sessionIds = [...new Set(sessions.links.map(link => link.sessionId))];
     if (sessionIds.length > 0) {
-        const siblings = await input.sourceRelations.readSessions(sessionIds, true).catch(() => {
+        const siblings = await input.sourceRelations.readSessions(sessionIds, !requireComplete).catch((error: unknown) => {
             throwIfAborted(input.signal);
-            return { kind: 'failed' as const, links: [] };
+            if (requireComplete) throw error;
+            return undefined;
         });
-        if (siblings.kind !== 'complete') incomplete = true;
-        for (const sibling of siblings.links) {
+        if (siblings !== undefined && requireComplete) requireCompleteRelations(siblings);
+        if (siblings?.kind !== 'complete') incomplete = true;
+        for (const sibling of siblings?.links ?? []) {
             if (sameTriageEntryReference(sibling.entryRef, entryRef)) continue;
             const key = JSON.stringify(entryReferenceComponents(sibling.entryRef));
             const seen = coLinked.get(key);

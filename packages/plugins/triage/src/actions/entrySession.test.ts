@@ -3172,7 +3172,9 @@ describe('the registered formal Review transition', () => {
             sessionLinks: {
                 ...collections.sessionLinks,
                 query: async (...args: Parameters<typeof collections.sessionLinks.query>) => {
-                    if (args[0].index === CORPUS_SESSION_LINKS_INDEX_ID.bySession) throw new Error('Links for this session are unavailable');
+                    if (args[0].index === CORPUS_SESSION_LINKS_INDEX_ID.bySession) {
+                        throw new PluginError({ code: 'permission_denied' });
+                    }
                     return collections.sessionLinks.query(...args);
                 },
             },
@@ -3335,6 +3337,8 @@ describe('the registered formal Review transition', () => {
                     expect.objectContaining({ task: { ownerAccountId: 'requester', taskId: 'first-task' } }),
                     expect.objectContaining({ task: { ownerAccountId: 'requester', taskId: 'other-task' } }),
                 ]) } } });
+        } else if (mode === 'incomplete explicit link') {
+            await expect(result).rejects.toMatchObject({ code: 'permission_denied', data: { effectAttempted: false } });
         } else if (mode === 'unrelated') {
             await expect(result).rejects.toMatchObject({ code: 'sourceUnavailable' });
         } else if (mode === 'refused') {
@@ -3344,7 +3348,7 @@ describe('the registered formal Review transition', () => {
         }
         const taking = occupied || shared || child || failsLaunch || mode === 'finished Task' || mode === 'improve'
             || mode === 'explicit' || mode === 'refused' || mode === 'task choices' || mode === 'uncertain Take';
-        const sends = !held && !paused && mode !== 'task choices' && mode !== 'unrelated' && mode !== 'refused' && mode !== 'uncertain Take';
+        const sends = !held && !paused && mode !== 'incomplete explicit link' && mode !== 'task choices' && mode !== 'unrelated' && mode !== 'refused' && mode !== 'uncertain Take';
         expect(events.filter(event => event === 'tasks.internal.create' || event === 'session.status.get' || event === 'review.start'))
             .toEqual([
                 ...(taking ? ['tasks.internal.create'] : []),

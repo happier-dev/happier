@@ -3,6 +3,7 @@ import { admitSourceFacts } from '@happier-dev/triage-protocol/v1';
 import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
 
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
+import { projectTriageSourceInvocationFailureV1 } from '@happier-dev/triage-sources/runtime';
 import { fitActionResultSequenceV1 } from '@happier-dev/triage-sources/projection/actionResultSequence';
 
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
@@ -93,9 +94,9 @@ export async function readTriageNativeFixPullRequests(
             sourceContext: { sourceInstanceId: row.configured.instance.sourceInstanceId, sourceInstanceRowId: record.rowId,
                 lastKnownLocator: candidate.locator },
         })), incomplete: false };
-    } catch {
+    } catch (error) {
         throwIfAborted(deps.signal);
-        return { candidates: [], incomplete: true };
+        return { candidates: [], incomplete: true, nativeFailure: projectTriageSourceInvocationFailureV1(error, 'action_failed') };
     }
 }
 
