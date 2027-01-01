@@ -86,7 +86,7 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createDaemonPluginRuntimeOwner } from '@/plugins/daemon/runtimeOwner';
 import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
 import { configuration } from '@/configuration';
-import { buildInstallationProofForMachine } from '@/daemon/identity/proof';
+import { buildMachineRegistrationProof } from '@/daemon/identity/proof';
 import { registerAndPersistRestrictedBootstrapEnrollment, verifyRestrictedBootstrapEnrollment } from '@/auth/restrictedBootstrapEnrollment';
 import { readConfirmedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -374,10 +374,11 @@ describe('own-controller cold Restricted enrollment', () => {
     const claudeAccountContent = { kind: 'connectedService' as const, authenticationModeId: 'api-key',
       credentialRevision: await connectAccount(savedRevision, 'synthetic-claude-key'), payload: { v: 1 as const, values: { token: 'synthetic-claude-key' } } };
     const guestSeed = new Uint8Array(32).fill(30);
+    const guestSigner = installationKeyPairFixture(guestSeed);
     const guest = await createXWingDraft11Recipient(guestSeed);
     guest.secretKey.fill(0);
     const guestInstallation = { installationId: 'guest-installation',
-      installationMlDsa65Pk: encodeBase64(installationKeyPairFixture(guestSeed).publicKey, 'base64url'),
+      installationMlDsa65Pk: encodeBase64(guestSigner.publicKey, 'base64url'),
       installationXWingPk: encodeBase64(guest.publicKey, 'base64url') };
     const placement = { runId: 'acquire-request-1', automationRunId: 'acquire-request-1', managedId: 'managed-same-account-1',
       machineId: deriveManagedRestrictedMachineIdV1({ ...scope, managedId: 'managed-same-account-1', installationId: guestInstallation.installationId }) };
@@ -456,8 +457,8 @@ describe('own-controller cold Restricted enrollment', () => {
       installationId: guestInstallation.installationId, accountMlDsa65Pk: binding.mlDsa65Pk,
       accountXWingPk: binding.xWingDraft11Pk };
     const guestIdentity = { version: 1 as const, installationId: guestInstallation.installationId,
-      publicKey: guestInstallation.installationMlDsa65Pk,
-      privateKey: encodeBase64(installationKeyPairFixture(guestSeed).secretKey, 'base64url'), createdAt: 1 };
+      publicKey: encodeBase64(guestSigner.ed25519PublicKey, 'base64url'),
+      privateKey: encodeBase64(guestSigner.secretKey, 'base64url'), createdAt: 1 };
     vi.spyOn(installationStore, 'readOrCreateInstallationIdentity').mockResolvedValue(guestIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExists').mockResolvedValue(guestIdentity);
     vi.mocked(installationStore.readInstallationIdentityIfExistsSync).mockReturnValue(guestIdentity);
@@ -489,7 +490,7 @@ describe('own-controller cold Restricted enrollment', () => {
         id: installation.machineId, accountId: account.id, accessClass: 'full', metadata: '{}',
         signInId: 'signin-controller-1', active: true,
         installationId: installation.installationId,
-        installationPublicKey: Buffer.from(decodeBase64(installation.installationMlDsa65Pk, 'base64url')),
+        installationMlDsa65PublicKey: Buffer.from(decodeBase64(installation.installationMlDsa65Pk, 'base64url')),
         installationXWingPublicKey: Buffer.from(decodeBase64(installation.installationXWingPk, 'base64url')),
         installationBinding: installationBinding!,
       },
@@ -610,7 +611,7 @@ describe('own-controller cold Restricted enrollment', () => {
         expect(await db.machine.findUnique({ where: { id: placement.machineId } })).toBeNull();
         await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee' } });
         // A correctly signed proof for a key that is not the Account's is refused too.
-        const foreignProof = buildInstallationProofForMachine({ identity: guestIdentity, machineId: placement.machineId, token: issued!.token,
+        const foreignProof = buildMachineRegistrationProof({ row: null, identity: guestIdentity, machineId: placement.machineId, token: issued!.token,
           contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(new Uint8Array(32).fill(99)),
           installationXWingPublicKey: guestInstallation.installationXWingPk });
         const foreignKey = await post({ ...payload, installationProof: foreignProof.installationProof,
