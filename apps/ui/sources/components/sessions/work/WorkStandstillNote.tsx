@@ -31,7 +31,8 @@ function describeStandstill({ silent, standsStill, stoppedCount, waiting, failur
     const failure = failures.length > 0 ? failures.join(' ') : null;
     if (standsStill && helpers !== 'known') return { icon: 'stop', title: t('stepIn.line.stopped', { count: stoppedCount }),
         body: failure ?? t(helpers === 'unknown' ? 'stepIn.othersUnknown' : 'stepIn.madeIsKept') };
-    return standsStill ? { icon: 'stop', title: t('stepIn.standsStill'), body: failure ?? t('stepIn.standsStillBody') }
+    return standsStill ? { icon: 'stop', title: t('stepIn.standsStill'),
+        body: failure ?? t(waiting.length > 0 ? 'stepIn.standsStillBody' : 'stepIn.madeIsKept') }
         : { icon: 'check-circle', title: t('stepIn.stoppedToo', { names: formatAgentNameListFolded(waiting.map(agent => agent.name)), count: waiting.length }),
             body: failure ?? t('stepIn.madeIsKept') };
 }

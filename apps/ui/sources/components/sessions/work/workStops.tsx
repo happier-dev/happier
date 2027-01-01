@@ -51,6 +51,7 @@ import {
     type SelectedWorkStopTarget,
 } from './selectedWorkStop';
 import type { SessionReportsMembership } from './useSessionArchivedReports';
+import { readSessionRestart } from './readSessionWorkflowStepRunId';
 import { readWorkItemGroupInput } from './workBoardProjection';
 import { readWorkSessionKey, type WorkItem } from './workProjection';
 
@@ -299,7 +300,9 @@ function readStoppedTarget(
         || item?.status.state !== 'stopped' || item.open.kind !== 'session'
         || target.sessionId !== item.open.sessionId || target.serverId !== lead.serverId
         || target.expectedAccountId !== lead.expectedAccountId) return null;
-    const latestTurnId = (current === undefined ? readWorkSession(lead, item) : current)?.latestTurnId;
+    const session = current === undefined ? readWorkSession(lead, item) : current;
+    if (readSessionRestart(session) === 'unavailable') return null;
+    const latestTurnId = session?.latestTurnId;
     if (record.stopTurnId && latestTurnId && record.stopTurnId !== latestTurnId) return null;
     return target;
 }
@@ -307,7 +310,7 @@ function readStoppedTarget(
 function readFailedHelper(lead: SelectedWorkStopLead, item: WorkItem | undefined, resumeCapabilityOptions: ResumeCapabilityOptions | undefined) {
     if (item?.open.kind !== 'session' || readWorkItemGroupInput(item).lastAttempt !== 'failed') return null;
     const current = readWorkSession(lead, item);
-    if (!current) return null;
+    if (!current || readSessionRestart(current) === 'unavailable') return null;
     const session = createSessionActionTarget({ session: current, serverId: lead.serverId, resumeCapabilityOptions });
     // A failed turn leaves its agent running, where the message is enough. Once it ended for being idle, its list
     // name doesn't say whether it can go on: the press reads that first.
