@@ -4507,7 +4507,7 @@ function deferActionPort<T>(create: () => T): () => T {
               onAccepted: () => {
                 if (byPerson) endSessionStopHold({ accountLifetime: accountContext.accountOnlyLifetime, sessionId, seen: stopHold });
               },
-              readActive: async () => (await readAccountSessionControlTarget(accountContext, sessionId, signal)).session.active === true, ...(signal ? { signal } : {}) });
+              ...(signal ? { signal } : {}) });
             return opened.ok ? { ok: true, status: 'opened', sessionId, serverId, address: { serverId, sessionId } } as const : opened;
           };
           if (isMachineStartedByWaitingInput(resolveServerScopedMachine(storage.getState(), accountContext.serverId, machineId))) return await openAtHome();

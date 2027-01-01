@@ -73,11 +73,10 @@ export function projectSessionMessageTarget({ session, target }: Awaited<ReturnT
 }
 
 /** Starts work that can only be sent to a running Session, through the Home's Resume request. */
-export async function startSessionAtHomeForImmediateWork({ account, target, signal, readActive, renew }: Readonly<{
+export async function startSessionAtHomeForImmediateWork({ account, target, signal, renew }: Readonly<{
   account: LazyActionAccountContext;
   target: ReturnType<typeof projectSessionMessageTarget>;
   signal?: AbortSignal;
-  readActive: () => Promise<boolean>;
   renew: boolean;
 }>) {
   const { sessionId, machineId, stopHold } = target;
@@ -89,7 +88,7 @@ export async function startSessionAtHomeForImmediateWork({ account, target, sign
     if (refusal) return refusal;
   }
   return openSessionAtHome({
-    account, sessionId, machineId, signal, readActive, requireRunning: true,
+    account, sessionId, machineId, signal, requireRunning: true,
     onAccepted: () => endSessionStopHold({ accountLifetime: account.accountOnlyLifetime, sessionId, seen: stopHold }),
   });
 }
@@ -543,8 +542,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         && (pendingWithoutSignIn || isMachineStartedByWaitingInput(stoppedMachineAtHome?.machine))) {
         if (target.stopped && !onlyQueued) {
           // The running Session prepares the Task before the Home can take the message.
-          const started = await startSessionAtHomeForImmediateWork({ account, target, signal, renew: !isRecipient && !isApprovalResult,
-            readActive: async () => (await readAccountSessionControlTarget(account, sessionId, signal)).session.active });
+          const started = await startSessionAtHomeForImmediateWork({ account, target, signal, renew: !isRecipient && !isApprovalResult });
           if (!started.ok) return started;
           if (composerSubmission?.isCurrent() === false || !account.accountLifetime.isCurrent() || signal?.aborted) {
             return { ok: false, errorCode: 'session_account_scope_retired', error: 'session_account_scope_retired' };

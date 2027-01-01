@@ -1139,8 +1139,7 @@ export async function wakeSessionForPlanOffer(sessionId: string, accountLifetime
         try {
             const target = projectSessionMessageTarget(await readAccountSessionControlTarget(account, sessionId, signal));
             if (!target.stopped) return null;
-            const started = await startSessionAtHomeForImmediateWork({ account, target, signal, renew: !target.isRecipient,
-                readActive: async () => (await readAccountSessionControlTarget(account, sessionId, signal)).session.active });
+            const started = await startSessionAtHomeForImmediateWork({ account, target, signal, renew: !target.isRecipient });
             return started.ok ? null : started;
         } finally {
             account.dispose();
