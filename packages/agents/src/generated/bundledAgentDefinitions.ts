@@ -546,6 +546,10 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "off": true
     },
     "resume": {
+      "terminalRecovery": {
+        "agentName": "Claude",
+        "arguments": "--continue"
+      },
       "vendorResume": "supported",
       "vendorResumeContinuityProofField": "claudeTranscriptPath",
       "vendorResumeIdField": "claudeSessionId"
