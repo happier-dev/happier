@@ -24,11 +24,11 @@ export function readDaemonServiceDefinitionLauncher(params: Readonly<{
 function readProgramArguments(platform: DaemonServicePlatform, contents: string): readonly string[] | null {
   if (platform === 'linux') {
     const execStart = /^ExecStart=(.*)$/mu.exec(contents)?.[1];
-    return execStart ? [...execStart.matchAll(/"((?:[^"\\]|\\.)*)"|(\S+)/gu)].map((match, index) => (
-      match[1] !== undefined
-        ? unescapeSystemdQuoted(match[1], { unescapeDollar: index > 0 })
-        : String(match[2]).replaceAll('%%', '%')
-    )) : null;
+    return execStart ? [...execStart.matchAll(/"((?:[^"\\]|\\.)*)"|(\S+)/gu)].map((match, index) => {
+      const value = match[1] !== undefined ? unescapeSystemdQuoted(match[1]) : String(match[2]);
+      const unescaped = value.replaceAll('%%', '%');
+      return index === 0 ? unescaped : unescaped.replaceAll('$$', () => '$');
+    }) : null;
   }
   if (platform === 'darwin') {
     const array = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/u.exec(contents)?.[1];
@@ -51,11 +51,8 @@ function readProgramArguments(platform: DaemonServicePlatform, contents: string)
   return null;
 }
 
-function unescapeSystemdQuoted(value: string, options?: Readonly<{ unescapeDollar?: boolean }>): string {
-  const unescaped = value
-    .replace(/\\(.)/gu, (_match, escaped: string) => (escaped === 'n' ? '\n' : escaped))
-    .replaceAll('%%', '%');
-  return options?.unescapeDollar === false ? unescaped : unescaped.replaceAll('$$', () => '$');
+function unescapeSystemdQuoted(value: string): string {
+  return value.replace(/\\(.)/gu, (_match, escaped: string) => (escaped === 'n' ? '\n' : escaped));
 }
 
 function unescapeXml(value: string): string {

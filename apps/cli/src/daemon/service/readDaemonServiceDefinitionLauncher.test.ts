@@ -14,8 +14,8 @@ describe('readDaemonServiceDefinitionLauncher', () => {
     })).toEqual([SPACED]);
     expect(readDaemonServiceDefinitionLauncher({
       platform: 'linux',
-      contents: renderSystemdServiceUnit({ description: 'Happier', execStart: ['/opt/$bin/node', '/opt/$app/happier', 'daemon', 'start-sync'] }),
-    })).toEqual(['/opt/$bin/node', '/opt/$app/happier']);
+      contents: renderSystemdServiceUnit({ description: 'Happier', execStart: ['/opt/$$bin/node', '/opt/$$app/happier', 'daemon', 'start-sync'] }),
+    })).toEqual(['/opt/$$bin/node', '/opt/$$app/happier']);
     expect(readDaemonServiceDefinitionLauncher({
       platform: 'darwin',
       contents: buildLaunchdPlistXml({
@@ -29,6 +29,13 @@ describe('readDaemonServiceDefinitionLauncher', () => {
       platform: 'win32',
       contents: renderWindowsScheduledTaskWrapperPs1({ programArgs: ['C:\\Users\\Jo "$HOME"`\\happier.exe', 'daemon', 'start-sync'] }),
     })).toEqual(['C:\\Users\\Jo "$HOME"`\\happier.exe']);
+  });
+
+  it('reads dollar escapes from a legacy unit with bare launcher tokens', () => {
+    expect(readDaemonServiceDefinitionLauncher({
+      platform: 'linux',
+      contents: '[Service]\nExecStart=/opt/$$bin/node /opt/$$app/happier daemon start-sync\n',
+    })).toEqual(['/opt/$$bin/node', '/opt/$app/happier']);
   });
 
   it('reports a replacement whenever the launcher switches between a user-installed CLI and the managed CLI, in either direction (R13)', () => {

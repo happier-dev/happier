@@ -19,8 +19,9 @@ function assertSingleLineSystemdField(fieldName: string, value: string): string 
   return s;
 }
 
-function escapeSystemdExecArg(value: string, options?: Readonly<{ escapeDollar?: boolean }>): string {
-  const s = String(value ?? '');
+function escapeSystemdExecArg(value: string, isExecutable: boolean): string {
+  // systemd resolves the executable path before applying environment substitution to the arguments.
+  const s = isExecutable ? value : value.replaceAll('$', () => '$$');
   if (/^[A-Za-z0-9_./:@%+=-]+$/.test(s)) return s.includes('%') ? s.replaceAll('%', '%%') : s;
   const escaped = s
     .replaceAll('\\', '\\\\')
@@ -29,7 +30,7 @@ function escapeSystemdExecArg(value: string, options?: Readonly<{ escapeDollar?:
     .replaceAll('\r', '\n')
     .replaceAll('\n', '\\n')
     .replaceAll('"', '\\"');
-  return `"${options?.escapeDollar === false ? escaped : escaped.replaceAll('$', () => '$$')}"`;
+  return `"${escaped}"`;
 }
 
 function systemdEnvLines(env: Record<string, string> | undefined): string[] {
@@ -82,7 +83,7 @@ export function renderSystemdServiceUnit(params: Readonly<{
   const runAsUser = assertSingleLineSystemdField('runAsUser', String(params.runAsUser ?? '').trim());
 
   const execStart = Array.isArray(params.execStart)
-    ? params.execStart.map((a, index) => escapeSystemdExecArg(String(a ?? ''), { escapeDollar: index > 0 })).join(' ')
+    ? params.execStart.map((a, index) => escapeSystemdExecArg(String(a ?? ''), index === 0)).join(' ')
     : assertSingleLineSystemdField('execStart', String(params.execStart ?? '').trim());
   if (!execStart) {
     throw new Error('execStart is required');
