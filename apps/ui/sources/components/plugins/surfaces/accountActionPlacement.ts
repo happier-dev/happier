@@ -23,7 +23,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { readRuntimeFetchHost } from '@/utils/system/runtimeFetch';
 import { resumeActionExecutionResult } from '@/components/approvals/actionApprovalContinuation';
-import { isNoOwnComputerReachable, resolveMachineTargetUnavailableReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolveMachineTargetUnavailableReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { readActionFailureDetails } from './actionFailure';
 
 type ContributedActionRuntimePlacement = Readonly<{
@@ -95,10 +95,12 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
                     context: { ...params.context, externalActionTarget: pinnedTarget }, signal: params.signal },
                 params.preferredMachineId, params.waitForAccountReadiness);
             if (receiver && typeof receiver === 'object') {
+                const reason = receiver.details?.diagnostic.reason;
                 if (params.execution.target === 'account' && params.execution.requiresNativeHttp !== true
                     && !params.useSelectedHost && !pinnedTarget
                     && !params.sourceMachineId && !params.context.executionRunTargetMachineId
-                    && receiver.errorCode === 'target_unavailable' && isNoOwnComputerReachable(receiver.details)) {
+                    && receiver.errorCode === 'target_unavailable'
+                    && (reason === 'own_reachable_machine_absent' || reason === 'plugin_action_declaration_absent')) {
                     return await params.executeLocal();
                 }
                 const message = receiver.errorCode === 'target_unavailable'

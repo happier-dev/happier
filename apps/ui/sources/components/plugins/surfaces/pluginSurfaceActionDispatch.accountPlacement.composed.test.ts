@@ -1257,7 +1257,7 @@ describe('Account Action placement through the executable dispatcher', () => {
         ]);
     });
 
-    it.each(['missing', 'unavailable', 'offline', 'none', 'cold', 'lost-answer', 'explicit', 'explicit-offline', 'guest-read', 'guest-explicit-read', 'guest-write', 'account-projection', 'account-projection-explicit',
+    it.each(['missing', 'unavailable', 'offline', 'no-computers', 'none', 'unreadable', 'offers-action', 'cold', 'lost-answer', 'explicit', 'explicit-offline', 'guest-read', 'guest-explicit-read', 'guest-write', 'account-projection', 'account-projection-explicit',
         'account-projection-chosen', 'account-projection-chosen-unavailable', 'account-projection-use-page', 'account-projection-use-page-write', 'account-projection-manage-page'] as const)('places Account Actions using receiver runtime availability (%s)', async state => {
         const { executeContributedActionAtRuntimeHost } = await import('./accountActionPlacement');
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
@@ -1280,11 +1280,13 @@ describe('Account Action placement through the executable dispatcher', () => {
         const chosenMachineId = state === 'account-projection-chosen' ? 'usable'
             : state === 'account-projection-chosen-unavailable' || pageRole ? 'fixture' : undefined;
         const expectedMachineId = pageRole === 'manage' ? 'fixture' : 'usable';
+        const placementPress = state === 'no-computers' || state === 'none' || state === 'unreadable' || state === 'offers-action';
         const accountProjection = state === 'account-projection' || state === 'account-projection-explicit' || chosenMachineId !== undefined;
         const receiverOccurrence = 'happier.scm.forge.github:79';
         const accountCustody = JSON.stringify(['fixture-package', identity.pluginId, '1.2.3']);
         const artifactFailure = { errorCode: 'artifact_source_unavailable', error: 'artifact_source_unavailable' };
         let effects = 0;
+        let localEffects = 0;
         let receivedOccurrenceId: string | undefined;
         const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://server-client-action',
             serverIdentityId: 'srv_client_action', accountId: lifetime.scope.accountId, machineId: 'usable',
@@ -1301,7 +1303,9 @@ describe('Account Action placement through the executable dispatcher', () => {
             ...(pageRole ? { custodian: { accountId: 'otto', displayName: 'Otto' }, sharedMachineRole: pageRole } : {}),
             ...(guest ? { failure: () => artifactFailure } : {}) });
         const offline = state === 'offline' || state === 'explicit-offline';
-        const machines = ['fixture', 'usable'].map(id => createMachineFixture({ id, createdAt: id === 'fixture' ? 2 : 1,
+        const machineIds = state === 'no-computers' ? []
+            : state === 'none' ? ['fixture'] : state === 'offers-action' ? ['usable'] : ['fixture', 'usable'];
+        const machines = machineIds.map(id => createMachineFixture({ id, createdAt: id === 'fixture' ? 2 : 1,
             active: !offline || id !== 'fixture', activeAt: id === 'fixture' && offline ? 0 : Date.now(),
             access: (pageRole && id === 'fixture' ? fixtureBoundary : boundary).machine.access }));
         publishMachineActivityForTest(machines);
@@ -1309,7 +1313,8 @@ describe('Account Action placement through the executable dispatcher', () => {
             machineListByServerId: { [lifetime.scope.serverId]: machines }, machineListStatusByServerId: { [lifetime.scope.serverId]: 'idle' } });
         daemonRpc.mockImplementation(async (request: { method: string; machineId: string; payload?: { sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] } } }) => {
             if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return undefined;
-            const usable = request.machineId === 'usable' && state !== 'none';
+            if (state === 'unreadable' && request.machineId === 'usable') throw new Error('Projection transport unavailable');
+            const usable = request.machineId === 'usable';
             const snapshot = buildDeferredDaemonProjectionSections({ protocolVersion: 1, projectionDigest: (usable ? 'a' : 'b').repeat(64), projection: {
                 v: 2, generation: 1, installedPackagesById: {}, agentsById: {}, resourcesById: {}, settingsById: {}, familiesById: {}, diagnostics: [],
                 actionsById: usable || state === 'unavailable' || state === 'offline' || state === 'account-projection-chosen' || guest
@@ -1335,16 +1340,20 @@ describe('Account Action placement through the executable dispatcher', () => {
                 ?? createEmptyAccountBootstrapHttpResponse(endpoint.pathname, init);
         });
         accountBrowserRelay.enabled = true;
-        const accountActivation = accountProjection ? createClientActionActivation({
+        const accountActivation = accountProjection || placementPress ? createClientActionActivation({
             pluginId: identity.pluginId, localId: identity.localId, accountPlacement: true, accountLifetime: lifetime,
             occurrenceId: accountCustody, readOnly: !pageWrite,
-            ...(pageWrite ? {} : { sessionTarget: { field: 'sessionIds.*', cardinality: 'many' as const } }),
-            accountHandler: () => { throw new Error('Browser read set must use the Machine'); },
+            ...(placementPress || pageWrite ? {} : { sessionTarget: { field: 'sessionIds.*', cardinality: 'many' as const } }),
+            accountHandler: () => {
+                if (!placementPress) throw new Error('Browser read set must use the Machine');
+                localEffects++;
+                return { selected: 'app' };
+            },
         }) : undefined;
         try {
             if (accountActivation && !pageWrite) await accountActivation.composition.reconcile([accountActivation.activation]);
             for (const machine of machines) {
-                if (!machine.active || state === 'cold' || state === 'explicit' || state === 'explicit-offline'
+                if (!machine.active || placementPress || state === 'cold' || state === 'explicit' || state === 'explicit-offline'
                     || state === 'account-projection-explicit') continue;
                 const answer = await loadDaemonMergedProjectionCacheEntry({ machineId: machine.id, serverId: account.serverId,
                     accountLifetime: account.accountLifetime, sections: ['actionsById'], reuseFreshReady: true });
@@ -1353,7 +1362,7 @@ describe('Account Action placement through the executable dispatcher', () => {
             const reads = network.requests.length;
             if (accountActivation) {
                 const outcome = await dispatchPluginSurfaceAction({
-                    action: identity, input: { sessionIds: ['session-1'] }, clientAction: {},
+                    action: identity, input: placementPress ? {} : { sessionIds: ['session-1'] }, clientAction: {},
                     resolveContributedAction: resolveExactClientAction(accountActivation.action),
                     pluginUiProjection: accountActivation.projection,
                     ...(chosenMachineId ? { contributedAction: { machineId: chosenMachineId, serverId: lifetime.scope.serverId, accountLifetime: lifetime } } : {}),
@@ -1366,6 +1375,18 @@ describe('Account Action placement through the executable dispatcher', () => {
                             ? { externalActionTarget: { kind: 'machine', machineId: 'usable' } } : {}),
                     } },
                 });
+                if (placementPress) {
+                    if (state === 'unreadable') {
+                        expect(outcome).toMatchObject({ ok: false, code: 'target_unavailable', reason: 'target_unavailable' });
+                        expect(localEffects).toBe(0);
+                    } else {
+                        const expected = state === 'offers-action' ? 'usable' : 'app';
+                        expect(outcome).toEqual({ ok: true, result: { selected: expected } });
+                        expect(localEffects).toBe(expected === 'app' ? 1 : 0);
+                    }
+                    expect(effects).toBe(state === 'offers-action' ? 1 : 0);
+                    return;
+                }
                 expect(outcome).toEqual({ ok: true, result: { selected: expectedMachineId } });
                 expect(receivedOccurrenceId).toBe(expectedMachineId === 'usable' && !pageWrite ? accountCustody : undefined);
                 expect(effects).toBe(expectedMachineId === 'usable' ? 1 : 0);
@@ -1383,20 +1404,12 @@ describe('Account Action placement through the executable dispatcher', () => {
                     ...(state === 'explicit' || state === 'explicit-offline' || state === 'guest-explicit-read'
                         ? { externalActionTarget: { kind: 'machine' as const, machineId: state === 'explicit' ? 'usable' : 'fixture' } } : {}) },
                 signal: new AbortController().signal, executeLocal: local });
-            if (state === 'none') {
-                const { readSafeFailureDetails } = await import('@/utils/errors/alertActionFailure');
-                const refusal = await Promise.resolve(result).catch((error: unknown) => error);
-                if (!(refusal instanceof PluginError)) throw new Error('Expected an Account placement refusal');
-                expect(refusal).toMatchObject({ code: 'target_unavailable' });
-                expect(readSafeFailureDetails(refusal.details)).toEqual({
-                    reason: 'plugin_action_declaration_absent',
-                });
-            } else if (state === 'explicit-offline') await expect(result).rejects.toMatchObject({ code: 'machine_unreachable' });
+            if (state === 'explicit-offline') await expect(result).rejects.toMatchObject({ code: 'machine_unreachable' });
             else if (state === 'guest-explicit-read' || state === 'guest-write') await expect(result).rejects.toMatchObject({ code: artifactFailure.errorCode });
             else if (state === 'lost-answer') await expect(result).rejects.toMatchObject({ code: 'outcome_unknown' });
             else await expect(result).resolves.toEqual({ selected: 'usable' });
             expect(local).not.toHaveBeenCalled();
-            expect(effects).toBe(state === 'none' || state === 'explicit-offline' || state === 'guest-explicit-read' || state === 'guest-write' ? 0 : 1);
+            expect(effects).toBe(state === 'explicit-offline' || state === 'guest-explicit-read' || state === 'guest-write' ? 0 : 1);
             if (state === 'cold') {
                 expect(network.requests.filter(request => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
                     && !(request.payload as { sectionRead?: unknown }).sectionRead)).toHaveLength(2);
