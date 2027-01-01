@@ -46,6 +46,7 @@ import { createSessionRunnerRespawnManager } from '@/daemon/processSupervision/s
 import { requestConnectedServiceSessionRestartSignal } from './requestConnectedServiceSessionRestartSignal';
 import { applyConnectedServiceCredentialUpdate } from './credentialApplicationState';
 import { createSessionConnectedServiceAuthHotApply } from './sessionConnectedServiceAuthHotApply';
+import { parseConnectedServiceBindingSelections } from '../parseConnectedServicesBindings';
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { ConnectedServiceSessionAuthSwitchLockRegistry, createConnectedServiceSessionAuthSwitchCore } from '../runtimeAuth/connectedServiceSessionAuthSwitchCore';
 import { projectConnectedServiceRuntimeAuthTargetInput } from '../runtimeAuth/projectRuntimeAuthTargetInput';
@@ -417,6 +418,113 @@ function expectMaterializationIdentity(value: unknown): ConnectedServiceMaterial
 }
 
 describe('switchSessionConnectedServiceAuth', () => {
+  it.each([
+    { kind: 'auth_expired', arrival: 'before the choice' },
+    { kind: 'auth_expired', arrival: 'during the choice' },
+    { kind: 'usage_limit', arrival: 'during the choice' },
+  ] as const)('keeps the person’s choice when a pool reports $kind $arrival', async ({ kind, arrival }) => {
+    const sessionId = 'claude-choice-during-refusal';
+    const serviceId = 'happier.agent.claude/anthropic';
+    const revision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
+    const groupId = 'pool';
+    const poolBindings = { v: 2 as const, bindingsByServiceId: {
+        [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId, profileId: 'b' },
+    } };
+    const chosen = { v: 2 as const, bindingsByServiceId: {
+        [serviceId]: { source: 'connected' as const, selection: 'profile' as const, profileId: 'e' },
+    } };
+    const tracked = trackedSession({ happySessionId: sessionId, spawnOptions: {
+        directory: '/tmp/project', backendTarget: { kind: 'backend', backendId: 'claude' }, connectedServices: poolBindings,
+    } });
+    const switchCore = createCore();
+    const enteredChoice = Promise.withResolvers<void>();
+    const finishChoice = Promise.withResolvers<void>();
+    const queuedRecovery = Promise.withResolvers<void>();
+    const run = switchCore.run;
+    vi.spyOn(switchCore, 'run').mockImplementation(input => {
+        const result = run(input);
+        if (input.reason === 'automatic_runtime_failure') queuedRecovery.resolve();
+        return result;
+    });
+    const vendor = (input: string) => {
+        const binding = parseConnectedServiceBindingSelections(tracked.spawnOptions?.connectedServices)[0];
+        const account = binding?.kind === 'profile' ? binding.profileId : pool.activeProfileId;
+        return { account, input, status: account === 'e' ? 200 : kind === 'auth_expired' ? 401 : 429 };
+    };
+    let pool: ConnectedServiceAuthGroupSwitchState = { serviceId, groupId, generation: 2,
+        activeProfileId: 'b', credentialRevision: revision,
+        policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true },
+        members: ['a', 'b'].map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
+        memberStatesByProfileId: new Map([['a', {
+            quotaSnapshot: { capturedAtMs: 1_000, staleAfterMs: 60_000, effectiveRemainingPercent: 60 },
+        }]]),
+    };
+    const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+        leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: () => 1_000,
+        loadState: async () => pool,
+        commitSwitch: async ({ toProfileId }) => (pool = { ...pool, activeProfileId: toProfileId, generation: 3 }),
+        applyGeneration: async ({ activeProfileId }) => {
+            if (!activeProfileId) throw new Error('Expected the pool account');
+            tracked.spawnOptions = { directory: '/tmp/project', backendTarget: { kind: 'backend', backendId: 'claude' }, connectedServices: { v: 2, bindingsByServiceId: {
+                [serviceId]: { source: 'connected', selection: 'group', groupId, profileId: activeProfileId },
+            } } };
+            return { ok: true, mode: 'restart_resume' };
+        },
+    });
+    const readingRefusal = Promise.withResolvers<void>();
+    const returnRefusal = Promise.withResolvers<void>();
+    const reportRefusal = () => handleConnectedServiceRuntimeAuthFailureForSession({
+        sessionId, getChildren: () => [tracked], switchCoordinator: coordinator, switchCore,
+        resolveRegisteredRuntimeAuthFailureSource: async () => ({ serviceId, groupId, profileId: 'b',
+            generation: 2, credentialRevision: revision }),
+        resolveCurrentRuntimeAuthFailureSource: async () => {
+            readingRefusal.resolve();
+            await returnRefusal.promise;
+            return { serviceId, groupId, profileId: 'b', generation: 2, credentialRevision: revision };
+        },
+        classification: { kind, serviceId, profileId: 'b', groupId, groupGeneration: 2,
+            expectedCredentialRevision: revision, source: 'structured_provider_error', resetsAtMs: null,
+            planType: null, rateLimits: null },
+    });
+    const chooseAccount = () => switchSessionConnectedServiceAuth({ core: switchCore, getChildren: () => [tracked],
+            api: { listConnectedServiceProfiles: async () => ({ serviceId,
+                profiles: [{ profileId: 'e', status: 'connected' as const }] }) },
+            postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(),
+            resolveContinuity: async () => {
+                enteredChoice.resolve();
+                await finishChoice.promise;
+                return { mode: 'hot_apply' };
+            },
+            hotApply: async () => ({ ok: true }),
+            restartSession: async () => {}, registerHotApplyTargets: () => {}, emitSessionEvent: () => {},
+            request: { sessionId, agentId: 'claude', bindings: chosen },
+        });
+    expect(vendor('2')).toEqual({ account: 'b', input: '2', status: kind === 'auth_expired' ? 401 : 429 });
+    const earlierRecovery = arrival === 'before the choice' ? reportRefusal() : null;
+    if (earlierRecovery) await readingRefusal.promise;
+    const choice = chooseAccount();
+    await enteredChoice.promise;
+    const recovery = earlierRecovery ?? reportRefusal();
+    try {
+        if (!earlierRecovery) {
+            await readingRefusal.promise;
+            returnRefusal.resolve();
+            await Promise.race([queuedRecovery.promise, recovery.then(result => {
+                throw new Error(`The report settled before queuing for the switch lock: ${JSON.stringify(result)}`);
+            })]);
+            expect(vendor('3 before commit').account).toBe('b');
+        }
+    } finally {
+        finishChoice.resolve();
+        await choice;
+        returnRefusal.resolve();
+    }
+    expect(await choice).toMatchObject({ ok: true, action: 'hot_applied' });
+    await recovery;
+    expect(vendor('4')).toEqual({ account: 'e', input: '4', status: 200 });
+    await expect(recovery).resolves.toMatchObject({ status: 'recovery_superseded' });
+  });
+
   let catalogRuntime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
   beforeAll(async () => {
     catalogRuntime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,

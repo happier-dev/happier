@@ -37,7 +37,7 @@ import {
   type PinnedTeamPoolRecoverySelection,
   type RuntimeRecoverySelection,
 } from './resolveConnectedServiceRuntimeAuthRecoverySelection';
-import { parseConnectedServiceBindingSelections } from '../parseConnectedServicesBindings';
+import { ConnectedServicesBindingsIngressSchema, parseConnectedServiceBindingSelections } from '../parseConnectedServicesBindings';
 import { assessPinnedTeamPoolExhaustion } from './assessPinnedTeamPoolExhaustion';
 import { buildConnectedServiceUxDiagnostic } from '../diagnostics/connectedServiceUxDiagnostics';
 import type { ConnectedServiceRuntimeAuthRecoveryTranscriptEventV1 } from './projection/connectedServiceRuntimeAuthRecoveryProjection';
@@ -166,6 +166,7 @@ export type RuntimeAuthFailureSourceAuthorization =
       scopedQuotaWait?: true;
       tracked: TrackedSession | null;
       inactive: InactiveRuntimeAuthSession | null;
+      spawnOptionsAtAuthorization?: TrackedSession['spawnOptions'] | null;
       /** Exact live binding, when source authorization had to re-read the runtime. */
       sourceBinding?: RuntimeAuthFailureSourceBinding;
       /** Current binding authorizes pool routing, not attribution of the failed turn. */
@@ -320,6 +321,7 @@ export async function authorizeConnectedServiceRuntimeAuthFailureSource(input: R
     if (!input.requestedSwitch) await input.onScopedFailure?.(tracked, input.classification);
     return settleScopedRuntimeAuthFailure(tracked, input.classification, input.nowMs ?? Date.now, input.requestedSwitch);
   }
+  const spawnOptionsAtAuthorization = tracked?.spawnOptions ?? null;
   const authorize = (resolvers: OrdinaryRuntimeAuthSourceResolvers) =>
     authorizeOrdinaryRuntimeAuthFailureSource({ ...input, ...resolvers }, tracked);
   const result = await (input.withOrdinarySourceResolvers ? input.withOrdinarySourceResolvers(authorize) : authorize(input));
@@ -329,7 +331,7 @@ export async function authorizeConnectedServiceRuntimeAuthFailureSource(input: R
       reason: result.reason,
     });
   }
-  return result;
+  return result.status === 'authorized' ? { ...result, spawnOptionsAtAuthorization } : result;
 }
 
 /** No process is left to compare the failure with, so the wait holds while the ended Session belongs here and still chooses the same pool. */
@@ -1404,6 +1406,26 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
     sessionId: input.sessionId,
     reason: 'automatic_runtime_failure',
     execute: async () => {
+      if (!input.requestedSwitch) {
+        // The source can be authorized before a provider read or credential refresh
+        // settles. A committed Session choice can replace the pool during that wait.
+        const current = findTrackedSession(input.getChildren(), input.sessionId);
+        const binding = ConnectedServicesBindingsIngressSchema.safeParse(current?.spawnOptions?.connectedServices);
+        const choice = binding.success ? binding.data?.bindingsByServiceId[selection.serviceId] : undefined;
+        if (choice && (choice.source !== 'connected' || choice.selection !== 'group' || choice.groupId !== activeGroupId)) {
+          const earlier = ConnectedServicesBindingsIngressSchema.safeParse(sourceAuthorization.spawnOptionsAtAuthorization?.connectedServices);
+          const earlierChoice = earlier.success ? earlier.data?.bindingsByServiceId[selection.serviceId] : undefined;
+          if (!isDeepStrictEqual(earlierChoice, choice)) {
+            return {
+              kind: 'superseded' as const,
+              result: {
+                status: 'recovery_superseded' as const, reason: 'source_tuple_mismatch' as const,
+                serviceId: selection.serviceId, groupId: activeGroupId, profileId: observedProfileId,
+              },
+            };
+          }
+        }
+      }
       const localResult = await handleConnectedServiceRuntimeAuthFailure({
         scope: { kind: 'session', sessionId: input.sessionId },
         sessionId: input.sessionId,
@@ -1442,6 +1464,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       return { kind: 'same_provider' as const, result: localResult };
     },
   });
+  if (settled.kind === 'superseded') return settled.result;
   if (settled.kind === 'multi_provider') return settled.result;
   let result = settled.result;
   if (
