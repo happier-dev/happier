@@ -10,6 +10,8 @@ import { prepareCertificateBrowserProof, resolveHomeCertificateSignInSources } f
 import { resolveMtlsBrowserStartUrl } from '@/auth/flows/resolveMtlsBrowserStartUrl';
 import { normalizeAccountDirectoryEndpoint, TokenStorage, type PendingAccountDirectoryAuth } from '@/auth/storage/tokenStorage';
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
+import { verifyHomeEndpointIdentity } from '@/sync/api/capabilities/serverFeaturesClient';
+import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { withApprovedHomeCertificateDispatch } from '@/sync/runtime/homeCarrierPolicy';
 import { isManagedHomeClientCertificateLocked, readHomeClientCertificateBinding } from '@/sync/runtime/homeClientCertificates/runtime';
 import { HomeClientCertificateTransportError, readHomeClientCertificateRefusal } from '@/sync/runtime/homeClientCertificates/types';
@@ -17,8 +19,10 @@ import { desktopHostKind } from '@/utils/platform/desktopHost';
 import { HappyError } from '@/utils/errors/errors';
 
 import {
+    acquireAccountServiceAuthTransport,
     completeAccountServiceCredential,
     resolveAccountServiceContactEndpoint,
+    type AccountDirectoryAuthTransport,
     type VerifiedAccountServiceAuthority,
 } from './accountDirectoryAuthClient';
 import { createAccountServiceReturn } from './accountDirectoryNavigation';
@@ -165,6 +169,36 @@ export async function completeAccountDirectoryCertificateReturn(
     }
 }
 
+type CertificateRequest = <T>(path: string, init: RequestInit, consume: (response: Response) => Promise<T>) => Promise<T>;
+
+async function withApprovedAccountServiceClaim<T>(
+    { endpoint, serverIdentityId, canonicalServerUrl }: PendingAccountDirectoryAuth,
+    signal: AbortSignal | undefined,
+    run: (request: CertificateRequest, transport: AccountDirectoryAuthTransport) => Promise<T>,
+): Promise<T> {
+    const { transport, close } = await acquireAccountServiceAuthTransport({ endpoint, serverIdentityId, canonicalServerUrl, signal });
+    try {
+        const runtimeOrigin = transport.runtimeOrigin ?? endpoint;
+        const identity = await verifyHomeEndpointIdentity({
+            canonicalServerUrl: endpoint, runtimeOrigin, serverIdentityId,
+            homeCarrier: transport.homeCarrier, certificateEndpoint: transport.certificateEndpoint,
+            redirect: 'error', force: true, signal,
+        });
+        if (identity.kind !== 'verified') {
+            throw readCertificateFailure(403, { error: identity.kind === 'identity_mismatch' ? 'identity-changed' : 'identity-unavailable' });
+        }
+        const request = createServerFetchAtEndpoint({
+            endpointUrl: endpoint, serverId: serverIdentityId, ...transport, runtimeOrigin, credentials: null, signal,
+        });
+        return await run(
+            (path, init, consume) => request(path, { ...init, redirect: 'error' }, { retry: 'none', recoveryRead: false }, consume),
+            { ...transport, runtimeOrigin },
+        );
+    } finally {
+        await close().catch(() => {});
+    }
+}
+
 async function redeemCertificate(
     pending: PendingAccountDirectoryAuth,
     provisioningMode: ProvisioningMode | undefined,
@@ -180,12 +214,7 @@ async function redeemCertificate(
     }
     let recoverySecret: Uint8Array | undefined;
     try {
-        const payload = await withApprovedHomeCertificateDispatch({
-            target: { status: 'ready', applicationUrl: endpoint },
-            canonicalAuthUrl: canonicalServerUrl,
-            expectedHome: { serverIdentityId, verification: { kind: 'enrollment' } },
-            certificateScope: 'accountService', credentials: null, signal,
-        }, async (request, transport) => {
+        const run = async (request: CertificateRequest, transport: AccountDirectoryAuthTransport) => {
             const post = <T>(path: string, body: object, consume: (response: Response) => Promise<T>, requestSignal?: AbortSignal) =>
                 request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(body), signal: requestSignal }, consume);
@@ -239,7 +268,15 @@ async function redeemCertificate(
                 result.recoverySecret.fill(0);
                 throw error;
             }
-        });
+        };
+        const payload = browserCode
+            ? await withApprovedAccountServiceClaim(pending, signal, run)
+            : await withApprovedHomeCertificateDispatch({
+                target: { status: 'ready', applicationUrl: endpoint },
+                canonicalAuthUrl: canonicalServerUrl,
+                expectedHome: { serverIdentityId, verification: { kind: 'enrollment' } },
+                certificateScope: 'accountService', credentials: null, signal,
+            }, run);
         if (!payload) return { kind: 'cancelled', accountCredentialCommitted: false } as const;
         if (typeof payload.token !== 'string' || !payload.token.trim()) throw new Error('Invalid Account Service credential');
         signal?.throwIfAborted();

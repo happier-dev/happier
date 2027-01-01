@@ -1581,6 +1581,7 @@ export async function verifyHomeEndpointIdentity(target: Readonly<{
     runtimeOrigin: string;
     serverIdentityId: string;
     serverId?: string;
+    homeCarrier?: HomeCarrier;
     certificateEndpoint?: PreparedHomeCertificateEndpoint;
     redirect?: 'error';
     reuseVerifiedHttps?: boolean;
@@ -1592,7 +1593,7 @@ export async function verifyHomeEndpointIdentity(target: Readonly<{
     const serverIdentityId = target.serverIdentityId.trim();
     if (!serverIdentityId) return { kind: 'identity_mismatch' };
     const serverId = target.serverId ?? serverIdentityId;
-    if (target.reuseVerifiedHttps && target.redirect === 'error') {
+    if (!target.homeCarrier && target.reuseVerifiedHttps && target.redirect === 'error') {
         const runtimeOrigin = resolveIndependentHttpsServerOrigin(target.runtimeOrigin);
         if (runtimeOrigin) {
             const published = readActiveHomeTransport(target);
@@ -1623,6 +1624,7 @@ export async function verifyHomeEndpointIdentity(target: Readonly<{
         force: target.force,
         timeoutMs: target.timeoutMs,
         redirect: target.redirect,
+        homeCarrier: target.homeCarrier,
         certificateEndpoint: target.certificateEndpoint,
         signal: target.signal,
     });
