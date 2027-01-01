@@ -858,7 +858,8 @@ async function runSdkStreamUntilEof() {
     const sessionActionIndex = promptText.indexOf(sessionActionMarker);
     // The real CLI finishes SessionStart before it takes the first message.
     if (scenario === 'auth-refused-while-stale-token' || scenario === 'usage-limit-once' || scenario === 'usage-limit-on-pool-account'
-        || scenario === 'delegate-json' || scenario === 'delegate-evidence-json' || echoesAndDrivesSessionMcp) await sessionStartReported;
+        || scenario === 'delegate-json' || scenario === 'delegate-evidence-json' || scenario === 'voice-resume'
+        || echoesAndDrivesSessionMcp) await sessionStartReported;
     let promptBlocked = false;
     for (const callbackId of userPromptSubmitCallbackIds) {
       const hookRequestId = `fake-claude-hook-${randomUUID()}`;

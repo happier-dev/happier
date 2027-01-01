@@ -283,30 +283,8 @@ export function createUiTeamSharedSecretReference(teamId: string,
     content: Extract<import('@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1').SavedSecretResourceContentV1, { v: 2 }>,
 ): Promise<Readonly<{ resourceRef: string; revision: number }>>;
 
-type UiVoiceAgentAddress = Readonly<{ sessionId: string; voiceAgentId: string }>;
-type UiVoiceAgentTurn = UiVoiceAgentAddress & Readonly<{ userText: string }>;
-type UiDaemonVoiceAgent = Readonly<{
-    start(params: Readonly<{
-        sessionId: string;
-        agentId: string;
-        chatModelId: string;
-        commitModelId: string;
-        permissionIntent: import('@happier-dev/agents').PermissionIntent;
-        retentionPolicy: 'resumable';
-        idleTtlSeconds: number;
-        initialContext: string;
-        verbosity: 'short';
-        existingRunId?: string;
-    }>): Promise<Readonly<{
-        voiceAgentId: string;
-        voiceReady?: import('@happier-dev/protocol/execution/runs/responseSchemas').ExecutionRunStartResponse['voiceReady'];
-    }>>;
-    sendTurn(params: UiVoiceAgentTurn): Promise<Readonly<{ assistantText: string }>>;
-    startTurnStream(params: UiVoiceAgentTurn): Promise<Readonly<{ streamId: string }>>;
-    cancelTurnStream(params: UiVoiceAgentAddress & Readonly<{ streamId: string }>): Promise<Readonly<{ ok: true }>>;
-    commit(params: UiVoiceAgentAddress & Readonly<{ kind: 'session_instruction'; maxChars: number }>): Promise<Readonly<{ commitText: string }>>;
-    stop(params: UiVoiceAgentAddress): Promise<Readonly<{ ok: true }>>;
-}>;
+type UiDaemonVoiceAgent = Pick<import('../../voice/agent/daemonVoiceAgentClient.js').DaemonVoiceAgentClient,
+    'start' | 'sendTurn' | 'startTurnStream' | 'cancelTurnStream' | 'commit' | 'stop' | 'welcome'>;
 
 type PortableActionExecutor = ReturnType<typeof createActionExecutor>;
 
