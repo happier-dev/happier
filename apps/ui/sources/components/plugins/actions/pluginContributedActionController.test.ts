@@ -3728,4 +3728,58 @@ describe('plugin contributed Action controller', () => {
         }));
     });
 
+    it('indexes pluginProjectionById by placement and scope once per projection reference so repeated message-row listings do not rescan unrelated plugins', () => {
+        let unrelatedActionReads = 0;
+        const unrelatedActions = [action({ id: 'open-dashboard', placementBindings: ['primary'], scopes: ['session'] })];
+        const pluginsById: Record<string, PluginProjectionEntry> = {};
+        for (let i = 0; i < 40; i += 1) {
+            const entry = plugin({ pluginId: `acme.unrelated-${i}`, actions: unrelatedActions });
+            Object.defineProperty(entry, 'actions', {
+                enumerable: true,
+                get() {
+                    unrelatedActionReads += 1;
+                    return unrelatedActions;
+                },
+            });
+            pluginsById[entry.pluginId] = entry;
+        }
+        const rowAction = action({ id: 'copy-quote', placementBindings: ['rowAction'], scopes: ['message'] });
+        const slashAction = action({
+            id: 'quick-note',
+            placementBindings: ['composer.slash'],
+            scopes: ['session'],
+            slash: { tokens: ['/note'] },
+        });
+        const matchingPlugin = plugin({ pluginId: 'acme.message-tools', actions: [rowAction, slashAction] });
+        pluginsById[matchingPlugin.pluginId] = matchingPlugin;
+
+        const base: PluginContributedActionCurrentSnapshot = {
+            ...snapshot([rowAction, slashAction], {
+                pluginId: 'acme.message-tools',
+                pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION,
+            }),
+            pluginProjectionById: pluginsById,
+            resolveContributedAction: (identity) => {
+                if (identity.pluginId !== 'acme.message-tools') return null;
+                const found = [rowAction, slashAction].find((item) => item.id === identity.localId);
+                return found ? projectedDaemonAction(identity.pluginId, found) : null;
+            },
+        };
+        const controller = createPluginContributedActionController({ resolveCurrent: () => base });
+
+        for (let i = 0; i < 20; i += 1) {
+            expect(controller.list({ placement: 'rowAction', scope: 'message' }).map((a) => a.identity.localId))
+                .toEqual(['copy-quote']);
+            expect(controller.list({ placement: 'contextMenu', scope: 'message' })).toEqual([]);
+            expect(controller.listSlashCommands().map((a) => a.identity.localId)).toEqual(['quick-note']);
+        }
+        // Unrelated plugins are scanned once to build the projection index, never per message-row render.
+        expect(unrelatedActionReads).toBe(40);
+
+        // Live enabled changes on a matched plugin are still respected without stale results.
+        (matchingPlugin as { enabled: boolean | null }).enabled = false;
+        expect(controller.list({ placement: 'rowAction', scope: 'message' })).toEqual([]);
+        expect(controller.listSlashCommands()).toEqual([]);
+    });
+
 });

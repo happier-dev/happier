@@ -730,6 +730,58 @@ function withExecutionTarget(target: PluginActionExecutionV2['target'] | undefin
 
 const COMPOSER_SLASH_SELECTOR: PluginContributedActionSelector = Object.freeze({ placement: 'composer.slash', scope: 'session' });
 
+type IndexedPluginAction = Readonly<{
+    plugin: PluginProjectionEntry;
+    action: PluginProjectionAction;
+}>;
+
+const EMPTY_INDEXED_PLUGIN_ACTIONS: readonly IndexedPluginAction[] = Object.freeze([]);
+const pluginProjectionActionsBySelectorCache = new WeakMap<
+    Readonly<Record<string, PluginProjectionEntry>>,
+    Map<string, readonly IndexedPluginAction[]>
+>();
+
+function indexedPluginActionsForSelector(
+    pluginsById: Readonly<Record<string, PluginProjectionEntry>>,
+    selector: PluginContributedActionSelector,
+): readonly IndexedPluginAction[] {
+    let bySelector = pluginProjectionActionsBySelectorCache.get(pluginsById);
+    if (bySelector === undefined) {
+        const built = new Map<string, IndexedPluginAction[]>();
+        for (const pluginKey in pluginsById) {
+            if (!Object.hasOwn(pluginsById, pluginKey)) continue;
+            const plugin = pluginsById[pluginKey];
+            if (!plugin) continue;
+            for (const action of plugin.actions) {
+                if (!Array.isArray(action.surfaces) || !action.surfaces.includes('ui')) continue;
+                const placements = actionPlacementBindings(action);
+                if (placements.length === 0) continue;
+                const scopes = actionScopes(action);
+                if (scopes.length === 0) continue;
+                const candidate: IndexedPluginAction = { plugin, action };
+                for (let p = 0; p < placements.length; p += 1) {
+                    const placement = placements[p]!;
+                    if (p > 0 && placements.indexOf(placement) !== p) continue;
+                    for (let s = 0; s < scopes.length; s += 1) {
+                        const scope = scopes[s]!;
+                        if (s > 0 && scopes.indexOf(scope) !== s) continue;
+                        const key = `${placement}\0${scope}`;
+                        let bucket = built.get(key);
+                        if (bucket === undefined) {
+                            bucket = [];
+                            built.set(key, bucket);
+                        }
+                        bucket.push(candidate);
+                    }
+                }
+            }
+        }
+        bySelector = built;
+        pluginProjectionActionsBySelectorCache.set(pluginsById, bySelector);
+    }
+    return bySelector.get(`${selector.placement}\0${selector.scope}`) ?? EMPTY_INDEXED_PLUGIN_ACTIONS;
+}
+
 type CachedActionIdentity = Readonly<{
     pluginId: string;
     localId: string;
@@ -2072,83 +2124,77 @@ export function createPluginContributedActionController(params: Readonly<{
         list(selector, presentation) {
             const snapshot = currentSnapshot();
             if (!snapshot || hostStatus(snapshot).kind !== 'ready') return [];
+            const candidates = indexedPluginActionsForSelector(snapshot.pluginProjectionById, selector);
+            if (candidates.length === 0) return [];
             let cachedCanManageHost: { serverId: string | null | undefined; machineId: string | null | undefined; canManage: boolean } | undefined;
             const actions: PluginContributedActionDescriptor[] = [];
-            const pluginsById = snapshot.pluginProjectionById;
-            for (const pluginKey in pluginsById) {
-                if (!Object.hasOwn(pluginsById, pluginKey)) continue;
-                const plugin = pluginsById[pluginKey]!;
+            for (const { plugin, action } of candidates) {
                 if (plugin.enabled !== true) continue;
-                for (const action of plugin.actions) {
-                    if (!actionMatchesSelector(action, selector)) continue;
-                    const identity = { pluginId: plugin.pluginId, localId: action.id };
-                    const actionSnapshot = currentSnapshot(identity);
-                    if (!actionSnapshot || hostStatus(actionSnapshot).kind !== 'ready') continue;
-                    if (cachedCanManageHost === undefined && actionSnapshot.host.machineId) {
-                        const { serverId, machineId } = actionSnapshot.host;
-                        cachedCanManageHost = {
-                            serverId,
-                            machineId,
-                            canManage: canManageMachine(resolveServerScopedMachine(storage.getState(), serverId, machineId)),
-                        };
-                    }
-                    if (!canPresentAction({ snapshot: actionSnapshot, identity }, selector.placement, cachedCanManageHost)) continue;
-                    if (
-                        !isActionCurrent(snapshot, identity)
-                        || !hasCurrentClientActionRegistration(snapshot, identity)
-                        || !hasSessionRowTarget(snapshot, identity, selector.placement, selector.scope)
-                    ) continue;
-                    const descriptor = descriptorForAction({
-                        pluginId: plugin.pluginId,
-                        pluginTitle: plugin.title,
-                        action,
-                        pluginUiProjection: snapshot.pluginUiProjection,
-                        localize: presentation?.localize ?? snapshot.localize,
-                        selector,
-                        resolveContributedAction: snapshot.resolveContributedAction,
-                    });
-                    if (descriptor) actions.push(descriptor);
+                if (!actionMatchesSelector(action, selector)) continue;
+                const identity = { pluginId: plugin.pluginId, localId: action.id };
+                const actionSnapshot = currentSnapshot(identity);
+                if (!actionSnapshot || hostStatus(actionSnapshot).kind !== 'ready') continue;
+                if (cachedCanManageHost === undefined && actionSnapshot.host.machineId) {
+                    const { serverId, machineId } = actionSnapshot.host;
+                    cachedCanManageHost = {
+                        serverId,
+                        machineId,
+                        canManage: canManageMachine(resolveServerScopedMachine(storage.getState(), serverId, machineId)),
+                    };
                 }
+                if (!canPresentAction({ snapshot: actionSnapshot, identity }, selector.placement, cachedCanManageHost)) continue;
+                if (
+                    !isActionCurrent(snapshot, identity)
+                    || !hasCurrentClientActionRegistration(snapshot, identity)
+                    || !hasSessionRowTarget(snapshot, identity, selector.placement, selector.scope)
+                ) continue;
+                const descriptor = descriptorForAction({
+                    pluginId: plugin.pluginId,
+                    pluginTitle: plugin.title,
+                    action,
+                    pluginUiProjection: snapshot.pluginUiProjection,
+                    localize: presentation?.localize ?? snapshot.localize,
+                    selector,
+                    resolveContributedAction: snapshot.resolveContributedAction,
+                });
+                if (descriptor) actions.push(descriptor);
             }
             return actions.sort(comparePluginContributedActionDescriptors);
         },
         listSlashCommands() {
             const snapshot = currentSnapshot();
             if (!snapshot || hostStatus(snapshot).kind !== 'ready') return [];
+            const candidates = indexedPluginActionsForSelector(snapshot.pluginProjectionById, COMPOSER_SLASH_SELECTOR);
+            if (candidates.length === 0) return [];
             let cachedCanManageHost: { serverId: string | null | undefined; machineId: string | null | undefined; canManage: boolean } | undefined;
             const actions: PluginContributedActionDescriptor[] = [];
-            const pluginsById = snapshot.pluginProjectionById;
-            for (const pluginKey in pluginsById) {
-                if (!Object.hasOwn(pluginsById, pluginKey)) continue;
-                const plugin = pluginsById[pluginKey]!;
+            for (const { plugin, action } of candidates) {
                 if (plugin.enabled !== true) continue;
-                for (const action of plugin.actions) {
-                    if (!actionMatchesSelector(action, COMPOSER_SLASH_SELECTOR)) continue;
-                    const identity = { pluginId: plugin.pluginId, localId: action.id };
-                    if (cachedCanManageHost === undefined && snapshot.host.machineId) {
-                        const { serverId, machineId } = snapshot.host;
-                        cachedCanManageHost = {
-                            serverId,
-                            machineId,
-                            canManage: canManageMachine(resolveServerScopedMachine(storage.getState(), serverId, machineId)),
-                        };
-                    }
-                    if (!canPresentAction({ snapshot, identity }, 'composer.slash', cachedCanManageHost)) continue;
-                    if (
-                        !isActionCurrent(snapshot, identity)
-                        || !hasCurrentClientActionRegistration(snapshot, identity)
-                    ) continue;
-                    const descriptor = descriptorForAction({
-                        pluginId: plugin.pluginId,
-                        pluginTitle: plugin.title,
-                        action,
-                        pluginUiProjection: snapshot.pluginUiProjection,
-                        localize: snapshot.localize,
-                        selector: COMPOSER_SLASH_SELECTOR,
-                    });
-                    if (!descriptor || !hasComposerSlashTokens(descriptor.slash)) continue;
-                    actions.push(descriptor);
+                if (!actionMatchesSelector(action, COMPOSER_SLASH_SELECTOR)) continue;
+                const identity = { pluginId: plugin.pluginId, localId: action.id };
+                if (cachedCanManageHost === undefined && snapshot.host.machineId) {
+                    const { serverId, machineId } = snapshot.host;
+                    cachedCanManageHost = {
+                        serverId,
+                        machineId,
+                        canManage: canManageMachine(resolveServerScopedMachine(storage.getState(), serverId, machineId)),
+                    };
                 }
+                if (!canPresentAction({ snapshot, identity }, 'composer.slash', cachedCanManageHost)) continue;
+                if (
+                    !isActionCurrent(snapshot, identity)
+                    || !hasCurrentClientActionRegistration(snapshot, identity)
+                ) continue;
+                const descriptor = descriptorForAction({
+                    pluginId: plugin.pluginId,
+                    pluginTitle: plugin.title,
+                    action,
+                    pluginUiProjection: snapshot.pluginUiProjection,
+                    localize: snapshot.localize,
+                    selector: COMPOSER_SLASH_SELECTOR,
+                });
+                if (!descriptor || !hasComposerSlashTokens(descriptor.slash)) continue;
+                actions.push(descriptor);
             }
             return actions.sort(comparePluginContributedActionDescriptors);
         },
