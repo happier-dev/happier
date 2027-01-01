@@ -36,6 +36,7 @@ export const DiscussionWaitingApprovalCard = React.memo(function DiscussionWaiti
   approvalId: string;
   serverId: string;
   returnHref?: string;
+  resolveRosterSessionLabel?: (sessionId: string) => string | undefined;
   /** What the host insets this card by, so a Task's draft can start at the thread's faces. */
   textInset?: number;
   /** Rendered when the request cannot be decided here. */
@@ -100,6 +101,7 @@ function Card(props: Readonly<{
   request: BuiltInApproval['request'];
   serverId: string;
   returnHref?: string;
+  resolveRosterSessionLabel?: (sessionId: string) => string | undefined;
   textInset?: number;
   fallback: React.ReactElement;
 }>) {
@@ -121,7 +123,9 @@ function Card(props: Readonly<{
   const requestTitle = useApprovalRequestTitle(titleInput, props.serverId).title;
   const draft = draftApproval !== null;
   // A request that names no one keeps the Action's own title with the generic line.
-  const { name: waitingName, addresses: waitingSessionAddresses } = useWaitingSession(props.serverId, sessionId);
+  const { name: sessionName, addresses: waitingSessionAddresses } = useWaitingSession(props.serverId, sessionId);
+  const rosterLabel = props.resolveRosterSessionLabel?.(sessionId);
+  const waitingName = rosterLabel ?? sessionName;
   const agentId = useSessionDisplayNameProjections(waitingSessionAddresses, useDiscussionSessionAgentIdProjection())[0] ?? null;
   const title = waitingName
     ? t(draft ? 'session.collaboration.discussion.home.draftWaitingNamed' : 'session.collaboration.discussion.home.approvalPendingNamed', { name: waitingName })
@@ -207,10 +211,11 @@ function WaitingChrome(props: Readonly<{
  * The same draft card for an answer of the person's own Session on somebody else's computer. That computer can't ask
  * for the approval, so the answer waits with its question and no request exists.
  */
-export function DiscussionSessionAnswerCard(props: Readonly<{ answer: WaitingSessionAnswer; serverId: string }>) {
+export function DiscussionSessionAnswerCard(props: Readonly<{ answer: WaitingSessionAnswer; serverId: string; reviewerLabel?: string }>) {
   const { answer, serverId } = props;
   const phone = useDeviceType() === 'phone';
-  const { name } = useWaitingSession(serverId, answer.sessionId);
+  const { name: sessionName } = useWaitingSession(serverId, answer.sessionId);
+  const name = props.reviewerLabel ?? sessionName;
   const { decide } = answer;
   const answering = useInlineDecisionAnswer(React.useCallback(async (decision: 'approve' | 'reject') => {
     await decide(decision);

@@ -1870,11 +1870,20 @@ it.each(['pending', 'failed'] as const)('shows readable cold-thread messages whe
 
 it.each(['inventory-page', 'catch-up', 'fallback'] as const)('mounts a cold private Post from %s before historical approval paging settles', async arrival => {
     const sockets: Socket[] = [];
-    const { serverId, serverIdentityId, repository, fixture, newMessage } = await prepareLongDiscussion(value => {
+    const { serverId, serverIdentityId, repository, fixture, newMessage, roster, setRoster, setParticipantSessionIds } = await prepareLongDiscussion(value => {
         sockets.push(value);
         configureConnectedServerSocketBoundary(value);
     });
     const sessionId = 'draft-participant';
+    if (arrival === 'inventory-page') {
+        const sessionIds = ['first-reviewer', sessionId];
+        setParticipantSessionIds(sessionIds);
+        setRoster(DiscussionParticipantsListResponseV1Schema.parse({ ...roster, participants: sessionIds.map((id, index) => ({
+            participant: { kind: 'model', participantSlotId: `reviewer-${index}` },
+            display: { agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' }, modelId: 'guestbed/fixture' },
+            sessionId: id, answerPolicy: 'drafts_for_approval', createdAt: index + 1,
+        })) }));
+    }
     const question = { ...newMessage(301), content: { t: 'plain' as const, v: { v: 1 as const, parts: [
         { t: 'mention' as const, participant: { kind: 'session' as const, sessionId } },
         { t: 'text' as const, text: 'Answer the root question privately.' },
@@ -2015,7 +2024,11 @@ it.each(['inventory-page', 'catch-up', 'fallback'] as const)('mounts a cold priv
         await act(async () => { storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId,
             metadata: { path: '/repo', host: 'box', machineId: 'machine', flavor: 'codex', homeDir: '/home/a',
                 summary: { text: 'Release bot', updatedAt: 1 } } })]); });
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Release bot’s draft waits for you'));
+        const reviewerName = arrival === 'inventory-page' ? 'guestbed/fixture 2' : 'Release bot';
+        await vi.waitFor(() => {
+            const card = screen.findHostByTestId('session-discussion-waiting-approval')!;
+            expect(screen.getTextContent(card)).toContain(t('session.collaboration.discussion.home.draftWaitingNamed', { name: reviewerName }));
+        });
         expect(storage.getState().artifactInventoryKindsLoaded).not.toContain('approval_request.v1');
         expect(bodyReads.filter(ids => ids.includes(artifactId))).toEqual([[artifactId]]);
     } finally { releaseInventory.resolve(); await screen.unmount(); }

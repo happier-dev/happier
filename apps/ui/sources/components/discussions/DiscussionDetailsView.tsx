@@ -1205,8 +1205,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         return presentations;
     }, [isSessionVisible, props.scope.serverId, roster?.participants, rosterSessionAddresses, rosterSessionAgentIds, rosterSessionTitles]);
     const sessionLabels = React.useMemo(() => new Map(mentionedSessionAddresses.map((address, index) => [address.sessionId, mentionedSessionTitles[index] ?? null])), [mentionedSessionAddresses, mentionedSessionTitles]);
+    const resolveRosterSessionLabel = React.useCallback((sessionId: string) => rosterPresentations.get(sessionId)?.label, [rosterPresentations]);
     const resolveSessionLabel = React.useCallback((sessionId: string) =>
-        rosterPresentations.get(sessionId)?.label ?? sessionLabels.get(sessionId) ?? null, [rosterPresentations, sessionLabels]);
+        resolveRosterSessionLabel(sessionId) ?? sessionLabels.get(sessionId) ?? null, [resolveRosterSessionLabel, sessionLabels]);
     const sessionAgentIds = React.useMemo(() => new Map(mentionedSessionAddresses.map((address, index) => [address.sessionId, mentionedSessionAgentIds[index] ?? null])), [mentionedSessionAddresses, mentionedSessionAgentIds]);
     const resolveSessionAgentId = React.useCallback((sessionId: string) => {
         const presentation = rosterPresentations.get(sessionId);
@@ -2398,6 +2399,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const waitingApprovalCard = waitingApprovalId && attention ? <View style={[styles.stateLine, threadColumn, items.length > 0 ? styles.threadTextLine : null]}>
         {/* The waiting draft or request is decided here like a Session decides its own; one that needs its page keeps the line. */}
         <DiscussionWaitingApprovalCard approvalId={waitingApprovalId} serverId={props.scope.serverId}
+            resolveRosterSessionLabel={resolveRosterSessionLabel}
             textInset={items.length > 0 ? THREAD_ROW_SELECTION_EDGE_PX + SPEAKER_FACE_PX + theme.space.s10 : 0} returnHref={buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId: props.target.address.serverId }, discussionId } })}
             fallback={<DiscussionWaitingApprovalNotice
                 title={attention.attentionReason === 'draft_waiting'
@@ -2406,7 +2408,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 onReview={reviewWaiting}
             />} />
     </View> : waitingAnswer ? <View style={[styles.stateLine, threadColumn, items.length > 0 ? styles.threadTextLine : null]}>
-        <DiscussionSessionAnswerCard key={waitingAnswer.key} answer={waitingAnswer} serverId={props.scope.serverId} />
+        <DiscussionSessionAnswerCard key={waitingAnswer.key} answer={waitingAnswer} serverId={props.scope.serverId}
+            reviewerLabel={resolveRosterSessionLabel(waitingAnswer.sessionId)} />
     </View> : null;
     const guestPassOnCard = discussionId && discussion ? <View style={[styles.stateLine, threadColumn, items.length > 0 ? styles.threadTextLine : null]}>
         <DiscussionGuestPassOnCard key={discussionDraftFocusKey(props.scope, { kind: 'discussion', discussionId })}

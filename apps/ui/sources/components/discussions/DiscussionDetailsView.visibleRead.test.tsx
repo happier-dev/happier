@@ -324,7 +324,7 @@ describe('DiscussionDetailsView visible read', () => {
         const participant = reviewer === 'model' ? {
             participant: { kind: 'model', participantSlotId: 'reviewer-slot' }, sessionId, invitedByAccountId: 'viewer',
             launch: { executionTarget: { serverId: address.serverId, machineId: 'original-computer' }, directory: { kind: 'path', path: '/repo' },
-                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } },
+                title: 'Release reviewer', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } },
         } : { participant: { kind: 'session', sessionId } };
         network.client!.participants = async () => ({ kind: 'succeeded', value: DiscussionParticipantsListResponseV1Schema.parse({ discussionId: 'discussion-a',
             ownerAccountId: 'viewer', access: 'owner', grants: [], participants: [{ ...participant, answerPolicy, createdAt: 1 }] }) });
@@ -339,7 +339,8 @@ describe('DiscussionDetailsView visible read', () => {
             return { kind: 'succeeded', value: { v: 1, serverId: address.serverId, message: posted, messageSeq: 2 } };
         });
         const session = createSessionFixture({ id: sessionId, serverId: address.serverId, encryptionMode: 'plain',
-            metadata: { path: '/repo', host: 'computer', machineId: 'computer' },
+            metadata: { path: '/repo', host: 'computer', machineId: 'computer',
+                summary: { text: 'Please review the migration', updatedAt: 1 } },
             access: createSessionAccessFixture(ownSession ? 'owner' : 'edit'), ...(ownSession ? {} : { owner: 'alice' }) });
         const machine = createMachineFixture({ id: 'computer', ...(computer === 'own' ? {} : { isShared: true, accessClass: computer,
             access: { role: 'use' as const, custodian: { accountId: 'alice', displayName: '' }, resourceMode: 'plain' as const, accessState: 'ready' as const } }) });
@@ -378,6 +379,12 @@ describe('DiscussionDetailsView visible read', () => {
         const first = await openDiscussion();
         await vi.waitFor(() => expect(first.findHostByTestId(waitingCard)).not.toBeNull());
         expect(first.getTextContent()).toContain(waiting.answerText);
+        if (reviewer === 'model') {
+            await vi.waitFor(() => {
+                const card = first.findHostByTestId(waitingCard)!;
+                expect(first.getTextContent(card)).toContain(t('session.collaboration.discussion.home.draftWaitingNamed', { name: 'Release reviewer' }));
+            });
+        }
         // Nothing was kept on the device that looked first: another one, or a reload, shows the same draft.
         await first.unmount();
         clearDiscussionRepositoryRegistryForTests();
