@@ -111,6 +111,7 @@ export function resolveVoiceAdapterSurfaceCapabilities(
       ...(capability.interruptionPolicy !== undefined
         ? { interruptionPolicy: capability.interruptionPolicy }
         : {}),
+      ...(capability.hearsWhileSpeaking === false ? { hearsWhileSpeaking: false as const } : {}),
       ...(capability.agentRuntime !== undefined
         ? {
             agentRuntime: Object.freeze({

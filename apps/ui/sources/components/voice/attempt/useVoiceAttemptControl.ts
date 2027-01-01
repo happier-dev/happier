@@ -254,6 +254,8 @@ export type VoiceAttemptControlProjection = VoiceAttemptControl & Readonly<{
     runningElsewhere?: boolean;
     /** Sanitized read-only public seam, produced from this exact host model. */
     publicPresentation?: VoiceAttemptPresentation;
+    /** False when talking over a reply is not heard. Omitted by static previews. */
+    hearsWhileSpeaking?: boolean;
     statusWord: string;
     statusLabel: string;
     elapsedStartedAt: number | null;
@@ -1201,6 +1203,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             startRefusal,
             quotaRecovery,
             publicPresentation,
+            hearsWhileSpeaking: capabilities?.hearsWhileSpeaking !== false,
             statusWord,
             statusLabel,
             elapsedStartedAt,
@@ -1255,6 +1258,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             statusWord,
             serviceTitle,
             capabilities?.canUseBrowserTools,
+            capabilities?.hearsWhileSpeaking,
             snap.status,
             snap.inUseVoice,
             snap.inputDeviceLabel,

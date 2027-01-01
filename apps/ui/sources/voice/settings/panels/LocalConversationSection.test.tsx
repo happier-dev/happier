@@ -940,6 +940,22 @@ describe('LocalConversationSection', () => {
     expect(typeof batchRow?.props.subtitle).toBe('string');
   });
 
+  it('offers interrupting by speaking only for a recognizer that hears the person while Voice speaks', async () => {
+    const LocalConversationSection = await loadLocalConversationSection();
+    const defaults = readLocalConversationVoiceSettings(voiceSettingsDefaults);
+    const row = async (stt: typeof defaults.stt) => {
+      const voice = createLocalConversationVoice({ stt, tts: { ...defaults.tts, bargeInEnabled: true } });
+      const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={() => {}} />);
+      return screen.findRowByTitle(t('settingsVoice.pages.conversations.interruptTitle'));
+    };
+    const live = await row({ ...defaults.stt, provider: 'local_neural' });
+    expect(live?.props.rightElement?.props).toMatchObject({ value: true });
+    expect(live?.props.rightElement?.props.disabled).not.toBe(true);
+    const batch = await row({ ...defaults.stt, provider: 'happier.voice.openai-compat/stt' });
+    expect(batch?.props.rightElement?.props).toMatchObject({ value: false, disabled: true });
+    expect(batch?.props.subtitle).toBe(t('settingsVoice.pages.conversations.interruptUnsupported'));
+  });
+
   it.each(['permissionIntent', 'idleTtlSeconds', 'commitModelId'] as const)(
     'reveals the real %s row without changing settings', async (id) => {
       const LocalConversationSection = await loadLocalConversationSection();

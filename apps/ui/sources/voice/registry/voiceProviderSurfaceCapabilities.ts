@@ -5,6 +5,7 @@ import { readLocalConversationVoiceSettings, readVoiceProviderSettingsConfig, re
 import { VoiceLocalDirectSchema } from '@/voice/adapters/localDirect/settings';
 import { projectExternalVoiceProviderSettings, type ExternalVoiceProviderSettingsDescriptor } from '@/voice/settings/externalProviderSettings';
 import type { VoiceAdapterSurfaceCapabilities } from '@/voice/session/types';
+import { resolveVoiceSttCapturePlan } from '@/voice/runtime/input/resolveVoiceSttCapturePlan';
 import type { VoiceProviderRegistryEntry } from './providerRegistry';
 
 export function projectDeclaredVoiceAgentIdentity(
@@ -12,6 +13,11 @@ export function projectDeclaredVoiceAgentIdentity(
   agent: string | Readonly<{ pluginId: string; localId: string }>,
 ): NonNullable<VoiceAdapterSurfaceCapabilities['agentRuntime']> {
   return typeof agent === 'string' ? Object.freeze({ pluginId, localId: agent }) : agent;
+}
+
+/** A recognizer that works on finished recordings opens the microphone only after the reply. */
+function projectHearsWhileSpeaking(voice: unknown, bargeInEnabled: boolean): Pick<VoiceAdapterSurfaceCapabilities, 'hearsWhileSpeaking'> {
+  return bargeInEnabled && resolveVoiceSttCapturePlan({ voice }).provider !== 'recorded_audio' ? {} : { hearsWhileSpeaking: false };
 }
 
 /** Pure configuration semantics shared by cold controls and the executable Local adapters. */
@@ -28,6 +34,7 @@ export function projectLocalVoiceSurfaceCapabilities(
     return config.success ? {
       allowsGlobalStart: false, controlSessionScope: 'surface', requiresVoiceAgentFeature: false,
       bargeInEnabled: config.data.tts.bargeInEnabled, cancelResponse: 'immediate', holdToTalk: true,
+      ...projectHearsWhileSpeaking(voice, config.data.tts.bargeInEnabled),
     } : null;
   }
   if (readVoiceProviderSettingsConfig(voice, providerId) === null) return null;
@@ -42,6 +49,7 @@ export function projectLocalVoiceSurfaceCapabilities(
     ...(agentMode ? { canUseBrowserTools: true } : {}),
     requiresVoiceAgentFeature: agentMode, bargeInEnabled: config.tts.bargeInEnabled !== false,
     cancelResponse: 'immediate', textReplies: true,
+    ...projectHearsWhileSpeaking(voice, config.tts.bargeInEnabled !== false),
     holdToTalk: agentMode || config.transcriptDelivery !== 'composer', ...(agentRuntime ? { agentRuntime } : {}),
   };
 }

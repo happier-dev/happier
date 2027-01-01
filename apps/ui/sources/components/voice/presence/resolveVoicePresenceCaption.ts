@@ -17,7 +17,7 @@ const FAILED: ReadonlySet<string> = new Set(['permission_required', 'error']);
 const CALL_FIRST: ReadonlySet<string> = new Set(['connecting', 'ending', 'reconnecting', 'permission_required', 'error']);
 
 type CaptionFacts = Pick<VoiceAttemptControlProjection, 'live' | 'muted' | 'surfaceState' | 'captionLabel'>
-    & Partial<Pick<VoiceAttemptControlProjection, 'statusWord' | 'statusCell' | 'canCommitInput' | 'capturing' | 'awaitingSend' | 'inputToComposer' | 'failureMessage' | 'homeUnreachable' | 'runningElsewhere'>>
+    & Partial<Pick<VoiceAttemptControlProjection, 'statusWord' | 'statusCell' | 'canCommitInput' | 'capturing' | 'awaitingSend' | 'inputToComposer' | 'hearsWhileSpeaking' | 'failureMessage' | 'homeUnreachable' | 'runningElsewhere'>>
     & Readonly<{ publicPresentation?: Readonly<{ failureTitle?: string; failureMessage?: string | null }> | null }>;
 
 /** The call does not hear the person until this reply is done. */
@@ -56,6 +56,7 @@ export function resolveVoicePresenceCaption(voice: CaptionFacts, targetName: str
     if (voice.awaitingSend) return resolveVoiceAwaitingSendCaption(voice);
     if (voice.surfaceState === 'live') return voice.captionLabel.trim() || null;
     if (voice.live && waitsForReply(voice)) return t('voicePresence.captions.thinkingInputUnavailable');
+    if (voice.surfaceState === 'speaking' && voice.hearsWhileSpeaking === false) return t('voicePresence.captions.speakingNotHeard');
     if (voice.surfaceState === 'connecting' && targetName) {
         return joinHappierFacts(t('voicePresence.captions.connecting'), t('sessionVoice.preparing', { name: targetName }));
     }
