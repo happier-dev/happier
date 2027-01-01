@@ -22761,6 +22761,7 @@ const spanish: TeamsTranslationRoot = {
                 brokerUnavailable: 'La máquina a través de la que funciona esta credencial no está accesible ahora mismo. Inténtalo cuando vuelva.',
                 directKeyNeedsLenderComputer: 'Este acceso compartido necesita que el ordenador de quien lo comparte est\u00e9 en l\u00ednea para entregar la clave.',
                 brokerInitiatorUnavailable: 'La conexi\u00f3n para las credenciales compartidas a\u00fan no est\u00e1 lista en la m\u00e1quina que ejecuta el agente. Comprueba su conexi\u00f3n con este Home y vuelve a intentarlo.',
+                brokerInitiatorNeedsRestart: 'Este modelo compartido necesita una conexión directa, y Happier todavía no puede establecerla en la máquina que ejecuta el agente. Reinicia Happier en esa máquina y vuelve a intentarlo. Si sigue fallando, elige otra máquina.',
                 sourceOwnerRequired: 'Solo quien posee esta fuente puede hacer este cambio.',
                 nativeDeliveryUnavailable: 'La entrega nativa de credenciales no está disponible o no se pudo verificar en esta máquina. Elige otra máquina o credencial compartida.',
                 sourceMissing: 'Esta credencial ya no apunta a una fuente existente.',

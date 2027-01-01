@@ -1144,7 +1144,11 @@ describe('closed startup-failure recovery copy', () => {
         }
     });
 
-    it.each(['initiator_endpoint_missing', 'native_runtime_absent'])('directs the person to the Session Machine for %s', async errorCode => {
+    // Without its part for direct connections the Session Machine reaches the Home fine; only restarting Happier there helps.
+    it.each([
+        ['initiator_endpoint_missing', 'teams.credentials.errors.brokerInitiatorUnavailable'],
+        ['native_runtime_absent', 'teams.credentials.errors.brokerInitiatorNeedsRestart'],
+    ] as const)('directs the person to the Session Machine for %s', async (errorCode, key) => {
         const code = 'broker_unavailable';
         const failureCause = { phase: 'authentication' as const, failureReason: 'unknown' as const, actionCause: {
             phase: 'providers.team_credential.broker_admission',
@@ -1159,7 +1163,7 @@ describe('closed startup-failure recovery copy', () => {
                 launchError: { kind: 'launch_error', code, message: 'private broker diagnostic', failureCause },
             });
             const retained = presentSessionRuntimeIssue(issue({ code, failureCause })).message;
-            expect(retained).toBe(t('teams.credentials.errors.brokerInitiatorUnavailable'));
+            expect(retained).toBe(t(key));
             expect(retained).not.toContain(t('teams.credentials.recovery.ownerHandoff'));
             expect(composer).toContain(retained!);
             expect(composer).not.toContain('private broker diagnostic');

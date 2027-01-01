@@ -22723,6 +22723,7 @@ const traditionalChinese: TeamsTranslationRoot = {
                 brokerUnavailable: '此憑證執行所經的機器目前無法連線。等它恢復後再試。',
                 directKeyNeedsLenderComputer: '\u6b64\u5171\u7528\u9700\u8981\u5206\u4eab\u8005\u7684\u96fb\u8166\u5728\u7dda\u4e0a\u624d\u80fd\u50b3\u9001\u91d1\u9470\u3002',
                 brokerInitiatorUnavailable: '\u57f7\u884c\u4ee3\u7406\u7a0b\u5f0f\u7684\u6a5f\u5668\u5c1a\u672a\u6e96\u5099\u597d\u4f7f\u7528\u5171\u7528\u6191\u8b49\u7684\u9023\u7dda\u3002\u8acb\u6aa2\u67e5\u9019\u53f0\u6a5f\u5668\u8207\u6b64 Home \u7684\u9023\u7dda\uff0c\u518d\u8a66\u4e00\u6b21\u3002',
+                brokerInitiatorNeedsRestart: '此共用模型需要直連，但執行代理程式的機器上的 Happier 目前還無法建立直連。請在那台機器上重新啟動 Happier，然後再試一次。如果仍然失敗，請選擇另一台機器。',
                 sourceOwnerRequired: '只有擁有該來源的人才能做這項變更。',
                 nativeDeliveryUnavailable: '此機器上的原生憑證傳遞無法使用或無法驗證。請選擇其他機器或共用憑證。',
                 sourceMissing: '此憑證指向的來源已不存在。',

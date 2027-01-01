@@ -22762,6 +22762,7 @@ const japanese: TeamsTranslationRoot = {
                 brokerUnavailable: 'この資格情報が経由するマシンに今は接続できません。復帰してから再試行してください。',
                 directKeyNeedsLenderComputer: '\u3053\u306e\u5171\u6709\u3067\u30ad\u30fc\u3092\u53d7\u3051\u53d6\u308b\u306b\u306f\u3001\u5171\u6709\u3057\u305f\u4eba\u306e\u30b3\u30f3\u30d4\u30e5\u30fc\u30bf\u30fc\u304c\u30aa\u30f3\u30e9\u30a4\u30f3\u3067\u3042\u308b\u5fc5\u8981\u304c\u3042\u308a\u307e\u3059\u3002',
                 brokerInitiatorUnavailable: '\u30a8\u30fc\u30b8\u30a7\u30f3\u30c8\u3092\u5b9f\u884c\u3057\u3066\u3044\u308b\u30de\u30b7\u30f3\u3067\u3001\u5171\u6709\u8a8d\u8a3c\u60c5\u5831\u3092\u4f7f\u3046\u305f\u3081\u306e\u63a5\u7d9a\u306e\u6e96\u5099\u304c\u3067\u304d\u3066\u3044\u307e\u305b\u3093\u3002\u3053\u306e Home \u3078\u306e\u63a5\u7d9a\u3092\u78ba\u8a8d\u3057\u3066\u304b\u3089\u3001\u3082\u3046\u4e00\u5ea6\u304a\u8a66\u3057\u304f\u3060\u3055\u3044\u3002',
+                brokerInitiatorNeedsRestart: 'この共有モデルには直接接続が必要ですが、エージェントを実行しているマシンの Happier はまだ直接接続を確立できません。そのマシンで Happier を再起動してから、もう一度お試しください。それでも失敗する場合は、別のマシンを選択してください。',
                 sourceOwnerRequired: 'この変更ができるのは、ソースを所有している人だけです。',
                 nativeDeliveryUnavailable: 'このマシンではネイティブな認証情報配信を利用できないか、確認できませんでした。別のマシンまたは共有認証情報を選んでください。',
                 sourceMissing: 'この資格情報が指すソースはもう存在しません。',

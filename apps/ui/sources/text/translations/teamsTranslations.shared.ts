@@ -1527,6 +1527,7 @@ export const english = {
                 brokerUnavailable: 'The machine this credential runs through can’t be reached right now. Try again once it’s back.',
                 directKeyNeedsLenderComputer: 'This share needs the lender’s computer online to deliver the key.',
                 brokerInitiatorUnavailable: 'The connection for shared credentials isn\u2019t ready on the machine running the agent. Check its connection to this Home, then retry.',
+                brokerInitiatorNeedsRestart: 'This shared model needs a direct connection, and Happier on the machine running the agent can’t make one yet. Restart Happier on that machine, then try again. If it still fails, choose another machine.',
                 sourceOwnerRequired: 'Only the person who owns this source can make this change.',
                 nativeDeliveryUnavailable: 'Native credential delivery is unavailable on this Machine. Choose an eligible API key or another Machine.',
                 sourceMissing: 'This credential no longer points at a source that exists.',
