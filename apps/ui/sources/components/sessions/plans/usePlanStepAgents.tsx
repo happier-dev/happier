@@ -6,7 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { formatBackendTargetKeyV2, parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { PlanOutputV1, PlanStepAgentV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 
-import { useHomeAccountProfiles } from '@/components/account/useHomeAccountProfiles';
+import { useHomeAccountProfileRead } from '@/components/account/useHomeAccountProfiles';
 import { useRoleEngineCatalog } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { resolveSessionAgentPickerOptionIcon } from '@/components/sessions/agentPicker/buildSessionAgentPickerOptions';
 import { isWritableSessionSelectionCandidate } from '@/components/sessions/selection/sessionSelectionCandidates';
@@ -70,7 +70,7 @@ export function usePlanStepAgents(
     const addresses = serverId ? [...sessionIds].map(sessionId => ({ serverId, sessionId })) : [];
     const titles = useSessionDisplayTitles(addresses);
     const titlesBySession = new Map(addresses.map(({ sessionId }, index) => [sessionId, titles[index]]));
-    const profiles = useHomeAccountProfiles(serverId, peopleIds, scope?.accountId);
+    const { accounts: profiles, status: profilesStatus } = useHomeAccountProfileRead(serverId, peopleIds, scope?.accountId);
     const decorate = (steps: readonly PlanCardStep[]): PlanCardStep[] => steps.map((step): PlanCardStep => {
         const task = byStep.get(step.id);
         if (!task) return step;
@@ -84,8 +84,11 @@ export function usePlanStepAgents(
                 const self = saved.accountId === scope?.accountId;
                 const profile = profiles.get(saved.accountId)?.profile;
                 const name = self ? t('shareSheet.you') : (profile && formatAccountDisplayName(profile))
-                    ?? (picked?.id === saved.accountId ? picked.name : t('common.unknown'));
-                return { ...step, who: { kind: 'person', id: saved.accountId, name, ...(self ? { self } : {}) },
+                    ?? (picked?.id === saved.accountId ? picked.name : null);
+                if (name === null && !profiles.has(saved.accountId) && profilesStatus === 'loading') {
+                    return { ...step, who: { kind: 'loading' } };
+                }
+                return { ...step, who: { kind: 'person', id: saved.accountId, name: name ?? t('common.unknown'), ...(self ? { self } : {}) },
                     assignment: saved.kind === 'person' ? { kind: 'given', held: true } : { kind: 'given' } };
             }
             const name = titlesBySession.get(saved.sessionId) ?? t('common.unknown');
@@ -214,7 +217,7 @@ function StepAgentPicker({ taskId, title, planned, label, mark, picked, scope, s
     }, listScope, shallow);
     // The Session-encrypted display can identify a Bot even when its Account-owned name is already known.
     useSessionContentDemand(botCandidates.map(sessionId => ({ serverId: scope.serverId, sessionId })), {
-        tag: 'plans.pickBot', hydrate: 'unsettled', contentDemand: 'list-display',
+        tag: 'plans.pickBot', hydrate: 'unsettled', contentDemand: 'list-display', requireSharedDisplay: true,
     });
     const bots = useOrderedBots(showBots, true);
     const botNames = useOrderedBotNames(bots);

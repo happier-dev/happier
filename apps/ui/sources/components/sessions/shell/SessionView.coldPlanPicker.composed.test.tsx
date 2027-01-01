@@ -1,5 +1,8 @@
 import * as React from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { HappierSkeletonTitle } from '@happier-dev/plugin-ui/presentation';
+
+import { act } from '@/dev/testkit';
 
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
@@ -15,6 +18,8 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { t } from '@/text';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { storage } from '@/sync/domains/state/storageStore';
+
+import type { ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 
 import { mountPlanSaveHome } from '../plans/planSaveHomeTestHelpers';
 import { PlanCard } from '../plans/PlanCard';
@@ -52,7 +57,7 @@ const bot = createPlainSessionCurrentProjectionRecordFixture({
     id: 'shop-bot', metadata: { path: '/shop', host: 'fixture', name: 'Shop Bot', bot: { kind: 'bot' } },
 });
 
-async function coldPlanHome() {
+async function coldPlanHome(route?: (request: ServedHomeRequest) => Promise<Response | undefined>) {
     const browser = await installBrowserRuntimeForTests({ url: 'https://plan-save.test/session/lead' });
     resetLaunchCurtainForTests();
     browser.document.documentElement.classList.add('launch-planet');
@@ -77,7 +82,10 @@ async function coldPlanHome() {
         versioned: true,
         readSession: async () => Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({ id: sessionId, seq: 2, active: true }))),
         readMessages: async () => Response.json({ messages: [message, committedStart], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null }),
-        route: async ({ method, path, url }) => {
+        route: async request => {
+            const other = await route?.(request);
+            if (other) return other;
+            const { method, path, url } = request;
             if (method === 'GET' && path === '/v2/sessions') {
                 return Response.json({ sessions: [bot], nextCursor: null, hasNext: false });
             }
@@ -141,6 +149,52 @@ it('shows no assignment until the opened answered plan can name its saved stepâ€
         ));
     } finally {
         lookup.resolve();
+        await screen.unmount();
+    }
+});
+
+it('waits for the saved personâ€™s profile before naming who was asked', async () => {
+    const profile = createDeferred<void>();
+    let profileRequested = false;
+    const route = await coldPlanHome(async ({ path, method, body }) => {
+        if (path !== '/v1/user/profiles' || method !== 'POST') return undefined;
+        expect(body).toEqual({ ids: ['peer'] });
+        profileRequested = true;
+        await profile.promise;
+        return Response.json({ users: [{ id: 'peer', name: 'Taylor Chen', firstName: 'Taylor', lastName: 'Chen',
+            avatar: null, username: 'taylor', bio: null, status: 'none', publicKey: null }] });
+    });
+    const writer = await route.home.mount({ ...route.home.offer, source: { kind: 'session_plan_offer', id: offerId },
+        tasks: plan.tasks, visible: false });
+    await act(async () => {
+        await writer.getCurrent().save(undefined, undefined, new Map([
+            ['build', { kind: 'person', id: 'peer', name: 'Taylor Chen' }],
+        ]));
+    });
+    expect(route.home.asks).toHaveLength(1);
+    await writer.unmount();
+    const screen = await route.openPage();
+    try {
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('plan-card')).toBeTruthy();
+            expect(profileRequested).toBe(true);
+        });
+        const rows = screen.findByTestId('plan-card')!.findAll(node => node.props.expanded === false && typeof node.props.onPress === 'function');
+        expect(rows).toHaveLength(1);
+        await pressTestInstanceAsync(rows[0]!, 'answered plan');
+        expect(screen.getTextContent()).toContain('Build the shop page');
+        expect(screen.getTextContent()).not.toContain(t('session.planOutput.stepAsked', { name: t('common.unknown') }));
+        await waitForHomeGovernance(() => {
+            const card = screen.findByTestId('plan-card')!;
+            expect(card.findAllByType(HappierSkeletonTitle).some(node => node.props.line === 'meta')).toBe(true);
+        });
+        profile.resolve();
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(
+            t('session.planOutput.stepAsked', { name: 'Taylor Chen' }),
+        ));
+        expect(screen.findByTestId('plan-card')!.findAllByType(HappierSkeletonTitle).some(node => node.props.line === 'meta')).toBe(false);
+    } finally {
+        profile.resolve();
         await screen.unmount();
     }
 });

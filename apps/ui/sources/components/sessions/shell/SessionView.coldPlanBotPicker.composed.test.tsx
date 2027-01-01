@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
 
+import { act } from '@/dev/testkit';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { PlanOutputMessageCard } from '@/components/sessions/plans/messages/PlanOutputMessageCard';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
@@ -16,6 +17,13 @@ import { ModalProvider } from '@/modal/ModalProvider';
 import { storage } from '@/sync/domains/state/storageStore';
 
 import { createServedHomeAccountToken, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import {
+    configureConnectedServerSocketBoundary, deliverServerSocketUpdate, installDisconnectedServerSocketBoundary,
+} from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { hasCurrentSessionListDisplayMetadata, hasNewerObservedSessionMetadata } from '@/sync/domains/session/sessionDocumentAdmission';
+import { retainVisibleSessionListSurfaces } from '@/sync/domains/session/sessionSurfaceVisibility';
+import type { Socket } from 'socket.io-client';
+
 import { createCompactSessionListRowFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -56,9 +64,10 @@ vi.mock('@/components/ui/popover/Popover', async importOriginal =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 
 
-it('shows the named Bot from the loaded ordinary compact page when opening the picker without a sidebar', async () => {
-    const serverUrl = 'https://cold-plan-bot.test';
-    const serverId = 'srv_cold_plan_bot';
+it.each(['stopped', 'running'] as const)('shows a %s Bot in a cold Session picker without a sidebar', async state => {
+    const running = state === 'running';
+    const serverUrl = `https://cold-plan-bot-${state}.test`;
+    const serverId = `srv_cold_plan_bot_${state}`;
     const sessionId = 'lead';
     const botId = 'shop-bot';
     const accountId = 'owner';
@@ -77,16 +86,19 @@ it('shows the named Bot from the loaded ordinary compact page when opening the p
     const sharedMetadata = SessionSharedMetadataV1Schema.parse({ v: 1, bot: { kind: 'bot' } });
     const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { name: 'Shop Bot', path: '/shop', host: 'fixture' } });
     const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata });
+    const accountOwnerContent = createPredecessorSessionOwnerWriteContentFixture('e2ee', credentials);
+    if (!accountOwnerContent.material) throw new Error('Expected Account owner encryption material');
     const crypto = createSessionDisplayCrypto({
         sessionMode: 'e2ee', accountMode: 'e2ee', credentials, sessionEncryption: cipher,
-        accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', credentials),
+        accountOwnerContent,
     });
     const botRecord = {
-        ...createPlainSessionCurrentProjectionRecordFixture({ id: botId, active: false, metadataVersion: 4 }),
+        ...createPlainSessionCurrentProjectionRecordFixture({ id: botId, active: running, metadataVersion: 4 }),
         viewer: createSessionOwnerViewerFixture(createSessionFixture({ id: botId })),
         encryptionMode: 'e2ee' as const,
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
-            ...createPredecessorSessionOwnerWriteContentFixture('e2ee', credentials),
+            ...accountOwnerContent,
+            material: accountOwnerContent.material,
             ownerMetadata,
             randomBytes: size => new Uint8Array(size).fill(93),
         }),
@@ -97,7 +109,15 @@ it('shows the named Bot from the loaded ordinary compact page when opening the p
             shared: await crypto.encodeSharedDisplay(display.shared), owner: crypto.encodeOwnerDisplay(display.owner!),
         }),
     };
-    const bot = createCompactSessionListRowFixture(botRecord);
+    const previousSharedMetadata = SessionSharedMetadataV1Schema.parse({ v: 1 });
+    const previousDisplay = projectSessionDisplayV1({ sharedMetadata: previousSharedMetadata, ownerMetadata });
+    const previousRecord = { ...botRecord,
+        metadataVersion: 3, metadata: await cipher.encryptRaw(previousSharedMetadata),
+        displayProjectionV1: SessionDisplayProjectionV1Schema.parse({ ...botRecord.displayProjectionV1,
+            sourceMetadataVersion: 3, shared: await crypto.encodeSharedDisplay(previousDisplay.shared) }),
+    };
+    let currentRecord = running ? previousRecord : botRecord;
+    const bot = createCompactSessionListRowFixture(currentRecord);
     const page = { sessions: [bot], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false };
     const features = createRootLayoutFeaturesResponse({ features: {
         sessions: { enabled: true, filteredListing: { enabled: true, membershipSelectorVersion: 1, ordinaryPageVersion: 1 } },
@@ -106,6 +126,15 @@ it('shows the named Bot from the loaded ordinary compact page when opening the p
     const listReads: string[] = [];
     const botDisplayBatches: string[][] = [];
     let botDetailReads = 0;
+    let accountSocket: Socket | undefined;
+    if (running) {
+        const boundary = installDisconnectedServerSocketBoundary(socket => {
+            configureConnectedServerSocketBoundary(socket);
+            if (typeof socket.auth === 'object' && socket.auth.clientType === 'user-scoped'
+                && socket.auth.clientPurpose === 'sync') accountSocket = socket;
+        }, { serverUrl, token: credentials.token });
+        onTestFinished(boundary.dispose);
+    }
     const served = await serveAccountHomes({
         homes: [{ key: 'home', accountId, serverUrl, serverIdentityId: serverId, credentials, accountMode: 'e2ee', currentAccount: true }],
         async route({ path, method, body }) {
@@ -134,7 +163,7 @@ it('shows the named Bot from the loaded ordinary compact page when opening the p
                 return Response.json({ results: demand.sessionIds.map(id => ({
                     sessionId: id,
                     detail: id === botId
-                        ? { status: 200, body: { session: botRecord } }
+                        ? { status: 200, body: { session: currentRecord } }
                         : { status: 200, body: createPlainSessionByIdResponseFixture(createSessionFixture({ id, active: true })) },
                 })) });
             }
@@ -163,6 +192,37 @@ it('shows the named Bot from the loaded ordinary compact page when opening the p
         expect(listReads).toEqual(['query+ordinary']);
         expect(storage.getState().sessionListBotRowsByServerId[serverId]?.[botId]).toBeUndefined();
         expect(botDisplayBatches).toEqual([]);
+        if (running) {
+            // A previous display revision can be readable while a running Session's latest shared
+            // revision is still unopened. Advance it through the real Account socket projection.
+            const address = { serverId, sessionId: botId };
+            const releaseDisplay = retainVisibleSessionListSurfaces([address], 'list-display');
+            try {
+                await act(async () => { await sync.hydrateSessionListRows([address], { contentDemand: 'list-display' }); });
+            } finally { releaseDisplay(); }
+            const readRow = () => storage.getState().sessionListRowsByServerId[serverId]?.[botId];
+            await waitForHomeGovernance(() => expect(hasCurrentSessionListDisplayMetadata(readRow()!)).toBe(true));
+            expect(readRow()).toMatchObject({ active: true, encryptedContentAvailability: 'ready' });
+            expect(botDisplayBatches).toEqual([[botId]]);
+            botDisplayBatches.length = 0;
+            currentRecord = botRecord;
+            await waitForHomeGovernance(() => {
+                expect(accountSocket?.connected).toBe(true);
+                expect(accountSocket?.listenersAny().length).toBeGreaterThan(0);
+            });
+            await act(async () => deliverServerSocketUpdate(accountSocket!, {
+                id: 'bot-shared-metadata-committed', seq: 10, createdAt: Date.now(),
+                body: { t: 'update-session', id: botId, active: true, metadataLayoutVersion: 1,
+                    metadataDocument: 'omitted', metadataVersion: 4 },
+            }));
+            await waitForHomeGovernance(() => {
+                const row = readRow()!;
+                expect(hasNewerObservedSessionMetadata(row)).toBe(true);
+                expect(row).toMatchObject({ active: true, encryptedContentAvailability: 'ready', metadata: { name: 'Shop Bot' } });
+            });
+            expect(storage.getState().sessionListBotRowsByServerId[serverId]?.[botId]).toBeUndefined();
+            expect(botDisplayBatches).toEqual([]);
+        }
         const picker = 'plan-step-agent:build';
         const botOption = 'plan-step-agent-option:bot:shop-bot';
         await waitForHomeGovernance(() => expect(screen.findByTestId(picker)).toBeTruthy());
