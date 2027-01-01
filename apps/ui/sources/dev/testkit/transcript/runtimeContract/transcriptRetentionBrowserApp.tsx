@@ -111,7 +111,43 @@ function ViewportTranscript() {
     </>;
 }
 
+const crossAxisRowHeight = () => 48;
+function renderCrossAxisRow({ item }: Readonly<{ item: Row }>) {
+    return <div data-testid="cross-axis-row" style={{ height: crossAxisRowHeight(), display: 'flex', justifyContent: 'flex-end' }}>
+        <div data-testid="cross-axis-bubble" style={{ maxWidth: '80%', overflow: 'hidden' }}>
+            {item.id} A long right-aligned message should stay within the visible transcript.
+        </div>
+    </div>;
+}
+
+function CrossAxisTranscript() {
+    const [pane, setPane] = React.useState<'dock' | 'split' | 'hidden'>('dock');
+    const [dockWidth, setDockWidth] = React.useState(420);
+    const [splitWidth, setSplitWidth] = React.useState(0);
+    const observation = React.useMemo(createWebDomScrollObservation, []);
+    return <>
+        <button data-testid="hide-transcript" onClick={() => setPane('hidden')}>Switch to another tab</button>
+        <button data-testid="move-transcript" onClick={() => setPane('split')}>Move to split pane</button>
+        <button data-testid="open-split" onClick={() => setSplitWidth(512)}>Finish opening split pane</button>
+        <button data-testid="resize-dock" onClick={() => setDockWidth(390)}>Resize docked pane</button>
+        <button data-testid="return-transcript" onClick={() => setPane('dock')}>Show transcript in docked pane</button>
+        {/* Keep one transcript mounted. The moving pane may report a positive height before its width is available. */}
+        <div data-testid="cross-axis-pane" style={{
+            height: 360,
+            display: pane === 'hidden' ? 'none' : 'flex',
+            marginLeft: pane === 'split' ? 600 : 0,
+            width: pane === 'split' ? splitWidth : dockWidth,
+        }}>
+            <PluginSurfaceFocusEligibilityProvider active={pane !== 'hidden'}>
+                <Renderer data={viewportRows} dataKey="session:cross-axis" frame={resizeFrame}
+                    keyExtractor={extractKey} renderItem={renderCrossAxisRow} getEstimatedItemSize={crossAxisRowHeight}
+                    webDomObservation={observation} />
+            </PluginSurfaceFocusEligibilityProvider>
+        </div>
+    </>;
+}
+
 const root = document.getElementById('root');
 if (!root) throw new Error('Transcript browser fixture root missing');
 document.body.style.margin = '0';
-createRoot(root).render(location.search === '?resize' ? <ResizeTranscript /> : location.search === '?viewport' ? <ViewportTranscript /> : <App />);
+createRoot(root).render(location.search === '?resize' ? <ResizeTranscript /> : location.search === '?viewport' ? <ViewportTranscript /> : location.search === '?cross-axis' ? <CrossAxisTranscript /> : <App />);

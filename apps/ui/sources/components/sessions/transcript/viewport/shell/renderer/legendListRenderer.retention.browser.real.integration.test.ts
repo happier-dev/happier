@@ -264,6 +264,68 @@ describe('installed web transcript retention', () => {
         }
     });
 
+    it('fits a retained transcript after moving to a split pane and resizing its dock while hidden', async () => {
+        const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
+        const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+        const diagnostics = collectBrowserDiagnostics({ page });
+        try {
+            await page.goto(origin + '/?cross-axis');
+            await page.addScriptTag({ url: origin + '/bundle.js' });
+            const pane = page.getByTestId('cross-axis-pane');
+            const row = pane.getByTestId('cross-axis-row').first();
+            await row.waitFor();
+            const scroller = await pane.evaluateHandle(el => {
+                const scroller = [...el.querySelectorAll<HTMLElement>('div')].find(node => getComputedStyle(node).overflowY === 'auto');
+                if (!scroller) throw new Error('Missing transcript scroll container');
+                return scroller;
+            });
+            const settleLayout = () => page.evaluate(() => new Promise(resolve => {
+                requestAnimationFrame(() => requestAnimationFrame(resolve));
+            }));
+            const assertFits = async (width: number) => {
+                const bounds = await scroller.evaluate(el => {
+                    const row = el.querySelector('[data-testid="cross-axis-row"]')!.getBoundingClientRect();
+                    const bubble = el.querySelector('[data-testid="cross-axis-bubble"]')!.getBoundingClientRect();
+                    const bounds = el.getBoundingClientRect();
+                    return { viewport: bounds.width, row: row.width, overflow: bubble.right - bounds.right };
+                });
+                expect(bounds).toEqual({ viewport: width, row: width, overflow: 0 });
+            };
+            await assertFits(420);
+            await page.getByTestId('hide-transcript').click();
+            await pane.waitFor({ state: 'hidden' });
+            await page.getByTestId('move-transcript').click();
+            await settleLayout();
+            expect(await scroller.evaluate(el => [el.clientWidth, el.clientHeight])).toEqual([0, 360]);
+
+            // Recreate the observed order: the row gets the destination width before the
+            // scroll host's next layout. Keep the real browser observer and row measurement.
+            const setContentWidth = (width: string) => scroller.evaluate((el, width) => {
+                const content = el.firstElementChild as HTMLElement;
+                content.style.width = width;
+            }, width);
+            await setContentWidth('512px');
+            await settleLayout();
+            await page.getByTestId('open-split').click();
+            await settleLayout();
+            await setContentWidth('');
+            await settleLayout();
+            await assertFits(512);
+            await page.getByTestId('hide-transcript').click();
+            await pane.waitFor({ state: 'hidden' });
+            await page.getByTestId('resize-dock').click();
+            await page.getByTestId('return-transcript').click();
+            await settleLayout();
+
+            await assertFits(390);
+            expect(await scroller.evaluate(el => el.isConnected)).toBe(true);
+        } catch (error) {
+            throw appendBrowserDiagnostics(error, diagnostics());
+        } finally {
+            await browser.close();
+        }
+    });
+
     it.each(['home', 'participants'] as const)('keeps the reading row through %s, notes and delayed image growth', async exit => {
         const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
         const page = await browser.newPage({ viewport: { width: exit === 'home' ? 900 : 390, height: 844 } });
