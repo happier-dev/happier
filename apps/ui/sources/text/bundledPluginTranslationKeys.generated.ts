@@ -12461,10 +12461,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.tracker.elsewhere'
     | 'plugins.triage.tasks.job.tracker.elsewhereDetail'
     | 'plugins.triage.tasks.job.tracker.elsewhereParts'
+    | 'plugins.triage.tasks.job.tracker.issueIn'
+    | 'plugins.triage.tasks.job.tracker.madeOf'
     | 'plugins.triage.tasks.job.tracker.making'
     | 'plugins.triage.tasks.job.tracker.makingParts'
     | 'plugins.triage.tasks.job.tracker.missing'
-    | 'plugins.triage.tasks.job.tracker.missingParts'
     | 'plugins.triage.tasks.job.tracker.noAnswer'
     | 'plugins.triage.tasks.job.tracker.noIssue'
     | 'plugins.triage.tasks.job.tracker.open'
@@ -25454,10 +25455,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.tracker.elsewhere",
   "plugins.triage.tasks.job.tracker.elsewhereDetail",
   "plugins.triage.tasks.job.tracker.elsewhereParts",
+  "plugins.triage.tasks.job.tracker.issueIn",
+  "plugins.triage.tasks.job.tracker.madeOf",
   "plugins.triage.tasks.job.tracker.making",
   "plugins.triage.tasks.job.tracker.makingParts",
   "plugins.triage.tasks.job.tracker.missing",
-  "plugins.triage.tasks.job.tracker.missingParts",
   "plugins.triage.tasks.job.tracker.noAnswer",
   "plugins.triage.tasks.job.tracker.noIssue",
   "plugins.triage.tasks.job.tracker.open",

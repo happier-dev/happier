@@ -12460,11 +12460,12 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.thenNothing": "没有任务在等它。",
   "plugins.triage.tasks.job.tracker.elsewhere": "“{title}”已发送到其他地方",
   "plugins.triage.tasks.job.tracker.elsewhereDetail": "那边尚未回应，因此不会创建第二个议题。",
-  "plugins.triage.tasks.job.tracker.elsewhereParts": "{count} 个部分已发送到其他地方",
+  "plugins.triage.tasks.job.tracker.elsewhereParts": "{count} 个议题已发送到其他地方",
+  "plugins.triage.tasks.job.tracker.issueIn": "{place} 中的 {number}",
+  "plugins.triage.tasks.job.tracker.madeOf": "{place} 中有 {made}/{total} 个议题。",
   "plugins.triage.tasks.job.tracker.making": "正在为“{title}”创建议题",
   "plugins.triage.tasks.job.tracker.makingParts": "正在创建 {count} 个议题",
   "plugins.triage.tasks.job.tracker.missing": "“{title}”还没有议题",
-  "plugins.triage.tasks.job.tracker.missingParts": "{count} 个部分还没有议题",
   "plugins.triage.tasks.job.tracker.noAnswer": "没有回应",
   "plugins.triage.tasks.job.tracker.noIssue": "没有议题",
   "plugins.triage.tasks.job.tracker.open": "打开 {place}",
@@ -12477,11 +12478,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.tracker.refused.rateLimit": "{place} 拒绝了：一次太多。",
   "plugins.triage.tasks.job.tracker.send": "重新发送",
   "plugins.triage.tasks.job.tracker.sentDetail": "尚未收到回应，因此不会创建第二个议题。",
-  "plugins.triage.tasks.job.tracker.sentPartsTo": "{count} 个部分已发送到 {place}",
+  "plugins.triage.tasks.job.tracker.sentPartsTo": "{count} 个议题已发送到 {place}",
   "plugins.triage.tasks.job.tracker.sentTo": "“{title}”已发送到 {place}",
   "plugins.triage.tasks.job.tracker.unsure": "“{title}”可能已经有议题",
   "plugins.triage.tasks.job.tracker.unsureDetail": "{place} 没有回应。请先去那里查看，确实没有时再重新发送。",
-  "plugins.triage.tasks.job.tracker.unsureParts": "{count} 个部分可能已经有议题",
+  "plugins.triage.tasks.job.tracker.unsureParts": "{count} 个议题可能已经存在",
   "plugins.triage.tasks.job.tracker.waiting": "等待你同意",
   "plugins.triage.tasks.job.tracker.waitingDetail": "在此之前不会在 {place} 中创建议题。",
   "plugins.triage.tasks.job.tryAgain": "重试",
@@ -13018,16 +13019,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       2236
     ],
     [
-      12856,
-      12862
+      12857,
+      12863
     ],
     [
-      12875,
-      12935
+      12876,
+      12936
     ],
     [
-      12977,
-      12980
+      12978,
+      12981
     ]
   ],
   "happier.agent.codebuddy": [
@@ -13036,16 +13037,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       0
     ],
     [
-      12849,
-      12849
+      12850,
+      12850
     ],
     [
-      12863,
-      12864
+      12864,
+      12865
     ],
     [
-      12936,
-      12936
+      12937,
+      12937
     ]
   ],
   "happier.agent.codex": [
@@ -13062,8 +13063,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       2253
     ],
     [
-      12951,
-      12952
+      12952,
+      12953
     ]
   ],
   "happier.agent.copilot": [
@@ -13096,16 +13097,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       5571
     ],
     [
-      12850,
-      12850
+      12851,
+      12851
     ],
     [
-      12865,
-      12866
+      12866,
+      12867
     ],
     [
-      12937,
-      12937
+      12938,
+      12938
     ]
   ],
   "happier.agent.droid": [
@@ -13122,12 +13123,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       5789
     ],
     [
-      12851,
-      12851
+      12852,
+      12852
     ],
     [
-      12867,
-      12868
+      12868,
+      12869
     ]
   ],
   "happier.agent.fx": [
@@ -13140,12 +13141,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       540
     ],
     [
-      12852,
-      12852
+      12853,
+      12853
     ],
     [
-      12869,
-      12870
+      12870,
+      12871
     ]
   ],
   "happier.agent.gemini": [
@@ -13168,12 +13169,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       7217
     ],
     [
-      12853,
-      12853
+      12854,
+      12854
     ],
     [
-      12871,
-      12872
+      12872,
+      12873
     ]
   ],
   "happier.agent.kimi": [
@@ -13186,12 +13187,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       7334
     ],
     [
-      12854,
-      12854
+      12855,
+      12855
     ],
     [
-      12873,
-      12874
+      12874,
+      12875
     ]
   ],
   "happier.agent.muse": [
@@ -13208,8 +13209,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       8130
     ],
     [
-      12855,
-      12855
+      12856,
+      12856
     ]
   ],
   "happier.agent.ohmypi": [
@@ -13218,8 +13219,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       592
     ],
     [
-      12938,
-      12942
+      12939,
+      12943
     ]
   ],
   "happier.agent.pi": [
@@ -13228,8 +13229,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       8151
     ],
     [
-      12943,
-      12950
+      12944,
+      12951
     ]
   ],
   "happier.analytics-views": [
@@ -13368,8 +13369,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       3195
     ],
     [
-      12981,
-      12988
+      12982,
+      12989
     ]
   ],
   "happier.design": [
@@ -14159,7 +14160,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
     ],
     [
       11286,
-      12841
+      12842
     ]
   ],
   "happier.voice.elevenlabs": [
@@ -14172,8 +14173,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       5804
     ],
     [
-      12953,
-      12969
+      12954,
+      12970
     ]
   ],
   "happier.voice.google": [
@@ -14186,8 +14187,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       7214
     ],
     [
-      12970,
-      12971
+      12971,
+      12972
     ]
   ],
   "happier.voice.openai": [
@@ -14200,8 +14201,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       8140
     ],
     [
-      12972,
-      12973
+      12973,
+      12974
     ]
   ],
   "happier.voice.openai-compat": [
@@ -14214,8 +14215,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       8150
     ],
     [
-      12974,
-      12975
+      12975,
+      12976
     ]
   ],
   "happier.voice.xai": [
@@ -14224,12 +14225,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       629
     ],
     [
-      12842,
-      12848
+      12843,
+      12849
     ],
     [
-      12976,
-      12976
+      12977,
+      12977
     ]
   ]
 });
