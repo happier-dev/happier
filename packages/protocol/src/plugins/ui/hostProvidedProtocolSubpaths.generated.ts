@@ -3082,6 +3082,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/sessions/continueWithReplay',
     '@happier-dev/protocol/sessions/control/checkpoints/index',
     '@happier-dev/protocol/sessions/control/checkpoints/v1',
+    '@happier-dev/protocol/sessions/control/commandResults',
     '@happier-dev/protocol/sessions/control/contract',
     '@happier-dev/protocol/sessions/control/errorCode',
     '@happier-dev/protocol/sessions/control/exactTurnCancellationV1',

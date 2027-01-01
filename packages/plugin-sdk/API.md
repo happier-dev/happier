@@ -3508,6 +3508,7 @@
 | `./protocol` | `projectNativeJsonValueForTransport` | value | any |
 | `./protocol` | `readAccountLocalCheckoutChoiceV1` | value | any |
 | `./protocol` | `readArtifactBodyEditionFactsV1` | value | any |
+| `./protocol` | `readArtifactOpenableContentBodyVersion` | value | any |
 | `./protocol` | `readDeploymentArtifactJsonBodyV1` | value | any |
 | `./protocol` | `readDeploymentDomainArtifactV1` | value | any |
 | `./protocol` | `readDeploymentDomainServingUrlV1` | value | any |

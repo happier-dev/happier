@@ -3083,6 +3083,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/sessions/continueWithReplay': () => require('@happier-dev/protocol/sessions/continueWithReplay'),
     '@happier-dev/protocol/sessions/control/checkpoints/index': () => require('@happier-dev/protocol/sessions/control/checkpoints/index'),
     '@happier-dev/protocol/sessions/control/checkpoints/v1': () => require('@happier-dev/protocol/sessions/control/checkpoints/v1'),
+    '@happier-dev/protocol/sessions/control/commandResults': () => require('@happier-dev/protocol/sessions/control/commandResults'),
     '@happier-dev/protocol/sessions/control/contract': () => require('@happier-dev/protocol/sessions/control/contract'),
     '@happier-dev/protocol/sessions/control/errorCode': () => require('@happier-dev/protocol/sessions/control/errorCode'),
     '@happier-dev/protocol/sessions/control/exactTurnCancellationV1': () => require('@happier-dev/protocol/sessions/control/exactTurnCancellationV1'),
