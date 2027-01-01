@@ -929,27 +929,33 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
     });
 
+    /** The Home has the answer that came after the wait for it ended. */
+    const holdLateAnswer = (localId: string, answer: string) => {
+        const path = `/v2/sessions/${TARGET}/messages/by-local-id/${localId}`;
+        const turnId = 'late-turn';
+        home.answer(held.serverId, path, { body: { message: {
+            id: 'late-input', seq: 1, localId, createdAt: 1, updatedAt: 1, acceptedTurnId: turnId,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Tell me the result' } } },
+            turn: { turnId, status: 'completed', startedAt: 1, updatedAt: 2, terminalAt: 2,
+                transcriptAnchors: { startUserMessageSeq: 1, endSeqInclusive: 2, finalAssistantMessageSeq: 2 } },
+        } } });
+        home.answer(held.serverId, `/v1/sessions/${TARGET}/messages`, { body: {
+            hasMore: false, nextAfterSeq: null, messages: [{
+                id: 'late-answer', seq: 2, localId: null, sidechainId: null, createdAt: 2, updatedAt: 2,
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'claude', data: { type: 'text', text: answer } } } },
+            }],
+        } });
+        return path;
+    };
+
     it.each(['ready before timeout', 'stop before timeout', 'stop after timeout', 'ready after timeout'] as const)(
         'settles a Hosted wait with %s', async order => {
             await home.setActionPolicy(held.serverId, 'session.message.send', 'voice', 'allowed');
             const address = { serverId: held.serverId, sessionId: TARGET };
             const timeout = held.holdSessionReplyTimeout(TARGET);
-            const path = `/v2/sessions/${TARGET}/messages/by-local-id/${timeout.localId}`;
-            const initialReads = home.requestsFor(path).length;
             const answer = 'The migration check failed.';
-            const turnId = 'late-turn';
-            home.answer(held.serverId, path, { body: { message: {
-                id: 'late-input', seq: 1, localId: timeout.localId, createdAt: 1, updatedAt: 1, acceptedTurnId: turnId,
-                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Tell me the result' } } },
-                turn: { turnId, status: 'completed', startedAt: 1, updatedAt: 2, terminalAt: 2,
-                    transcriptAnchors: { startUserMessageSeq: 1, endSeqInclusive: 2, finalAssistantMessageSeq: 2 } },
-            } } });
-            home.answer(held.serverId, `/v1/sessions/${TARGET}/messages`, { body: {
-                hasMore: false, nextAfterSeq: null, messages: [{
-                    id: 'late-answer', seq: 2, localId: null, sidechainId: null, createdAt: 2, updatedAt: 2,
-                    content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'claude', data: { type: 'text', text: answer } } } },
-                }],
-            } });
+            const path = holdLateAnswer(timeout.localId, answer);
+            const initialReads = home.requestsFor(path).length;
             const reply = await held.inReply('sendSessionMessage', { sessionTitle: null, message: 'Tell me the result', reply: 'wait' }, true);
             expect(await reply.answer).toMatchObject({ status: 'success', output: { status: 'awaiting_reply' } });
             try {
@@ -970,6 +976,38 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
             } finally {
                 timeout.release();
             }
+        },
+    );
+
+    it.each(['ready before timeout', 'ready after timeout'] as const)(
+        'says where an approved message went and reads its late answer with %s', async order => {
+            await held.end();
+            voiceHooks.onVoiceStopped();
+            held = await startCall({ unnamed: false });
+            await home.setActionPolicy(held.serverId, 'session.message.send', 'voice', 'ask');
+            const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
+            const { settings, applySettingsLocal } = storage.getState();
+            applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: { ...settings.voice,
+                privacy: { ...settings.voice.privacy, shareSessionSummary: true } } }, settings));
+            const address = { serverId: held.serverId, sessionId: TARGET };
+            const timeout = held.holdSessionReplyTimeout(TARGET);
+            onTestFinished(() => { timeout.release(); voiceHooks.onVoiceStopped(); });
+            const answer = 'The migration check failed.';
+            holdLateAnswer(timeout.localId, answer);
+            await held.inReply('sendSessionMessage', { sessionTitle: TARGET_TITLE, message: 'Tell me the result', reply: 'wait' }, true);
+            const approving = (await held.card()).approve();
+            await vi.waitFor(() => expect(held.received).toHaveLength(1));
+            if (order === 'ready before timeout') await voiceHooks.onReady(address);
+            expect(held.told).toEqual([]);
+            timeout.release();
+            await approving;
+            await vi.waitFor(() => expect(held.told.length).toBeGreaterThan(0));
+            expect(held.told[0]?.text).toContain(t('voiceSurface.sessionSendQueued', { title: TARGET_TITLE }));
+            expect(held.told[0]?.text).toContain(t('session.askRecord.noAnswerYet'));
+            if (order === 'ready after timeout') await voiceHooks.onReady(address);
+            await vi.waitFor(() => expect(held.told).toHaveLength(2));
+            expect(held.told[1]?.text).toContain(answer);
+            expect(held.received).toHaveLength(1);
         },
     );
 

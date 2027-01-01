@@ -928,6 +928,12 @@ export function createVoiceToolHandlers(
         ...(signal ? { signal } : {}),
       }, ctx?.turnOrigin, deps.playHostText, { ledger: resolveDecisionLedger(), personTurnSeq: ctx?.personTurnSeq,
         ...(heldItem ? { reviewOnCard: true } : {}), ...(waitingRequests || ctx?.approvalStaysWithCaller ? {} : { unasked: true }) }, ctx);
+    const nameTimedOutRecipient = <Result extends ActionExecuteResult>(result: Result): Result => {
+      const timeout = result.ok ? undefined : readSessionReplyTimeoutFailureDetailsV1(result);
+      const target = timeout?.inputMessageRef?.session ?? actionSessionAddress;
+      const title = timeout && target ? readSendRecipientTitle(target) : '';
+      return title && !result.ok ? { ...result, details: { ...asPlainObject(result.details), title } } : result;
+    };
     let res: Awaited<ReturnType<typeof invoke>>;
     try {
       if (!heldItem?.success && waitingRequests && decidesApproval
@@ -955,7 +961,7 @@ export function createVoiceToolHandlers(
           : null;
         res = await waitingRequests.follow({ actionId, input: actionInput, target: actionSessionAddress ?? gitTarget,
           signal: ctx?.signal, stopSignal: ctx?.stopSignal,
-          cardKey: actionRequestId, once: true, run: async ({ signal, ask, onSending, onSessionReplyAwaited }) => {
+          cardKey: actionRequestId, once: true, run: async ({ signal, ask, isWanted, onSending, onSessionReplyAwaited }) => {
             const result = await invoke(undefined, signal);
             if (result.voiceApprovalGuidance === undefined || !isVoiceActionApprovalPending(result.ok ? result.result : null)) return result;
             const [{ settleAskedAction }, { resolveDefaultActionInvocationServerId }, { readSpokenApprovalQuestion }] = await Promise.all([
@@ -970,6 +976,14 @@ export function createVoiceToolHandlers(
               if (sends && input?.reply === 'wait' && actionSessionAddress) onSessionReplyAwaited(actionSessionAddress);
             };
             return askedOn ? settleAskedAction({ result, actionId, requestId: actionRequestId, scope: { serverId: askedOn }, ask, onAnswered,
+              onSettled: (settled, account) => {
+                if (!sends || !actionSessionAddress) return settled;
+                // The Machine sent the approved message, so the App notes here which answer is still owed.
+                if (isWanted() && asPlainObject(input?.recipient)?.kind !== 'execution_run') {
+                  voiceHooks.trackSessionMessageSend(actionSessionAddress, account)(settled);
+                }
+                return nameTimedOutRecipient(settled);
+              },
               ...(result.voiceApprovalGuidance === 'spoken_decision' ? { readSpokenQuestion: (artifactId, account) => readSpokenApprovalQuestion({
                 artifactId, account, input: actionInput, prefs: readVoicePrivacySettings(storage.getState().settings) }) } : {}) }) : result;
           } });
@@ -1029,14 +1043,7 @@ export function createVoiceToolHandlers(
         }
       }
     }
-    if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && !res.ok) {
-      const timeout = readSessionReplyTimeoutFailureDetailsV1(res);
-      const target = timeout?.inputMessageRef?.session ?? actionSessionAddress;
-      if (timeout && target) {
-        const title = readSendRecipientTitle(target);
-        if (title) res = { ...res, details: { ...asPlainObject(res.details), title } };
-      }
-    }
+    if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) res = nameTimedOutRecipient(res);
     res = await includeBrowserReview(actionId, actionInput, res);
     if (isVoiceApprovalLookup(actionId)) recordVoiceSpokenDecisionRequestsFromResult(resolveDecisionLedger(), actionId, res);
     if (!res.ok && actionId === 'session.spawn_new' && res.errorCode === VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE) {

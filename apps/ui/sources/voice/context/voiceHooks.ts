@@ -578,7 +578,7 @@ export const voiceHooks = {
       else if (!hasAnswer && !stopped && awaiting.owed) {
         const owed = stopSignal ? { ...awaiting.owed, stopSignal } : awaiting.owed;
         voiceAttemptSessionWatches.set(key, owed);
-        if (awaiting.ready && stopSignal) fireAndForget(reportOwedSessionAnswer(address, key, owed),
+        if (awaiting.ready) fireAndForget(reportOwedSessionAnswer(address, key, owed),
           { tag: 'voice.owedSessionAnswer', logError: false });
       } else voiceAttemptSessionWatches.delete(key);
     };

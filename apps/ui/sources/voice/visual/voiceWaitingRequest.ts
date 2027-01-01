@@ -245,6 +245,8 @@ export async function settleAskedAction(input: Readonly<{
     ask: AskVoiceApproval;
     /** The person's answer is in, wherever it was given. What they approved can still run for a while. */
     onAnswered(): void;
+    /** How the approved Action ended on the Machine that ran it, before anybody is told. */
+    onSettled?(result: ActionExecuteResult, account: LazyActionAccountContext['accountOnlyLifetime']): ActionExecuteResult;
     /** What to ask aloud, when the person's spoken yes is enough for this request. */
     readSpokenQuestion?(artifactId: string, account: LazyActionAccountContext): Promise<SpokenApprovalQuestion>;
 }>): Promise<ActionExecuteResult> {
@@ -256,7 +258,7 @@ export async function settleAskedAction(input: Readonly<{
     const scope = expected ?? account.accountLifetime.scope;
     try {
         const signal = input.ask(outcome.artifactId, scope, await readSpokenQuestion?.(outcome.artifactId, account).catch(() => ({ full: t('voiceSurface.approvalDetailsOnScreen'), short: null })));
-        return await waitForDeferredActionResult({ result, actionId: input.actionId, requestId: input.requestId,
+        const settled = await waitForDeferredActionResult({ result, actionId: input.actionId, requestId: input.requestId,
             lifetime: account.accountLifetime, signal: signal || undefined,
             async fetchArtifact(id, reading) {
                 const artifact = await account.fetchArtifact(id, { signal: reading, prepareRecipientKeys: false });
@@ -265,6 +267,7 @@ export async function settleAskedAction(input: Readonly<{
                 return artifact;
             },
         });
+        return input.onSettled?.(settled, account.accountOnlyLifetime) ?? settled;
     } finally {
         account.dispose();
     }
