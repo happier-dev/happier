@@ -59,6 +59,7 @@ export async function stopExecutionRun(args: Readonly<{
   getNowMs: () => number;
   finishRun: FinishExecutionRun;
   onPublicStateUpdated?: (runId: string) => void;
+  onSessionInputReleased?: () => void;
   onStopped?: (run: ExecutionRunState) => Promise<void>;
   personStop?: Readonly<{ recordTranscript: (run: ExecutionRunState, turnId: string, finishedAtMs: number) => Promise<void> }>;
 }>): Promise<ExecutionRunStopResult> {
@@ -181,6 +182,7 @@ export async function stopExecutionRun(args: Readonly<{
     if (ctrl?.kind === 'backend') {
       // Output behind a message Home has not confirmed waits on this same barrier.
       await releaseExecutionRunSessionInput(ctrl);
+      args.onSessionInputReleased?.();
       const pendingWorkflowFacts = readExecutionRunControllerHostBarrier(ctrl);
       // What an ended turn could not store is told where it failed. The Run ends all the same.
       if (pendingWorkflowFacts) await pendingWorkflowFacts.catch(() => undefined);

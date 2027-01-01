@@ -1737,6 +1737,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           ? this.preparePersonInputReports(run, controller, localId) : undefined;
       },
       beforeNativeInputDispatch: (localId, steer, afterAcceptance) => {
+        host.session.markPendingProviderInputDispatched?.([localId]);
         const incumbentAcceptance = controller.pendingInputAcceptance ?? 'accepted';
         const anchor = consumer.awaitAcceptedUserAnchor(localId);
         if (afterAcceptance) void anchor.then(result => { if (result === 'accepted') afterAcceptance(); });
@@ -7309,6 +7310,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         finishRun: (id, status, result, meta) =>
           this.finishRun(id, status, result, meta, pendingReturn),
         onPublicStateUpdated: (updatedRunId) => this.emitPublicStateUpdated(updatedRunId),
+        ...(intent === 'explicit_stop' ? {
+          onSessionInputReleased: () => this.sessionInteractionHost?.session.settleStoppedExecutionRunPendingInput?.(runId),
+        } : {}),
         ...(intent === 'session_closed' ? {} : {
           onStopped: async (run: ExecutionRunState) => await this.emitLifecycleHookEvent({
             eventId: 'executionRun.stopped',

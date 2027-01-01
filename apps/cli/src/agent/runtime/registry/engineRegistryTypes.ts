@@ -181,6 +181,8 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
         | 'listExecutionRunPendingDeliveryStatuses'
         | 'readWhetherPersonStoppedSinceInput'
         | 'blockExecutionRunPendingDelivery'
+        | 'settleStoppedExecutionRunPendingInput'
+        | 'markPendingProviderInputDispatched'
         | 'hasPendingProviderInput'
         | 'repeatUntilHomeAnswers'
         | 'getCommittedUserMessageSeq'

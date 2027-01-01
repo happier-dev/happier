@@ -27,6 +27,8 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { waitForSessionMessageReplySettled } from '@/session/services/sessionMessageReply';
 import { buildTrustedHostSessionInputAdmissionV1, SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2, SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
+import { withClaudeEngine } from '@/testkit/engines/claude';
+import { openSession } from '@/testkit/engines/host';
 import { openServedSessionDataEncryptionKey } from '@/api/client/openSessionDataEncryptionKey';
 import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -305,7 +307,8 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
   }, reviewComments?: ReturnType<typeof createReviewRunCommentService>, runtimeAccountId = resolution?.runtimeAccountId,
   resolveComposerAttachmentForDispatch?: NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['resolveComposerAttachmentForDispatch'],
   returnHome?: { credentials: StoredCredentials; origin: string },
-  checkConnectedServicesGenerationCurrent?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['checkConnectedServicesGenerationCurrent']) {
+  checkConnectedServicesGenerationCurrent?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['checkConnectedServicesGenerationCurrent'],
+  parentAgentId: 'claude' | 'codex' = 'claude') {
   const reviewer = reviewerRole ? resolveExecutionRunRoleV1({ roleId: 'reviewer',
     accountRoleOverrides: { status: 'ready', overrides: {} } }) : undefined;
   if (reviewerRole && !reviewer) throw new Error('Expected the reviewer role');
@@ -360,8 +363,10 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
       resolveComposerAttachmentForDispatch,
       ...(returnHome ? { readOwnerAccountCredentials: async () => returnHome.credentials } : {}),
       // Parent Agent configuration is an external runtime observation; child selection stays real.
-      readAppliedChildSelection: async () => ({ status: 'applied' as const, backendTarget: { kind: 'builtInAgent' as const, agentId: 'claude' },
-        modelId: resolution?.parentModelId === undefined ? getAgentStaticModels('claude', { catalogOnly: true })[0]!.id : resolution.parentModelId,
+      readAppliedChildSelection: async () => ({ status: 'applied' as const, backendTarget: { kind: 'builtInAgent' as const, agentId: parentAgentId },
+        modelId: resolution?.parentModelId === undefined
+          ? getAgentStaticModels(parentAgentId, { catalogOnly: true })[0]?.id ?? null
+          : resolution.parentModelId,
         connectedServices: null }),
       session: parentSession ?? {
         sessionId,
@@ -1439,6 +1444,172 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       } finally { await home.close(); }
     }, 40_000,
   );
+
+  it.each((['claude', 'codex'] as const).flatMap(agentId =>
+    (['before result', 'before queue', 'queued locally', 'handed to Agent'] as const).map(stopAt => ({ agentId, stopAt })),
+  ))('settles the reopened claim on Stop for $agentId while $stopAt', async ({ agentId, stopAt }) => {
+    const home = await createProtectedFirstInputHomeHarness();
+    const localId = 'reopened-pending-input';
+    const claimRequest = Promise.withResolvers<void>();
+    const claimReply = Promise.withResolvers<void>();
+    const preparation = Promise.withResolvers<void>();
+    let claims = 0;
+    let replacementClaimRequested = false;
+    let preparationHeld = false;
+    let generationChecks = 0;
+    let away = false;
+    try {
+      const attachment = ComposerAttachmentInputV1Schema.parse({
+        v: 1, instanceId: 'review-quote', attachment: { pluginId: 'happier.review', localId: 'comment' },
+        key: 'quote', value: { comment: 'Quoted review detail' }, presentation: { label: 'Review', typeLabel: 'Comment' },
+      });
+      const session = await home.createSession('', { enqueueImmediately: false, pairedTerminal: true,
+        executionRunPending: true, hostReturnedAnswers: true,
+        transformSessionInputBeforeCommit: async payload => ({ ...payload, preparedComposerAttachments: [attachment] }),
+        async deliverSocketReply({ event, response }) {
+          if (event === SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2
+            && response && typeof response === 'object' && 'message' in response
+            && response.message && typeof response.message === 'object' && 'localId' in response.message
+            && response.message.localId === localId && ++claims === 2) {
+            await claimReply.promise;
+          }
+          return response;
+        },
+        beforeSocketRequest(event) {
+          if (claims === 1 && event === SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2) {
+            replacementClaimRequested = true;
+            return claimRequest.promise;
+          }
+        },
+      });
+      const homeGet = vi.mocked(axios.get).getMockImplementation()!;
+      const http = vi.spyOn(axios, 'get');
+      const { sessionId } = session;
+      let stopBeforeQueue: (() => void) | undefined;
+      let stoppedBeforeQueue: ReturnType<ExecutionRunHostBridge['stop']> | undefined;
+      let heldBeforeQueue: boolean | undefined;
+      if (stopAt === 'before queue') {
+        const bind = session.client.bindExecutionRunPendingInput.bind(session.client);
+        vi.spyOn(session.client, 'bindExecutionRunPendingInput').mockImplementation(binding => {
+          const port = bind(binding);
+          return {
+            ...port,
+            materializeNextPendingMessageSafely: options => port.materializeNextPendingMessageSafely({
+              ...options,
+              onDiagnosticPhase: phase => {
+                options?.onDiagnosticPhase?.(phase);
+                if (phase === 'materialize.input_admission' && claims === 2 && !stoppedBeforeQueue) {
+                  heldBeforeQueue = session.client.hasPendingProviderInput(localId);
+                  stopBeforeQueue?.();
+                }
+              },
+            }),
+          };
+        });
+      }
+      const { manager, runs } = createHarness(false, false, undefined, sessionId, session.client,
+        undefined, undefined, undefined, undefined, undefined, async () => {
+          if (stopAt === 'queued locally' && claims === 2) {
+            preparationHeld = true;
+            await preparation.promise;
+          }
+          return { attachments: [{ instanceId: attachment.instanceId, status: 'ready', context: 'Quoted review detail' }] };
+        }, undefined, async () => ({ current: ++generationChecks > 1 }), agentId);
+      session.client['executionRunPendingTargetListeners'].clear();
+      const native = createNativeSessionBoundary(() => 'provider-run', (input, accept) => {
+        if (!input.inputIds.includes(localId)) accept();
+      });
+      nativeOpen.mockImplementation(request => native.open(request));
+      try {
+        const { runId } = await manager.start({ sessionId, cwd: directory, instructions: 'starter', intent: 'agent',
+          backendTarget: { kind: 'builtInAgent', agentId }, permissionMode: 'read_only',
+          retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', localInputId: 'start-starter' });
+        await vi.waitFor(() => expect(native.inputs.map(input => input.inputIds)).toEqual([['start-starter']]), { timeout: 5000 });
+        native.complete('Initial answer');
+        await vi.waitFor(() => expect(manager.getPublic(runId)).toMatchObject({
+          status: 'running', turnInFlight: false, inputTurns: { last: { state: 'completed' } },
+        }), { timeout: 5000 });
+        const run = runs.get(runId)!;
+        runs.set(runId, { ...run, launch: { ...run.launch, cwd: directory,
+          connectedServicesRegistration: { runKey: runId, materializationKey: 'before-rotation' },
+        } });
+        const pendingPath = `/v2/sessions/${sessionId}/execution-runs/${runId}/pending`;
+        http.mockImplementation(async (url, ...args) => {
+          if (away && new URL(String(url)).pathname === pendingPath) {
+            throw Object.assign(new Error('Home is unavailable'), { isAxiosError: true, response: { status: 503 } });
+          }
+          return await homeGet(url, ...args);
+        });
+        expect(await session.client.enqueueSessionUserMessageWithDisposition({ localId, text: localId,
+          recipient: { kind: 'execution_run', runId }, requestedAction: { v: 1, kind: 'enqueue' },
+          meta: { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: { v: 1, composerAttachments: [attachment] } },
+        })).toMatchObject({ status: 'accepted' });
+        await vi.waitFor(() => expect(replacementClaimRequested).toBe(true), { timeout: 8000 });
+        expect(native.opens.map(open => open.kind)).toEqual(['create', 'resume']);
+        away = true;
+        await expect(manager.reconcilePendingExecutionRunTarget(runId)).rejects.toMatchObject({ response: { status: 503 } });
+        claimRequest.resolve();
+        await vi.waitFor(() => expect(claims).toBe(2), { timeout: 8000 });
+        const stop = () => manager.stop(runId, manager.get(runId), { stoppedByPerson: true });
+        expect(await session.readPending()).toEqual([expect.objectContaining({ localId, deliveryState: 'delivering' })]);
+        stopBeforeQueue = () => { stoppedBeforeQueue = stop(); };
+        if (stopAt !== 'before result') claimReply.resolve();
+        if (stopAt === 'before queue') {
+          await vi.waitFor(() => expect(heldBeforeQueue).toBe(false), { timeout: 5000 });
+        }
+        if (stopAt === 'queued locally') await vi.waitFor(() => expect(preparationHeld).toBe(true), { timeout: 5000 });
+        if (stopAt === 'handed to Agent') await vi.waitFor(() => expect(native.inputs).toHaveLength(2), { timeout: 5000 });
+        expect(session.client.hasPendingProviderInput(localId)).toBe(stopAt === 'queued locally' || stopAt === 'handed to Agent');
+        expect(native.inputs.map(input => input.inputIds)).toEqual(stopAt === 'handed to Agent'
+          ? [['start-starter'], [localId]] : [['start-starter']]);
+
+        expect(await (stoppedBeforeQueue ?? stop())).toMatchObject({ ok: true });
+        expect(manager.getPublic(runId)).toMatchObject({ status: 'cancelled' });
+        away = false;
+        claimReply.resolve();
+        preparation.resolve();
+        await vi.waitFor(async () => expect(await session.readPending()).toEqual([expect.objectContaining({
+          localId, deliveryState: 'blocked',
+          deliveryBlockedReason: stopAt === 'handed to Agent' ? 'delivery_outcome_uncertain' : 'session_input_target_unavailable',
+        })]), { timeout: 8000 });
+        expect(native.inputs.map(input => input.inputIds)).toEqual(stopAt === 'handed to Agent'
+          ? [['start-starter'], [localId]] : [['start-starter']]);
+        if (agentId === 'codex' && stopAt === 'queued locally') {
+          const unsubscribe = session.client.subscribeExecutionRunPendingTarget(id => manager.reconcilePendingExecutionRunTarget(id));
+          try {
+            const refusedLocalId = await session.enqueueOwnerInput('To the stopped Run', undefined, undefined,
+              { v: 1, kind: 'enqueue' }, { runId, localId: 'after-stop' });
+            await vi.waitFor(async () => expect((await session.readPending()).find(row => row.localId === refusedLocalId))
+              .toMatchObject({ deliveryState: 'blocked', deliveryBlockedReason: 'session_input_target_unavailable' }), { timeout: 5000 });
+            await withClaudeEngine(async engine => {
+              const foreground = await openSession(engine, null, undefined, undefined, session);
+              try {
+                const foregroundLocalId = await session.enqueueOwnerInput('To the foreground Session');
+                await vi.waitFor(() => expect(engine.vendor.prompts.map(prompt => prompt.text))
+                  .toEqual(['To the foreground Session']), { timeout: 5000 });
+                await engine.vendor.say('Foreground answer');
+                await engine.vendor.finishTurn();
+                await vi.waitFor(async () => {
+                  const rows = await session.readTranscript();
+                  expect(rows.filter(row => row.localId === foregroundLocalId))
+                    .toMatchObject([{ deliveryResolution: { kind: 'provider_accepted' } }]);
+                  expect(rows.filter(row => JSON.stringify(row.content).includes('Foreground answer'))).toHaveLength(1);
+                }, { timeout: 5000 });
+                expect(engine.vendor.prompts.map(prompt => prompt.text)).toEqual(['To the foreground Session']);
+              } finally { await foreground.dispose(); }
+            });
+          } finally { unsubscribe(); }
+        }
+      } finally {
+        claimRequest.resolve();
+        claimReply.resolve();
+        preparation.resolve();
+        http.mockImplementation(homeGet);
+        await manager.dispose();
+        await session.close();
+      }
+    } finally { await home.close(); }
+  }, 35_000);
 
   it('leaves a resting bounded Run closed when its queued return was removed before claim, including after reconnect', async () => {
     const harness = createHarness();

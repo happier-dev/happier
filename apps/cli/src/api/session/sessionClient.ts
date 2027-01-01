@@ -7609,6 +7609,24 @@ export class ApiSessionClient extends EventEmitter {
         return result.didUpdate;
     }
 
+    /** Settle the inputs still held by a Run consumer after its explicit Stop. */
+    settleStoppedExecutionRunPendingInput(runId: string): void {
+        for (const [localId, binding] of this.executionRunPendingCustody) {
+            if (binding.recipient.runId !== runId || binding.isCurrent()
+                || this.terminalPendingSettlementLocalIds.has(localId)) continue;
+            const reason = this.dispatchedPendingProviderInputLocalIds.has(localId)
+                ? 'delivery_outcome_uncertain' : 'session_input_target_unavailable';
+            void this.repeatUntilHomeAnswers(`execution-run-stop:${runId}:${localId}`, async () => {
+                await this.blockExecutionRunPendingDelivery(runId, localId, undefined, reason);
+                if (this.executionRunPendingCustody.get(localId) !== binding) return;
+                this.deletePendingProviderInputLocalState(localId);
+                this.executionRunPendingCustody.delete(localId);
+            }).catch(error => logger.debug('[pendingQueue] failed to settle stopped Run input', {
+                sessionId: this.sessionId, runId, localId, error: serializeAxiosErrorForLog(error),
+            }));
+        }
+    }
+
     /** Runs one exchange with the Home in the Session's publication order, again after each lost connection. */
     async repeatUntilHomeAnswers(id: string, exchange: (signal?: AbortSignal) => Promise<void>,
         options?: Readonly<{ signal: AbortSignal; shouldRetry: (error: unknown) => boolean }>): Promise<void> {
@@ -7961,10 +7979,8 @@ export class ApiSessionClient extends EventEmitter {
      * Persists the host-normalized outcome for one exact claimed Pending row. Provider-specific
      * evidence classification and terminal monotonicity stay in the host normalizer.
      */
-    private ownsExecutionRunPendingSettlement(binding: ExecutionRunPendingInputBinding, localId: string, finalRefusal: boolean): boolean {
-        // A final before-effect refusal settles the old claim even after the
-        // Run stops. The exact local custody must still be held by its binding.
-        return this.executionRunPendingCustody.get(localId) === binding && (finalRefusal || binding.isCurrent());
+    private ownsExecutionRunPendingSettlement(binding: ExecutionRunPendingInputBinding, localId: string, terminalEvidence: boolean): boolean {
+        return this.executionRunPendingCustody.get(localId) === binding && (terminalEvidence || binding.isCurrent());
     }
 
     private isPendingProviderInputSettlementOperationCurrent(
@@ -7972,12 +7988,14 @@ export class ApiSessionClient extends EventEmitter {
         localId: string,
         finalRefusal = false,
     ): boolean {
+        // Evidence already admitted under this exact claim can finish after the consumer stops.
+        const terminal = finalRefusal || this.terminalPendingSettlementLocalIds.get(localId)?.kind === 'accepted';
         return !this.closed
             && !authority.abortSignal.aborted
             && authority.socket === this.socket
             && authority.socket.connected === true
             && authority.sessionConnectionEpoch === this.sessionConnectionEpoch
-            && (!authority.executionRun || this.ownsExecutionRunPendingSettlement(authority.executionRun, localId, finalRefusal))
+            && (!authority.executionRun || this.ownsExecutionRunPendingSettlement(authority.executionRun, localId, terminal))
             && this.materializationRuntime.hasPendingQueueMaterializedLocalId(localId);
     }
 
