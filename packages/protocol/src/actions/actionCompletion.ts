@@ -687,7 +687,7 @@ export function createDeploymentDeployActionCompletionV1(resultSchema: z.ZodMini
     immediateResultSchema: completedResultSchema,
     terminalFailure: failure => {
       const details = DeploymentExecutionFailureDetailsV1Schema.safeParse(failure.details);
-      return details.success && details.data.failure.phase === 'build' && details.data.failure.code === failure.errorCode
+      return details.success && details.data.failure.code === failure.errorCode
         && !isActionOutcomeUnknownErrorCodeV1(failure.errorCode);
     },
     terminalOutputSchema: lazyZodSchema(() => z.union([completedResultSchema, ActionOperationCompletionOutputV1Schema])),

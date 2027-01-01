@@ -334,13 +334,26 @@ it('settles pre-effect deployments.deploy target refusal as failed/interrupted w
   expect(deployCalls).toBe(1);
 });
 
+const settledRestoreRefusal = {
+  ok: false,
+  errorCode: 'deployment_source_unavailable',
+  error: 'deployment_source_unavailable (restore)',
+  details: {
+    serverId: 'home', environmentId: 'prod-env', targetLinkId: 'prod-target', deploymentId: 'join-deploy',
+    logsAvailable: false, failure: { code: 'deployment_source_unavailable', phase: 'restore' },
+  },
+} satisfies ActionExecuteFailure;
+
 it.each([
   ['the connection closes before the reply', new Error('Connection closed before the Deploy reply')],
   ['missing effectAttempted', { ok: false, errorCode: 'native_failed', error: 'rate limited' } satisfies ActionExecuteFailure],
   ['effectAttempted true', { ok: false, errorCode: 'native_failed', error: 'rate limited', effectAttempted: true } satisfies ActionExecuteFailure],
   ['action_failed with effectAttempted false', { ok: false, errorCode: 'action_failed', error: 'action_failed', effectAttempted: false } satisfies ActionExecuteFailure],
   ['outcome_unknown with effectAttempted false', { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', effectAttempted: false } satisfies ActionExecuteFailure],
-] as const)('keeps deployments.deploy failure in outcome_uncertain when %s and never replays', async (_label, failure) => {
+  ['settled missing-folder restore', settledRestoreRefusal, 'failed'],
+  ['restore with no settled receipt', { ok: false, errorCode: settledRestoreRefusal.errorCode,
+    error: settledRestoreRefusal.error } satisfies ActionExecuteFailure],
+] as const)('classifies the Deploy Workflow step for %s and never replays', async (_label, failure, lifecycle = 'outcome_uncertain') => {
   const machineId = 'deploy-machine';
   const input = DeploymentDeployInputV1Schema.parse({
     serverId: 'home',
@@ -403,10 +416,14 @@ it.each([
     authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const },
     originSessionId: 'origin',
   };
-  expect(await coordinator.run(runInput)).toMatchObject({ state: 'outcome_uncertain' });
-  expect(store.list().find(row => row.blockId === 'deploy')).toMatchObject({ lifecycle: 'outcome_uncertain' });
+  const first = await coordinator.run(runInput);
+  expect(store.list().find(row => row.blockId === 'deploy')).toMatchObject({ lifecycle,
+    ...(lifecycle === 'failed' ? { reason: settledRestoreRefusal.errorCode, result: settledRestoreRefusal.details } : {}),
+  });
+  if (lifecycle === 'outcome_uncertain') expect(first.state).toBe('outcome_uncertain');
+  else expect(first).toMatchObject({ state: 'failed', reason: settledRestoreRefusal.errorCode });
   expect(deployCalls).toBe(1);
-  expect(await coordinator.run(runInput)).toMatchObject({ state: 'outcome_uncertain' });
+  expect(await coordinator.run(runInput)).toMatchObject({ state: first.state });
   expect(deployCalls).toBe(1);
 });
 
