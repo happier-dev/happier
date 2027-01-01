@@ -2467,7 +2467,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 accountLifetime={props.accountLifetime}
                 repositoryRuns={repositorySource ? repositoryWindow : null}
                 {...(suiteRepository === undefined ? {} : { repository: suiteRepository })}
-                place={<WorkflowSuitePlace draftStore={draftStore} onChange={onChange} editable={documentEditable} whereRef={whereRef} testIDPrefix={testIDPrefix}
+                place={<WorkflowSuitePlace draftStore={draftStore} onChange={onChange} editable={documentEditable} whereRef={whereRef} testIDPrefix={testIDPrefix} project={suiteRepository?.project}
                     target={{ accountLifetime: props.accountLifetime, target: props.projectTarget, machineName: props.machineName,
                         machineHomeDir: props.composerScope.kind === 'machine' ? props.composerScope.machineHomeDir : null,
                         ...(props.projectMachines === undefined ? {} : { machines: props.projectMachines }),

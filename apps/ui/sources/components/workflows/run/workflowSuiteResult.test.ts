@@ -29,6 +29,27 @@ describe('the tests of a suite', () => {
             [0, 'passed', null], [1, 'failed', 'test-pay-1-check']]);
     });
 
+    it.each([1, 2])('names rows from %i saved Run sizes before invocation rows are available', count => {
+        const rows = ([{ outcome: 'passed' }, { outcome: 'failed' }] as const).slice(0, count);
+        const { definition, memberResults } = createWorkflowSuiteRunFixture({
+            state: 'failed', tests: [{ id: 'pay', outcome: 'failed', rows }],
+        });
+        const blocks = definition.blocks.map(block => block.kind === 'loop' && block.repetition.kind === 'items'
+            ? { ...block, repetition: { ...block.repetition, items: {
+                kind: 'literal' as const, value: [
+                    { name: 'Phone', emulation: { kind: 'custom', width: 390, height: 844 } },
+                    { name: '900 x 700', emulation: { kind: 'custom', width: 900, height: 700 } },
+                ].slice(0, count),
+            } }, body: block.body.map(member => member.kind === 'workflow' ? { ...member, input: {
+                ...member.input, browser_size: { kind: 'item' as const, field: 'value' as const, path: ['emulation'] },
+            } } : member) } : block);
+        const tests = projectWorkflowSuiteTests({ definition: { ...definition, blocks }, settled: true,
+            memberResults, invocations: [], structure: new Map() });
+        expect(tests).toMatchObject([
+            { rowLabel: 'Phone', status: 'passed' }, { rowLabel: '900 x 700', status: 'failed' },
+        ].slice(0, count));
+    });
+
     it('keeps a test nobody asked for apart from one the Run never reached', () => {
         const { tests, counts } = project({ state: 'failed', errorCode: 'workflow_not_set_up', sharedSetup: { stop: { code: 'command_failed' } },
             selection: { request: { kind: 'exact', tests: [{ blockId: 'a' }] }, testBlockIds: ['a', 'b'], tests: [{ blockId: 'a' }] },

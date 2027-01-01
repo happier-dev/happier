@@ -965,6 +965,73 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
     } finally { diagnosticRuntime.dispose(); await t.close(); }
   });
 
+  it('records one outside answer for a sized test and replays it in both Browsers', async () => {
+    const t = await setup();
+    try {
+      const file = 'sizes.har';
+      const url = t.address + '/record-sized';
+      const phone = { kind: 'custom', width: 390, height: 844 } as const;
+      const desktop = { kind: 'custom', width: 900, height: 700 } as const;
+      const open = t.leaf('open', 'browser.view.open', {
+        kind: 'openView', platform: 'web', engineOverride: 'managed',
+        target: { kind: 'externalUrl', targetId: 'page', url },
+      });
+      const child = t.def([
+        { ...open, input: { ...open.input, emulation: { kind: 'input', name: 'browser_size' } } },
+        automaticBrowserActions(t).list,
+      ], { purpose: 'test', inputs: [{ name: 'browser_size', valueType: 'json', required: false, default: phone }] });
+      const run = async (record: boolean, store: WorkflowCoordinatorStore, retain?: (recording: Recording) => void) => {
+        const service = { id: 'outside', name: 'Payments', origins: [t.address] };
+        const prepare = t.leaf('prepare', BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, {
+          rules: { v: 1, services: [record
+            ? { ...service, mode: 'passThrough', record: { file, expectedHash: 'absent' } }
+            : { ...service, mode: 'answers', recordingFile: file }] },
+        });
+        const suite = t.def([
+          { kind: 'group', id: 'setup', purpose: 'setup', body: [prepare] },
+          { kind: 'loop', id: 'sizes', repetition: { kind: 'items', execution: 'parallel', failurePolicy: 'collect_outcomes',
+            items: { kind: 'literal', value: [{ name: 'Phone', emulation: phone }, { name: 'Desktop', emulation: desktop }] } },
+            body: [{ kind: 'workflow', id: 'member', workflowRef: t.childRef,
+              input: { browser_size: { kind: 'item', field: 'value', path: ['emulation'] } } }],
+          },
+        ], { purpose: 'suite' });
+        const snapshot = await t.accept(suite, child, undefined, record ? randomUUID() : undefined);
+        return t.coordinator(store, undefined, undefined, retain).run({
+          ...snapshot, runId: randomUUID(), observesRunFromStart: true,
+        });
+      };
+      const opened: unknown[] = [];
+      const viewed = new Set<string>();
+      t.beforeOpenView(async input => {
+        if (input && typeof input === 'object' && 'emulation' in input) opened.push(input.emulation);
+      });
+      t.inspectOpenView(async (browserId, viewId) => {
+        await t.readBody(browserId, viewId, 'real service');
+        viewed.add(browserId);
+      });
+      const retained: Recording[] = [];
+      expect(await run(true, t.store, recording => retained.push(recording))).toMatchObject({ state: 'succeeded' });
+      expect(retained).toHaveLength(1);
+      try {
+        expect(await retained[0]?.finish()).toMatchObject({ status: 'saved', file });
+        const har = JSON.parse(await readFile(join(t.root, file), 'utf8'));
+        expect(har.log.entries.map((entry: { request: { url: string } }) => entry.request.url)).toContain(url);
+      } finally { retained[0]?.dispose(); }
+      expect(opened).toHaveLength(2);
+      expect(opened).toEqual(expect.arrayContaining([phone, desktop]));
+      expect(viewed.size).toBe(2);
+
+      opened.length = 0;
+      viewed.clear();
+      t.leaked.length = 0;
+      expect(await run(false, createInMemoryWorkflowCoordinatorStore())).toMatchObject({ state: 'succeeded' });
+      expect(opened).toHaveLength(2);
+      expect(opened).toEqual(expect.arrayContaining([phone, desktop]));
+      expect(viewed.size).toBe(2);
+      expect(t.leaked).not.toContain('/record-sized');
+    } finally { await t.close(); }
+  });
+
   it.each(['saved', 'lost verdict', 'Stop at verdict', 'completed with failures', 'write conflict'] as const)(
     'settles a recording through the production executor (%s)', async outcome => {
       const t = await setup();

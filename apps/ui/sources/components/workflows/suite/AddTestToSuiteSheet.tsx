@@ -18,12 +18,13 @@ import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workf
 import { getRepositoryWorkflow, updateRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
 import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
-import { addWorkflowSuiteTest, createWorkflowSuiteDraft, type WorkflowSuiteTestReference } from '@/sync/domains/workflows/workflowSuiteDraft';
+import { addWorkflowSuiteTest, createWorkflowSuiteDraft, type WorkflowSuiteTestAddResult, type WorkflowSuiteTestReference } from '@/sync/domains/workflows/workflowSuiteDraft';
 import { t } from '@/text';
 
 import { useRepositoryWorkflowCatalog } from '../library/useRepositoryWorkflowCatalog';
 import { useWorkflowReferenceLibrary } from '../presentation/workflowReferenceOptions';
 import { formatWorkflowProblemMessage } from '../presentation/workflowProblemPresentation';
+import { describeSuiteTestRefusal } from './suiteSizeRefusals';
 
 const TEST_ID = 'workflow-add-to-suite';
 
@@ -49,16 +50,19 @@ function newSuiteRoute({ lifetime, project }: Place, test: WorkflowSuiteTestRefe
             definitionDraftSeedId: storeWorkflowDefinitionDraftSeed({ name: '', draft: createWorkflowSuiteDraft(randomUUID(), [test]) }, lifetime) } };
 }
 
-/** Its tests stand inside other steps, where only the person can say which place is meant. */
-class SuiteNeedsItsSteps extends Error {}
+class SuiteTestAddRefused extends Error {
+    constructor(readonly refusal: Extract<WorkflowSuiteTestAddResult, { kind: 'unavailable' }>) {
+        super(refusal.reason);
+    }
+}
 
 /** The suite with the test in it; `null` when it stands there already. */
 function withTest(suite: Suite, definition: WorkflowDefinitionV1, test: WorkflowSuiteTestReference): WorkflowDefinitionV1 | null {
     if (listWorkflowSuiteTestsV1(definition).some(block => block.kind === 'workflow' && block.workflowRef === test.workflowRef)) return null;
     const draft = buildWorkflowEditorDraftFromDefinition({ draftId: suite.ref, name: suite.title, definition });
-    const next = addWorkflowSuiteTest(draft, test);
-    if (next === draft) throw new SuiteNeedsItsSteps();
-    return { ...definition, inputs: [...next.inputs], blocks: next.blocks };
+    const result = addWorkflowSuiteTest(draft, test);
+    if (result.kind === 'unavailable') throw new SuiteTestAddRefused(result);
+    return { ...definition, inputs: [...result.draft.inputs], blocks: result.draft.blocks };
 }
 
 /** Saves over the version just read: a change made meanwhile is refused by the suite's own revision check. */
@@ -107,7 +111,9 @@ function AddTestToSuiteSheet({ onClose, onOpen, test, lifetime, project }: Props
         } catch (error) {
             if (!lifetime.isCurrent()) return;
             setBusy(null);
-            void Modal.alert(suite.title, error instanceof SuiteNeedsItsSteps ? t('workflowSuites.page.addInSteps') : formatWorkflowProblemMessage(error));
+            // A size is the test's own matter, the steps are the suite's: the title names whichever it is.
+            if (error instanceof SuiteTestAddRefused) void Modal.alert(error.refusal.reason === 'unsupported_suite_layout' ? suite.title : test.name ?? suite.title, describeSuiteTestRefusal(error.refusal.reason));
+            else void Modal.alert(suite.title, formatWorkflowProblemMessage(error));
         }
     };
     const icon = (name: 'stack' | 'plus') => () => <Icon name={name} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;

@@ -147,6 +147,29 @@ describe('choosing which tests of a suite a start runs', () => {
         expect(onRun.mock.calls).toEqual([[undefined, []]]);
     });
 
+    it('names the two size choices for one test in the Tests chip', () => {
+        const { definition, memberResults } = createWorkflowSuiteRunFixture({
+            state: 'failed', tests: [{ id: 'pay', name: 'Pay', outcome: 'failed', rows: [{ outcome: 'passed' }, { outcome: 'failed' }] }],
+        });
+        const blocks = definition.blocks.map(block => block.kind === 'loop' && block.repetition.kind === 'items'
+            ? { ...block, repetition: { ...block.repetition, items: { kind: 'literal' as const, value: [
+                { name: 'Phone', emulation: { kind: 'custom', width: 390, height: 844 } },
+                { name: 'Desktop', emulation: { kind: 'custom', width: 900, height: 700 } },
+            ] } }, body: block.body.map(member => member.kind === 'workflow' ? { ...member, input: {
+                ...member.input, browser_size: { kind: 'item' as const, field: 'value' as const, path: ['emulation'] },
+            } } : member) } : block);
+        const popover = createWorkflowTestChoiceChip({
+            definition: { ...definition, blocks }, lastRun: { runId: 'run-last', results: memberResults }, calledNames: {},
+            choice: undefined, onChange: () => {}, locked: false, testID: CHIP,
+        }).collapsedOptionsPopover;
+        if (popover?.presentation !== 'list' || !popover.rootStep) throw new Error('Expected a list of tests');
+        const sizedOptions = popover.rootStep.sections.flatMap(section => section.kind === 'static' ? section.options : [])
+            .filter(option => option.id === '["pay",["pay-rows",0]]' || option.id === '["pay",["pay-rows",1]]');
+        expect(sizedOptions.map(({ label, accessibilityLabel }) => [label, accessibilityLabel])).toEqual([
+            ['Phone', 'Pay, Phone'], ['Desktop', 'Pay, Desktop'],
+        ]);
+    });
+
     it('offers what failed or could not be set up last time, and single data rows, by name', () => {
         const onChange = vi.fn();
         const read = (choice: Parameters<typeof createWorkflowTestChoiceChip>[0]['choice'], lastRun: Parameters<typeof createWorkflowTestChoiceChip>[0]['lastRun']) => {

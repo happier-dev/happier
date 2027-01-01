@@ -3,7 +3,7 @@ import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workfl
 import { workflowChildLists, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
-import { addSuiteTest, removeSuiteTest } from '@/sync/domains/workflows/workflowSuiteStartingState';
+import { readSuiteTestRows, sharedSuiteTestSteps } from '@/sync/domains/workflows/workflowSuiteTestGroups';
 
 import type { WorkflowSuiteTest } from '../run/workflowSuiteResult';
 
@@ -28,7 +28,12 @@ export function projectSuiteTestLines(draft: WorkflowEditorDraft, startingStepId
     const holdsTest = (block: WorkflowBlock): boolean => order.has(block.id)
         || workflowChildLists(block).some((list) => list.blocks.some(holdsTest));
     const lines: SuiteTestLine[] = [];
+    const sizes = readSuiteTestRows(draft).sizes?.block;
     const visit = (blocks: readonly WorkflowBlock[], depth: number) => blocks.forEach((block, index) => {
+        if (block === sizes) {
+            visit(sizes.body, depth);
+            return;
+        }
         const position = order.get(block.id) ?? null;
         const holds = position === null && holdsTest(block);
         const told = position === null && startingStepIds.has(block.id);
@@ -43,12 +48,10 @@ export function projectSuiteTestLines(draft: WorkflowEditorDraft, startingStepId
     return lines;
 }
 
-const PROBE = { kind: 'workflow', id: 'suite-page-probe', workflowRef: 'suite-page-probe', input: {} } as const;
-
 /** What can be done with the suite's tests here, as their one owner answers it. */
 export function readSuiteTestEdits(draft: WorkflowEditorDraft): Readonly<{ adds: boolean; arranges: boolean }> {
-    const first = listWorkflowSuiteTestsV1(draft)[0];
-    return { adds: addSuiteTest(draft, PROBE) !== draft, arranges: first !== undefined && removeSuiteTest(draft, first.id) !== draft };
+    const { rows, plain } = readSuiteTestRows(draft);
+    return { adds: plain && (rows.length === 0 || sharedSuiteTestSteps(rows) !== undefined), arranges: plain && rows.length > 0 };
 }
 
 export const countSuiteTests = (draft: WorkflowEditorDraft): number => listWorkflowSuiteTestsV1(draft).length;

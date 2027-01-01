@@ -29,6 +29,8 @@ import {
     describeWorkflowInputRepair,
     describeWorkflowInputValueType,
 } from '@/components/workflows/presentation/workflowBlockedReasonText';
+import { isWorkflowBrowserSizeInput } from '@/components/workflows/presentation/workflowBuiltinInputPresentation';
+import { WorkflowBrowserSizeField } from '@/components/workflows/run/WorkflowBrowserSizeField';
 
 import { WorkflowDocumentGridContext } from './workflowEditorStyles';
 
@@ -89,6 +91,8 @@ const styles = StyleSheet.create((theme) => ({
     cellMono: { ...Typography.mono() },
     cellFocused: { borderColor: theme.colors.border.strong, backgroundColor: theme.colors.input.background },
     cellInvalid: { borderColor: theme.colors.state.danger.foreground },
+    /** A cell that only says what it is, on the edge of the cells that are typed in. */
+    fixed: { ...Typography.variant('body'), color: theme.colors.text.primary, paddingHorizontal: theme.space.s6 },
     quiet: { ...Typography.variant('body'), color: theme.colors.text.tertiary, paddingHorizontal: theme.space.s6 },
     typeTrigger: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s2, paddingHorizontal: theme.space.s6, alignSelf: 'flex-start', maxWidth: '100%' },
     // In the row's own sheet the choice stands on its label's edge.
@@ -269,7 +273,7 @@ function WorkflowInputRow(props: Readonly<{
         props.onChange(id === PREVIOUS_MONTH ? { ...base, valueType: 'json', required: true,
             defaultFrom: { kind: 'previous_calendar_month', timeZone: readDeviceTimeZone() ?? undefined } } : { ...base, required: false });
     };
-    const defaultMenu = !takesMonth ? null : <DropdownMenu
+    const defaultMenu = !takesMonth || isWorkflowBrowserSizeInput(input) ? null : <DropdownMenu
         testID={`${rowId}-default-from`}
         open={defaultOpen}
         onOpenChange={setDefaultOpen}
@@ -294,7 +298,11 @@ function WorkflowInputRow(props: Readonly<{
         )}
     />;
     // A required input has no fallback: a run must supply it, so its Default cell says so quietly.
-    const typedDefaultCell = input.required
+    // A saved test's browser size is known by its name and always has one: only the size itself is changed here.
+    const size = isWorkflowBrowserSizeInput(input);
+    const typedDefaultCell = size
+        ? <WorkflowBrowserSizeField testID={`${rowId}-size`} value={input.default} onChange={(next) => props.onChange({ ...inputWithoutUnresolvedDefault, default: next })} />
+        : input.required
         ? <Text style={styles.quiet} accessibilityLabel={t('workflows.inputs.defaultValue')}>{'\u2014'}</Text>
         : <InputCell testID={`${rowId}-default`} value={defaultText} onChangeText={changeDefault}
             accessibilityLabel={defaultRepair ?? t('workflows.inputs.defaultValue')} placeholder={t('workflows.inputs.defaultValue')}
@@ -307,11 +315,11 @@ function WorkflowInputRow(props: Readonly<{
     return (
         <View testID={rowId} style={styles.row} accessibilityRole="summary">
             <View style={styles.nameCol}>
-                <InputCell testID={`${rowId}-name`} value={input.name} monospace onChangeText={(name) => props.onChange({ ...input, name })}
-                    accessibilityLabel={t('workflows.inputs.namePlaceholder')} placeholder={t('workflows.inputs.namePlaceholder')} />
+                {size ? <Text testID={`${rowId}-name`} numberOfLines={1} style={styles.fixed}>{t('workflowSuites.sizes.size')}</Text> : <InputCell testID={`${rowId}-name`} value={input.name} monospace onChangeText={(name) => props.onChange({ ...input, name })}
+                    accessibilityLabel={t('workflows.inputs.namePlaceholder')} placeholder={t('workflows.inputs.namePlaceholder')} />}
             </View>
             <View style={[styles.typeCol, props.compact ? styles.typeColCompact : null]}>
-                <DropdownMenu
+                {size ? <Text numberOfLines={1} style={styles.fixed}>{t('workflows.page.resultFields.typeChoice')}</Text> : <DropdownMenu
                     testID={`${rowId}-type`}
                     open={typeOpen}
                     onOpenChange={setTypeOpen}
@@ -334,7 +342,7 @@ function WorkflowInputRow(props: Readonly<{
                             <Icon name={typeOpen ? 'caret-up' : 'caret-down'} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
                         </HappierPressable>
                     )}
-                />
+                />}
             </View>
             {props.compact ? null : <View style={styles.defaultCol}>{defaultCell}</View>}
             {props.compact ? null : <View style={styles.descriptionCol}>{descriptionCell}</View>}
@@ -343,6 +351,7 @@ function WorkflowInputRow(props: Readonly<{
                     testID={`${rowId}-required`}
                     accessibilityLabel={t('workflows.inputs.required')}
                     value={input.required}
+                    disabled={size}
                     onValueChange={(required) => props.onChange(required
                         ? { ...inputWithoutUnresolvedDefault, required: true, default: undefined }
                         // Without the start's own month there is a plain, empty default again.
@@ -355,7 +364,7 @@ function WorkflowInputRow(props: Readonly<{
                     iconName="dots-three"
                     variant="plain"
                     accessibilityLabel={t('common.moreActions')}
-                    accessibilityHint={input.name}
+                    accessibilityHint={size ? t('workflowSuites.sizes.size') : input.name}
                     onPress={() => setMoreOpen((current) => !current)}
                     expanded={moreOpen}
                     hasPopup="dialog"
@@ -369,7 +378,7 @@ function WorkflowInputRow(props: Readonly<{
                     placement="auto-vertical"
                     phonePresentation="sheet"
                     sheetHeader="none"
-                    accessibilityLabel={input.name}
+                    accessibilityLabel={size ? t('workflowSuites.sizes.size') : input.name}
                     edgePadding={{ horizontal: 12, vertical: 12 }}
                     portal={{ web: { target: 'body' }, native: true, matchAnchorWidth: false }}
                     maxWidthCap={360}
@@ -384,7 +393,7 @@ function WorkflowInputRow(props: Readonly<{
                                         <Text style={styles.sheetLabel}>{t('workflows.inputs.defaultColumn')}</Text>
                                         {previousMonth ? <View style={styles.sheetTrigger}>{defaultMenu}</View> : <View style={styles.defaultCell}>
                                             <View style={styles.defaultText}>
-                                                {input.required ? <Text style={styles.quiet}>{t('workflows.inputs.required')}</Text> : (
+                                                {size ? typedDefaultCell : input.required ? <Text style={styles.quiet}>{t('workflows.inputs.required')}</Text> : (
                                                     <FieldTextInput testID={`${rowId}-default-sheet`} value={defaultText} onChangeText={changeDefault}
                                                         placeholder={t('workflows.inputs.defaultValue')} accessibilityLabel={t('workflows.inputs.defaultValue')}
                                                         error={defaultRepair} />

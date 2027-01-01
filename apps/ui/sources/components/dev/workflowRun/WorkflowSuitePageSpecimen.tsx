@@ -1,4 +1,5 @@
 import type { WorkflowSuiteMemberResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WORKFLOW_BROWSER_SIZE_INPUT_V1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import * as React from 'react';
@@ -15,9 +16,10 @@ import { WorkflowTriggerSection } from '@/components/workflows/triggers/Workflow
 import { EMPTY_WORKFLOW_TRIGGER_DRAFT, type WorkflowTriggerDraft } from '@/components/workflows/triggers/workflowTriggerDraft';
 import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowSuiteRunFixture } from '@/dev/testkit/fixtures/workflowSuiteRunFixtures';
-import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { createWorkflowEditorDraft, type WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { setWorkflowSuiteBrowserSizes } from '@/sync/domains/workflows/workflowSuiteDraft';
 
-const SCENES = ['nightly', 'new', 'readonly', 'ended', 'dates', 'sixty', 'loop', 'broken', 'runs'] as const;
+const SCENES = ['nightly', 'new', 'readonly', 'ended', 'dates', 'sixty', 'loop', 'broken', 'runs', 'sizes'] as const;
 type Scene = (typeof SCENES)[number];
 export const isWorkflowSuitePageScene = (scene: string | undefined): scene is Scene => SCENES.some((known) => known === scene);
 
@@ -60,6 +62,10 @@ function blocksOf(scene: Scene): WorkflowBlock[] {
     return [SETUP, ...NAMES.map((name, index) => test(`t${index}`, name)), command('report', 'Collect the report')];
 }
 
+/** The suite as its "Runs on" chip leaves it once Phone and Tablet are ticked. */
+const atSizes = (draft: WorkflowEditorDraft) => setWorkflowSuiteBrowserSizes(draft, [{ name: 'Phone', width: 412, height: 839 }, { name: 'Tablet', width: 712, height: 1138 }],
+    { 'builtin:keep-going': [{ name: WORKFLOW_BROWSER_SIZE_INPUT_V1, valueType: 'json', required: false, default: { kind: 'preset', presetId: 'laptop' } }] }).draft;
+
 const HOUR = 3_600_000;
 /** Finished Runs with their outcomes, one that ran the failed tests again, and one that goes on: only the list and the rows, since their reads need a Home. */
 function RunsScene() {
@@ -97,7 +103,7 @@ export function WorkflowSuitePageSpecimen(props: Readonly<{ scene: Scene }>) {
 }
 
 function EditorScene({ scene }: Readonly<{ scene: Scene }>) {
-    const [draft, setDraft] = React.useState(() => ({
+    const [draft, setDraft] = React.useState(() => (scene === 'sizes' ? atSizes : (own: WorkflowEditorDraft) => own)({
         ...createWorkflowEditorDraft({ draftId: `suite-page-${scene}`, name: scene === 'new' ? ''
             : scene === 'broken' ? 'Every test that has to pass before a new version of the shop goes out to all customers' : 'Shop tests', blocks: blocksOf(scene) }),
         purpose: 'suite' as const,

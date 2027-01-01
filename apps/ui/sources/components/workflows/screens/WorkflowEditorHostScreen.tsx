@@ -45,6 +45,7 @@ import { t, tLoose } from '@/text';
 import { getWorkflowContextChipDefinition } from '../workflowComposerControlPlacements';
 import { projectWorkflowTestStepInputSeed, takeWorkflowReviewDirectory } from '../run/WorkflowReviewCompositionControl';
 import { showAddTestToSuite } from '../suite/AddTestToSuiteSheet';
+import { describeSuiteTestRefusal } from '../suite/suiteSizeRefusals';
 import { showWorkflowRepositoryCopySheet } from '../library/WorkflowRepositoryCopySheet';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
@@ -100,6 +101,9 @@ import {
     type WorkflowEditorViewState,
 } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowStarterSessionTarget } from '@happier-dev/protocol/workflows/builtins/examples';
+import type { WorkflowSuiteTestRemoval } from '@/sync/domains/workflows/workflowSuiteTestGroups';
+import { readSuiteTestInputs, undoWorkflowSuiteTest, type WorkflowSuiteTestUndoResult } from '@/sync/domains/workflows/workflowSuiteDraft';
+import { refreshSuiteBrowserSizeExecution } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { applyWorkflowDefinitionEditsV1, countWorkflowStepsV1, findWorkflowBlock, restoreWorkflowBlock, setWorkflowDefaultField, setWorkflowStepExecutionField, walkWorkflowBlocks, type WorkflowBlockRemoval } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WorkflowDraftEditInputV1Schema, WorkflowMountedDraftV1Schema, type WorkflowDraftEditInputV1, type WorkflowDraftMutationResultV1 } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import type { WorkflowMountedDraftActions } from '@/sync/ops/actions/workflowAuthoringAction';
@@ -3322,24 +3326,36 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const onChangeTriggerDispatch = useEventCallback((patch: Pick<WorkflowTriggerSetContextDraft, 'priority' | 'maxActiveRuns'>) => {
         onChangeTriggerDraft(editWorkflowTriggerDraft(triggers.readDraft(), { kind: 'setContext', context: patch }));
     });
-    const offerRemovalUndo = useEventCallback((title: string, restore: (current: WorkflowEditorSnapshot) => void) => {
+    const canUndoRemoval = useEventCallback(() => canEditDefinition);
+    const offerRemovalUndo = useEventCallback((title: string, restore: (
+        current: WorkflowEditorSnapshot,
+        readCurrent: () => WorkflowEditorSnapshot | null,
+        offerAgain: () => void,
+    ) => void) => {
         const draftId = snapshotRef.current?.draft.draftId;
         if (draftId === undefined || !accountLifetime?.isCurrent()) return;
         const sourceIsCurrent = captureSourceGeneration();
-        publishPresentationNotice({
+        const readCurrent = () => {
+            const current = snapshotRef.current;
+            return sourceIsCurrent() && accountLifetime.isCurrent() && current?.draft.draftId === draftId ? current : null;
+        };
+        const publish = () => publishPresentationNotice({
             key: `workflow-draft-removal:${draftId}`,
             severity: 'info',
             message: t('workflows.editor.removedBlock', { block: title }),
             emphasis: title,
             undo: { label: t('workflows.editor.undo'), run: () => {
-                const current = snapshotRef.current;
-                if (sourceIsCurrent() && accountLifetime.isCurrent() && current?.draft.draftId === draftId) restore(current);
+                const current = readCurrent();
+                if (current) return restore(current, readCurrent, publish);
             } },
         });
+        publish();
     });
     const restoreRemovedBlock = useEventCallback((
         current: WorkflowEditorSnapshot,
-        removal: WorkflowBlockRemoval,
+        readCurrent: () => WorkflowEditorSnapshot | null,
+        offerAgain: () => void,
+        removal: WorkflowBlockRemoval | WorkflowSuiteTestRemoval,
         change: NonNullable<ReturnType<typeof history.readLatestChange>>,
         revision: number,
     ) => {
@@ -3348,22 +3364,43 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             history.controls.undo();
             return;
         }
-        const restored = restoreWorkflowBlock(current.draft, removal);
-        if (restored === current.draft) return;
-        const { before, after } = change;
-        const finalOutput = current.draft.finalOutput === after.draft.finalOutput
-            || pluginJsonValuesEqual(current.draft.finalOutput, after.draft.finalOutput)
-            ? before.draft.finalOutput : current.draft.finalOutput;
-        const observationFingerprint = current.draft.observationFingerprint === after.draft.observationFingerprint
-            || pluginJsonValuesEqual(current.draft.observationFingerprint, after.draft.observationFingerprint)
-            ? before.draft.observationFingerprint : current.draft.observationFingerprint;
-        changeSnapshot({ draft: { ...restored, finalOutput, observationFingerprint } }, t('workflows.editor.undo'), true, true);
+        const apply = (latest: WorkflowEditorSnapshot, restored: WorkflowEditorDraft) => {
+            if (restored === latest.draft) return;
+            const { before, after } = change;
+            const finalOutput = latest.draft.finalOutput === after.draft.finalOutput
+                || pluginJsonValuesEqual(latest.draft.finalOutput, after.draft.finalOutput)
+                ? before.draft.finalOutput : latest.draft.finalOutput;
+            const observationFingerprint = latest.draft.observationFingerprint === after.draft.observationFingerprint
+                || pluginJsonValuesEqual(latest.draft.observationFingerprint, after.draft.observationFingerprint)
+                ? before.draft.observationFingerprint : latest.draft.observationFingerprint;
+            const draft = restored.purpose === 'suite' && !('suiteTestIndex' in removal)
+                ? refreshSuiteBrowserSizeExecution(restored) : restored;
+            changeSnapshot({ draft: { ...draft, finalOutput, observationFingerprint } }, t('workflows.editor.undo'), true, true);
+        };
+        if (!('suiteTestIndex' in removal)) {
+            apply(current, restoreWorkflowBlock(current.draft, removal));
+            return;
+        }
+        const result = undoWorkflowSuiteTest(() => canUndoRemoval() ? readCurrent()?.draft ?? null : null, removal,
+            workflowRef => readSuiteTestInputs(workflowRef, { accountLifetime }));
+        const finish = (outcome: WorkflowSuiteTestUndoResult) => {
+            const latest = readCurrent();
+            if (!latest || !canUndoRemoval() || outcome.kind === 'inactive') return;
+            if (outcome.kind === 'updated') apply(latest, outcome.draft);
+            else {
+                if (outcome.reason === 'unreadable') offerAgain();
+                void Modal.alert(workflowBlockReferenceLabel(removal.leaf), describeSuiteTestRefusal(outcome.reason));
+                return outcome;
+            }
+        };
+        return result instanceof Promise ? result.then(finish) : finish(result);
     });
     const onBlockRemoved = useEventCallback((removal: WorkflowBlockRemoval) => {
         const change = history.readLatestChange();
         if (change === undefined || change.after !== snapshotRef.current) return;
         const revision = history.getRevision();
-        offerRemovalUndo(workflowBlockReferenceLabel(removal.block), current => restoreRemovedBlock(current, removal, change, revision));
+        offerRemovalUndo(workflowBlockReferenceLabel(removal.block),
+            (current, readCurrent, offerAgain) => restoreRemovedBlock(current, readCurrent, offerAgain, removal, change, revision));
     });
     const restoreRemovedTrigger = useEventCallback((settings: Partial<Pick<WorkflowEditorSnapshot, 'triggers' | 'incompleteTriggers'>>) => {
         const result = editMountedDraft({ expectedDraftRevision: history.getRevision(), settings }, t('workflows.editor.undo'));

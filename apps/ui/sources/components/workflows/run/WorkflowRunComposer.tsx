@@ -104,10 +104,13 @@ import {
   isWorkflowChoiceInput,
   isWorkflowPersonInput,
   resolveWorkflowInputCopy,
+  isWorkflowBrowserSizeInput,
   resolveWorkflowInputTitle,
 } from '../presentation/workflowBuiltinInputPresentation';
+import { formatWorkflowExecutionLiteral } from '../presentation/workflowValuePresentation';
 import { formatWorkflowInputValue } from '@/sync/domains/workflows/workflowInputText';
 import { REVIEW_WORKFLOW_IMPROVE_EVALUATIONS_INPUT_V1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
+import { WorkflowBrowserSizeField } from './WorkflowBrowserSizeField';
 import { describePeriod, WorkflowMonthField } from './WorkflowMonthField';
 import {
   describeWorkflowCommandBlockedReason,
@@ -849,8 +852,10 @@ export function WorkflowRunComposer(
     return personFields.flatMap(({ definition, value }): WorkflowRunReuseInput[] => {
       const period = typeof definition.defaultFrom === 'object';
       // Other structured values have no words of their own; the Inputs chip shows them.
-      if (definition.inputType || (definition.valueType === 'json' && !period)) return [];
-      const describe = (input: JsonValue | undefined) => input === undefined ? '' : period ? describePeriod(input) : formatWorkflowInputValue(input, definition.valueType);
+      const size = isWorkflowBrowserSizeInput(definition);
+      if (definition.inputType || (definition.valueType === 'json' && !period && !size)) return [];
+      const describe = (input: JsonValue | undefined) => input === undefined ? '' : period ? describePeriod(input)
+        : (size ? formatWorkflowExecutionLiteral(input, definition.name) : null) ?? formatWorkflowInputValue(input, definition.valueType);
       const then = describe(acceptedReuseInputs[definition.name]);
       const now = describe(value);
       return period || then !== now ? [{ name: definition.name, title: resolveWorkflowInputTitle(definition), then, now }] : [];
@@ -2019,6 +2024,14 @@ export function WorkflowRunInputs(
             if (readPreviousMonthDefault(definition) !== null)
               return <WorkflowMonthField key={definition.name} testID={id} hint={hint} field={field} nextRunAt={props.nextRunAt ?? null}
                 problem={repair} disabled={props.pending} theme={selectTheme} onChange={value => props.onChangeValue(definition.name, value)} />;
+            if (isWorkflowBrowserSizeInput(definition))
+              return (
+                <FieldItem key={definition.name} label={resolveWorkflowInputTitle(definition)} supportingText={repair ?? hint.description}>
+                  {/* The test's own size again is no choice of its own, so a later change of the test still counts. */}
+                  <WorkflowBrowserSizeField testID={id} value={field.value} disabled={props.pending}
+                    onChange={size => props.onChangeValue(definition.name, sameStrictJsonValue(size, definition.default) ? undefined : size)} />
+                </FieldItem>
+              );
             if (isWorkflowChoiceInput(definition)) {
               const listed = resolveOptions(hint);
               const available = field.filledByOriginSession

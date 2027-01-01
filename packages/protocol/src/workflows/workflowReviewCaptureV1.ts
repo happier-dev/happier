@@ -1,7 +1,7 @@
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1, readBrowserVoiceActionBindingV1 } from '../actions/actionIdsBrowser.js';
 import { BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS } from '../actions/specs/browser.js';
 import { BrowserAutomationActionRequestV1Schema, BrowserCheckPayloadV1Schema, hasPortableBrowserAutomationOperandsV1, readBrowserPrintablePressKey, type BrowserAutomationActionRequestV1 } from '../browser/automation/v1.js';
-import { browserViewportEmulationForSizeV1 } from '../browser/input/v1.js';
+import { BROWSER_VIEWPORT_PRESETS, BrowserViewportEmulationV1Schema, browserViewportEmulationForSizeV1, type BrowserViewportEmulationV1 } from '../browser/input/v1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { type JsonObject, type JsonValue, StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -9,6 +9,25 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { reviewTryItStepAddressKeyV1, type ReviewTryItActionV1, type ReviewTryItReportV1, type ReviewTryItStepAddressV1, type ReviewTryItStepResultV1 } from '../reviews/reviewTryItV1.js';
 import { WorkflowReviewCaptureReasonV1Schema, type WorkflowReviewCaptureRequestV1, type WorkflowReviewCaptureResultV1 } from './workflowDiscussionCaptureV1.js';
 import type { WorkflowActionLeafV1, WorkflowActionValueReferenceV1, WorkflowDefinitionV1, WorkflowInputDefinition } from './workflowV1.js';
+
+export const WORKFLOW_BROWSER_SIZE_INPUT_V1 = 'browser_size';
+export type WorkflowBrowserSizeV1 = Readonly<{ name?: string; width: number; height: number }>;
+
+export function readWorkflowBrowserSizeV1(value: unknown): Omit<WorkflowBrowserSizeV1, 'name'> | undefined {
+  const size = BrowserViewportEmulationV1Schema.safeParse(value);
+  if (!size.success || size.data.kind === 'fitViewer') return undefined;
+  const { width, height } = size.data.kind === 'preset' ? BROWSER_VIEWPORT_PRESETS[size.data.presetId] : size.data;
+  return { width, height };
+}
+
+/** Recognizes the optional, observed Browser size question on a saved test. */
+export function readWorkflowBrowserSizeInputV1(inputs: readonly WorkflowInputDefinition[]):
+  Readonly<{ name: typeof WORKFLOW_BROWSER_SIZE_INPUT_V1; default: BrowserViewportEmulationV1 }> | undefined {
+  const field = inputs.find(input => input.name === WORKFLOW_BROWSER_SIZE_INPUT_V1);
+  if (!field || field.required || field.valueType !== 'json' || field.multiple || field.inputType ||
+      field.enum || field.defaultFrom || !readWorkflowBrowserSizeV1(field.default)) return undefined;
+  return { name: WORKFLOW_BROWSER_SIZE_INPUT_V1, default: BrowserViewportEmulationV1Schema.parse(field.default) };
+}
 
 type CaptureDraft = WorkflowReviewCaptureResultV1['drafts'][number];
 type ComparisonCapture = { baseUrl: URL; appOrigin?: string; omissions: Record<string, JsonValue> };
@@ -185,6 +204,10 @@ export function captureWorkflowReviewV1(request: Pick<WorkflowReviewCaptureReque
       return { scenario, name, definition: null, unresolved: [{ name, reason: selected.length ? 'unsupported_target' : 'missing_steps' }] };
     }
     const inputs = [stringInput('app_url', 'Address to open for this test')];
+    const emulation = target.viewport && browserViewportEmulationForSizeV1(target.viewport);
+    if (emulation && !comparison) {
+      inputs.push({ name: WORKFLOW_BROWSER_SIZE_INPUT_V1, valueType: 'json', required: false, default: emulation });
+    }
     let savedSecretCount = 0;
     const addSavedSecretInput = () => {
       savedSecretCount += 1;
@@ -228,7 +251,7 @@ export function captureWorkflowReviewV1(request: Pick<WorkflowReviewCaptureReque
         { kind: 'action', id: 'open_page', name: 'Open test browser view', actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1, input: {
           kind: literal('openView'), platform: literal('web'), engineOverride: literal('managed'), focus: literal(false),
           retireOnAbort: literal(true),
-          ...(target.viewport ? { emulation: literal(browserViewportEmulationForSizeV1(target.viewport)) } : {}),
+          ...(emulation ? { emulation: comparison ? literal(emulation) : input(WORKFLOW_BROWSER_SIZE_INPUT_V1) } : {}),
           target: { kind: 'object', fields: { kind: literal('externalUrl'), targetId: literal('app-under-test'), url: input('app_url') } },
         } },
       ] }, ...actions],

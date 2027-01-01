@@ -140,6 +140,19 @@ describe('the tests a new Run runs again', () => {
         expect(changed).toEqual(['plain · workflowSuites.row 1', 'plain · workflowSuites.row 3']);
     });
 
+    it('names each stopped browser size without its loaded occurrence structure', () => {
+        const repeat = { kind: 'loop', id: 'sizes', repetition: { kind: 'items', execution: 'parallel', failurePolicy: 'collect_outcomes',
+            items: { kind: 'literal', value: [
+                { name: 'Phone', emulation: { kind: 'custom', width: 390, height: 844 } },
+                { name: 'Desktop', emulation: { kind: 'custom', width: 900, height: 700 } },
+            ] } },
+            body: [{ ...call('plain', TESTS[0]), input: { browser_size: { kind: 'item', field: 'value', path: ['emulation'] } } }] };
+        const row = (index: number) => [{ kind: 'iteration', blockId: 'sizes', index }, into('plain')];
+        expect(scopeOf([repeat], [row(0), row(1)], [0, 1])).toEqual({
+            stopped: 2, changed: ['plain · Phone', 'plain · Desktop'], leftOut: [], runsAgain: 2,
+        });
+    });
+
     it('promises no number once a repair is in the shared setup, or the Run is one test of its own', () => {
         const setup = { kind: 'group', id: 'setup', purpose: 'setup', body: [call('prepare', TESTS[0])] };
         expect(scopeOf([setup, call('plain', TESTS[0])], [[into('prepare')], [into('plain')]], [0, 1]))

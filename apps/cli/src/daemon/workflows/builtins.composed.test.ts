@@ -7207,10 +7207,15 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const browserOpenBody = (viewport: (typeof targets)[number]['viewport']) => [
       expect.objectContaining({ input: expect.objectContaining({ emulation: { kind: 'literal', value: { kind: 'custom', ...viewport } } }) }),
     ];
-    expect(phoneDraft?.definition).toMatchObject({ purpose: 'test', blocks: [expect.objectContaining({ body: browserOpenBody(targetSizes.phone) }),
-      expect.objectContaining({ actionId: BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 })] });
-    expect(desktopDraft?.definition).toMatchObject({ purpose: 'test', blocks: [expect.objectContaining({ body: browserOpenBody(targetSizes.desktop) }),
-      expect.objectContaining({ actionId: BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 })] });
+    for (const [saved, viewport] of [[phoneDraft, targetSizes.phone], [desktopDraft, targetSizes.desktop]] as const) {
+      expect(saved?.definition).toMatchObject({ purpose: 'test',
+        inputs: expect.arrayContaining([{ name: 'browser_size', required: false, valueType: 'json', default: { kind: 'custom', ...viewport } }]),
+        blocks: [
+          { body: [{ input: { emulation: { kind: 'input', name: 'browser_size' } } }] },
+          { actionId: BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 },
+        ],
+      });
+    }
     expect(captureReviewComparisonWorkflowV1(report, new Map(), 'https://base.ledger.example.test', filters)?.definition.blocks[0])
       .toMatchObject({ kind: 'parallel', branches: [
         { blocks: expect.arrayContaining([expect.objectContaining({ body: browserOpenBody(targetSizes.phone) })]) },

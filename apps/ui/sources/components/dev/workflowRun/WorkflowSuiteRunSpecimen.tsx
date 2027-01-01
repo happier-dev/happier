@@ -47,6 +47,13 @@ const SCENES = {
             { id: 'search', name: 'Search', outcome: 'not_chosen' },
             { id: 'profile', name: 'Profile', outcome: 'not_chosen' },
         ] },
+    sizes: { state: 'failed', errorCode: 'workflow_tests_failed',
+        sizes: [{ name: 'Phone', width: 412, height: 839 }, { name: 'Tablet', width: 712, height: 1138 }, { name: '900 × 700', width: 900, height: 700 }],
+        tests: [
+            { id: 'sign-in', name: 'Sign in', outcome: 'passed', rows: [{ outcome: 'passed', seconds: 14 }, { outcome: 'passed', seconds: 12 }, { outcome: 'passed', seconds: 11 }] },
+            { id: 'checkout', name: 'Checkout', outcome: 'failed', rows: [{ outcome: 'failed', seconds: 41,
+                stop: { code: 'browser_check_not_met', message: 'The page did not match the browser check.' } }, { outcome: 'passed', seconds: 33 }, { outcome: 'passed', seconds: 29 }] },
+        ] },
     unanswered: { state: 'failed', errorCode: 'browser_request_unanswered', unanswered: 'Payments · POST https://api.payments.example/v1/charges',
         tests: TEN.slice(0, 3).map((name, index) => ({ id: `t${index}`, name, outcome: 'passed', seconds: 20 + index })) },
     answersGone: { state: 'failed', errorCode: 'workflow_not_set_up', tests: TEN.slice(0, 4).map((name, index) => ({ id: `t${index}`, name, seconds: 12 + index * 5,

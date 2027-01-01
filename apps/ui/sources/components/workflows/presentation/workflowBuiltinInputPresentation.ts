@@ -1,8 +1,10 @@
 import { getTranslationValue } from '@/text';
+import { t } from '@/text';
 import type { SupportedLanguage } from '@/text/_all';
 import { isJsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { BuiltinWorkflowIdV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 
+import { readWorkflowBrowserSizeInputV1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 import { supportsWorkflowAnotherRoundV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import {
     resolvePluginLocalizedStringV2Text,
@@ -28,6 +30,7 @@ export function resolveWorkflowInputCopy(text: PluginLocalizedStringV2): string 
 }
 
 export function resolveWorkflowInputTitle(input: WorkflowInputDefinition): string {
+    if (input.presentation?.title === undefined && isWorkflowBrowserSizeInput(input)) return t('workflowSuites.sizes.size');
     if (input.name === 'steps' && input.presentation?.title === undefined) {
         const label = readWorkflowTranslation('workflows.tabs.steps');
         if (label !== undefined) return label;
@@ -142,6 +145,9 @@ export function isWorkflowHostBoundInput(input: WorkflowInputDefinition): boolea
     return !input.required && (HOST_BOUND_WORKFLOW_INPUTS.has(input.name) || supportsWorkflowAnotherRoundV1({ inputs: [input] }));
 }
 
+/** The size a saved test opens its browser in: structured, yet chosen from a list of sizes. */
+export const isWorkflowBrowserSizeInput = (input: WorkflowInputDefinition): boolean => readWorkflowBrowserSizeInputV1([input]) !== undefined;
+
 /**
  * Whether a person is asked for this input on a Run form. Not the host-bound ones, and not a structured (JSON)
  * value its declaration gives no way to fill (no input type, choices or presentation): a bare box of JSON is a form
@@ -150,7 +156,8 @@ export function isWorkflowHostBoundInput(input: WorkflowInputDefinition): boolea
  */
 export function isWorkflowPersonInput(input: WorkflowInputDefinition): boolean {
     if (isWorkflowHostBoundInput(input)) return false;
-    const unpresentedStructure = input.valueType === 'json' && input.presentation === undefined && !isWorkflowChoiceInput(input);
+    const unpresentedStructure = input.valueType === 'json' && input.presentation === undefined && !isWorkflowChoiceInput(input)
+        && !isWorkflowBrowserSizeInput(input);
     return !unpresentedStructure || (input.required && input.default === undefined);
 }
 

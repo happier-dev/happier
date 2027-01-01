@@ -7407,7 +7407,7 @@ it.each([
   expect(definition).toEqual(saved);
 });
 
-it.each(['inline', 'saved', 'suite', 'helper', 'open failure', 'late open'] as const)('owns the Browser for an ordinary %s Workflow start', async (kind) => {
+it.each(['inline', 'saved', 'suite', 'size default', 'size override', 'no suite size', 'one suite size', 'sized suite', 'serial sizes', 'helper', 'open failure', 'late open'] as const)('owns the Browser for an ordinary %s Workflow start', async (kind) => {
   const { captureWorkflowReviewV1 } = await import('@happier-dev/protocol/workflows/workflowReviewCaptureV1');
   const { createBrowserAutomationCdpAdapter } = await import('../browser/automation/adapters/cdp');
   type Query = import('../browser/automation/adapters/cdp').BrowserAutomationCdpPageQueryInput;
@@ -7420,6 +7420,12 @@ it.each(['inline', 'saved', 'suite', 'helper', 'open failure', 'late open'] as c
   const directory = await projectDirectory();
   const requester = 'workflow-requester';
   const runId = randomUUID();
+  const retryRunId = randomUUID();
+  const sizedSuite = kind === 'sized suite' || kind === 'serial sizes';
+  const singleSizeSuite = kind === 'one suite size';
+  const savedDesktopSuite = singleSizeSuite || kind === 'no suite size';
+  const desktop = { kind: 'custom', width: 900, height: 700 } as const;
+  const phone = { kind: 'custom', width: 390, height: 844 } as const;
   const definitionId = randomUUID();
   const childId = randomUUID();
   const revision = { headerVersion: 1, bodyVersion: 1 };
@@ -7428,7 +7434,9 @@ it.each(['inline', 'saved', 'suite', 'helper', 'open failure', 'late open'] as c
   const draft = captureWorkflowReviewV1({
     kind: 'review', reviewId: 'review', reviewerId: 'tester', roundOrdinal: 1, scenarios: [scenario],
   }, {
-    v: 1, targets: [{ targetId: 'desktop', kind: 'browser' }], scenarios: [{ scenarioId: 'ledger', title: 'Ledger' }],
+    v: 1, targets: [{ targetId: 'desktop', kind: 'browser',
+      ...(savedDesktopSuite ? { viewport: { width: desktop.width, height: desktop.height } }
+        : sizedSuite || kind === 'size default' || kind === 'size override' ? { viewport: { width: phone.width, height: phone.height } } : {}) }], scenarios: [{ scenarioId: 'ledger', title: 'Ledger' }],
     recordings: [], notCovered: [],
     steps: [{ ...scenario, stepId: 'ready', occurrence: 1, title: 'Ledger ready', verdict: 'passed', verification: 'checked', moments: [],
       actions: [{ actionId: 'browser.automation.check', requestId: 'recorded-check', status: 'succeeded', input: {
@@ -7448,10 +7456,33 @@ it.each(['inline', 'saved', 'suite', 'helper', 'open failure', 'late open'] as c
     ...openPage.input, viewId: { kind: 'literal', value: 'authored-view' } as const,
   } };
   const helper: WorkflowDefinitionV1 = { version: 1, inputs: draft.inputs, defaults: {}, blocks: [setup] };
+  const branch = { kind: 'loop', id: 'data', repetition: { kind: 'items', execution: 'sequential', failurePolicy: 'collect_outcomes',
+    items: { kind: 'literal', value: [{ name: 'First cart' }, { name: 'Second cart' }] } }, body: [checkPage] } as const;
   const child: WorkflowDefinitionV1 = { ...draft, blocks: [{
     kind: 'action', id: 'rules', actionId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, input: { rules: { kind: 'literal', value: rules } },
-  }, ...draft.blocks] };
-  const definition: WorkflowDefinitionV1 = kind === 'suite' ? { ...draft, purpose: 'suite', blocks: [
+  }, ...(sizedSuite ? [setup, branch] : draft.blocks)] };
+  const sizeMember = { kind: 'workflow', id: 'member', workflowRef: childId,
+    input: { app_url: { kind: 'input', name: 'app_url' }, browser_size: { kind: 'item', field: 'value', path: ['emulation'] } },
+    onFailure: { then: 'continue' },
+  } satisfies WorkflowDefinitionV1['blocks'][number];
+  const suiteSizeItems = [{ name: 'Phone', emulation: phone }, ...singleSizeSuite ? [] : [{ name: '900 x 700', emulation: desktop }]];
+  const definition: WorkflowDefinitionV1 = sizedSuite || singleSizeSuite ? { ...draft, purpose: 'suite', inputs: [draft.inputs[0]!], blocks: [{
+    kind: 'loop', id: 'sizes', repetition: {
+      kind: 'items', items: { kind: 'literal', value: suiteSizeItems },
+      execution: kind === 'serial sizes' ? 'sequential' : 'parallel', failurePolicy: 'collect_outcomes',
+    },
+    body: kind === 'serial sizes' ? [{
+      kind: 'group', id: 'wrapped', body: [
+        { kind: 'group', id: 'per-test', purpose: 'setup', body: [{
+          kind: 'action', id: 'shared-reset', actionId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.set,
+          input: { rules: { kind: 'literal', value: rules } },
+        }] },
+        sizeMember,
+      ],
+    }] : [sizeMember],
+  }] } : kind === 'no suite size' ? { ...draft, purpose: 'suite', inputs: [draft.inputs[0]!], blocks: [{
+    ...sizeMember, input: { app_url: sizeMember.input.app_url },
+  }] } : kind === 'suite' ? { ...draft, purpose: 'suite', blocks: [
     setup,
     { kind: 'loop', id: 'matrix', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [{
       kind: 'workflow', id: 'member', workflowRef: childId, input: { app_url: { kind: 'input', name: 'app_url' } },
@@ -7467,9 +7498,10 @@ it.each(['inline', 'saved', 'suite', 'helper', 'open failure', 'late open'] as c
   }, secondPage] }
     : kind === 'late open' ? { ...draft, blocks: [{ ...setup, body: [{ ...openPage, timeoutMs: 200 }] }, checkPage] } : child;
   const storage = createWorkflowRunStorageTestkit({ runId, accountId: requester, machineId, origin: { kind: 'direct' } });
+  const retry = createWorkflowRunStorageTestkit({ runId: retryRunId, accountId: requester, machineId, origin: { kind: 'direct' } });
   const owner = createWorkflowRunActionOwner({
     resolveAccountId: async () => requester,
-    storage,
+    storage: { execute: async (operation, options) => (operation.runId === retryRunId ? retry : storage).execute(operation, options) },
     definitions: { get: async () => ({ definitionId, revision, definition, metadata: { title: 'Ledger' } }) },
     resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
     resolveMaterializationContext: async () => ({ effects: {
@@ -7482,11 +7514,12 @@ it.each(['inline', 'saved', 'suite', 'helper', 'open failure', 'late open'] as c
       workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }) }),
   });
   const source = kind === 'inline' ? { kind: 'inline', definition } as const : { kind: 'saved', definitionId, revision } as const;
+  const context = { surface: kind === 'inline' ? 'ui' : 'cli', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
   await expect(owner.execute({
     actionId: 'workflow.run.start',
-    input: { runId, source, inputs: { app_url: appUrl } },
-    context: { surface: kind === 'inline' ? 'ui' : 'cli', authority: 'present_user', callerPermissionMode: 'safe-yolo',
-      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } },
+    input: { runId, source, inputs: { app_url: appUrl, ...(kind === 'size override' ? { browser_size: desktop } : {}) } },
+    context,
   })).resolves.toMatchObject({ admission: 'created', run: { id: runId } });
 
   const profileRoot = join(directory, 'browser-storage');
@@ -7499,6 +7532,8 @@ it.each(['inline', 'saved', 'suite', 'helper', 'open failure', 'late open'] as c
   let lateAnswer = false;
   const commands: BrowserCommand[] = [];
   const checks: Query[] = [];
+  let retrying = false;
+  const order: string[] = [];
   const broker = createBrowserDaemonControlBroker();
   broker.registerAdapter({
     adapterKind: 'chromiumSidecar', supportsOpenView: () => true, ownsView: ({ viewId }) => open.has(viewId),
@@ -7511,6 +7546,7 @@ it.each(['inline', 'saved', 'suite', 'helper', 'open failure', 'late open'] as c
       if (command.kind !== 'openView' && command.kind !== 'closeView') throw new Error('Unexpected Browser command');
       const { browserSessionId, viewId, commandId } = command;
       if (command.kind === 'openView') {
+        if (sizedSuite) order.push(command.emulation?.kind === 'custom' ? String(command.emulation.width) : 'no size');
         const profileId = deriveSessionBrowserProfileId(browserSessionId);
         if (!engines.has(browserSessionId)) {
           engines.add(browserSessionId);
@@ -7534,6 +7570,10 @@ it.each(['inline', 'saved', 'suite', 'helper', 'open failure', 'late open'] as c
         open.set(viewId, command);
         if (kind === 'saved' && viewId === runId) open.set('popup', { ...command, viewId: 'popup' });
       } else {
+        if (sizedSuite) {
+          const closing = open.get(viewId)?.emulation;
+          if (closing?.kind === 'custom') order.push('close ' + closing.width);
+        }
         open.delete(viewId);
       }
       return { v: 1, commandId, status: 'dispatched', adapterKind: 'chromiumSidecar',
@@ -7568,7 +7608,9 @@ it.each(['inline', 'saved', 'suite', 'helper', 'open failure', 'late open'] as c
     dispatchControlCommand: async () => { throw new Error('Unexpected Browser automation navigation'); },
     dispatchPageQuery: async query => {
       checks.push(query);
-      return { ok: true, data: { check: { met, expected: 'visible', observed: met ? 'visible' : 'missing' } } };
+      const emulation = open.get(query.viewId)?.emulation;
+      const passed = met && (kind !== 'sized suite' || retrying || emulation?.kind !== 'custom' || emulation.width !== phone.width);
+      return { ok: true, data: { check: { met: passed, expected: 'visible', observed: passed ? 'visible' : 'missing' } } };
     },
   } }) });
   const runtimeActionExecute = createBrowserDaemonRuntimeActionExecutor({ control, featureGate,
@@ -7580,15 +7622,77 @@ it.each(['inline', 'saved', 'suite', 'helper', 'open failure', 'late open'] as c
     observeRun: async () => { throw new Error('Recorded Browser checks do not launch an Agent Run'); },
   };
   const automationRequestIds: string[] = [];
-  const result = await workflowDaemonProcess({ directory, storage, accountId: requester, sessionInput: sessionInputBoundary(), action })({
-    runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: currentness,
-    acceptedEnvelope: storage.acceptedEnvelope()!,
-  }).then(result => {
+  const sessionInput = sessionInputBoundary();
+  const run = (store: WorkflowRunStorageTestkit) => workflowDaemonProcess({ directory, storage: store, accountId: requester, sessionInput, action })({
+    runId: store.run().id, attempt: 0, expectedRevision: store.run().revision, accountCurrentness: currentness,
+    acceptedEnvelope: store.acceptedEnvelope()!,
+  });
+  const result = await run(storage).then(result => {
     for (const check of checks) {
       automationRequestIds.push(...automationService.getTimeline(check).entries.map(entry => entry.automationRequestId));
     }
     return result;
-  }).finally(() => automationService.dispose());
+  });
+  if (savedDesktopSuite) {
+    try {
+      expect(result).toMatchObject({ state: 'succeeded' });
+      expect(commands.filter(command => command.kind === 'openView').map(command => command.emulation))
+        .toEqual([singleSizeSuite ? phone : desktop]);
+      if (singleSizeSuite) {
+        const rows = storage.rows().map(({ index }) => openRowProgress(storage, index));
+        expect(rows.flatMap(row => row.invocationPath.blockId === 'sizes' && row.frame?.source.kind === 'item'
+          ? [row.frame.source.displayLabel] : [])).toEqual(['Phone']);
+      }
+    } finally { automationService.dispose(); }
+    return;
+  }
+  if (sizedSuite) {
+    try {
+      const suiteOpens = commands.filter(command => command.kind === 'openView');
+      expect(suiteOpens.map(command => command.emulation)).toEqual(kind === 'serial sizes' ? [phone, desktop]
+        : expect.arrayContaining([phone, desktop]));
+      expect(suiteOpens).toHaveLength(2);
+      const summary = WorkflowRunAddressedSummariesResultV1Schema.parse(await owner.execute({
+        actionId: WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, input: { runIds: [runId] },
+        context: { surface: 'rpc', authority: 'account_automation' },
+      })).runSummaries[0];
+      expect(summary?.memberResults?.map(({ blockId, row, outcome }) => [blockId, row, outcome])).toEqual([
+        ['member', [{ blockId: 'sizes', index: 0 }], kind === 'serial sizes' ? 'passed' : 'failed'],
+        ['member', [{ blockId: 'sizes', index: 1 }], 'passed'],
+      ]);
+      const rows = storage.rows().map(({ index }) => openRowProgress(storage, index));
+      const labels = rows.flatMap(row => row.invocationPath.blockId === 'sizes' && row.frame?.source.kind === 'item'
+        ? [row.frame.source.displayLabel] : []);
+      expect(labels).toEqual(expect.arrayContaining(['Phone', '900 x 700']));
+      expect(rows.filter(row => row.invocationPath.blockId === checkPage.id
+        && row.invocationPath.scope.some(marker => marker.kind === 'iteration' && marker.blockId === 'sizes' && marker.index === 1))
+        .map(row => row.invocationPath.scope.at(-1))).toEqual([
+        { kind: 'iteration', blockId: 'data', index: 0 }, { kind: 'iteration', blockId: 'data', index: 1 },
+      ]);
+      if (kind === 'serial sizes') {
+        expect(result).toMatchObject({ state: 'succeeded' });
+        expect(order).toEqual(['390', 'close 390', '900', 'close 900']);
+        expect(rows.filter(row => row.invocationPath.blockId === 'shared-reset')).toHaveLength(2);
+      } else {
+        expect(result).toMatchObject({ state: 'failed', reason: 'workflow_tests_failed' });
+        await expect(owner.execute({
+          actionId: 'workflow.run.start', input: { runId: retryRunId, source, inputs: { app_url: appUrl },
+            testSelection: { kind: 'failed_in_run', runId } }, context,
+        })).resolves.toMatchObject({ admission: 'created',
+          testSelection: { tests: [{ blockId: 'member', scope: [{ kind: 'iteration', blockId: 'sizes', index: 0 }] }] } });
+        retrying = true;
+        await expect(run(retry)).resolves.toMatchObject({ state: 'succeeded' });
+        expect(commands.slice(commands.indexOf(suiteOpens.at(-1)!) + 1).filter(command => command.kind === 'openView')
+          .map(command => command.emulation)).toEqual([phone]);
+      }
+    } finally { automationService.dispose(); }
+    return;
+  }
+  automationService.dispose();
+  if (kind === 'size default' || kind === 'size override') {
+    expect(commands.filter(command => command.kind === 'openView').map(command => command.emulation))
+      .toEqual([kind === 'size default' ? phone : desktop]);
+  }
   expect(result).toMatchObject(met && !openFailed ? { state: 'succeeded' } : { state: 'failed', reason: openFailed ? 'workflow_not_set_up' : 'workflow_tests_failed' });
   if (!met) expect(openRowProgress(storage, rowFor(storage, 'step_1')!).reason?.code).toBe('browser_check_not_met');
   const opens = commands.filter(command => command.kind === 'openView');

@@ -127,8 +127,13 @@ describe('capturing a comparison Run', () => {
       const setup = draft.definition?.blocks[0];
       const page = setup?.kind === 'group' ? setup.body[0] : undefined;
       const fields = page?.kind === 'action' ? page.input : undefined;
-      if (emulation) expect(fields?.emulation).toEqual({ kind: 'literal', value: emulation });
-      else expect(fields).not.toHaveProperty('emulation');
+      if (emulation) {
+        expect(fields?.emulation).toEqual({ kind: 'input', name: 'browser_size' });
+        expect(draft.definition?.inputs).toContainEqual({ name: 'browser_size', valueType: 'json', required: false, default: emulation });
+      } else {
+        expect(fields).not.toHaveProperty('emulation');
+        expect(draft.definition?.inputs.some(input => input.name === 'browser_size')).toBe(false);
+      }
     }
     const comparison = capture.captureReviewComparisonWorkflowV1(source, new Map(), appUrl);
     const parallel = comparison?.definition.blocks[0];

@@ -1,18 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import { parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentYamlV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
-import { findWorkflowBlock, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { findWorkflowBlock, updateWorkflowBlock, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowActionFieldBindingV1, WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } from './workflowAuthoring';
 import { createWorkflowEditorDraft, type WorkflowEditorDraft } from './workflowEditorDraft';
 import {
+    addSuiteCommand,
     addSuiteMomentStep,
     addSuiteTest,
     moveSuiteMomentStep,
     moveSuiteTest,
     readSuiteStartingState,
+    readSuiteCommand,
     removeSuiteMomentStep,
     removeSuiteTest,
+    restoreSuiteTest,
     setSuiteOutsideServices,
+    setSuiteCommand,
     prepareSuiteAnswerRecording,
     applySuiteRecordedAnswers,
     readSuiteAnswerRecording,
@@ -24,6 +28,13 @@ import {
     type SuiteOutsideServices,
     type SuiteTestData,
 } from './workflowSuiteStartingState';
+
+import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
+import * as suites from './workflowSuiteDraft';
+import * as testRows from './workflowSuiteTestGroups';
+
+const sizes = [{ name: 'Phone', width: 390, height: 844 }, { width: 900, height: 700 }];
+const sizeInput = { name: 'browser_size', required: false, valueType: 'json', default: { kind: 'custom', width: 390, height: 844 } } as const;
 
 const literal = (value: Extract<WorkflowActionFieldBindingV1, { kind: 'literal' }>['value']) => ({
     kind: 'literal' as const, value,
@@ -65,7 +76,281 @@ const roundTrip = async (draft: WorkflowEditorDraft): Promise<WorkflowEditorDraf
     return buildWorkflowEditorDraftFromDefinition({ draftId: draft.draftId, name: draft.name, definition: parsed.document.definition });
 };
 
+describe('Undo into suite browser sizes', () => {
+    const removed = { ...test, id: 'legacy-test', workflowRef: '00000000-0000-4000-8000-000000000002' };
+    const prepare = (leaf = removed) => {
+        const { draft, removal } = removeSuiteTest(makeDraft('undo', [leaf, test]), leaf.id);
+        const sized = suites.setWorkflowSuiteBrowserSizes(draft, [sizes[0]!], { [test.workflowRef]: [sizeInput] });
+        expect(sized.kind).toBe('updated');
+        return { draft: sized.draft, removal: removal! };
+    };
+
+    it.each<{ reason: string; inputs: readonly (typeof sizeInput)[]; input: typeof test.input }>([
+        { reason: 'test_has_no_browser_size', inputs: [], input: {} },
+        { reason: 'test_has_browser_size_binding', inputs: [sizeInput], input: { browser_size: literal(sizeInput.default) } },
+    ])('refuses $reason for the removed test without changing the draft', async ({ reason, inputs, input }) => {
+        const { draft, removal } = prepare({ ...removed, input });
+        const result = await suites.undoWorkflowSuiteTest(() => draft, removal, async () => inputs);
+        expect(result).toMatchObject({ kind: 'unavailable', reason, workflowRef: removed.workflowRef });
+        expect('draft' in result && result.draft).toBe(draft);
+    });
+
+    it('reads the removed test and restores it at its position inside the size Loop', async () => {
+        const { draft, removal } = prepare();
+        let readRef: string | undefined;
+        const result = await suites.undoWorkflowSuiteTest(() => draft, removal, async ref => {
+            readRef = ref;
+            return [sizeInput];
+        });
+        expect(readRef).toBe(removed.workflowRef);
+        expect(result.kind).toBe('updated');
+        if (result.kind !== 'updated') return;
+        expect(testRows.readSuiteTestRows(result.draft)).toMatchObject({ list: { kind: 'loopBody' }, rows: [
+            { leaf: { id: removed.id, input: { browser_size: { kind: 'item', field: 'value', path: ['emulation'] } } } },
+            { leaf: { id: test.id } },
+        ] });
+    });
+
+    it('restores at the root of the latest draft when sizes were cleared during the read', async () => {
+        const { draft, removal } = prepare();
+        let current = draft;
+        const inputs = Promise.withResolvers<readonly typeof sizeInput[]>();
+        const pending = suites.undoWorkflowSuiteTest(() => current, removal, () => inputs.promise);
+        current = { ...suites.setWorkflowSuiteBrowserSizes(current, [], {}).draft, name: 'Edited during Undo' };
+        inputs.resolve([]);
+        const result = await pending;
+        expect(result.kind).toBe('updated');
+        if (result.kind !== 'updated') return;
+        expect(result.draft.name).toBe(current.name);
+        expect(result.draft.blocks).toEqual([removed, test]);
+    });
+
+    it('returns an unreadable refusal with the same draft and permits a retry', async () => {
+        const { draft, removal } = prepare();
+        const result = await suites.undoWorkflowSuiteTest(() => draft, removal, async () => { throw new Error('offline'); });
+        expect(result).toMatchObject({ kind: 'unavailable', reason: 'unreadable', workflowRef: removed.workflowRef });
+        expect('draft' in result && result.draft).toBe(draft);
+        const retried = await suites.undoWorkflowSuiteTest(() => draft, removal, async () => [sizeInput]);
+        expect(retried.kind).toBe('updated');
+    });
+
+    it('restores synchronously without reading when sizes are no longer selected', () => {
+        const { draft, removal } = prepare();
+        const cleared = suites.setWorkflowSuiteBrowserSizes(draft, [], {}).draft;
+        const result = suites.undoWorkflowSuiteTest(() => cleared, removal, async () => { throw new Error('unexpected read'); });
+        expect(result).toMatchObject({ kind: 'updated', draft: { blocks: [removed, test] } });
+    });
+});
+
 describe('suite Starting state after saving and reopening', () => {
+    it('edits each authored test once inside the sizes and retains setup, cleanup and stable test IDs', async () => {
+        const first = { ...test, name: 'First' };
+        const second = { ...test, id: 'check-payment', name: 'Payment' };
+        const cleanup = { ...unknown, id: 'close' };
+        const draft = makeDraft('sized', [setup([unknown]), first, second, cleanup]);
+        const references = { [test.workflowRef]: [sizeInput] };
+        const sized = suites.setWorkflowSuiteBrowserSizes(draft, sizes, references);
+        expect(sized.kind).toBe('updated');
+        let next = await roundTrip(sized.draft);
+        expect(next.blocks.map(block => block.kind)).toEqual(['group', 'loop', 'code']);
+        expect(testRows.readSuiteTestRows(next)).toMatchObject({ plain: true, rows: [
+            { index: 0, list: { kind: 'loopBody' }, leaf: { id: first.id } },
+            { index: 1, list: { kind: 'loopBody' }, leaf: { id: second.id } },
+        ] });
+        next = suites.addWorkflowSuiteTest(next, { workflowRef: test.workflowRef, name: 'Third', inputs: [sizeInput] }).draft;
+        const third = listWorkflowSuiteTestsV1(next).at(-1)!;
+        expect(third.name).toBe('Third');
+        next = updateWorkflowBlock(next, third.id, block => ({ ...block, name: 'Renamed' }));
+        next = moveSuiteTest(next, third.id, 0);
+        const hook = { ...unknown, id: 'reset' };
+        next = addSuiteMomentStep(next, 'beforeEach', hook);
+        const loop = () => next.blocks.find(block => block.kind === 'loop');
+        expect(loop()).toMatchObject({ repetition: { execution: 'sequential' } });
+        const moment = readSuiteStartingState(next).moments.find(entry => entry.moment === 'beforeEach')!;
+        next = moveSuiteMomentStep(next, moment.block.id, 'afterEach');
+        expect(readSuiteStartingState(next).moments.find(entry => entry.moment === 'afterEach')?.block.id).toBe(moment.block.id);
+        expect(loop()).toMatchObject({ repetition: { execution: 'sequential' } });
+        next = removeSuiteMomentStep(next, moment.block.id);
+        expect(loop()).toMatchObject({ repetition: { execution: 'parallel' } });
+        next = removeSuiteTest(next, second.id).draft;
+        next = addSuiteMomentStep(next, 'beforeEach', hook);
+        next = await roundTrip(suites.setWorkflowSuiteBrowserSizes(next, [sizes[0]!], references).draft);
+        expect(suites.readWorkflowSuiteBrowserSizes(next)).toEqual([sizes[0]]);
+        expect(next.blocks.map(block => block.kind)).toEqual(['group', 'loop', 'code']);
+        next = await roundTrip(suites.setWorkflowSuiteBrowserSizes(next, [], references).draft);
+        expect(next.blocks.map(block => block.kind)).toEqual(['group', 'group', 'group', 'code']);
+        expect(listWorkflowSuiteTestsV1(next).map(({ id, name, input }) => ({ id, name, input }))).toEqual([
+            { id: third.id, name: 'Renamed', input: {} }, { id: first.id, name: 'First', input: {} },
+        ]);
+        expect(readSuiteStartingState(next).moments.some(entry => entry.moment === 'beforeEach')).toBe(true);
+    });
+
+    it('saves Phone as the only chosen size and restores the original tests when it is cleared', async () => {
+        const second = { ...test, id: 'check-payment', name: 'Payment' };
+        const original = makeDraft('sized', [test, second]);
+        const references = { [test.workflowRef]: [sizeInput] };
+        const phone = sizes[0]!;
+        expect(suites.readWorkflowSuiteBrowserSizes(original)).toEqual([]);
+
+        const sized = await roundTrip(suites.setWorkflowSuiteBrowserSizes(original, [phone], references).draft);
+        expect(suites.readWorkflowSuiteBrowserSizes(sized)).toEqual([phone]);
+        expect(sized.blocks.map(({ kind }) => kind)).toEqual(['loop']);
+        expect(listWorkflowSuiteTestsV1(sized)).toEqual([test, second].map(member => ({
+            ...member, input: { browser_size: { kind: 'item', field: 'value', path: ['emulation'] } },
+        })));
+        const legacyRef = '00000000-0000-4000-8000-000000000002';
+        expect(suites.addWorkflowSuiteTest(sized, { workflowRef: legacyRef, name: 'Legacy', inputs: [] })).toEqual({
+            kind: 'unavailable', reason: 'test_has_no_browser_size', workflowRef: legacyRef, draft: sized,
+        });
+
+        const cleared = await roundTrip(suites.setWorkflowSuiteBrowserSizes(sized, [], references).draft);
+        expect(suites.readWorkflowSuiteBrowserSizes(cleared)).toEqual([]);
+        expect(cleared.blocks).toEqual(original.blocks);
+    });
+
+    describe.each([sizes.slice(0, 1), sizes].map(chosen => ({ chosen, count: chosen.length })))('$count suite sizes', ({ chosen }) => {
+        const references = { [test.workflowRef]: [sizeInput] };
+        const second = { ...test, id: 'check-payment' };
+        const result: WorkflowActionFieldBindingV1 = {
+            kind: 'result', producer: { blockId: test.id, scope: { kind: 'current' } }, path: [],
+        };
+        const reader = { ...open, input: { ...open.input, viewId: result } };
+        const suite = makeDraft('sized', [test, second]);
+        const withSizes = (draft: WorkflowEditorDraft) => suites.setWorkflowSuiteBrowserSizes(draft, chosen, references).draft;
+
+        it.each([
+            { draft: makeDraft('root-reader', [test, reader]), place: 'a root step', expected: { kind: 'block', blockId: reader.id } },
+            { draft: { ...makeDraft('end-reader', [test]), alwaysAtEnd: [reader] }, place: 'alwaysAtEnd', expected: { kind: 'block', blockId: reader.id } },
+            { draft: { ...makeDraft('final-reader', [test]), finalOutput: result }, place: 'finalOutput', expected: { kind: 'finalOutput' } },
+        ])('refuses to move a result used by $place out of scope', ({ draft, expected }) => {
+            expect(validateWorkflowEditorDraft(draft).valid).toBe(true);
+            expect(suites.setWorkflowSuiteBrowserSizes(draft, chosen, references)).toEqual({
+                kind: 'unavailable', reason: 'test_result_used_outside', reader: expected, draft,
+            });
+        });
+
+        it('allows one test to read a previous test in the same size', async () => {
+            const draft = makeDraft('test-reader', [test, { ...second, input: { previous: result } }]);
+            const updated = suites.setWorkflowSuiteBrowserSizes(draft, chosen, references);
+            expect(updated.kind).toBe('updated');
+            const reopened = await roundTrip(updated.draft);
+            expect(listWorkflowSuiteTestsV1(reopened)[1]?.input.previous).toEqual(result);
+        });
+
+        function checkRestored(draft: WorkflowEditorDraft, usesSizes: boolean) {
+            const layout = testRows.readSuiteTestRows(draft);
+            expect(layout).toMatchObject({ plain: true, list: { kind: usesSizes ? 'loopBody' : 'root' } });
+            expect(layout.rows.map(row => row.leaf.id)).toEqual([test.id, second.id]);
+            expect(layout.rows.map(row => row.leaf.input.browser_size)).toEqual(usesSizes
+                ? Array(2).fill({ kind: 'item', field: 'value', path: ['emulation'] }) : [undefined, undefined]);
+            expect(validateWorkflowEditorDraft(draft).valid).toBe(true);
+        }
+
+        it('undoes a removal inside the size Loop created since removal', () => {
+            const { draft, removal } = removeSuiteTest(suite, second.id);
+            checkRestored(restoreSuiteTest(withSizes(draft), removal!), true);
+        });
+
+        it('undoes a removal at the root after the size Loop is cleared', () => {
+            const { draft, removal } = removeSuiteTest(withSizes(suite), second.id);
+            const cleared = suites.setWorkflowSuiteBrowserSizes(draft, [], references).draft;
+            checkRestored(restoreSuiteTest(cleared, removal!), false);
+        });
+
+        it('undoes a last-test removal beside a newly added test at the root', () => {
+            const { draft, removal } = removeSuiteTest(withSizes(makeDraft('sized', [test])), test.id);
+            const next = addSuiteTest(draft, second);
+            checkRestored(restoreSuiteTest(next, removal!), false);
+        });
+    });
+
+    it('returns to parallel sizes when removing the only test that has its own setup', () => {
+        const wrapped = addSuiteMomentStep(makeDraft('sized', [test]), 'beforeEach', unknown);
+        const other = { ...test, id: 'other-test' };
+        const sized = suites.setWorkflowSuiteBrowserSizes({ ...wrapped, blocks: [...wrapped.blocks, other] },
+            sizes, { [test.workflowRef]: [sizeInput] }).draft;
+        expect(sized.blocks[0]).toMatchObject({ repetition: { execution: 'sequential' } });
+        const { draft: without } = removeSuiteTest(sized, test.id);
+        expect(without.blocks[0]).toMatchObject({ repetition: { execution: 'parallel' } });
+        expect(listWorkflowSuiteTestsV1(without).map(({ id }) => id)).toEqual([other.id]);
+    });
+
+    it('removes the empty loop with the last test and keeps the Run-level steps saveable', async () => {
+        const original = makeDraft('sized', [setup([unknown]), test]);
+        const references = { [test.workflowRef]: [sizeInput] };
+        const sized = suites.setWorkflowSuiteBrowserSizes(original, sizes, references).draft;
+        const { draft: next, removal } = removeSuiteTest(sized, test.id);
+        expect(removal).toMatchObject({ list: { kind: 'root' }, index: 1, suiteTestIndex: 0, block: { id: test.id } });
+        expect(restoreSuiteTest(next, removal!).blocks).toEqual(original.blocks);
+        expect(next.blocks.map(({ id }) => id)).toEqual(['setup']);
+        expect((await roundTrip(next)).blocks.map(({ id }) => id)).toEqual(['setup']);
+        expect(suites.setWorkflowSuiteBrowserSizes(next, sizes, references)).toMatchObject({
+            kind: 'unavailable', reason: 'unsupported_suite_layout', draft: next,
+        });
+    });
+
+    it('refuses older tests without a size input and leaves ordinary data loops in the steps editor', () => {
+        const draft = makeDraft('legacy', [test]);
+        expect(suites.setWorkflowSuiteBrowserSizes(draft, sizes, { [test.workflowRef]: [] }))
+            .toMatchObject({ kind: 'unavailable', reason: 'test_has_no_browser_size', draft });
+        const loop: WorkflowBlock = { id: 'data', kind: 'loop', body: [test],
+            repetition: { kind: 'items', execution: 'sequential', failurePolicy: 'collect_outcomes', items: literal(['first', 'second']) } };
+        expect(testRows.readSuiteTestRows(makeDraft('data', [loop])).plain).toBe(false);
+    });
+
+    it('serializes sizes when the starting state resets data once and restores parallel runs when cleared', () => {
+        const draft = makeDraft('sized', [test]);
+        let next = suites.setWorkflowSuiteBrowserSizes(draft, sizes, { [test.workflowRef]: [sizeInput] }).draft;
+        next = setSuiteTestData(next, { kind: 'script', when: 'once', script: 'reset' }, project);
+        expect(next.blocks.find(block => block.kind === 'loop')).toMatchObject({ repetition: { execution: 'sequential' } });
+        next = setSuiteTestData(next, { kind: 'app' });
+        expect(next.blocks.find(block => block.kind === 'loop')).toMatchObject({ repetition: { execution: 'parallel' } });
+    });
+
+    it('keeps sizes through starting-state writers and recomputes ordering for a shared database', async () => {
+        const original = makeDraft('sized-state', [setup([launch, open]), test]);
+        const references = { [test.workflowRef]: [sizeInput] };
+        let next = suites.setWorkflowSuiteBrowserSizes(original, sizes, references).draft;
+        const expectSizes = (execution: 'parallel' | 'sequential') => {
+            expect(suites.readWorkflowSuiteBrowserSizes(next)).toEqual([
+                { name: 'Phone', width: 390, height: 844 }, { name: '900 x 700', width: 900, height: 700 },
+            ]);
+            expect(next.blocks.find(block => block.kind === 'loop')).toMatchObject({ repetition: { execution } });
+            expect(listWorkflowSuiteTestsV1(next).map(({ id }) => id)).toEqual([test.id]);
+        };
+        next = await roundTrip(setSuiteSignIn(next, 'shop-accountant'));
+        expect(readSuiteStartingState(next).signedInAs).toBe('shop-accountant');
+        expectSizes('parallel');
+        const branch = { kind: 'branch', link: { environmentId: 'staging', targetLinkId: 'postgres', copy: 'schema' }, scripts: [] } as const;
+        const local = { kind: 'local', service: { kind: 'manifest', name: 'db' }, variable: 'DATABASE_URL', scripts: [] } as const;
+        for (const choice of [local, branch]) {
+            next = await roundTrip(trySetSuiteTestData(next, choice).draft);
+            expect(readSuiteStartingState(next).data).toEqual(choice);
+            expectSizes('sequential');
+            next = setSuiteTestData(next, { kind: 'app' });
+            expectSizes('parallel');
+        }
+        next = addSuiteCommand(next, 'beforeEach', 'echo first');
+        const command = readSuiteStartingState(next).moments.find(entry => entry.moment === 'beforeEach')!.block;
+        next = await roundTrip(setSuiteCommand(next, command.id, 'echo second'));
+        expect(readSuiteCommand(findWorkflowBlock(next, command.id)!)).toBe('echo second');
+        expectSizes('sequential');
+        next = moveSuiteMomentStep(next, command.id, 'afterAll');
+        expect(readSuiteStartingState(next).moments.find(entry => entry.block.id === command.id)?.moment).toBe('afterAll');
+        expectSizes('parallel');
+        next = removeSuiteMomentStep(next, command.id);
+        expectSizes('parallel');
+        next = setSuiteOutsideServices(next, [
+            { id: 'outside', name: 'Outside', mode: 'answers', recordingFile: 'old.har', origins: ['https://outside.test'] },
+        ]);
+        expectSizes('parallel');
+        const recording = prepareSuiteAnswerRecording(next, 'outside', { file: 'old.har', expectedHash: 'a'.repeat(64) });
+        expect(recording && suites.readWorkflowSuiteBrowserSizes(recording)).toEqual(suites.readWorkflowSuiteBrowserSizes(next));
+        next = await roundTrip(applySuiteRecordedAnswers(next, { status: 'saved', serviceId: 'outside', count: 1, file: 'new.har' }));
+        expect(readSuiteStartingState(next).services[0]).toMatchObject({ recordingFile: 'new.har' });
+        expectSizes('parallel');
+    });
+
     it('records one service in a changed Run and only saves its published file as answers', async () => {
         const services = [
             { id: 'outside', name: 'Outside', mode: 'answers', recordingFile: 'old.har', origins: ['https://outside.test'] },
@@ -473,7 +758,7 @@ describe('suite Starting state after saving and reopening', () => {
         expect(added.blocks[1]).toMatchObject({ body: [{ purpose: 'setup', body: [{ code: unknown.code }] }, third], always: [{ code: cleanup.code }] });
         const moved = await roundTrip(moveSuiteTest(added, test.id, 2));
         expect(moved.blocks.map(block => block.id)).toEqual([added.blocks[1]?.id, added.blocks[2]?.id, added.blocks[0]?.id]);
-        const removed = await roundTrip(removeSuiteTest(moved, third.id));
+        const removed = await roundTrip(removeSuiteTest(moved, third.id).draft);
         const firstMoment = readSuiteStartingState(removed).moments.find(({ moment }) => moment === 'beforeEach')!;
         const afterMoment = readSuiteStartingState(removed).moments.find(({ moment }) => moment === 'afterEach')!;
         const withMovedMoment = await roundTrip(moveSuiteMomentStep(removed, firstMoment.block.id, 'afterEach', 0));

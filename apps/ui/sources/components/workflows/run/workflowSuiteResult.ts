@@ -14,6 +14,7 @@ import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workf
 
 import { isTerminalWorkflowInvocationLifecycle } from '@/components/work/status/resolveWorkStatusTone';
 import type { RecordFact } from '@/components/ui/lists/RecordFacts';
+import { createWorkflowSuiteSizeLabelReader } from '@/sync/domains/workflows/workflowSuiteTestGroups';
 import { t, type TranslationKeyNoParams } from '@/text';
 
 import {
@@ -42,6 +43,7 @@ export type WorkflowSuiteTest = Readonly<{
     blockId: string;
     /** The data row the test ran with (zero-based), when the suite repeats it. */
     rowIndex: number | null;
+    rowLabel?: string;
     status: WorkflowSuiteTestStatus | null;
     /** The attempt that decided it, absent for a test the Run never entered. */
     invocationId: string | null;
@@ -95,9 +97,11 @@ export function projectWorkflowSuiteTests(params: Readonly<{
             if (!stopped.has(key)) stopped.set(key, invocation.id);
         }
     }
+    const sizeLabelOf = results.size ? createWorkflowSuiteSizeLabelReader(params.definition) : undefined;
     return authored.flatMap((blockId): WorkflowSuiteTest[] => {
-        const test = (rowKey: string, rowIndex: number | null, status: WorkflowSuiteTest['status'], invocationId: string | null): WorkflowSuiteTest => ({
-            key: `${blockId}|${rowKey}`, blockId, rowIndex, status, invocationId,
+        const test = (rowKey: string, rowIndex: number | null, status: WorkflowSuiteTest['status'], invocationId: string | null,
+            rowLabel?: string): WorkflowSuiteTest => ({
+            key: `${blockId}|${rowKey}`, blockId, rowIndex, status, invocationId, ...(rowLabel === undefined ? {} : { rowLabel }),
             stoppedInvocationId: status === 'failed' || status === 'not_set_up' ? stopped.get(`${blockId}|${rowKey}`) ?? null : null,
         });
         if (chosen !== null && !chosen.has(blockId)) return [test('', null, 'not_chosen', null)];
@@ -114,7 +118,8 @@ export function projectWorkflowSuiteTests(params: Readonly<{
                 : result?.outcome === 'skipped' && params.selection ? 'not_chosen' : result?.outcome ?? null;
             const ended = params.settled && params.memberResults !== null && invocation ? ENDED_WITHOUT_OUTCOME[invocation.lifecycle] ?? null : null;
             const index = rowKey === '' ? null : Number(rowKey.slice(rowKey.lastIndexOf(':') + 1));
-            return test(rowKey, index, status ?? ended, invocation?.id ?? result?.invocationId ?? null);
+            const rowLabel = sizeLabelOf?.(result?.row);
+            return test(rowKey, index, status ?? ended, invocation?.id ?? result?.invocationId ?? null, rowLabel);
         }).sort((left, right) => (left.rowIndex ?? 0) - (right.rowIndex ?? 0));
     });
 }

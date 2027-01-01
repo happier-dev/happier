@@ -8,6 +8,7 @@ import {
     type WorkflowRunInvocationIndexV1,
     type WorkflowTestOutcomeV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_BROWSER_SIZE_INPUT_V1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from './workflowRunFixtures';
@@ -54,6 +55,8 @@ function testDefinition(check?: WorkflowBlock, alwaysAtEnd?: readonly WorkflowBl
 export function createWorkflowSuiteRunFixture(input: Readonly<{
     id?: string;
     tests: readonly SuiteTest[];
+    /** The browser sizes the suite runs every test at: each test then has one row per size. */
+    sizes?: readonly Readonly<{ name: string; width: number; height: number }>[];
     state: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped' | 'outcome_uncertain';
     errorCode?: string;
     skippedReason?: string;
@@ -69,12 +72,18 @@ export function createWorkflowSuiteRunFixture(input: Readonly<{
     const call = (test: SuiteTest, index: number): WorkflowBlock => ({
         kind: 'workflow', id: test.id, ...(test.name === undefined ? {} : { name: test.name }), workflowRef: ref(index), input: {},
     } as WorkflowBlock);
+    const sizes = input.sizes;
+    const sizesLoop = (body: readonly WorkflowBlock[]) => ({
+        kind: 'loop', id: 'browser-sizes', repetition: { kind: 'items', execution: 'parallel', failurePolicy: 'collect_outcomes',
+            items: { kind: 'literal', value: sizes!.map(({ name, width, height }) => ({ name, emulation: { kind: 'custom', width, height } })) } },
+        body: body.map((block) => ({ ...block, input: { [WORKFLOW_BROWSER_SIZE_INPUT_V1]: { kind: 'item', field: 'value', path: ['emulation'] } } })),
+    } as unknown as WorkflowBlock);
     const definition = createWorkflowDefinitionFixture({
         purpose: 'suite',
         ...(input.atEnd?.of === 'suite' ? { alwaysAtEnd: [command('stop-app', 'Stop the app')] } : {}),
         blocks: [
             ...(input.sharedSetup ? [{ kind: 'group', id: 'shared-setup', purpose: 'setup', body: [command('start-app', 'Start the app')] } as WorkflowBlock] : []),
-            ...input.tests.map((test, index): WorkflowBlock => test.rows === undefined ? call(test, index) : ({
+            ...sizes ? [sizesLoop(input.tests.map(call))] : input.tests.map((test, index): WorkflowBlock => test.rows === undefined ? call(test, index) : ({
                 kind: 'loop', id: `${test.id}-rows`, repetition: { kind: 'items',
                     items: { kind: 'literal', value: test.rows.map((_, row) => `row ${row + 1}`) }, execution: 'sequential', failurePolicy: 'collect_outcomes' },
                 body: [call(test, index)],
@@ -140,7 +149,16 @@ export function createWorkflowSuiteRunFixture(input: Readonly<{
             outcome: test.outcome === 'not_chosen' ? 'skipped' : test.outcome as WorkflowTestOutcomeV1,
             ...(lifecycle === null ? {} : { invocationId: key }), at: new Date(clock).toISOString() });
     };
-    input.tests.forEach((test, index) => {
+    if (sizes) add({ id: 'browser-sizes', parent: 'root', path: { blockId: 'browser-sizes', scope: [] }, blockKind: 'loop', lifecycle: 'completed' });
+    sizes?.forEach((_, sizeIndex) => {
+        const marker = { kind: 'iteration', blockId: 'browser-sizes', index: sizeIndex } as const;
+        const frame = `browser-sizes-${sizeIndex}`;
+        add({ id: frame, parent: 'browser-sizes', path: { blockId: 'browser-sizes', scope: [marker] }, blockKind: 'loop', lifecycle: 'completed',
+            extra: { frame: { ownerBlockId: 'browser-sizes', source: { kind: 'item', index: String(sizeIndex) } } } });
+        input.tests.forEach((test, index) => addTest({ ...test.rows?.[sizeIndex] ?? test, id: test.id }, index, frame, `test-${test.id}-${sizeIndex}`, [marker],
+            [{ blockId: 'browser-sizes', index: sizeIndex }]));
+    });
+    if (!sizes) input.tests.forEach((test, index) => {
         if (test.rows === undefined) return addTest(test, index, 'root', `test-${test.id}`, []);
         const loop = `${test.id}-rows`;
         add({ id: loop, parent: 'root', path: { blockId: loop, scope: [] }, blockKind: 'loop', lifecycle: 'completed' });

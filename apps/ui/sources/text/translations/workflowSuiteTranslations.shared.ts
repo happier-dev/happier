@@ -114,6 +114,20 @@ export type WorkflowSuiteCopy = Readonly<{
         /** Why, one sentence each. */
         notConnected: string; newerCommit: string; closed: string; otherComputer: string; notReached: string; startUnconfirmed: string;
     }>;
+    /** The browser sizes a suite runs its tests at, and the one size a single test is started with. */
+    sizes: Readonly<{
+        title: string; size: string;
+        /** No size chosen: every test keeps the size it was saved with. */
+        own: string;
+        another: string; anotherTitle: string; anotherLead: string; width: string; height: string; use: string; wholeNumber: string;
+        /** Names the change in the history. */
+        change: string;
+        /** Stands for a test's own size while the suite decides it. */
+        chosen: string;
+        /** Why the sizes stay as they are, one sentence each. `name` is the test, or what reads its result. */
+        noSize: (params: Readonly<{ name: string }>) => string; addNoSize: string; addOwnSize: string; unreadable: string; ownSize: (params: Readonly<{ name: string }>) => string;
+        apart: string; readsResult: (params: Readonly<{ name: string }>) => string; noTests: string;
+    }>;
     /** What the tests of a suite start from (QA lab "Starting state"): its data, who is signed in, its outside services and the steps around the tests. */
     start: Readonly<{
         title: string; asItIs: string;

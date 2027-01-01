@@ -40,6 +40,7 @@ import { countWorkflowSuiteTests, describeWorkflowSuiteTestStatus, formatWorkflo
 import { nameWorkflowTests } from '../run/workflowTestChoice';
 import type { WorkflowSuiteRunResults } from './useWorkflowSuiteRunResults';
 import { formatRunMoment } from './WorkflowSuiteLastRuns';
+import { describeSuiteTestRefusal } from './suiteSizeRefusals';
 import { foldSuiteTestLines, projectSuiteTestLines, readLatestSuiteTestResults, readSuiteRunTests, readSuiteTestEdits, type SuiteTestLine } from './suiteTestPresentation';
 
 const readWholeDraft = (draft: WorkflowEditorDraft) => draft;
@@ -116,13 +117,11 @@ export function WorkflowSuiteTests(props: Readonly<{
         props.onChange(next, t('workflows.editor.history.moveStep'), undefined, { kind: 'reordered', blockId: block.id });
     const moveTest = (block: WorkflowBlock, position: number) => change(moveSuiteTest(props.draftStore.get(), block.id, position), block);
     const removeTest = (block: WorkflowBlock) => {
-        const before = props.draftStore.get();
-        const next = removeSuiteTest(before, block.id);
-        if (next === before) return;
+        const { draft: next, removal } = removeSuiteTest(props.draftStore.get(), block.id);
+        if (!removal) return;
         const label = names.get(block.id) ?? workflowBlockCardName(block, calledNames[block.id]);
         props.onChange(next, t('workflows.editor.removedBlock', { block: label }), undefined, { kind: 'removed', blockId: block.id, label });
-        const index = before.blocks.findIndex((candidate) => candidate.id === block.id);
-        if (index >= 0) props.onBlockRemoved?.({ list: { kind: 'root' }, index, block });
+        props.onBlockRemoved?.(removal);
     };
     const actionsOf = ({ block, testIndex, canMoveUp, canMoveDown }: SuiteTestLine): readonly WorkflowBlockAction[] => {
         const moves = (up: () => void, down: () => void): WorkflowBlockAction[] => [
@@ -147,7 +146,10 @@ export function WorkflowSuiteTests(props: Readonly<{
         setAdding(true);
         try {
             const inputs = await readSuiteTestInputs(workflowRef, { accountLifetime: props.accountLifetime, project: props.repository?.project });
-            if (shown.current) props.onChange(addWorkflowSuiteTest(props.draftStore.get(), { workflowRef, name, inputs }));
+            if (!shown.current) return;
+            const result = addWorkflowSuiteTest(props.draftStore.get(), { workflowRef, name, inputs });
+            if (result.kind === 'updated') props.onChange(result.draft);
+            else void Modal.alert(name ?? t('workflowSuites.page.addTests'), describeSuiteTestRefusal(result.reason));
         } catch (error) {
             if (shown.current) void Modal.alert(name ?? t('workflowSuites.page.addTests'), formatWorkflowProblemMessage(error));
         } finally {

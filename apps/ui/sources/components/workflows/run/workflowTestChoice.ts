@@ -4,6 +4,7 @@ import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workfl
 import type { WorkflowSelectedTestV1, WorkflowTestSelectionRequestV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
 import { workflowChildLists, workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
+import { createWorkflowSuiteSizeLabelReader } from '@/sync/domains/workflows/workflowSuiteTestGroups';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 
 /** The suite's previous Run, as the outcome owner tells it. */
@@ -15,6 +16,7 @@ export type WorkflowTestOption = Readonly<{
     test: WorkflowSelectedTestV1;
     /** Zero-based data row; absent for the whole test. */
     rowIndex?: number;
+    rowLabel?: string;
 }>;
 
 /** What a start asks for. Absent is every test, so a start nobody narrowed says nothing about tests. */
@@ -59,13 +61,16 @@ function rowScope(blocks: readonly WorkflowBlock[], blockId: string, row: Readon
 /** Every test in authored order, each followed by the data rows its last Run had. */
 export function listWorkflowTestOptions(definition: WorkflowDefinitionV1, lastRun: WorkflowSuiteLastRun | null): readonly WorkflowTestOption[] {
     const blocks = workflowDefinitionInvocationBlocksV1(definition);
+    const sizeLabelOf = lastRun?.results.length ? createWorkflowSuiteSizeLabelReader(definition) : undefined;
     return listWorkflowSuiteTestsV1(definition).flatMap((block): WorkflowTestOption[] => {
         const rows = (lastRun?.results ?? []).flatMap((result): WorkflowTestOption[] => {
             if (result.blockId !== block.id || !result.row?.length) return [];
             const scope = rowScope(blocks, block.id, new Map(result.row.map(row => [row.blockId, row.index])));
             if (scope === null) return [];
             const test = { blockId: block.id, scope };
-            return [{ id: workflowTestOptionId(test), test, rowIndex: result.row.at(-1)!.index }];
+            const rowLabel = sizeLabelOf?.(result.row);
+            return [{ id: workflowTestOptionId(test), test, rowIndex: result.row.at(-1)!.index,
+                ...(rowLabel === undefined ? {} : { rowLabel }) }];
         });
         return [{ id: workflowTestOptionId({ blockId: block.id }), test: { blockId: block.id } }, ...rows];
     });

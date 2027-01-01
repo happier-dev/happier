@@ -9,6 +9,7 @@ import { createWorkflowEnclosingSuiteTestLocatorV1 } from '@happier-dev/protocol
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { resolveWorkflowFlowScopedNodeId } from '@happier-dev/protocol/workflows/workMapProjectionV1';
 
+import { createWorkflowSuiteSizeLabelReader } from '@/sync/domains/workflows/workflowSuiteTestGroups';
 import { t } from '@/text';
 
 import { formatWorkflowOccurrenceLabel, type WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
@@ -66,14 +67,16 @@ export function readWorkflowMissingControl(input: Readonly<{
     const selected = selectedRow === undefined ? null : read(selectedRow);
     if (selected === null) return null;
     const locateSuiteTest = input.definition.purpose === 'suite' ? createWorkflowEnclosingSuiteTestLocatorV1(input.definition) : null;
+    const sizeLabelOf = locateSuiteTest ? createWorkflowSuiteSizeLabelReader(input.definition) : undefined;
     const testOf = ({ row, progress, target }: NonNullable<ReturnType<typeof read>>): WorkflowStoppedTest => {
         const step = { definitionRef: target.definitionRef, leafId: target.leafId };
         const test = locateSuiteTest?.(progress.invocationPath);
         if (test !== undefined) {
             const label = input.names.nodesById?.get(test.blockId)?.label ?? t('workflows.page.blocks.menuRun');
-            const dataRow = test.scope.filter((marker) => marker.kind === 'iteration').at(-1);
+            const dataRows = test.scope.filter((marker) => marker.kind === 'iteration');
+            const dataRow = dataRows.at(-1);
             const rowName = dataRow === undefined ? null
-                : formatWorkflowOccurrenceLabel(input.names.structure?.get(row.id)?.occurrence.slice(0, test.scope.length) ?? [], null, 'repetition')
+                : sizeLabelOf?.(dataRows) ?? formatWorkflowOccurrenceLabel(input.names.structure?.get(row.id)?.occurrence.slice(0, test.scope.length) ?? [], null, 'repetition')
                     ?? t('workflowSuites.row', { number: dataRow.index + 1 });
             return { ...step, key: JSON.stringify(test), name: rowName === null ? label : `${label} · ${rowName}`, runsAlone: true };
         }

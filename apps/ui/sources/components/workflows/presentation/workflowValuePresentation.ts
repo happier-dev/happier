@@ -10,6 +10,8 @@ import type { WorkflowResultField, WorkflowResultFieldType, WorkflowResultListIt
 import { WorkflowLoopOutcomeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { humanizeIdentifier } from '@/components/settings/home/governance/homeFeatureLabels';
 import { workflowProducerReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { describeBrowserSize } from '@/components/browser/browserSizePresentation';
+import { readWorkflowBrowserSizeV1, WORKFLOW_BROWSER_SIZE_INPUT_V1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 import { t } from '@/text';
 import { en } from '@/text/translations/en';
 import { readOfflineTriggerEventName } from '@/components/workflows/triggers/readOfflineTriggerEventName';
@@ -31,6 +33,7 @@ export const metricSeriesSeasonalityLabels = {
 
 /** The same human field name reads an Action row, a child input and a reference. */
 export function formatWorkflowFieldLabel(name: string, title?: string): string {
+    if (name === WORKFLOW_BROWSER_SIZE_INPUT_V1) return t('workflowSuites.sizes.size');
     if (Object.hasOwn(en.workflows.page.fields, name)) {
         return t(`workflows.page.fields.${name as keyof typeof en.workflows.page.fields}`);
     }
@@ -155,6 +158,10 @@ export function formatWorkflowExecutionLiteral(value: JsonValue, fieldName: stri
         const mode = parsePermissionIntentAlias(value);
         if (mode === 'read-only') return t('executionRuns.newRun.permissionModes.readOnly');
         if (mode === 'default') return t('executionRuns.newRun.permissionModes.default');
+    }
+    if (fieldName === WORKFLOW_BROWSER_SIZE_INPUT_V1) {
+        const size = readWorkflowBrowserSizeV1(value);
+        if (size !== undefined) return describeBrowserSize(size).name;
     }
     return null;
 }

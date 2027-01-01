@@ -235,6 +235,41 @@ it.each([false, true])('reads the inserted Deployment health backup schedule aft
     });
 });
 
+it.each([
+    ['has no size of its own', DEFINITION_ID, 'workflowSuites.sizes.addNoSize'],
+    ['can no longer be read', SECOND_DEFINITION_ID, 'workflowSuites.sizes.unreadable'],
+])('says why Undo leaves out a removed test that %s, once the suite runs at chosen sizes', async (_case, workflowRef, sentence) => {
+    const { createWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowEditorDraft');
+    const { setWorkflowSuiteBrowserSizes } = await import('@/sync/domains/workflows/workflowSuiteDraft');
+    const { removeSuiteTest } = await import('@/sync/domains/workflows/workflowSuiteStartingState');
+    const { storeWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+    const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+    const test = (id: string, name: string, ref: string) => ({ kind: 'workflow' as const, id, name, workflowRef: ref, input: {} });
+    const draft = { ...createWorkflowEditorDraft({ draftId: 'nightly', name: 'Nightly', blocks: [test('checkout', 'Checkout', 'builtin:keep-going'), test('old', 'Old refund', workflowRef)] }), purpose: 'suite' as const };
+    const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new',
+        definitionDraftSeedId: storeWorkflowDefinitionDraftSeed({ name: 'Nightly', draft }, captureActiveServerAccountScopeLifetime()!) }} />, { wrapper: EditorPaneWrapper });
+    const body = () => screen.findByType(WorkflowEditorBody).props;
+    try {
+        const removed = removeSuiteTest(body().draftStore.get(), 'old');
+        await act(async () => {
+            body().onChange(removed.draft, 'Remove', undefined, { kind: 'removed', blockId: 'old', label: 'Old refund' });
+            body().onBlockRemoved!(removed.removal!);
+        });
+        const sized = setWorkflowSuiteBrowserSizes(body().draftStore.get(), [{ name: 'Phone', width: 412, height: 839 }],
+            { 'builtin:keep-going': [{ name: 'browser_size', valueType: 'json', required: false, default: { kind: 'preset', presetId: 'laptop' } }] });
+        await act(async () => { body().onChange(sized.draft); });
+        const before = body().draftStore.get();
+        await act(async () => { readPresentationNotice()!.undo!.run(); });
+        await waitForHomeGovernance(() => expect(modals).toEqual([expect.objectContaining({ type: 'alert', title: 'Old refund', message: sentence })]));
+        expect(body().draftStore.get()).toBe(before);
+    } finally {
+        const notice = readPresentationNotice();
+        if (notice?.key.startsWith('workflow-draft-removal:')) retirePresentationNotice(notice.key);
+    }
+});
+
 it('expands a sentence with no verb into the editable empty draft', async () => {
     const { useWorkflowSentenceDraft } = await import('../authoring/useWorkflowSentenceDraft');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');

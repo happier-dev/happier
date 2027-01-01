@@ -1442,7 +1442,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             ...test,
             name: flowProjection?.nodesById.get(test.blockId)?.label ?? t('workflows.page.blocks.menuRun'),
             rowName: test.rowIndex === null ? null : (entry && formatOccurrence(entry.occurrence, 'repetition'))
-                ?? t('workflowSuites.row', { number: test.rowIndex + 1 }),
+                ?? test.rowLabel ?? t('workflowSuites.row', { number: test.rowIndex + 1 }),
             cause: test.stoppedInvocationId === null ? null : describeStop(test.stoppedInvocationId),
             elapsed: formatWorkflowInvocationElapsedLabel(test.invocationId === null ? undefined
                 : structureProgressById?.get(test.invocationId)?.timing),

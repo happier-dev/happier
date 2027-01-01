@@ -3,9 +3,9 @@ import { Platform, View, type AccessibilityActionEvent, type GestureResponderEve
 import Svg, { Path } from 'react-native-svg';
 import { ScopedTheme, StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
-import { browserViewportEmulationForSizeV1 } from '@happier-dev/protocol/browser/input/v1';
 import type { ReviewTryItRecordingV1, ReviewTryItTargetV1, ReviewTryItVerdictV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
+import { describeNamedBrowserSize } from '@/components/browser/browserSizePresentation';
 import { describeRecordingEnd } from '@/components/browser/recording/describeRecordingEnd';
 import { useRecordingClockSeconds, type RecordingClock } from '@/components/screenCapture/recording/recordingClock';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -25,7 +25,6 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 import { usePresentationWindowDimensions } from '@/utils/platform/responsive';
 
-import { REVIEW_TRY_IT_SIZE_NAMES } from '../start/reviewTryItDraft';
 import type { TryItPlayback } from './tryItPlayback';
 import { readTryItDuration, type TryItIdle, type TryItTimeline } from './tryItReport';
 
@@ -209,12 +208,11 @@ export function tryItTargetLabel(target: ReviewTryItTargetV1, form: 'facts' | 'p
 /** One target among several (lab `q-tsw`, `q-mx`): the size by the name it was chosen under, its width beside it, and its mark. A size nobody named is its width. */
 export function describeTryItTarget(target: ReviewTryItTargetV1): Readonly<{ name: string; width: string | null; icon: IconName }> {
   const { kind, label, viewport } = target;
-  const size = kind === 'browser' && viewport ? browserViewportEmulationForSizeV1(viewport) : null;
-  const sizeId = size?.kind === 'preset' ? size.presetId : null;
-  const named = label ?? (sizeId ? t(REVIEW_TRY_IT_SIZE_NAMES[sizeId]) : null);
+  const size = kind === 'browser' && viewport ? describeNamedBrowserSize(viewport) : null;
+  const named = label ?? size?.name ?? null;
   const width = viewport ? t('reviewWalkthrough.detail.tryIt.width', { width: viewport.width }) : null;
   return { name: named ?? width ?? t(`reviewWalkthrough.detail.tryIt.${kind}`), width: named ? width : null,
-    icon: kind === 'simulator' || sizeId === 'phone' || sizeId === 'smallPhone' ? 'device-mobile' : kind === 'computer' ? 'laptop' : sizeId === 'tablet' ? 'device-tablet' : 'browsers' };
+    icon: kind === 'simulator' ? 'device-mobile' : kind === 'computer' ? 'laptop' : size?.icon ?? 'browsers' };
 }
 
 /** Lab `q-land`: where its parts stand on the turned screen. */
