@@ -118,6 +118,17 @@ function flattenInteractionStyle(style: unknown, focused: boolean): Record<strin
         : style);
 }
 
+const CREATED_REVEAL: NonNullable<ApiTokenSettingsState['reveal']> = {
+    token: 'hap_v1_secret',
+    apiToken: {
+        tokenId: '11111111-1111-4111-8111-111111111111', label: 'CI', displayPrefix: 'hap_v1_11111111',
+        createdAt: '2026-08-22T12:00:00.000Z', lastUsedAt: null, expiresAt: null,
+        hasEncryptionAccess: false, hasUnattendedTeamAccess: false, grant: API_TOKEN_FULL_GRANT_V1,
+        parentTokenId: null, activeChildCount: 0, embedConfig: null,
+    },
+    acknowledged: false,
+};
+
 function createState(reveal: ApiTokenSettingsState['reveal']): ApiTokenSettingsState {
     return {
         phase: 'ready',
@@ -325,7 +336,7 @@ describe('ApiTokenCreateModal', () => {
         let state: ApiTokenSettingsState = { ...createState(null), createDraft: { label: 'CI', expiryPreset: 'none' } };
         const listeners = new Set<() => void>();
         const createToken = vi.fn<ApiTokenSettingsController['createToken']>(async () => {
-            state = { ...state, createError: 'present_user_required', reveal: { token: 'hap_v1_secret', copied: false } as ApiTokenSettingsState['reveal'] };
+            state = { ...state, createError: 'present_user_required', reveal: CREATED_REVEAL };
             for (const listener of listeners) listener();
         });
         const controller: ApiTokenSettingsController = {
@@ -359,7 +370,7 @@ describe('ApiTokenCreateModal', () => {
         const listeners = new Set<() => void>();
         const publish = (next: ApiTokenSettingsState) => { state = next; for (const listener of listeners) listener(); };
         const createToken = vi.fn<ApiTokenSettingsController['createToken']>(async () => publish({
-            ...state, createError: 'present_user_required', reveal: { token: 'hap_v1_secret', copied: false } as ApiTokenSettingsState['reveal'] }));
+            ...state, createError: 'present_user_required', reveal: CREATED_REVEAL }));
         const controller: ApiTokenSettingsController = {
             ...createController(state), createToken, getState: () => state,
             subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },

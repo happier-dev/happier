@@ -1078,7 +1078,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     const privateProvisionPress = matchingArm && requestedPress && namesPrivateProvisionBrokerArmV1(requestedPress, matchingArm)
         ? requestedPress : undefined;
     const brokerTime = privateProvisionPress?.pressedAt ?? (matchingArm?.triggerId === triggerId ? scheduledFor : undefined);
-    const rental = storedArm?.issuerMode === 'private_provision_broker' ? storedArm.brokerRental : undefined;
+    const rental = storedArm?.issuerMode === 'private_provision_broker' && storedArm.brokerRental;
     if (rental && cause.kind === 'manual') return { kind: 'ineligible', reason: 'automation_rearm_required' };
     const matchesRental = storedArm && rental && cause.kind === 'trigger'
         && rental.triggerId === triggerId

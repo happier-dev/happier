@@ -26,7 +26,7 @@ import { readArmedWorkflowRunMaterialV1, sealRestrictedWorkflowRunDeliveryV1, us
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { BrokerRentalEventProofV1Schema, deriveBrokerRentalEventIdsV1, type BrokerRentalEventProofV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { deriveBrokerRentalEventIdsV1, type BrokerRentalEventProofV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import {
     AccountArmedWorkflowGrantV1Schema,
     HostedRestrictedRunDeliveryV2Schema,
@@ -74,7 +74,7 @@ import type { Prisma } from '@prisma/client';
 import { AutomationTriggerInstallationOccurrenceV1Schema } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 
 import { fetchAutomationAccountCurrentnessWitnessTx } from './automationAccountCurrentness';
-import { hasExplicitAutomationRunTarget, readAdmittedPrivateProvisionPress, readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
+import { hasExplicitAutomationRunTarget, readAdmittedBrokerRentalEvent, readAdmittedPrivateProvisionPress, readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
 import { failAutomationRunWithoutContentInTx } from './automationRunSucceeded';
 import { automationTriggerHasPrivateDefinition, readAutomationTriggerDefinitionBinding, validateAutomationTriggerDefinitionEnvelopeOuterForMode } from './automationStoredContentRead';
 import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
@@ -1077,8 +1077,7 @@ export async function readArmedWorkflowStartForRunInTx(
         const arm = grant.brokerArm;
         if (!arm) {
             const rental = grant.brokerRental;
-            const event = !('permission' in rental) && run.admittedPresetPlacement && typeof run.admittedPresetPlacement === 'object' && !Array.isArray(run.admittedPresetPlacement)
-                ? BrokerRentalEventProofV1Schema.safeParse(run.admittedPresetPlacement.brokerRentalEvent).data : undefined;
+            const event = 'permission' in rental ? undefined : readAdmittedBrokerRentalEvent(run.admittedPresetPlacement);
             const scheduledFor = event?.occurrence.verifiedAt ?? run.causeScheduledFor?.getTime();
             const placement = readAutomationRunPresetPlacement(run);
             if (!firstStart || placedTarget || !placement || placement.controllerMachineId

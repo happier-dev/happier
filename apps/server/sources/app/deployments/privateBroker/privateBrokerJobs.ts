@@ -795,13 +795,14 @@ export function registerPrivateBrokerJobRoutes(
         const apiKeyJob = BrokerApiKeyHostedJobV1Schema.safeParse(body);
         const parsed = apiKeyJob.success ? apiKeyJob : BrokerJobSubmissionV1Schema.safeParse(body);
         if (!parsed.success) return reply.code(403).send(brokerUnavailable());
-        const payload = parsed.data;
-        if ('signature' in payload) {
-            if (loadMedia || !matchesHome(payload.occurrence, request) || !settings.runBuiltInRentalEvent) {
+        const submission = parsed.data;
+        if ('signature' in submission) {
+            if (loadMedia || !matchesHome(submission.occurrence, request) || !settings.runBuiltInRentalEvent) {
                 return reply.code(403).send(brokerUnavailable());
             }
-            return settings.runBuiltInRentalEvent(payload, request, reply, outbound.fetch, readCredential);
+            return settings.runBuiltInRentalEvent(submission, request, reply, outbound.fetch, readCredential);
         }
+        const payload = submission;
         const scheduled = 'occurrence' in payload;
         const delegated = 'permission' in payload;
         const apiKey = 'apiKeyPress' in payload;

@@ -24,7 +24,8 @@ export async function readManualBrokerRentalWorkflowInTx(tx: Tx, input: Readonly
     const stored = AccountArmedWorkflowGrantV1Schema.safeParse(trigger.automation.armedWorkflowGrant);
     if (!stored.success) return null;
     const grant = stored.data;
-    const rental = grant.issuerMode === 'private_provision_broker' ? grant.brokerRental : undefined;
+    if (grant.issuerMode !== 'private_provision_broker') return null;
+    const rental = grant.brokerRental;
     if (!rental || !('permission' in rental) || grant.accountId !== accountId || grant.homeId !== homeId
         || grant.automationId !== workflow.automationId || grant.templateVersion !== workflow.templateVersion
         || rental.brokerId !== brokerId || rental.presetId !== presetId

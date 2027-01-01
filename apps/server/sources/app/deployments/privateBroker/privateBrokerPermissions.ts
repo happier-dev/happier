@@ -1072,7 +1072,7 @@ export async function admitPrivateBrokerWebhookEvent(
             || createCanonicalJsonSigningInput(event.facts[key]) !== createCanonicalJsonSigningInput(value))) return;
     const opened = await openEventTarget(permission, row.envelope, settings);
     if (!opened) return;
-    if (isRentalEventPermission(permission)) return signRentalEvent(permission, ref, opened, event.sep3415, now, settings);
+    if (actionId === MANAGED_ACQUIRE_ACTION_ID_V1) return signRentalEvent(permission, ref, opened, event.sep3415, now, settings);
     const source = createCanonicalJsonSigningInput([permission.permissionId, subject.trigger ?? null, evidence.occurrenceId]);
     const operationId = derivePrivateBrokerOccurrenceIdV1('happier:broker:webhook-event:v1', permission.homeId,
         permission.ownerAccountId, source, 0);

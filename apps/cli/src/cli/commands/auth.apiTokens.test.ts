@@ -751,7 +751,7 @@ describe('trusted auth api-tokens commands', () => {
       expect(result).toMatchObject({ ok: true, data: { apiToken: { label: 'build' } } });
       const credential = parseAccountApiTokenCredentialV1(result.data.token);
       expect(credential).not.toBeNull();
-      if (!credential || !captured) throw new Error('Expected the credential and its exact issued wrapper');
+      if (!credential?.contentPublicKey || !captured) throw new Error('Expected the credential and its exact issued wrapper');
       const context = { ...credential, tokenId: captured.tokenId };
       const wrappingSecret = decodeBase64(credential.wrappingSecret, 'base64url');
       if (reissuing) {
