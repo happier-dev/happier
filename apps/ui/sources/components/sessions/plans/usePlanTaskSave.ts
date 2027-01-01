@@ -9,6 +9,7 @@ import {
     type InternalTaskPlanCreateAppliedSchema,
     type InternalTaskPlanCreateInputSchema,
 } from '@happier-dev/protocol/actions/internalTaskActions';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/invokeActionIdV1';
 import { ActionInputIssueSchema } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { readTodoClaimedSessionIdV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -20,6 +21,9 @@ import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPa
 import { registerActivePluginAccountDataChangeWatch } from '@/sync/api/plugins/data/pluginCollectionChangeWatch';
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { selectSessionDisplayNameSource, storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSharedSessionMachineId } from '@/sync/ops/sessionMachineTarget';
 import { resolveSessionOwnedByViewer } from '@/components/sessions/shell/sessionViewStableSession';
 import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 import { HappyError } from '@/utils/errors/errors';
@@ -577,7 +581,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             }));
             const bots = [...picks ?? []].filter(([, pick]) => pick.kind === 'bot');
             const holderIds = ownsSession ? [...holders.values()] : [];
-            const sessionIds = [...new Set([...holderIds, ...bots.map(([, pick]) => pick.id)])];
+            const sessionIds = [...new Set([...holderIds, ...(bots.length ? [sessionId] : []), ...bots.map(([, pick]) => pick.id)])];
             const sessions: ReadonlyMap<string, SessionPresentationSnapshotResult> = sessionIds.length
                 ? await readSessionPresentationSnapshotsBySessionId(account.scope, sessionIds, { isCurrent: account.isCurrent, signal })
                 : new Map();
@@ -587,6 +591,30 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             const otherClaim = ownsSession && holderIds.some(holder => !isPlanBotSession(sessions.get(holder)));
             const retained = select(assignedElsewhere, settled, otherClaim);
             if (!bots.length) return retained;
+            const planSession = sessions.get(sessionId);
+            const preferredMachineId = planSession?.kind === 'available'
+                ? readSharedSessionMachineId(planSession.session) ?? resolveSessionMachineId(readSessionOwnerMetadataView(planSession.session))
+                : null;
+            const executeBotStart: Parameters<typeof startSavedPlanBotStep>[0] = async (input, signal) => {
+                const [{ captureLazyActionAccountContext }, { resolveUiAccountActionReceiverMachineId }] = await Promise.all([
+                    import('@/sync/ops/actions/actionAccountContext'),
+                    import('@/sync/ops/actions/accountActionDeps'),
+                ]);
+                const receiverAccount = await captureLazyActionAccountContext(account.scope.serverId, signal, undefined, account.scope);
+                try {
+                    const receiver = await resolveUiAccountActionReceiverMachineId(receiverAccount, {
+                        actionId: ACTION_INVOKE_ACTION_ID_V1, actionExecutionTarget: 'daemon', input, signal,
+                        context: { surface: 'ui', authority: 'present_user', serverId: account.scope.serverId },
+                    }, preferredMachineId ?? undefined);
+                    if (typeof receiver !== 'string') return receiver;
+                    return await executeCaptured(account, ACTION_INVOKE_ACTION_ID_V1, input, {
+                        confirmed: true, retainEffectResult: true, signal,
+                        externalActionTarget: { kind: 'machine', machineId: receiver },
+                    });
+                } finally {
+                    receiverAccount.dispose();
+                }
+            };
             const outcomes = new Map(offer.presented.stepAssignments);
             const byPlanTaskId = new Map(rows.map(({ planTaskId, taskId }) => [planTaskId, taskId]));
             const byTaskId = new Map(selected.map(todo => [todo.id, todo]));
@@ -596,8 +624,8 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
                 const taskId = byPlanTaskId.get(planTaskId);
                 const todo = taskId === undefined ? undefined : byTaskId.get(taskId);
                 if (!todo) continue;
-                outcomes.set(planTaskId, await startSavedPlanBotStep((input, signal) =>
-                    executeCaptured(account, 'action.invoke', input, { confirmed: true, retainEffectResult: true, signal }), account, todo, pick.id, sessions.get(pick.id), outside.has(todo.id), outcomes.get(planTaskId), signal));
+                outcomes.set(planTaskId, await startSavedPlanBotStep(executeBotStart, account, todo, pick.id,
+                    sessions.get(pick.id), outside.has(todo.id), outcomes.get(planTaskId), signal));
             }
             if (account.isCurrent() && (!active.current || active.current === offer)) {
                 publish({ ...offer.presented, stepAssignments: outcomes });

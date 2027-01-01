@@ -7,11 +7,12 @@ import { TRIAGE_DEFAULT_FIX_ACTION_ID_V1 } from '@happier-dev/triage-protocol/v1
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import { act, standardCleanup } from '@/dev/testkit';
-import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { publishCommittedAppShellPluginUiProjection, readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
-import { PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY } from '@/sync/domains/plugins/ui/projectionUnion';
+import { resolveMachineTargetUnavailableReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { readPlanStepAssignment } from './planStepPresentation';
 
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -41,18 +42,21 @@ const botId = 'shop-bot';
 const startAction = { pluginId: 'happier.triage', localId: TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 };
 const giveBuild = new Map([['build', { kind: 'bot' as const, id: botId, name: 'Shop Bot' }]]);
 
-it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-only', 'Bot reply lost', 'all Bot work returned'] as const)('starts saved Bot work through the existing Task Start (%s)', async scenario => {
+it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-only', 'Bot reply lost', 'all Bot work returned', 'own computer comes back'] as const)('starts saved Bot work through the existing Task Start (%s)', async scenario => {
     const { collections } = createTestkitCorpusCollections();
     const handler = registeredTriageActionHandler(startAction.localId);
     const fix = TRIAGE_DEFAULT_ACTIONS_V1.find(({ actionId }) => actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1)!;
     const sends: unknown[] = [];
+    const requests: unknown[] = [];
     const boundaryErrors: string[] = [];
     const deliveryAttempts: string[] = [];
     let loseBotReply = scenario === 'Bot reply lost';
     let refuse = scenario === 'refused';
     let leadOwned = true;
+    let computerAvailable = scenario !== 'own computer comes back';
     const shared = scenario === 'shared writable' || scenario === 'read-only';
-    const botMachine = shared ? 'bot-owner-workstation' : 'workstation';
+    const planMachine = shared ? 'bot-owner-workstation' : 'workstation';
+    const botMachine = shared ? planMachine : 'alternate-workstation';
     const services = {
         storage: { account: { collection: ({ id }: { id: string }) =>
             id === CORPUS_SESSION_LINKS_COLLECTION_ID ? collections.sessionLinks
@@ -97,7 +101,7 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
                 expect(context.target).toEqual({ kind: 'machine', machineId: 'workstation' });
                 const invocation = value as { input: unknown };
                 const input = TriageStartEntrySessionInputV1Schema.parse(invocation.input);
-                expect(input.destination).toMatchObject({ kind: 'existing', sessionId: botId });
+                requests.push(input);
                 return await handler(input,
                     { services, signal: new AbortController().signal } as unknown as Parameters<typeof handler>[1]);
             } catch (error) {
@@ -122,9 +126,15 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
         v: 2, generation: 1, actionsById: { [actionKey]: projectedAction },
     } }));
     const home = await mountPlanSaveHome({ versioned: true,
-        readSession: async () => Response.json(createPlainSessionByIdResponseFixture(
-            createSessionFixture({ id: 'lead', accessLevel: leadOwned ? undefined : 'edit' }),
-        )),
+        readSession: async () => {
+            const response = createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'lead',
+                accessLevel: leadOwned && !shared ? undefined : 'edit',
+                metadata: { path: '/shop', host: planMachine, homeDir: '/home/lead', machineId: planMachine },
+            }));
+            return Response.json({ session: { ...response.session, ...(shared ? {
+                ownerAccountId: 'bot-owner', computerMachineBinding: { homeId: serverId, machineId: botMachine },
+            } : {}) } });
+        },
         async route(request) {
             if (request.path === `/v2/sessions/${botId}`) {
                 if (!leadOwned) return Response.json({}, { status: 404 });
@@ -135,6 +145,7 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
                     ownerAccountId: 'bot-owner', computerMachineBinding: { homeId: serverId, machineId: botMachine },
                 } : {}) } });
             }
+            if (!computerAvailable && (request.path === '/v1/machines' || request.path.startsWith('/v1/machines/'))) return undefined;
             return await boundary.handle(request.url, { method: request.method, headers: request.headers,
                 body: request.body === undefined ? undefined : JSON.stringify(request.body) }) ?? undefined;
         },
@@ -142,21 +153,22 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
     const { serverId } = home.offer;
     if (!serverId) throw new Error('Expected the Plan test Home ID');
     const scope = { serverId, accountId: 'owner' };
-    const ownMachine = createHydratedPlainMachineFixture({
-        id: 'workstation', accountId: 'owner', machine: boundary.machineProjection,
+    const ownMachine = createAnsweredMachineFixture(createHydratedPlainMachineFixture({
+        id: 'workstation', accountId: 'owner',
+        machine: { ...boundary.machineProjection, presenceProtocolVersion: 1, active: true, activeAt: Date.now() },
+    }));
+    const foreign = createHydratedPlainMachineFixture({
+        id: 'bot-owner-workstation', accountId: 'bot-owner', machine: { presenceProtocolVersion: 1, active: true, activeAt: Date.now() },
     });
-    storage.getState().applyMachines([ownMachine], true, { sourceServerId: serverId, sourceAccountId: 'owner' });
+    const foreignMachine = createAnsweredMachineFixture({ ...foreign, access: { ...foreign.access!, role: 'use' } });
+    const alternative = createAnsweredMachineFixture(createHydratedPlainMachineFixture({
+        id: 'alternate-workstation', accountId: 'owner', machine: { presenceProtocolVersion: 1, active: true, activeAt: Date.now() },
+    }));
+    const publishMachines = (machines: typeof ownMachine[]) =>
+        storage.getState().applyMachines(machines, true, { sourceServerId: serverId, sourceAccountId: 'owner' });
+    publishMachines(scenario === 'own computer comes back' ? [] : shared ? [foreignMachine, ownMachine] : [alternative, ownMachine]);
     storage.getState().markMachineListSettled(serverId);
-    onTestFinished(publishCommittedAppShellPluginUiProjection(() => ({
-        ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1, actionsById: { [actionKey]: {
-            ...projectedAction, [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: {
-                machineId: 'workstation', serverId, interactionEnabled: true, phase: 'current',
-                executionOrigin: { serverIdentityId: 'srv_plan_save', materializationRef: {
-                    pluginId: startAction.pluginId, machineId: 'workstation', materializationId: 'triage-current',
-                } },
-            },
-        } },
-    })));
+    onTestFinished(publishCommittedAppShellPluginUiProjection(() => EMPTY_PLUGIN_UI_PROJECTION));
     onTestFinished(registerCurrentUiContextActionPort((invocationSurface, hostAction) =>
         createCurrentUiContextVoiceToolPort({ invocationSurface, hostAction, readProjection: readCurrentAppShellPluginUiProjection, readNavigationBinding: () => null,
             reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} } })));
@@ -174,6 +186,21 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
     });
     expect(boundaryErrors).toEqual([]);
     const saved = card.getCurrent().saved!.tasks;
+    if (scenario === 'own computer comes back') {
+        expect(requests).toEqual([]);
+        const assignment = card.getCurrent().stepAssignments?.get('build');
+        const failure = { code: 'target_unavailable', diagnostic: { reason: 'own_reachable_machine_absent' } };
+        expect(assignment).toMatchObject({ kind: 'refused', reason: failure.code, failure: { details: failure } });
+        const retryAssignment = () => card.getCurrent().retryStepAssignment('build');
+        expect(card.getCurrent().canRetryStepAssignment('build')).toBe(true);
+        const reasonCopy = resolveMachineTargetUnavailableReasonCopy(failure);
+        expect(reasonCopy).toBeTruthy();
+        expect(readPlanStepAssignment({ id: 'build', title: 'Build', who: giveBuild.get('build')!,
+            assignment, retryAssignment })?.words).toContain(reasonCopy);
+        computerAvailable = true;
+        publishMachines([ownMachine]);
+        await act(retryAssignment);
+    }
     if (scenario === 'refused') {
         expect(sends).toEqual([]);
         expect(home.task(saved[0]!.taskId)).toMatchObject({ state: 'unstarted' });
@@ -198,6 +225,12 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
     }
     expect(boundaryErrors).toEqual([]);
     expect(card.getCurrent().stepAssignments?.get('build')).toEqual({ kind: 'given' });
+    expect(requests).toHaveLength(scenario === 'refused' || scenario === 'Bot reply lost' ? 2 : 1);
+    expect(requests[0]).toMatchObject({
+        destination: { kind: 'existing', serverId, sessionId: botId },
+        take: { expectedVersion: expect.any(Number) },
+        delivery: { kind: 'send', configuredText: true, attachments: [{ title: 'Build' }] },
+    });
     expect(sends).toHaveLength(1);
     expect(JSON.stringify(sends[0])).toContain('Use the configured Task instructions.');
     if (scenario === 'all Bot work returned') {
