@@ -954,10 +954,11 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // The service that keeps keys has more codes than a person can act on; none of them reaches the screen.
     if (typeof code === 'string' && code.startsWith('broker_')) return t('errors.keyServiceUnavailable');
     switch (code) {
-        case 'read_role_invalid':
-        case 'target_mismatch':
         case 'database_connection_refused':
         case 'database_connection_unavailable':
+            return resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: code }).body;
+        case 'read_role_invalid':
+        case 'target_mismatch':
         case 'database_read_role_binding_failed':
         case 'database_read_role_database_unavailable':
         case 'database_read_role_mandatory_roles':

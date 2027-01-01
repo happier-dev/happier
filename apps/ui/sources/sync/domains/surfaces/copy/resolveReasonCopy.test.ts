@@ -1158,6 +1158,18 @@ describe('resolvePluginSurfaceStatePresentation', () => {
     expect(diagnosticCode).toBe(APP_EXACT_ASSET_GONE);
   });
 
+  it.each([
+    ['database_connection_refused', 'plugins.database.failure.database_connection_refused'],
+    ['deployment_unavailable', 'plugins.database.failure.collection_unavailable'],
+  ] as const)('explains %s on a Board widget from its Resource reason', (code, messageKey) => {
+    const direct = resolvePluginSurfaceStatePresentation({ state: 'unavailable', reasonCode: code });
+    const diagnostic = resolvePluginSurfaceStatePresentation({
+      state: 'unavailable', reasonCode: 'unavailable', diagnostics: [code],
+    });
+    expect(direct.card?.reason).toBe(t(messageKey));
+    expect(diagnostic.card?.reason).toBe(t(messageKey));
+  });
+
   it('promises a start only where waiting can help a hosted page', () => {
     const cases = [
       ['asset_not_declared', 'pluginRuntime.authorFailure', 'managePlugin'],

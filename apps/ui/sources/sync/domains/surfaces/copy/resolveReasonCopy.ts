@@ -454,6 +454,15 @@ const WIDGET_KEYS = {
     widget_definition_not_found: 'projects.widgets.definitionUnavailable',
 } as const;
 
+export const PLUGIN_RESOURCE_FAILURE_COPY_KEYS = {
+    database_connection_refused: 'plugins.database.failure.database_connection_refused',
+    database_connection_unavailable: 'plugins.database.failure.database_connection_unavailable',
+    database_target_unavailable: 'plugins.database.failure.database_target_unavailable',
+    database_connection_wrong_machine: 'plugins.database.failure.database_connection_wrong_machine',
+    database_connection_wrong_installation: 'plugins.database.failure.database_connection_wrong_installation',
+    deployment_unavailable: 'plugins.database.failure.collection_unavailable',
+} as const;
+
 /**
  * Plugin runtime load/fallback diagnostics grouped into user-meaningful
  * families. Hosted-web terminal facts that have different recovery guidance
@@ -479,10 +488,7 @@ const PLUGIN_RUNTIME_KEYS = {
     aborted: 'pluginRuntime.transportUnavailable',
     error: 'pluginRuntime.transportUnavailable',
     database_engine_error: 'errors.dataViewQueryFailed',
-    database_connection_unavailable: 'plugins.database.failure.database_connection_unavailable',
-    database_target_unavailable: 'plugins.database.failure.database_target_unavailable',
-    database_connection_wrong_machine: 'plugins.database.failure.database_connection_wrong_machine',
-    database_connection_wrong_installation: 'plugins.database.failure.database_connection_wrong_installation',
+    ...PLUGIN_RESOURCE_FAILURE_COPY_KEYS,
     local_artifact_failure: 'pluginRuntime.localArtifactFailure',
     load_error: 'pluginRuntime.localArtifactLoadFailure',
     load_failed: 'pluginRuntime.localArtifactLoadFailure',
@@ -700,10 +706,7 @@ type PluginRuntimeMessageKey =
     | 'errors.dataViewQueryFailed'
     | 'deploymentTelemetry.exceptionSummary.ownerOpenEnvironment'
     | 'pluginRuntime.telegramChatMismatch'
-    | 'plugins.database.failure.database_connection_unavailable'
-    | 'plugins.database.failure.database_target_unavailable'
-    | 'plugins.database.failure.database_connection_wrong_machine'
-    | 'plugins.database.failure.database_connection_wrong_installation'
+    | (typeof PLUGIN_RESOURCE_FAILURE_COPY_KEYS)[keyof typeof PLUGIN_RESOURCE_FAILURE_COPY_KEYS]
     | 'errors.authenticationFailed'
     | 'errors.permissionDenied'
     | 'errors.pluginArchiveAuthorshipRequired'
