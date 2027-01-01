@@ -6550,7 +6550,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       ...(scoped ? { machineAccessClass: 'restricted' as const, publishedMachineContent: true, sessionsWithoutSignIn: true,
         scopedInstallation: { installation: { ...receiver.installation, accessClass: 'restricted' as const }, opener: receiver.opener },
         ...(workflowStart ? { workflowInstallation: { ...receiver.installation, accessClass: 'restricted' as const } } : {}) }
-        : { backgroundRunInstallation: receiver.installation,
+        : { backgroundRunInstallation: { ...receiver.installation, accessClass: 'full' as const },
           ...(fullWorkflow ? { workflowInstallation: { ...receiver.installation, accessClass: 'full' as const } } : {}) }),
       ...(ownActionRule ? { ownActionRule, ownActionRuleDetail: {
         id: ownActionRule.automationId, name: 'Confirm the guest Session start', description: null, enabled: true,
@@ -6710,9 +6710,16 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       expect(target.readReceived()).toBeUndefined();
       return;
     }
-    if (variant === 'empty Pool' || emptyWithProvider || unlendable || variant === 'own Agent that is gone') {
-      expect(result).toMatchObject({ ok: false, errorCode: variant === 'own Agent that is gone' ? 'ACP_CATALOG_UNAVAILABLE'
-        : unlendable ? 'connected_service_credential_reconnect_required' : 'connected_account_not_lendable' });
+    if (emptyPool) {
+      expect(result).toMatchObject({
+        ok: false, errorCode: 'no_eligible_member', details: { poolName }, effectAttempted: false,
+      });
+      expect(target.readReceived()).toBeUndefined();
+      return;
+    }
+    if (unlendable || variant === 'own Agent that is gone') {
+      expect(result).toMatchObject({ ok: false, errorCode: unlendable
+        ? 'connected_service_credential_reconnect_required' : 'ACP_CATALOG_UNAVAILABLE' });
       expect(target.readReceived()).toBeUndefined();
       return;
     }
