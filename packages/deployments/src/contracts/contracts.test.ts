@@ -149,9 +149,10 @@ describe('S0 deployment wire contracts', () => {
             .toMatchObject({ items: [first, retiring], nextCursor: 'retiring-link', coverage: 'complete' });
         expect(DeploymentTargetLinksListResultV1Schema.safeParse({ ...page, items: [{ ...first,
             targetLink: { ...first.targetLink, environmentId: 'foreign-environment' } }] }).success).toBe(false);
-        expect(DeploymentTargetLinksListResultV1Schema.safeParse({ ...page, items: [{ ...first,
-            content: { providerIdentity: { providerAccountId: 'private', providerResourceId: 'resource', providerEnvironment: 'production' } } }] }).success)
-            .toBe(false);
+        // A list answer leaves out what it doesn't declare, so private content never comes through it.
+        expect(DeploymentTargetLinksListResultV1Schema.parse({ ...page, items: [{ ...first,
+            content: { providerIdentity: { providerAccountId: 'private', providerResourceId: 'resource', providerEnvironment: 'production' } } }] }))
+            .toEqual({ ...page, items: [first] });
     });
     it('retains normalized provider identity only in private target-link content', () => {
         const providerIdentity = { providerAccountId: 'provider-account', providerResourceId: 'provider-project', providerEnvironment: 'production' };
@@ -204,7 +205,7 @@ describe('S0 deployment wire contracts', () => {
         const detail = createDeploymentEnvironmentDetailV1();
         const listed = DeploymentEnvironmentListResultV1Schema.parse({ ok: true, items: [header], nextCursor: null });
         expect(listed.ok && listed.items).toEqual([header]);
-        expect(DeploymentEnvironmentListResultV1Schema.safeParse({ ok: true, items: [{ ...header, content: detail.content }], nextCursor: null }).success).toBe(false);
+        expect(DeploymentEnvironmentListResultV1Schema.parse({ ok: true, items: [{ ...header, content: detail.content }], nextCursor: null })).toEqual(listed);
         expect(DeploymentEnvironmentDetailV1Schema.parse(detail)).toEqual(detail);
         const unopenedLinks = { ...detail, targetLinks: detail.targetLinks.map(({ targetLink }) => ({ targetLink })) };
         expect(DeploymentEnvironmentDetailV1Schema.parse(unopenedLinks)).toEqual(unopenedLinks);
