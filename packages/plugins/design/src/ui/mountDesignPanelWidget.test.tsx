@@ -2035,6 +2035,8 @@ describe('mounted Design panel result', () => {
         { decision: 'accept', improving: false },
         { decision: 'decline', improving: false },
         { decision: 'accept', improving: true },
+        { decision: 'reply', improving: false },
+        { decision: 'reply', improving: true },
     ] as const)('opens the title-changed head once and routes $decision through the mounted card (improving: $improving)', async ({ decision, improving }) => {
         const element = document.createElement('main');
         element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
@@ -2266,6 +2268,7 @@ describe('mounted Design panel result', () => {
             entry.command.kind === 'executeAction' && entry.command.action === DESIGN_ACTION_IDS.proposalsCreate);
         if (!descriptor || descriptor.command.kind !== 'executeAction') throw new Error('The active Design did not publish its proposal command.');
         expect(publishCurrentUiContext.mock.lastCall?.[0]?.commands).toEqual([descriptor]);
+        expect(descriptor.command.input).not.toHaveProperty('parentMessageRef');
         expect(openSideChat).toHaveBeenCalledWith(expect.objectContaining({ kind: 'seed', seed: expect.objectContaining({
             prompt: 'Help me refine this Design.', currentUiContext: expect.objectContaining({ detail: expect.objectContaining({
                 guidance: expect.stringContaining('Propose a change'), target: expect.objectContaining({ baseRevision: latest }),
@@ -2331,7 +2334,7 @@ describe('mounted Design panel result', () => {
         // Each opening reads the discussions once in the card, for its comments, and once in the editor.
         expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.list')).toHaveLength(decision === 'accept' ? 4 : 2);
         expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.read')).toHaveLength(0);
-        if (decision === 'accept') {
+        if (decision === 'accept' || decision === 'reply') {
             await act(async () => button('Close refinement')!.click());
             listedProposal = createdProposal;
             await act(async () => button('Refine')!.click());
@@ -2344,6 +2347,19 @@ describe('mounted Design panel result', () => {
                 target: { frameId, baseRevision: latest },
                 parentMessageRef: createdProposal!.firstMessage.messageRef,
             });
+            if (decision === 'reply') {
+                const badge = DESIGN_REFINEMENT_ATTACHMENT.value.parse(operation.value.value);
+                const replyCommand = publishCurrentUiContext.mock.lastCall?.[0]?.commands?.find(entry =>
+                    entry.command.kind === 'executeAction' && entry.command.action === DESIGN_ACTION_IDS.proposalsCreate)?.command;
+                if (replyCommand?.kind !== 'executeAction') throw new Error('Expected the reopened proposal command.');
+                const reply = DesignProposalDiscussionReceiptSchema.parse(await proposalHome.invoke(DESIGN_ACTION_IDS.proposalsCreate, {
+                    ...(replyCommand.input as Record<string, import('@happier-dev/plugin-sdk').JsonValue>),
+                    operations: [{ op: 'set_text', nodeId, text: 'Shorter' }], localId: 'refine-follow-up', rationale: 'Make it shorter.',
+                }));
+                expect.soft(replyCommand.input).toMatchObject({ target: badge.target });
+                expect(reply).toMatchObject({ message: { discussionId: createdProposal!.firstMessage.messageRef.discussion.discussionId } });
+                return;
+            }
             expect(send).toHaveBeenCalledTimes(1);
             expect(executeAction.mock.calls.filter(([id]) => id === 'ui.side_chat.list')).toHaveLength(2);
             await act(async () => button('Close refinement')!.click());

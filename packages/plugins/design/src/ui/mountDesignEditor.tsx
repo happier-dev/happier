@@ -3655,8 +3655,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               ...(proposing ? { proposalGuidance } : {}),
               ...(actionResults && editable() && canWrite() && !restoredCheckoutDraft() && (!repo || work === committed) ? proposing && artifact
                 ? continuation ? { proposalTarget: continuation.target, proposalParent: continuation.ref }
-                  : { proposalBasis: { ref: artifact.ref, baseRevision: artifact.revision },
-                    ...(typeof input.startRefinement === 'object' ? { proposalParent: input.startRefinement.parentMessageRef } : {}) }
+                  : { proposalBasis: { ref: artifact.ref, baseRevision: artifact.revision } }
                 : { editBasis: mutationBasis(), ...(agentEdit && (agentEdit.bodyVersion === artifact?.revision.bodyVersion
                   || !designHistoryRequiresWorkRevision(agentEdit.entry)) ? { agentEdit: agentEdit.published } : {}) } : {}),
               ...(proposing && input.refinementRound ? { round: input.refinementRound } : {}),
@@ -5830,15 +5829,23 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const refinementHost = input.hostApi;
   if (artifact && !input.frozenPreview && input.startRefinement && initialRefinementSelection && refinementHost && !observationSignal.aborted) void (async () => {
     try {
+      const continueFrom = (target: CanvasNodeRefV1, ref: ProposalMessageRef | undefined) => {
+        if (!ref || continuation) return;
+        continuation = { ref, target };
+        render();
+      };
       if (typeof input.startRefinement === 'object') {
         const note = input.startRefinement;
-        await openRefinementDraft(note.text, nodeRef(note), note.parentMessageRef);
+        const target = nodeRef(note);
+        continueFrom(target, note.parentMessageRef);
+        await openRefinementDraft(note.text, target, note.parentMessageRef);
         return;
       }
       await initialDiscussionRead;
       if (observationSignal.aborted) return;
       const target = nodeRef({ frameId: initialRefinementSelection.frameId, nodeId: initialRefinementSelection.layerId });
       const proposal = projected?.proposals.find(item => item.target.frameId === target.frameId && item.producerSessionId);
+      continueFrom(target, proposal?.ref);
       const producer = proposal?.producerSessionId
         ? { serverId: proposal.ref.discussion.serverId, sessionId: proposal.producerSessionId }
         : undefined;
