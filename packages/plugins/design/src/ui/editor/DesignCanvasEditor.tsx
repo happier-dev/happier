@@ -96,7 +96,7 @@ import { DesignFramePreview, designPreviewViewport } from '../designPanelCard.js
 import { designBuildPictureFailureText, errorMessage } from '../designMessages.js';
 import { DesignForm } from '../DesignForm.js';
 import { DesignAssetImportPicker, type DesignAssetImportExecuteAction, type DesignAssetImportItem, type DesignAssetImportSelection, type OpenDesignAssetPack } from '../DesignAssetImportPicker.js';
-import { createDesignMarkupDrafts, EMPTY_DESIGN_MARKUP_DRAFT, designFeedbackDraftTarget, designPanelMarkupScene, readDesignProposalAskDrafts, writeDesignProposalAskDraft, type DesignDraftDevice, type DesignProposalAskDrafts } from './designMarkupDrafts.js';
+import { createDesignMarkupDrafts, EMPTY_DESIGN_MARKUP_DRAFT, designFeedbackDraftTarget, designPanelMarkupScene, designProposalAskSubmissionKey, designProposalAskText, readDesignProposalAskDrafts, writeDesignProposalAskDraft, type DesignDraftDevice, type DesignProposalAskDrafts, type DesignProposalAskSubmission } from './designMarkupDrafts.js';
 import type { ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import { captureDesignMarkup, type SavedMarkupScene } from './designMarkupHandoff.js';
 import { DesignMenu, DesignOverflowMenu } from './DesignMenu.js';
@@ -327,7 +327,7 @@ export type DesignCanvasEditorProps = Readonly<{
   onReviewProposalChange?: (ref: DesignProposalReviewItem['ref'] | undefined) => void;
   onDecideProposal?: (proposal: DesignProposalReviewItem, decision: 'accept' | 'decline') => void;
   pendingAsk?: Readonly<{ proposalId: string; handoff: NonNullable<DesignCommentSubmissionResult['handoff']> }>;
-  onAskForAnotherChange?: (proposal: DesignProposalReviewItem, text: string) => Promise<DesignCommentSubmissionResult | undefined>;
+  onAskForAnotherChange?: (proposal: DesignProposalReviewItem, text: string, resumed?: DesignProposalAskSubmission) => Promise<DesignCommentSubmissionResult | undefined>;
   onRefineLatest?: (proposal: DesignProposalReviewItem) => Promise<boolean>;
   /** The viewer can edit this work (accepts proposals); viewers comment and ask agents only. */
   canEdit?: boolean;
@@ -844,14 +844,14 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     return () => { active = false; };
   }, [askDraftKey, requestDraft]);
   useEffect(() => {
-    if (!initialProposalId || !restoredAsks || askDrafts.current !== restoredAsks || restoredAsks[initialProposalId]) return;
+    if (!initialProposalId || !restoredAsks || askDrafts.current !== restoredAsks || designProposalAskText(restoredAsks, initialProposalId)) return;
     // Reopening at a reply can resume an unsent Ask in the same discussion.
     const original = props.proposals?.find(proposal =>
-      proposal.ref.discussion.discussionId === initialDiscussionId && restoredAsks[proposal.id]);
+      proposal.ref.discussion.discussionId === initialDiscussionId && designProposalAskText(restoredAsks, proposal.id));
     if (original) setReviewId(current => current === initialProposalId ? original.id : current);
   }, [initialDiscussionId, initialProposalId, props.proposals, restoredAsks]);
   const changeAskDraft = (proposalId: string, text: string, submitted?: string) => {
-    const currentText = askDrafts.current?.[proposalId] ?? '';
+    const currentText = designProposalAskText(askDrafts.current, proposalId);
     if (submitted !== undefined && submitted !== currentText) return false;
     if (text === currentText) return true;
     const drafts = { ...askDrafts.current };
@@ -867,7 +867,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   };
   const { from: continuedFrom, to: continuedTo } = props.continuedProposal ?? {};
   useEffect(() => {
-    if (continuedFrom && continuedTo && !askDrafts.current?.[continuedFrom]) {
+    if (continuedFrom && continuedTo && !designProposalAskText(askDrafts.current, continuedFrom)) {
       setReviewId(current => current === continuedFrom ? continuedTo : current);
     }
   }, [continuedFrom, continuedTo]);
@@ -2181,6 +2181,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       <i /><span className="full">{chipNote}</span><span className="short">{say('plugins.design.ui.review', 'Review')}</span>
     </button>
   ) : null;
+  const askSubmissionKey = reviewing && designProposalAskSubmissionKey(reviewing.id);
+  const askSubmission = askSubmissionKey ? askDrafts.current?.[askSubmissionKey] : undefined;
   const proposalReview = reviewing ? (
     <DesignProposalReview
       key={reviewing.id}
@@ -2206,10 +2208,18 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       {...(props.onAskForAnotherChange ? {
         pendingAsk: props.pendingAsk?.proposalId === reviewing.id ? props.pendingAsk.handoff : undefined,
         askDraft: {
-          text: askDrafts.current?.[reviewing.id] ?? '',
+          text: designProposalAskText(askDrafts.current, reviewing.id),
+          submission: typeof askSubmission === 'object' ? askSubmission : undefined,
           change: (text: string, submitted?: string) => changeAskDraft(reviewing.id, text, submitted),
         },
-        onAskForAnotherChange: (text: string) => props.onAskForAnotherChange!(reviewing, text),
+        onAskForAnotherChange: (text: string, resumed?: DesignProposalAskSubmission) => {
+          if (!resumed) return props.onAskForAnotherChange!(reviewing, text);
+          if (!askSubmissionKey || askDrafts.current?.[askSubmissionKey] !== resumed) return Promise.resolve(undefined);
+          const drafts = { ...askDrafts.current };
+          delete drafts[askSubmissionKey];
+          askDrafts.current = drafts;
+          return props.onAskForAnotherChange!(reviewing, text, resumed);
+        },
       } : proposalThread && props.onComment ? { onRequestTweak: () => {
         setReviewId(null);
         openCommentThread(proposalThread);

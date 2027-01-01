@@ -995,7 +995,14 @@ it('advances the reviewed proposal when its requested adjustment arrives', async
     expect(JSON.parse(secondDelivered.attachments[0]!.context!)).toMatchObject({ parentMessageRef: result.message.messageRef });
 });
 
-it.each(['approve', 'reject'] as const)('settles an Ask after the native send approval is decided: %s', async decision => {
+it.each([
+    { decision: 'approve', reopen: 'no' },
+    { decision: 'reject', reopen: 'no' },
+    { decision: 'approve', reopen: 'original' },
+    { decision: 'reject', reopen: 'original' },
+    { decision: 'approve', reopen: 'edited' },
+    { decision: 'reject', reopen: 'edited' },
+] as const)('settles an Ask after the native send approval is decided: $decision ($reopen)', async ({ decision, reopen }) => {
     const home = await createDesignMixFixture({
         proposalSessionId: session.sessionId, requireHandoffApproval: 'child',
         sessionSendReceipt: { status: 'accepted', localId: 'approved-ask' },
@@ -1012,14 +1019,19 @@ it.each(['approve', 'reject'] as const)('settles an Ask after the native send ap
     });
     let notify!: (event: MountedAction) => void;
     const executeAction = homeActions(home);
-    const view = surface();
-    await act(async () => { view.detach = mountDesignEditor({
-        element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
-        executeAction, opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
-        initialProposalRef: first.firstMessage.messageRef, refinement: true, waitForHandoffApproval,
-        hostApi: { openSideChat, publishCurrentUiContext: vi.fn(),
-            watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
-    }); });
+    const deviceState = deviceDraftHost();
+    async function open() {
+        const view = surface();
+        await act(async () => { view.detach = mountDesignEditor({
+            element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
+            executeAction, opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+            initialProposalRef: first.firstMessage.messageRef, refinement: true, waitForHandoffApproval,
+            hostApi: { openSideChat, publishCurrentUiContext: vi.fn(), deviceState,
+                watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
+        }); });
+        return view;
+    }
+    const view = await open();
     const text = 'Make it shorter.';
     await view.askAgain(text);
     expect(view.review()).toContain('Waiting for approval before it is sent.');
@@ -1035,11 +1047,33 @@ it.each(['approve', 'reject'] as const)('settles an Ask after the native send ap
         expect.objectContaining({ actionId: 'session.message.send' }), expect.anything(),
     );
 
+    const edited = 'Keep the footer in view.';
+    if (reopen === 'edited') {
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(), edited);
+            field()!.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await view.press('Send');
+        expect(executeAction.mock.calls.filter(([id]) => id === SESSION_INPUT_HANDOFF_ACTION_ID_V1)).toHaveLength(1);
+    }
+    if (reopen !== 'no') await view.close();
     await act(async () => {
         const result = await home.decideHandoff(decision);
         expect(result).toMatchObject({ ok: true, result: { status: decision === 'approve' ? 'executed' : 'rejected' } });
         decided.resolve();
     });
+    if (reopen !== 'no') {
+        const again = await open();
+        expect(waitForHandoffApproval).toHaveBeenCalledTimes(2);
+        expect(waitForHandoffApproval.mock.calls[1]?.[0]).toEqual(waitForHandoffApproval.mock.calls[0]?.[0]);
+        expect(executeAction.mock.calls.filter(([id]) => id === SESSION_INPUT_HANDOFF_ACTION_ID_V1)).toHaveLength(1);
+        await again.press('Ask for another change');
+        const expected = reopen === 'edited' ? edited : decision === 'approve' ? '' : text;
+        expect(again.element.querySelector('textarea[aria-label="Ask for another change"]')).toHaveProperty('value', expected);
+        expect(again.button('Send')?.disabled).toBe(!expected);
+        expect(home.sends.map(send => send.input.text)).toEqual(decision === 'approve' ? [text] : []);
+        return;
+    }
     if (decision === 'reject') {
         expect(view.review()).toContain('Approval was declined.');
         expect(field()?.value).toBe(text);

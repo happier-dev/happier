@@ -9,13 +9,13 @@ import type { ArtifactRevisionV1, CanvasNodeRefV1 } from '@happier-dev/plugin-sd
  * proposal made against an older revision can be declined or sent back, never accepted.
  */
 import { flushSync } from 'react-dom';
-import { Fragment, createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Fragment, createContext, useCallback, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { CanvasCommentReplyInputV1Schema, CanvasDiscussionNoteV1Schema, isPluginActionApprovalRequestCreated, type CanvasDiscussionNoteV1, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { ActionSessionAddressV1Schema, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import type { ArtifactReviewAnchorV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import type { DesignFeedbackDraftDevice } from './designMarkupDrafts.js';
+import type { DesignFeedbackDraftDevice, DesignProposalAskSubmission } from './designMarkupDrafts.js';
 import { buildComposerExpressionAttachmentV1, DISCUSSION_QUICK_REACTIONS, formatExpressionFallbackV1, pluginJsonValuesEqual, readDiscussionMessageExpressionV1, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import { HappierPictureComparison, type HappierPictureComparisonColors, type HappierPictureComparisonSide } from '@happier-dev/plugin-ui/components';
 import { messageReactionKey } from '@happier-dev/plugin-ui/data';
@@ -1448,9 +1448,9 @@ export function DesignProposalReview(props: DesignPanelPreview & {
     onRequestTweak?: () => void;
     nextProposal?: { label: string; open: () => void };
     /** Takes the person's words back to the agent that drew this; its next proposal comes back here. */
-    onAskForAnotherChange?: (text: string) => Promise<DesignCommentSubmissionResult | undefined>;
+    onAskForAnotherChange?: (text: string, resumed?: DesignProposalAskSubmission) => Promise<DesignCommentSubmissionResult | undefined>;
     pendingAsk?: DesignHandoff;
-    askDraft?: Readonly<{ text: string; change: (text: string, submitted?: string) => boolean }>;
+    askDraft?: Readonly<{ text: string; submission?: DesignProposalAskSubmission; change: (text: string, submitted?: string) => boolean }>;
     onRefineLatest?: () => Promise<boolean>;
     /** Unlocks the part that refused the change. */
     onUnlock?: (nodeId: string) => void;
@@ -1498,14 +1498,22 @@ export function DesignProposalReview(props: DesignPanelPreview & {
         flushSync(() => { setAsking(false); setAsked(status); });
         (askButton.current ?? pageRef.current)?.focus({ preventScroll: true });
     };
-    const sendAsk = async () => {
-        if (!onAskForAnotherChange || !ask.trim() || props.pendingAsk || asked?.tone === 'busy') return;
+    const sendAsk = async (resumed?: DesignProposalAskSubmission) => {
+        const text = resumed?.text ?? ask;
+        if (!onAskForAnotherChange || !text.trim() || props.pendingAsk || asked?.tone === 'busy') return;
         setAsked({ tone: 'busy', text: say('plugins.design.ui.sending', 'Sending…') });
-        const result = await onAskForAnotherChange(ask).catch(() => undefined);
+        const result = await onAskForAnotherChange(text, resumed).catch(() => undefined);
         const status = designTellStatus(result, true, true);
         if (!result?.accepted) return setAsked(status);
-        if (setAsk('', ask)) closeAsk(status);
+        const cleared = setAsk('', text);
+        if (cleared && !resumed) closeAsk(status);
+        else setAsked(status);
     };
+    const resumeAsk = useEffectEvent((submission: DesignProposalAskSubmission) => { void sendAsk(submission); });
+    const submission = props.askDraft?.submission;
+    useEffect(() => {
+        if (submission) resumeAsk(submission);
+    }, [submission]);
     const pageRef = useRef<HTMLElement>(null);
     const bodyRef = useRef<HTMLDivElement>(null);
     useLayoutEffect(() => {

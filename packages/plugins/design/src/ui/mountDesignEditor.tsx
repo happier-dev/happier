@@ -126,7 +126,7 @@ import { prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
 import { createHostedDesignWork, duplicateDesignArtifact } from './designArtifactWrites.js';
 import { assertCheckoutDraftRemovals, CopyToRepoForm, mergeCheckoutDraft, readRepoDesignEditor, RepoDesignEditorNotice, type CopyRepoCheckout, type DesignRepoEditorFailure, type DesignRepoEditorOpened } from './repoDesignEditor.js';
 import { importDesignFigmaFile } from './designFigmaImport.js';
-import { designFeedbackDraftKey, designMarkupDraftKey } from './editor/designMarkupDrafts.js';
+import { designFeedbackDraftKey, designMarkupDraftKey, settleDesignProposalAskSubmission, writeDesignProposalAskSubmission, type DesignProposalAskSubmission } from './editor/designMarkupDrafts.js';
 import { createDesignWaitingEdits, designWaitingText, type DesignWaitingEdit } from './editor/designWaitingEdits.js';
 import { designBuildRecord, designCheckoutOfflineMessage, designMarkupApprovalInbox, errorMessage, failureText, isDesignCheckoutOffline, isDesignCommentOutcomeUnknown, isDesignNetworkFailure, refusalText, presentDesignActionFailure, presentDesignHandoff, readDesignHandoff, type DesignHandoff } from './designMessages.js';
 import { DESIGN_REFINEMENT_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
@@ -1967,21 +1967,31 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
 
-  async function askForAnotherChange(proposal: DesignProposalReviewItem, text: string): Promise<DesignCommentSubmissionResult | undefined> {
+  const proposalId = (ref: DesignProposalReviewItem['ref']) => `${ref.discussion.discussionId}:${ref.messageId}`;
+  function commentDraftDevice() {
+    return !input.frozenPreview && draftDevice && (artifact || linkReviewDemand.openLinkReview)
+      ? { request: draftDevice, key: designFeedbackDraftKey(artifact?.ref ?? { serverId: input.serverId, checkoutId: recordId }) }
+      : undefined;
+  }
+
+  async function askForAnotherChange(proposal: DesignProposalReviewItem, text: string,
+    resumed?: DesignProposalAskSubmission): Promise<DesignCommentSubmissionResult | undefined> {
     const host = input.hostApi;
     const { frameId, nodeId } = proposal.target;
     const frame = work.frames[frameId];
     if (!host || !artifact || observationSignal.aborted) return;
-    if (!frame || !Object.hasOwn(frame.layerTree.nodes, nodeId)) {
+    if (!resumed && (!frame || !Object.hasOwn(frame.layerTree.nodes, nodeId))) {
       input.onStatus(say('plugins.design.ui.thisDesignPartIsUnavailable', 'This part of the design is unavailable in the latest version.'));
       return;
     }
     if (continuation?.pending && pluginJsonValuesEqual(continuation.ref, proposal.ref)) {
       return { accepted: false, handoff: continuation.pending };
     }
-    const target = { ...proposal.target, ...nodeRef(proposal.target) };
+    const target = resumed ? proposal.target : { ...proposal.target, ...nodeRef(proposal.target) };
+    const destination = resumed?.destination ?? (proposal.producerSessionId
+      ? { serverId: proposal.ref.discussion.serverId, sessionId: proposal.producerSessionId } : undefined);
     const previousContinuation = continuation;
-    const nextContinuation: ProposalContinuation = { ref: proposal.ref, target, sessionId: proposal.producerSessionId, replaces: previousContinuation };
+    const nextContinuation: ProposalContinuation = { ref: proposal.ref, target, sessionId: destination?.sessionId, replaces: previousContinuation };
     continuation = nextContinuation;
     const restoreContinuation = () => {
       if (continuation !== nextContinuation) return;
@@ -1991,21 +2001,38 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     render();
     let handoff: DesignHandoff;
     try {
-      if (!proposal.producerSessionId) {
+      if (!destination) {
         await openRefinementDraft(text, target, proposal.ref);
         return { accepted: Boolean(root && !observationSignal.aborted) };
       }
-      const destination = { serverId: proposal.ref.discussion.serverId, sessionId: proposal.producerSessionId };
-      handoff = await presentDesignHandoff(host,
+      handoff = resumed ? readDesignHandoff(resumed.receipt) : await presentDesignHandoff(host,
         await requestProposal(destination.serverId, destination.sessionId, text, target, { parentMessageRef: proposal.ref }), observationSignal);
       if (handoff.approvalPending) {
+        const device = commentDraftDevice();
+        const id = proposalId(proposal.ref);
+        let saved = resumed;
+        const keepReceipt = async (receipt: NonNullable<DesignHandoff['approvalPending']>) => {
+          if (!device || saved?.receipt.artifactId === receipt.artifactId) return;
+          const submission = { text, receipt, destination };
+          await writeDesignProposalAskSubmission(device, id, submission).then(() => { saved = submission; }, reportDraftFailure);
+        };
+        const reportDraftFailure = () => {
+          if (!observationSignal.aborted) input.onStatus(say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.'));
+        };
         nextContinuation.pending = handoff;
         render();
+        await keepReceipt(handoff.approvalPending);
+        const wait = input.waitForHandoffApproval;
         const settled = await followDesignHandoffApproval(handoff, {
-          wait: input.waitForHandoffApproval, host, destination, signal: observationSignal,
+          wait: wait && (async (receipt, signal) => {
+            await keepReceipt(receipt);
+            return wait(receipt, signal);
+          }), host, destination, signal: observationSignal,
           report(next) {
-            nextContinuation.pending = next.approvalPending ? next : undefined;
-            render();
+            if (next.approvalPending) {
+              nextContinuation.pending = next;
+              render();
+            }
           },
         });
         if (!settled) {
@@ -2013,6 +2040,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           return { accepted: false, handoff: { ...handoff, outcome: designMarkupApprovalInbox(handoff.outcome) } };
         }
         handoff = settled;
+        if (device && saved) {
+          await settleDesignProposalAskSubmission(device, id, saved, handoff.delivered && handoff.sendResult !== undefined)
+            .catch(reportDraftFailure);
+        }
+        nextContinuation.pending = undefined;
+        render();
       }
     } catch (error) {
       restoreContinuation();
@@ -2022,13 +2055,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const accepted = handoff.delivered && handoff.sendResult !== undefined;
     if (!accepted) restoreContinuation();
     else if (handoff.sendResult && 'localId' in handoff.sendResult) nextContinuation.inputId = handoff.sendResult.localId;
-    if (accepted && handoff.session && root && !observationSignal.aborted) {
+    if (!resumed && accepted && handoff.session && root && !observationSignal.aborted) {
       try {
         await host.openSideChat({ kind: 'existing', ...handoff.session, record: refinementRecord }, { signal: observationSignal });
       } catch (error) {
         await presentActionFailure(error, say('plugins.design.ui.theRequestWasSentBut', 'The request was sent, but Side Chat could not be opened.'));
       }
     }
+    if (!root || observationSignal.aborted) return;
     return { accepted, handoff };
   }
 
@@ -3597,7 +3631,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       </DesignDiscussionDemand.Provider>);
       return;
     }
-    const proposalId = (ref: DesignProposalReviewItem['ref']) => `${ref.discussion.discussionId}:${ref.messageId}`;
     const editor = (storeUpdate?: DesignStoreUpdatePresentation) => (
       <DesignDiscussionDemand.Provider value={currentDiscussionDemand()}>
         <DesignCanvasEditor
@@ -3686,10 +3719,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           exportRevision={artifact?.revision.bodyVersion ?? repo?.basis}
           {...(input.frozenPreview && artifact ? { frozenPreview: { revision: artifact.revision.bodyVersion } } : {})}
           markupDraftDevice={markupDraftDevice}
-          {...(!input.frozenPreview && draftDevice && (artifact || linkReviewDemand.openLinkReview) ? {
-            commentDraftDevice: { request: draftDevice,
-              key: designFeedbackDraftKey(artifact?.ref ?? { serverId: input.serverId, checkoutId: recordId }) },
-          } : {})}
+          commentDraftDevice={commentDraftDevice()}
           commentItemEncryptionMode={artifact?.storageMode}
           commentAccountEncryptionMode={input.accountEncryptionMode}
           comments={discussionProjection.comments}

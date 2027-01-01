@@ -1,7 +1,7 @@
 import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult } from '@happier-dev/plugin-sdk/actions';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { SessionInputHandoffResultV1Schema } from '@happier-dev/plugin-sdk/sessions';
+import { ActionSessionAddressV1Schema, SessionInputHandoffResultV1Schema, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { ArtifactRevisionV1, CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { z } from 'zod';
@@ -33,8 +33,24 @@ export function designFeedbackDraftKey(ref: CanvasNodeRefV1['ref'] | Readonly<{ 
   return `designFeedback:${JSON.stringify(identity)}`;
 }
 
-const ProposalAskDraftsSchema = z.record(z.string(), z.string());
+const ProposalAskSubmissionSchema = z.object({
+  text: z.string(),
+  receipt: z.custom<ActionApprovalRequestCreatedResult>(isPluginActionApprovalRequestCreated),
+  destination: z.custom<ActionSessionAddressV1>(address => ActionSessionAddressV1Schema.safeParse(address).success),
+});
+export type DesignProposalAskSubmission = z.infer<typeof ProposalAskSubmissionSchema>;
+const ProposalAskDraftsSchema = z.record(z.string(), z.union([z.string(), ProposalAskSubmissionSchema]));
 export type DesignProposalAskDrafts = z.infer<typeof ProposalAskDraftsSchema>;
+
+export function designProposalAskText(drafts: DesignProposalAskDrafts | undefined, proposalId: string): string {
+  const text = drafts?.[proposalId];
+  return typeof text === 'string' ? text : '';
+}
+
+export function designProposalAskSubmissionKey(proposalId: string): string {
+  // A text edit and a receipt update write separate fields on the same draft.
+  return JSON.stringify([proposalId, 'approval']);
+}
 
 function proposalAskDraftKey(device: DesignDraftDevice) {
   return `${device.key}:proposalAsk`;
@@ -46,13 +62,26 @@ export async function readDesignProposalAskDrafts(device: DesignDraftDevice) {
   return ProposalAskDraftsSchema.safeParse(result.value).data;
 }
 
-export async function writeDesignProposalAskDraft(device: DesignDraftDevice, proposalId: string, text: string) {
-  const result = await device.request({
-    operation: 'update',
-    key: proposalAskDraftKey(device),
-    initial: {},
-    ...(text ? { set: { [proposalId]: text } } : { unset: [proposalId] }),
-  });
+export function writeDesignProposalAskDraft(device: DesignDraftDevice, proposalId: string, text: string) {
+  return updateDesignProposalAskDraft(device, text ? { set: { [proposalId]: text } } : { unset: [proposalId] });
+}
+
+export function writeDesignProposalAskSubmission(device: DesignDraftDevice, proposalId: string, submission: DesignProposalAskSubmission) {
+  return updateDesignProposalAskDraft(device, { set: { [designProposalAskSubmissionKey(proposalId)]: submission } });
+}
+
+export async function settleDesignProposalAskSubmission(device: DesignDraftDevice, proposalId: string,
+  submission: DesignProposalAskSubmission, delivered: boolean) {
+  const key = designProposalAskSubmissionKey(proposalId);
+  const drafts = await readDesignProposalAskDrafts(device);
+  const current = drafts?.[key];
+  if (!current || typeof current === 'string' || current.receipt.artifactId !== submission.receipt.artifactId) return;
+  const answered = delivered && designProposalAskText(drafts, proposalId) === submission.text;
+  await updateDesignProposalAskDraft(device, { unset: answered ? [key, proposalId] : [key] });
+}
+
+async function updateDesignProposalAskDraft(device: DesignDraftDevice, update: { set?: Record<string, JsonValue>; unset?: string[] }) {
+  const result = await device.request({ operation: 'update', key: proposalAskDraftKey(device), initial: {}, ...update });
   if (result.status !== 'ready') throw new Error('Design draft unavailable');
 }
 
