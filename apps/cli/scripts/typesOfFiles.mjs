@@ -14,7 +14,8 @@ writeFileSync(root + config, JSON.stringify({
   references: [], include: ['src/**/*.d.ts'], files: files.map(file => file.replace('apps/cli/', './')),
 }));
 console.log(`${files.length} files and what they import`);
-const run = spawnSync(process.execPath, ['scripts/workspaces/runTypeScriptCli.mjs', '-p', config],
+// One checker takes 5 GB and fits any place for a run; four take 11.
+const run = spawnSync(process.execPath, ['scripts/workspaces/runTypeScriptCli.mjs', '-p', config, '--checkers', '1'],
   { cwd: root, stdio: 'inherit', env: { GOMEMLIMIT: '16GiB', ...process.env } });
 rmSync(root + config, { force: true });
 console.log(run.status === 0 ? 'types clean' : `EXIT ${run.status ?? run.signal}`);
