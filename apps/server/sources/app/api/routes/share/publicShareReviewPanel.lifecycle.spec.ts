@@ -1000,6 +1000,43 @@ it.each(["read first", "write first", "newer draft", "write refused"] as const)(
   },
 );
 
+it("keeps copyable withdrawn drafts through Continue and respects Cancel", async () => {
+  const edit = plainComment("edit", "Owned comment", 1);
+  const reply = plainComment("reply", "Reply target", 2);
+  const cancel = plainComment("cancel", "Cancel target", 3);
+  let rows = [edit, reply, cancel];
+  let required = false;
+  const fetch = vi.fn<typeof globalThis.fetch>(async url => {
+    if (required && new URL(String(url)).searchParams.get("consent") !== "true") return consentRequired();
+    return Response.json({ ...openReview, nextBeforeSeq: null, comments: rows });
+  });
+  const root = await mountServedReview(fetch);
+  await vi.waitFor(() => expect(root.textContent).toContain("Owned comment"));
+  clickButton(threadFor(root, "Owned comment"), "Edit");
+  typeIn(root, 'textarea[data-comment-draft="edit"]', "Copy my edit");
+  clickButton(threadFor(root, "Cancel target"), "Reply");
+  typeIn(root, replyEditor, "Discard this reply");
+  clickButton(threadFor(root, "Reply target"), "Reply");
+  typeIn(root, replyEditor, "Copy my reply");
+
+  rows = [];
+  document.dispatchEvent(new Event("visibilitychange"));
+  const recovery = (kind: string) => [...root.querySelectorAll<HTMLTextAreaElement>(`[data-comment-draft="withdrawn-${kind}"]`)];
+  await vi.waitFor(() => expect(recovery("reply")).toHaveLength(2));
+  expect(recovery("edit")[0]?.value).toBe("Copy my edit");
+  clickButton(recovery("reply").find(area => area.value === "Discard this reply")!.parentElement!, "Cancel");
+
+  required = true;
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.waitFor(() => expect(root.textContent).toContain("Continue"));
+  clickButton(root, "Continue");
+  await vi.waitFor(() => expect(root.textContent).toContain("No comments yet"));
+  expect(recovery("edit").map(area => [area.value, area.readOnly])).toEqual([["Copy my edit", true]]);
+  expect(recovery("reply").map(area => [area.value, area.readOnly])).toEqual([["Copy my reply", true]]);
+  expect(root.querySelector("[data-comment-thread], [data-comment-draft=edit], [data-comment-draft=reply]")).toBeNull();
+  expect(fetch.mock.calls.every(([, options]) => options?.method === "GET")).toBe(true);
+});
+
 it.each(["refresh", "send"] as const)("keeps guest drafts when the open page requires consent on %s", async trigger => {
   const origin = "https://viewer.example.test";
   const root = document.body.appendChild(document.createElement("main"));

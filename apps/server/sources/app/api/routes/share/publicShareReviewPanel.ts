@@ -42,6 +42,7 @@ function ago(createdAt: number, now: number): string {
 type Storage_ = Pick<Storage, 'getItem' | 'setItem'>;
 type PickedPin = Readonly<{ pin: PublicShareReviewPin; label: string }>;
 type DraftText = Readonly<{ text: string }>;
+type WithdrawnDraftKind = 'edit' | 'reply';
 
 export type PublicShareReviewDraft = Readonly<{
     text: string;
@@ -52,6 +53,7 @@ export type PublicShareReviewDraft = Readonly<{
     editDrafts: ReadonlyMap<string, DraftText>;
     replying: string | null;
     replyDrafts: ReadonlyMap<string, DraftText>;
+    withdrawnDrafts: readonly Readonly<{ kind: WithdrawnDraftKind; text: string }>[];
     nextBeforeSeq: number | null;
 }>;
 
@@ -253,6 +255,10 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             const snapshot = (): PublicShareReviewDraft => ({
                 text: text.value, name: nameInput.value, email: emailInput.value, picked,
                 editing, editDrafts: new Map(editDrafts), replying, replyDrafts: new Map(replyDrafts), nextBeforeSeq,
+                withdrawnDrafts: Array.from(withdrawnDrafts.querySelectorAll('textarea'), area => ({
+                    kind: area.dataset.commentDraft === 'withdrawn-edit' ? 'edit' : 'reply',
+                    text: area.value,
+                })),
             });
             // Paging can challenge an already admitted write. Show consent now and transfer the
             // draft after that write has reconciled it. A write's own challenge must not await itself.
@@ -621,7 +627,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         discardReply(id);
         return showWithdrawnDraft('reply', saved, hadFocus);
     }
-    function showWithdrawnDraft(kind: 'edit' | 'reply', saved: string | undefined, hadFocus: boolean | undefined): boolean {
+    function showWithdrawnDraft(kind: WithdrawnDraftKind, saved: string | undefined, hadFocus?: boolean): boolean {
         if (!saved?.trim()) return false;
         const recovery = element('div');
         const area = element('textarea', {
@@ -887,6 +893,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         }
         return { ok: true as const, value: { ...newest, comments: admitted, nextBeforeSeq: cursor, coversLoadedRange: true } };
     }
+    for (const draft of input.draft?.withdrawnDrafts ?? []) showWithdrawnDraft(draft.kind, draft.text);
     render();
     void refresh();
     document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'hidden') void refresh(); }, { signal });
