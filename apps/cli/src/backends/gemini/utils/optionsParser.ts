@@ -24,6 +24,7 @@ function proseSpans(text: string): { start: number; prose: string }[] {
         cursor = node.to;
         return false;
       }
+      return true;
     },
   });
   if (start < text.length) spans.push({ start, prose: prose + text.slice(cursor) });
