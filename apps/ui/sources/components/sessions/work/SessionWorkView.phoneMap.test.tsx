@@ -1088,6 +1088,15 @@ describe('phone Work List → Map', () => {
                 await screen.pressByTestIdAsync(`session-work-view:${view}`);
                 expect([view, screen.findByTestId('work-message') !== null]).toEqual([view, device === 'phone']);
             }
+            if (device !== 'phone') return;
+            const line = () => screen.findByTestId('work-message.input')?.props.value;
+            const write = (patch: Parameters<typeof writeExistingSessionDraft>[0]['patch']) => act(async () =>
+                writeExistingSessionDraft({ scope: getActiveServerAccountScope()!, sessionId: 'lead', patch }));
+            await write({ text: 'Begin with the letter' });
+            expect(line()).toBe('Begin with the letter');
+            // The line only writes to whoever leads, so what the chat holds for a helper must not stand in it.
+            await write({ routing: { recipient: { mode: 'manual', recipient: { kind: 'execution_run', runId: 'run', label: 'Scout' } } } });
+            expect(line()).toBe('');
         } finally {
             await screen.unmount();
             storage.setState(initial, true);

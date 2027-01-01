@@ -19,9 +19,8 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import { readSessionComposerPresentationTargetAtAddress } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { createExistingSessionComposerDocumentOwner } from './existingSessionComposerDocumentOwner';
 import { captureSessionDraftCurrentness, clearSessionMessagingDraftMutationAttempt, saveSessionDraftsForSend,
-    getOrCreateSessionMessagingDraftMutationAttempt, getSessionDraftSnapshot, SESSION_MESSAGING_DRAFT_FIELD_PATH } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
-import { getSessionDraftDocumentField } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
-import { SessionDraftRecipientValueV1Schema } from '@happier-dev/protocol/drafts/sessionDrafts';
+    getOrCreateSessionMessagingDraftMutationAttempt } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { isSessionDraftAddressedElsewhere } from '@/sync/ops/sessionDrafts/isSessionDraftAddressedElsewhere';
 import { resolveAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
 import { captureSessionComposerMessageAttachments } from './sessionComposerMessaging';
 import { observeComposerSubmissionCleanup } from '@/sync/domains/transfers/ops/observeComposerSubmissionCleanup';
@@ -38,15 +37,6 @@ export function readSessionDraftSubmitResult(result: ActionExecuteResult): Sessi
     const admission = readSessionComposerMessageAdmission(result.result);
     return admission.kind === 'accepted' ? { ok: true, result: admission.receipt }
         : { ok: false, errorCode: admission.code, error: admission.code };
-}
-
-/** The person addressed this draft to a helper, a Run or other Sessions; only its open composer can send it there. */
-function isSessionDraftAddressedElsewhere(sessionTarget: ExactSessionMachineTargetIdentity): boolean {
-    const document = getSessionDraftSnapshot(sessionTarget, { kind: 'session', sessionId: sessionTarget.sessionId })?.document;
-    if (document?.target.kind !== 'session') return false;
-    const routing = SessionDraftRecipientValueV1Schema.safeParse(document.target.routing.recipient.value);
-    return (routing.success && routing.data !== null && (routing.data.mode !== 'manual' || routing.data.recipient !== null))
-        || (getSessionDraftDocumentField(document, SESSION_MESSAGING_DRAFT_FIELD_PATH)?.value ?? null) !== null;
 }
 
 /** Mounted and offscreen submission retain target uploads on the same attachment owner. */
@@ -128,7 +118,7 @@ async function submitRetainedSessionDraft(input: Parameters<typeof submitSession
         const sourceComposerRef = { kind: 'session', sessionId: sessionTarget.sessionId } as const;
         const owner = createExistingSessionComposerDocumentOwner({ scope: sessionTarget, scopeLifetime: account.accountOnlyLifetime,
             ref: sourceComposerRef, isCurrent });
-        if (isSessionDraftAddressedElsewhere(sessionTarget)) {
+        if (isSessionDraftAddressedElsewhere(sessionTarget, sessionTarget.sessionId)) {
             return { ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable', effectAttempted: false };
         }
         const document = owner.read().document;
