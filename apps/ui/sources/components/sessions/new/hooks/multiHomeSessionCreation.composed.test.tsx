@@ -119,6 +119,9 @@ vi.mock('@/text', async () => {
             presetName: String(params?.presetName ?? ''), path: typeof params?.path === 'string' ? params.path : undefined,
         });
         if (key === 'newSession.worktree.nameStep.taken') return en.newSession.worktree.nameStep.taken({ name: String(params?.name ?? '') });
+        if (key === 'machineDetailPage.isolation.outcome.offline') return en.machineDetailPage.isolation.outcome.offline({
+            machine: String(params?.machine ?? ''),
+        });
         return key === 'errors.errorWithCode'
             ? `${key}:${String(params?.code ?? '')}:${String(params?.message ?? '')}` : key;
     } });
@@ -8098,6 +8101,7 @@ describe('multi-Home Session creation composition', () => {
     });
 
     it('admits Page Editor New Session sends only for the checkout that received the words', async () => {
+        const { en } = await import('@/text/translations/en');
         const { PageEditorNewSessionAuthoring } = await import('@/components/browser/pageEditor/PageEditorNewSessionAuthoring');
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const { recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
@@ -8168,7 +8172,7 @@ describe('multi-Home Session creation composition', () => {
                 true, { sourceServerId: homeAScopeId });
             });
             const offlineReason = { kind: 'blocked', failure: {
-                error: t('machineDetailPage.isolation.outcome.offline', { machine: 'Other computer' }),
+                error: en.machineDetailPage.isolation.outcome.offline({ machine: 'Other computer' }),
             } };
             await vi.waitFor(() => expect(waitingForOther.result).toMatchObject(offlineReason));
             const offline = await begin('Keep these offline words');
