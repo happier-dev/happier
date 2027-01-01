@@ -330,6 +330,7 @@ async function cleanupOwnedAccounts(): Promise<void> {
         await db.automationEventCatalogState.deleteMany({ where: { accountId } });
         const endpointRouteIds = (await db.pluginWebhookEndpoint.findMany({ where: { accountId }, select: { routeId: true } })).map(endpoint => endpoint.routeId);
         await db.pluginWebhookEndpoint.deleteMany({ where: { accountId } });
+        await db.pluginWebhookRoute.updateMany({ where: { id: { in: endpointRouteIds } }, data: { currentCredentialId: null, previousCredentialId: null } });
         await db.pluginWebhookRoute.deleteMany({ where: { id: { in: endpointRouteIds } } });
         await db.pluginMachineMaterialization.deleteMany({ where: { accountId } });
         await db.accountPluginIntent.deleteMany({ where: { accountId } });
