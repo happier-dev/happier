@@ -89,6 +89,149 @@ it('reuses Security facts when the Account overview opens on the same Home', asy
     }
 });
 
+it('refreshes Account Security after a committed switch on its exact Home and Account', async () => {
+    const { target, active } = await prepareHomes();
+    const credentials = connection!.credentials;
+    const { useAccountSecurityProjection } = await import('./useAccountSecurityProjection');
+    const { AccountEncryptionMigrateRequestSchema, migrateAccountEncryptionMode } =
+        await import('@/sync/api/account/apiAccountEncryptionMigrate');
+    const request = AccountEncryptionMigrateRequestSchema.parse({
+        toMode: 'e2ee',
+        expectedAccountVersion: 3,
+        expectedSigningKeyFingerprint: 'aemk1_signing',
+        expectedContentKeyFingerprint: 'aemk1_content',
+        expectedSettingsVersion: 0,
+        settingsContent: { t: 'encrypted', c: 'cipher' },
+        keyProof: {
+            v: 1, publicKey: 'public-key', signature: 'request-signature',
+            contentPublicKey: 'content-public-key', contentPublicKeySig: 'content-key-signature',
+        },
+        connectedServices: { action: 'assert_empty' },
+        automations: { action: 'assert_empty' },
+        machines: { action: 'assert_empty' },
+        todos: { action: 'assert_empty' },
+        artifacts: { action: 'assert_empty' },
+        sessions: { action: 'assert_empty' },
+        reviewComments: { action: 'assert_empty' },
+        sessionOrganization: { action: 'assert_empty' },
+        pets: { action: 'assert_empty' },
+    });
+    for (const serverId of [target, active]) {
+        homes.answer(serverId, 'POST /v1/account/encryption/migrate', {
+            select(input) {
+                const { toMode } = AccountEncryptionMigrateRequestSchema.parse(input);
+                homes.answer(serverId, '/v1/account/security', { body: AccountSecurityGetResponseV1Schema.parse({
+                    v: 1, encryptionMode: toMode, nativeEmail: 'person@example.test',
+                    password: { status: 'not_enrolled', revision: null },
+                }) });
+                return { body: { success: true, mode: toMode, accountVersion: 4, settingsVersion: 1 } };
+            },
+        });
+    }
+    const overview = await renderHook(() => useAccountSecurityProjection(), {
+        wrapper: ({ children }) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>,
+    });
+    try {
+        expect(overview.getCurrent()).toMatchObject({ kind: 'ready', projection: { encryptionMode: 'plain' } });
+        const otherUrl = 'https://security-a.example.test';
+        const otherCredentials = await TokenStorage.getCredentialsForServerUrl(otherUrl, { serverId: target });
+        expect(otherCredentials).not.toBeNull();
+        await React.act(async () => {
+            await expect(migrateAccountEncryptionMode(otherCredentials!, request, {
+                target: { serverId: target, serverUrl: otherUrl },
+                retry: 'none',
+            })).resolves.toMatchObject({ mode: 'e2ee' });
+        });
+        expect(overview.getCurrent()).toMatchObject({ kind: 'ready', projection: { encryptionMode: 'plain' } });
+        expect(homes.requestsFor('/v1/account/security').map(read => read.serverId)).toEqual([active]);
+
+        await React.act(async () => {
+            await expect(migrateAccountEncryptionMode(credentials, request, {
+                target: { serverId: active, serverUrl: 'https://security-b.example.test' },
+                retry: 'none',
+            })).resolves.toMatchObject({ mode: 'e2ee' });
+        });
+        await vi.waitFor(() => expect(overview.getCurrent()).toMatchObject({
+            kind: 'ready', projection: { encryptionMode: 'e2ee' },
+        }));
+        expect(homes.requestsFor('/v1/account/security').map(read => read.serverId)).toEqual([active, active]);
+    } finally {
+        await overview.unmount();
+    }
+});
+
+it('retires the Account Security projection when reconnecting the same Account', async () => {
+    const { active } = await prepareHomes();
+    const { useAccountSecurityProjectionReader } = await import('./useAccountSecurityProjection');
+    const renderOverview = () => {
+        const credentials = connection!.credentials;
+        return renderHook(() => useAccountSecurityProjectionReader(), {
+            wrapper: ({ children }) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>,
+        });
+    };
+    const previous = await renderOverview();
+    expect(previous.getCurrent().state).toMatchObject({ kind: 'ready', projection: { encryptionMode: 'plain' } });
+    await previous.unmount();
+    await connection!.dispose();
+
+    homes.answer(active, '/v1/account/security', { status: 409, body: { error: 'credential_inconsistent' } });
+    connection = await restoreServerAccountForTest({
+        serverUrl: 'https://security-b.example.test',
+        accountId: 'account-b',
+        request: homes.request,
+    });
+    const reopened = await renderOverview();
+    try {
+        expect(reopened.getCurrent().state).toEqual({ kind: 'unavailable' });
+        homes.answer(active, '/v1/account/security', { body: AccountSecurityGetResponseV1Schema.parse({
+            v: 1, encryptionMode: 'e2ee', nativeEmail: 'person@example.test',
+            password: { status: 'not_enrolled', revision: null },
+        }) });
+        await React.act(async () => { await reopened.getCurrent().retry(); });
+        expect(reopened.getCurrent().state).toMatchObject({ kind: 'ready', projection: { encryptionMode: 'e2ee' } });
+        expect(homes.requestsFor('/v1/account/security').map(read => read.serverId)).toEqual([active, active, active]);
+    } finally {
+        await reopened.unmount();
+    }
+});
+
+it('re-reads Security after the same Home signs in again when its first read predated the applied Account', async () => {
+    const { active } = await prepareHomes();
+    const serverUrl = 'https://security-b.example.test';
+    const { publishAppliedActiveServerRuntimeAvailability } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { accountSecurityProjectionScopeKey, readAccountSecurityProjection } = await import('./accountSecurityProjectionStore');
+    const { createAccountSecurityActionClient } = await import('./accountSecurityActionClient');
+    const { useAccountSecurityProjection } = await import('./useAccountSecurityProjection');
+
+    // The device already has the Home credential while the applied Account is still being restored.
+    publishAppliedActiveServerRuntimeAvailability(false);
+    expect(getActiveServerAccountScope()).toBeNull();
+    const scopeKey = accountSecurityProjectionScopeKey(active, 'account-b');
+    const client = createAccountSecurityActionClient({ resolveServerId: () => active });
+    await expect(readAccountSecurityProjection(scopeKey, signal => client.read(signal)))
+        .resolves.toMatchObject({ encryptionMode: 'plain' });
+
+    await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId: active });
+    await connection!.dispose();
+
+    homes.answer(active, '/v1/account/security', { body: AccountSecurityGetResponseV1Schema.parse({
+        v: 1, encryptionMode: 'e2ee', nativeEmail: 'person@example.test',
+        password: { status: 'not_enrolled', revision: null },
+    }) });
+    connection = await restoreServerAccountForTest({ serverUrl, accountId: 'account-b', request: homes.request });
+    const credentials = connection.credentials;
+    const reopened = await renderHook(() => useAccountSecurityProjection(), {
+        wrapper: ({ children }) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>,
+    });
+    try {
+        expect(reopened.getCurrent()).toMatchObject({ kind: 'ready', projection: { encryptionMode: 'e2ee' } });
+        expect(homes.requestsFor('/v1/account/security').map(request => request.serverId)).toEqual([active, active]);
+    } finally {
+        await reopened.unmount();
+    }
+});
+
 it('prefills the existing Account form with the exact Home’s successful Vault receipt', async () => {
     const { active } = await prepareHomes();
     const checkoutId = 'c95c1d93-2c05-4d94-8bc0-a18c3329c6fb';

@@ -3,7 +3,8 @@ import {
   readServerHttpRequestBodyUtf8ByteLengthV1, SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1,
 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { homeAccountCredentialScope, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { invalidateAccountSecurityProjectionAfterEncryptionMigration } from '@/components/settings/account/accountSecurityProjectionStore';
 import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
 import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
@@ -193,6 +194,8 @@ export async function migrateAccountEncryptionMode(
     const success = AccountEncryptionMigrateSuccessResponseSchema.safeParse(data);
     if (response.ok && success.success) {
       invalidateAccountEncryptionModeCache({ serverId: targetServerId });
+      const accountScope = homeAccountCredentialScope(targetServerId ?? null, credentials.token);
+      if (accountScope) invalidateAccountSecurityProjectionAfterEncryptionMigration(accountScope, success.data.mode);
       return success.data;
     }
     if (response.ok) {
