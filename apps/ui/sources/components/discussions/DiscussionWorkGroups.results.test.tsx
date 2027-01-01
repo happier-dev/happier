@@ -5,9 +5,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import { buildReturnedTaskEditionPart, DiscussionProducerV1Schema, DiscussionTextMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { WorkflowDefinitionListResultV1Schema, WorkflowRunSourceSummariesResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 
 import { renderScreen } from '@/dev/testkit';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createWorkflowRunRecentSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -15,6 +19,7 @@ import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScope
 import { getStorage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 
+import { DiscussionSavedMethodRow } from './DiscussionSavedMethodRow';
 import { DiscussionWorkGroups } from './DiscussionWorkGroups';
 import { useDiscussionWork } from './useDiscussionWork';
 
@@ -108,3 +113,57 @@ it('draws what came back among the Results, only for somebody who may open it, a
     expect(opened).toEqual(['opened']);
     await screen.unmount();
 });
+
+it.each([{ accountId: 'alice', access: 'admin' }, { accountId: 'bob', access: 'view' }] as const)(
+    'names the Team that owns a method with $access access', async ({ accountId, access }) => {
+        const definitionId = '11111111-1111-4111-8111-111111112943';
+        const title = 'Team arrival summary';
+        const { definitions } = WorkflowDefinitionListResultV1Schema.parse({ definitions: [{
+            kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+            metadata: { title }, owner: { kind: 'team', teamId: 'arrivals' }, access, sharedTeamIds: [],
+            contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
+        }] });
+        const recent = createWorkflowRunRecentSummaryFixture({ state: 'succeeded', workflowCustodyState: 'settled' });
+        const at = '2026-12-31T12:00:00.000Z';
+        const summaries = WorkflowRunSourceSummariesResultV1Schema.parse({
+            summaries: [{ sourceArtifactId: definitionId, lastRun: { ...recent, createdAt: at, startedAt: at, finishedAt: at },
+                lastSuccessfulRunId: recent.runId, recent: [recent], needsYouCount: 0, needsYouRunId: null }],
+            remainingSourceArtifactIds: [],
+        });
+        let readTriggers = false;
+        const served = await serveActionHomes({
+            homes: [{ key: 'home', serverUrl: `https://method-audience-${access}.test`, accountId, currentAccount: true }],
+            route: request => {
+                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                    return Response.json(createRootLayoutFeaturesResponse({
+                        features: { automations: { enabled: true }, workflows: { enabled: true }, teams: { enabled: true } },
+                    }));
+                }
+                if (request.path === '/v1/teams/list') return Response.json({ items: [teamSummaryFixture({ id: 'arrivals' })], nextCursor: null });
+                if (request.path === '/v3/automations/query' && (request.body as { workflowDefinitionId?: string } | undefined)?.workflowDefinitionId === definitionId) {
+                    readTriggers = true;
+                    return Response.json({ automations: [], nextCursor: null });
+                }
+                if (request.path === '/v3/automations/runs/workflow-storage'
+                    && (request.body as { operation?: string } | undefined)?.operation === 'summaries') return Response.json(summaries);
+                const init = { method: request.method, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) };
+                return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search, init) ?? undefined;
+            },
+        });
+        disposeHome = served.dispose;
+        expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+        const accountLifetime = captureActiveServerAccountScopeLifetime()!;
+        const screen = await renderScreen(<DiscussionSavedMethodRow saved={{ definitionId, definition: definitions[0]!, title }}
+            accountLifetime={accountLifetime} icon={<></>} retryListing={() => {}} reviewableRunIds={new Set()} />);
+        const row = `discussion-details-method-${definitionId}`;
+        await waitForHomeGovernance(() => {
+            expect(readTriggers, JSON.stringify(served.httpRequests.filter(request => request.path.startsWith('/v3/automations'))
+                .map(request => ({ path: request.path, query: request.url.search, body: request.body })))).toBe(true);
+            expect(screen.findHostByTestId(`${row}-last-run`)).not.toBeNull();
+            expect(screen.getTextContent()).toContain('workflows.start.visibility.visibleTo');
+        });
+        expect(screen.findHostByTestId(`${row}-triggers-unavailable`)).toBeNull();
+        expect(screen.getTextContent()).not.toContain('repeatResult.onlyYou');
+        await screen.unmount();
+    },
+);

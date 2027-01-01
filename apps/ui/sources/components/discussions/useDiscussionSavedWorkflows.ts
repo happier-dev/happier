@@ -17,6 +17,7 @@ import { useWorkflowLibrarySummaries } from '@/components/workflows/library/useW
 import { useWorkflowReferenceDefinition } from '@/components/workflows/presentation/useWorkflowReferenceDefinition';
 import { workflowAgentName } from '@/components/workflows/preview/workflowStepDetails';
 import { projectAccountTriggerRows } from '@/components/workflows/triggers/accountTriggerRows';
+import { readArtifactTeamIds } from '@/components/artifacts/owner/groupArtifactsByOwner';
 import { presentScheduleHold, readTriggerScheduleHold } from '@/components/workflows/triggers/scheduleHoldPresentation';
 import { useAccountWorkflowEditor } from '@/components/workflows/triggers/useAccountWorkflowEditor';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
@@ -83,8 +84,6 @@ export function useDiscussionSavedWorkflows({ discussion, accountLifetime, open 
 
 export type DiscussionSavedWorkflow = ReturnType<typeof useDiscussionSavedWorkflows>['rows'][number];
 
-const NO_TEAMS: readonly string[] = [];
-
 /** Everything one linked method says here, each part read at its own address. */
 export function useDiscussionSavedWorkflow({ definitionId, definition }: DiscussionSavedWorkflow, accountLifetime: ServerAccountScopeLifetime, retryListing: () => void) {
     const { scope } = accountLifetime;
@@ -131,7 +130,7 @@ export function useDiscussionSavedWorkflow({ definitionId, definition }: Discuss
     }))];
 
     const toSession = set?.destinations?.usesOriginSession === true || (set?.destinations?.targetSessionIds?.length ?? 0) > 0;
-    const shared = resolveWorkflowRunVisibleTeamV1(definition.sharedTeamIds ?? NO_TEAMS);
+    const shared = resolveWorkflowRunVisibleTeamV1([...new Set(readArtifactTeamIds(definition))]);
     const visibleTeamId = set ? set.context?.visibleTeamId : triggers.status === 'ready' && shared.ok ? shared.visibleTeamId : undefined;
     const teams = useTeamsDirectory({ serverIds: React.useMemo(() => [serverId], [serverId]), enabled: typeof visibleTeamId === 'string', requireComplete: true });
     const team = visibleTeamId ? teams.rows.find(row => row.team.id === visibleTeamId)?.team.name : undefined;
