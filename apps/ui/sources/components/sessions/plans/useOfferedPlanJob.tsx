@@ -55,7 +55,7 @@ export function useOfferedPlanJob(sessionId: string, save: ReturnType<typeof use
                     return url ? { ...news, onOpenPlace: () => { void requestOpenExternalUrl(url); } } : news;
                 }) },
             parts: job.parts.map(({ taskId, title, issue, workState, statusLine, href }) => ({
-                taskId, title, issue, state: workState, line: statusLine, onOpen: opens(href),
+                taskId, title, issue, state: workState ?? undefined, line: statusLine, onOpen: opens(href),
             })),
         };
     }, [job, navigate, openHref]);

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { PlanOutputV1Schema, type PlanOutputV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
+import { PlanOutputV1Schema, type AuthoredPlanV1, type PlanOutputV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 import { SESSION_PLAN_OFFER_META_KIND_V1, SessionPlanOfferV1Schema, type WaitingSessionPlanOfferV1 } from '@happier-dev/protocol/messages/structured/sessionPlanOfferV1';
 
 import { readMessageHappierMetaEnvelope } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
@@ -17,7 +17,7 @@ import { normalizeToolNameForView } from '@/components/tools/normalization/polic
 import { nativePlanTaskSource, sessionPlanOfferTaskSource, type PlanChangeSource } from './planChangeRoute';
 
 export type OfferedPlanVersion = Readonly<{ text: string; tasks: NonNullable<PlanOutputV1['tasks']>; milestones?: PlanOutputV1['milestones'];
-    trackerDestination?: PlanOutputV1['trackerDestination'];
+    trackerDestination?: AuthoredPlanV1['trackerDestination'];
     version: number | readonly [requestId: string, createdAt?: number | null];
 }>;
 type Permission = NonNullable<ToolCall['permission']>;

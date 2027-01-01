@@ -28,6 +28,7 @@ export function useSavedPlanJob({ sessionId, account, jobTaskId, trackerDestinat
         if (!work || !jobTaskId) return null;
         const { items, linkedRefs } = work.items;
         const rows = linkedRefs.flatMap(ref => {
+            if (ref.kind !== 'task') return [];
             const item = items.get(buildWorkBoardItemKeyV1(ref));
             return item?.task ? [{ ref, item, task: item.task }] : [];
         });

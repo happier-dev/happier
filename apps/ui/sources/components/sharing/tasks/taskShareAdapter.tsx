@@ -155,6 +155,7 @@ export function readTaskShareFacts(task: TaskShareDisclosure, names: TaskShareNa
       task.assignee ? formatActor(task.assignee, names) : undefined,
     )),
     assignee: null,
+    savedPlanJobTaskId: null,
     ask: fact(t('plugins.triage.surface.session.ask'), ask ? lines(
       accountFact('plugins.triage.tasks.steps.asked', {
         name: formatPerson(ask.by, names), to: formatPerson(ask.to, names), date: date(ask.at),
