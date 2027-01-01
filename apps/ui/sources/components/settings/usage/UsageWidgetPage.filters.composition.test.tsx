@@ -1865,11 +1865,9 @@ describe('mounted Usage page scope commands', () => {
             expect(retries()).toEqual(['usage-page.header.retry']);
             const dependency = t('usage.board.page.workAppearsWhenRead');
             expect(screen.getTextContent()).not.toContain(dependency);
-            const total = screen.findByTestId(`${ledger()!.props.testID}.conservation`)?.props.accessibilityLabel;
+            expect(notice()?.props.reason).toBe(t('usage.board.sources.coverageUnknown'));
             if (!noLinkedOutcomes) {
                 expect(ledger()!.props.slice.workSummary).toBeUndefined();
-                expect(total).toContain(t('usage.board.charts.coveragePartialShort'));
-                expect(total).not.toContain(t('usage.board.page.notReadTitle'));
                 await openDetails();
                 expect(screen.getTextContent()).toContain(dependency);
                 return;
@@ -1877,7 +1875,6 @@ describe('mounted Usage page scope commands', () => {
             const missingTurn = t('usage.board.work.reason_missing_turn');
             const work: UsageQueryResultSlice['work'] = ledger()!.props.slice.work;
             expect(work?.allocations.map(row => row.reason)).toContain('missing_turn');
-            expect(total).toContain(t('usage.board.charts.coveragePartialShort'));
             expect(screen.getTextContent()).not.toContain(missingTurn);
             await openDetails();
             expect(screen.getTextContent()).toContain(dependency);
