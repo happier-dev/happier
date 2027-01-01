@@ -969,8 +969,8 @@ describe('connectHomeAtAddress', () => {
         const initial = await operation.connectHomeAtAddress(input({ source: 'manual' }));
         if (initial.kind !== 'connected') throw new Error('Expected the first address to connect');
         if (account === 'signed in') {
-            const descriptor = { v: 1, revision: 1, canonicalServerUrl: main, homeServerIdentityId: homeIdentity,
-                endpoints: [{ kind: 'https', url: enteredUrl }] } as const;
+            const descriptor = { v: 1 as const, revision: 1, canonicalServerUrl: main, homeServerIdentityId: homeIdentity,
+                endpoints: [{ kind: 'https' as const, url: enteredUrl }] };
             await profiles.adoptHomeProfile({ descriptor, source: 'manual' });
             advertisedFeatures = { ...featurePayload(), capabilities: {
                 ...featurePayload().capabilities, server: { canonicalServerUrl: main },

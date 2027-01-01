@@ -801,7 +801,7 @@ describe("Account Directory service", () => {
             endpoints: [{ kind: "https" as const, url: "https://home.test" }],
         };
 
-        async function signedAssertion(overrides: Partial<Omit<HomeLoginAssertionV1, "signatureBase64Url">> = {}, seed = 4): Promise<Row> {
+        async function signedAssertion(overrides: Partial<Omit<HomeLoginAssertionV1, "signatureBase64Url">> = {}, seed = 4): Promise<HomeLoginAssertionV1> {
             const keyPair = signingKeyPair(seed);
             const unsigned: Omit<HomeLoginAssertionV1, "signatureBase64Url"> = {
                 v: 1,
