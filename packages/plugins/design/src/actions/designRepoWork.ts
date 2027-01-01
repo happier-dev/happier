@@ -128,6 +128,7 @@ async function openDesignRepoManifest(checkout: DesignRepoCheckout, ref: DesignR
     const { includeAssets = true, includeAssetMimes, repoSaveBasis: expected, verifyAllObserved = true, requireSceneBasis = false,
         linkedTokens = verifyAllObserved } = options;
     const verifyScene = includeAssets === 'scene' && expected && verifyAllObserved;
+    const requireObservation = Boolean(expected && verifyAllObserved && requireSceneBasis && includeAssets !== false);
     const assets = Object.entries(manifest.assets);
     const observed = expected?.files ?? {};
     const manifestSceneAssets = includeAssets === 'scene' ? collectManifestSceneAssetIds(manifest) : undefined;
@@ -145,21 +146,21 @@ async function openDesignRepoManifest(checkout: DesignRepoCheckout, ref: DesignR
     const bytes = operands.length ? await checkout.readFiles(operands) : [];
     const files = new Map<string, Uint8Array>();
     const hashes = new Map<string, string>();
-    const addOperand = (file: string, value: Uint8Array | undefined) => {
+    const addOperand = (file: string, value: Uint8Array | undefined, required = false) => {
         const observedHash = observed[file];
         if (value === undefined) {
-            if ((verifyScene && requireSceneBasis) || observedHash !== undefined) conflict(file);
+            if (required || observedHash !== undefined) conflict(file);
             return missing(file);
         }
         const hash = computeSha256HexDigest(value);
-        if (verifyScene && (requireSceneBasis || observedHash !== undefined) && observedHash !== hash) {
+        if ((required || (verifyScene && observedHash !== undefined)) && observedHash !== hash) {
             if (observedHash === undefined) unobserved(file);
             conflict(file);
         }
         files.set(file, value);
         hashes.set(file, hash);
     };
-    framePaths.forEach((file, index) => addOperand(file, bytes[index]));
+    framePaths.forEach((file, index) => addOperand(file, bytes[index], requireObservation));
     const systemFiles = system ? Object.fromEntries(systemPaths.map((file, index) => {
         const value = bytes[operandPaths.length + index];
         const hash = value ? computeSha256HexDigest(value) : null;
@@ -173,21 +174,22 @@ async function openDesignRepoManifest(checkout: DesignRepoCheckout, ref: DesignR
     }).modes : undefined;
     const { work, diagnostics } = decodeDesignRepoWork(manifest, files);
     let mediaAssets = assets;
+    const demanded = includeAssets === 'scene' || requireObservation ? collectEditableDesignSceneAssetIds(work, manifest.fontFaces) : undefined;
     if (includeAssets === 'scene') {
-        const demanded = collectEditableDesignSceneAssetIds(work, manifest.fontFaces);
-        mediaAssets = assets.filter(([id]) => demanded.has(id));
+        mediaAssets = assets.filter(([id]) => demanded?.has(id));
         // Manifest hints let the first batch prefetch media. The decoded scene determines what must exist.
         const prefetched = new Map(assetPaths.map((file, index) => [file, bytes[framePaths.length + index]] as const));
         const additionalAssets: string[] = [];
         for (const [, { file }] of mediaAssets) {
-            if (prefetched.has(file)) addOperand(file, prefetched.get(file));
+            if (prefetched.has(file)) addOperand(file, prefetched.get(file), requireObservation);
             else additionalAssets.push(file);
         }
         if (additionalAssets.length) {
-            for (const [file, value] of await readOperands(checkout, ref, additionalAssets)) addOperand(file, value);
+            for (const [file, value] of await readOperands(checkout, ref, additionalAssets)) addOperand(file, value, requireObservation);
         }
     } else {
-        assetPaths.forEach((file, index) => addOperand(file, bytes[framePaths.length + index]));
+        const requiredFiles = new Set(assets.filter(([id]) => requireObservation && demanded?.has(id)).map(([, { file }]) => file));
+        assetPaths.forEach((file, index) => addOperand(file, bytes[framePaths.length + index], requiredFiles.has(file)));
     }
     if (verifyAllObserved && includeAssets !== 'scene') {
         for (const [file, hash] of Object.entries(observed)) {
@@ -505,6 +507,7 @@ export async function editDesignRepoFrame(checkout: DesignRepoCheckout, input: z
         fail('design_invalid_edit', 'The updated work has invalid scene references.');
     }
     const saved = await writeDesignRepoWork(checkout, { ref, repoSaveBasis, before, work: updated.data, confirmUnsupportedMarkup,
+        observeSceneAssets: true,
         ...(opened.repoTokenModes ? { linkedTokens: true } : {}),
         ...(operations.some(designLayerEditRemovesToken) ? { preserveTokenBindings: true } : {}),
         ...(asset ? { media: { assets: [asset] } } : {}),

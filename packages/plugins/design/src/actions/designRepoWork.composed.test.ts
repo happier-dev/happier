@@ -31,6 +31,8 @@ import { moveDesignLayer } from '../ui/editor/designLayerCommands.js';
 import { extractDesignEvidence } from '../sources/extractDesignEvidence.js';
 import { mergeCheckoutDraft, readRepoDesignEditor } from '../ui/repoDesignEditor.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
+import { readDesignSettings } from './designActions.js';
+import { readOpenedDesignBreakpoints } from './designWorkBreakpoints.js';
 import { runDesignRenderAction, type DesignRenderEffects } from './designRenderActions.js';
 import { DESIGN_REPO_MEDIA_CHUNK_BYTES, DesignRepoAssetChunkResultSchema, DesignRepoFrameEditResultSchema, DesignRepoListResultSchema, DesignRepoReadResultSchema, DesignRepoWorkReadResultSchema, encodeDesignRepoActionMedia, resolveDesignRepoActionMedia } from './designRepoContracts.js';
 import { designHistoryOverlaps } from '../ui/editor/designLayerHistory.js';
@@ -194,12 +196,33 @@ it.each([false, true])('admits one checkout to save a UI frame edit and preserve
         expect(ack).toMatchObject({ verdict: 'committed', mutationId: input.mutationId,
             result: { inverse: [expect.objectContaining({ op: 'set_text', nodeId: 'title' })] } });
         const readsForEdit = io.reads.flat();
+        const admissionsForEdit = admissions.mock.calls.length;
         const saved = await openDesignRepoWork(io.port, ref, { includeAssets: false });
         expect(saved.work.frames.Frame?.layerTree.nodes.title).toEqual({ kind: 'text', text: 'Ready to publish' });
         expect(ack).toMatchObject({ frameRevision: saved.work.frames.Frame!.frameRevision,
             designCheck: { input: { ref, frameRevision: saved.work.frames.Frame!.frameRevision, viewportId: inherited ? 'bp-768' : 'bp-1200' } } });
+        const { designCheck } = ack as { designCheck: { input: JsonValue } };
+        const signal = new AbortController().signal;
+        await expect(runDesignRenderAction(DESIGN_ACTION_IDS.lint, designCheck.input, {
+            requesterAccountId: 'designer', signal,
+            async reverse() { throw new Error('Repository scenes use the daemon renderer'); },
+            async open() { throw new Error('Repository scenes use the checkout'); },
+            openRepo: (repoRef, repoSaveBasis) => openDesignRepoWork(io.port, repoRef, {
+                repoSaveBasis, includeAssets: 'scene', requireSceneBasis: true,
+            }),
+            readBreakpoints: basis => readOpenedDesignBreakpoints(basis, {
+                readPreferences: () => readDesignSettings({ signal, services: { storage, actions } }),
+                async readProjectBreakpoints() { throw new Error('The checkout has no Artifact project'); },
+            }),
+            async persist() { throw new Error('Checks do not persist a screenshot'); },
+            async render([scene]) {
+                expect(scene).toMatchObject({
+                    viewport: { width: inherited ? 768 : 1200 }, html: expect.stringContaining('Ready to publish'),
+                });
+                return { ok: true, observations: [{ kind: 'lint/geometry', nodes: [] }] };
+            },
+        })).resolves.toMatchObject({ placement: 'daemon', frameId: 'Frame' });
         expect(await readFile(join(root, sibling))).toEqual(originalSibling);
-        const admissionsForEdit = admissions.mock.calls.length;
         io.writes.length = 0;
         await expect(invoke()).rejects.toMatchObject({ code: 'version_mismatch' });
         expect(io.writes).toEqual([]);
@@ -2292,7 +2315,10 @@ it('fills a repository Work with a required inherited mode and keeps its tokens 
 
 it('passes the public repository Work read target directly to Screenshot and Checks', async () => {
     const io = await checkout();
-    await seed(io.port);
+    const unused = createDesignPackageAssetV1('image/png', new Uint8Array([19, 20, 21]));
+    await copyDesignWorkToRepo(io.port, { ref, title: 'Launch', work: { ...work, assets: [...work.assets, unused.assetId] },
+        media: { assets: [image, unused] } });
+    const manifest = decodeDesignRepoManifest(await readFile(join(root, ref.path))).value;
     const accountScope = { serverId: 'home', accountId: 'designer' };
     const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
         services: { worktreeEnvironment: { ...io.transfers, admitCheckout: io.admit, readDotenv: async () => undefined, listDotenv: async () => undefined } } });
@@ -2332,6 +2358,20 @@ it('passes the public repository Work read target directly to Screenshot and Che
         };
         await expect(runDesignRenderAction(DESIGN_ACTION_IDS.screenshot, renderTarget, effects)).resolves.toMatchObject({ placement: 'daemon', frameId: 'Frame' });
         await expect(runDesignRenderAction(DESIGN_ACTION_IDS.lint, renderTarget, effects)).resolves.toMatchObject({ placement: 'daemon', issues: expect.any(Array) });
+        const invoke = (input: JsonValue) => account.invokeAction(DESIGN_ACTION_IDS.read, input, { surface: 'ui', accountScope });
+        const target = { ref, renderTarget: { frameId: 'Frame' } };
+        const light = await invoke({ ref, includeAssets: false }) as { repoSaveBasis: JsonValue };
+        const { repoSaveBasis } = renderTarget as { repoSaveBasis: JsonValue };
+        await expect(invoke({ ...target, includeAssets: true, repoSaveBasis })).resolves.toMatchObject({
+            media: { assets: expect.arrayContaining([expect.objectContaining({ assetId: unused.assetId })]) },
+        });
+        await writeFile(join(root, folder + manifest.assets[image.assetId]!.file), new Uint8Array([54, 55, 56]));
+        for (const includeAssets of [false, 'scene', true] as const) {
+            await expect.soft(invoke({ ...target, includeAssets, repoSaveBasis: light.repoSaveBasis }))
+                .rejects.toMatchObject({ code: 'design_invalid_edit' });
+            await expect(invoke({ ...target, includeAssets, repoSaveBasis }))
+                .rejects.toMatchObject({ code: 'version_mismatch' });
+        }
     } finally {
         await account.dispose();
         await daemon.dispose();
