@@ -77,9 +77,10 @@ type OccurrenceAddress = Readonly<{
 }>;
 
 function occurrenceRunKey(scope: StorageState['profileScope'], address: OccurrenceAddress): string | null {
-    if (!address.enabled || address.origin?.kind !== 'run_step' || !scope
+    const runId = address.origin?.kind === 'run_step' ? address.origin.runId : undefined;
+    if (!address.enabled || !runId || !scope
         || (address.serverId && !areServerProfileIdentifiersEquivalent(scope.serverId, address.serverId))) return null;
-    return workflowRunStoreKey(address.origin.runId);
+    return workflowRunStoreKey(runId);
 }
 
 /** The same held Workflow occurrence the visible row uses, read when naming it in an action. */

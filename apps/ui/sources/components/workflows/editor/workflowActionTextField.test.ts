@@ -227,7 +227,7 @@ describe('Action text field seam', () => {
     expect(formatWorkflowIssueText(issue!, draft)).toBe(t('workflows.issue.inputGone', { input: 'Child Text' }));
   });
 
-  it.each([
+  it.each<readonly [place: string, block: unknown, defaults?: unknown]>([
     ['a condition', { kind: 'if', id: 'check', then: [analysis], otherwise: [], when: GONE_IN_ALL }],
     ['an Until', { kind: 'loop', id: 'repeat', body: [analysis], repetition: { kind: 'until', maxIterations: 3, stopWhen: GONE_IN_ALL } }],
     ['a round limit', { kind: 'loop', id: 'repeat', body: [analysis],
