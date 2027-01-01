@@ -125,6 +125,7 @@ export type SessionServerStartSpawnDraftV1 = {
     identity?: ActionDtoShape_db3027149c0f5445;
     title?: string | undefined;
     directory: ActionDtoShape_c1398b896043113c;
+    terminal?: ActionDtoShape_f5d883072f32068b;
     primaryTeamId?: null | string | undefined;
     executionTarget: {
         serverId: string;
@@ -149,7 +150,6 @@ export type SessionServerStartSpawnDraftV1 = {
     initialToolCalls?: 'grouped' | 'hidden' | 'shown' | undefined;
     codingPromptBehaviorOverrides?: ActionDtoShape_37f329a0f10a822d;
     transcriptStorage?: 'direct' | 'persisted' | undefined;
-    terminal?: ActionDtoShape_f5d883072f32068b;
     checkoutCreationDraft?: ActionDtoShape_fcce50355d2d2208;
     memoryEnabled?: boolean | undefined;
     teamCredentialBindings?: ActionDtoShape_55ef6ca9d48a461a;

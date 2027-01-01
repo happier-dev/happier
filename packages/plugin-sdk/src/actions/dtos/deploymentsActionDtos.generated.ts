@@ -210,6 +210,7 @@ export type DeploymentsActionInputById = {
             profileId?: string | undefined;
             identity?: ActionDtoShape_db3027149c0f5445;
             title?: string | undefined;
+            terminal?: ActionDtoShape_f5d883072f32068b;
             primaryTeamId?: null | string | undefined;
             placementOrigin?: ActionDtoShape_7422862546408acd;
             organizationPlacement?: ActionDtoShape_beea9a08a1d1e054;
@@ -229,7 +230,6 @@ export type DeploymentsActionInputById = {
             initialToolCalls?: 'grouped' | 'hidden' | 'shown' | undefined;
             codingPromptBehaviorOverrides?: ActionDtoShape_80f39f2dad3a2e04;
             transcriptStorage?: 'direct' | 'persisted' | undefined;
-            terminal?: ActionDtoShape_f5d883072f32068b;
             checkoutCreationDraft?: ActionDtoShape_fcce50355d2d2208;
             memoryEnabled?: boolean | undefined;
             teamCredentialBindings?: ActionDtoShape_55ef6ca9d48a461a;

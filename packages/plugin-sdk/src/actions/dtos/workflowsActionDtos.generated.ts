@@ -169,6 +169,7 @@ type WorkflowsActionSelection1 = {
     profileId?: null | string | undefined;
     title?: string | undefined;
     workspace?: ActionDtoShape_e7ce50874367ec4e;
+    terminal?: ActionDtoShape_0ed3dd932ac3cb6d;
     primaryTeamId?: null | string | undefined;
     organizationPlacement?: ActionDtoShape_beea9a08a1d1e054;
     projectContext?: ActionDtoShape_332d7bf5230aed05;
@@ -185,7 +186,6 @@ type WorkflowsActionSelection1 = {
     initialToolCalls?: 'grouped' | 'hidden' | 'shown' | undefined;
     codingPromptBehaviorOverrides?: ActionDtoShape_37f329a0f10a822d;
     transcriptStorage?: 'direct' | 'persisted' | null | undefined;
-    terminal?: ActionDtoShape_0ed3dd932ac3cb6d;
     memoryEnabled?: boolean | undefined;
     teamCredentialBindings?: ActionDtoShape_55ef6ca9d48a461a;
     environmentVariables?: Record<string, string> | undefined;
