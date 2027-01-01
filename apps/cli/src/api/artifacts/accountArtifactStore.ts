@@ -28,6 +28,10 @@ import { CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1, type CanvasEditDecisionInputV1,
   type PrepareCanvasEditCandidateV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { hasResourceAccessLevelV1, type ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { normalizePluginAccountCollectionContractsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { z } from 'zod/mini';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, encodeArtifactUploadFrameV1, iterateBinaryUploadFrameV1 } from '@happier-dev/transfers';
@@ -3170,7 +3174,8 @@ export function createAccountArtifactStore(params: Readonly<{
       })(args),
     publicLinks: (() => {
       const reviewLinkMaterial = createReviewLinkMaterialRegistry();
-      return async (args: Readonly<{ actionId: ArtifactPublicLinkActionIdV1; input: unknown; signal?: AbortSignal }>,
+      return async (args: Readonly<{ actionId: ArtifactPublicLinkActionIdV1; input: unknown; signal?: AbortSignal;
+        context?: ActionExecutorContext }>,
         onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>, authorizationHeaders?: ArtifactRequestAuthorizationHeaders,
         resolveReviewLinkMaterial?: ReviewLinkMaterialResolverV1) => {
         let reviewKey: ResourceDataKey | undefined;
@@ -3199,6 +3204,51 @@ export function createAccountArtifactStore(params: Readonly<{
           resolveOwnerSealRecipient: signal => readOwnerSealRecipient(signal, authorizationHeaders),
           read: (id, signal, projection) => (projection === 'headers' ? readKeyholdingHeader : readKeyholdingContent)(
             id, { signal, authorizationHeaders }),
+          readHomeDesignPreviewWorkArtifactId: async (previewArtifactId, signal) => {
+            const unavailable = () => createActionExecuteFailureError({ ok: false, errorCode: 'design_preview_source_unavailable',
+              error: 'design_preview_source_unavailable', effectAttempted: false });
+            const { credentials } = params;
+            if (!credentials) throw unavailable();
+            const homeUrl = resolveServerHttpBaseUrl();
+            const [{ DESIGN_PLUGIN_ID }, { readHomeDesignPreviewWorkArtifactId }, { createAccountPluginDataStorageHost },
+              { readCurrentAccountPluginIntent }, { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS }, { readBundledPluginManifest }] = await Promise.all([
+              import('@happier-dev/plugins-design/action-ids'),
+              import('@happier-dev/plugins-design/preview-sources'),
+              import('@/plugins/runtime/context/accountPluginDataStorage'),
+              import('@/plugins/availability/accountReads'),
+              import('@/plugins/projection/registry/sources/generatedBundledPluginManifests'),
+              import('@/plugins/projection/registry/builtIn/manifestFile'),
+            ]);
+            // A preview without a readable source keeps its ordinary link, as in the App.
+            const { intent } = await readCurrentAccountPluginIntent({
+              credentials, serverUrl: homeUrl, pluginId: DESIGN_PLUGIN_ID, omitDeclarations: true, ...(signal ? { signal } : {}),
+            });
+            if (!intent?.enabled) return undefined;
+            const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(candidate => candidate.pluginId === DESIGN_PLUGIN_ID);
+            if (!locator) throw unavailable();
+            const manifest = readBundledPluginManifest(locator) as CanonicalPluginManifest;
+            const storage = createAccountPluginDataStorageHost({
+              contracts: normalizePluginAccountCollectionContractsV1({
+                pluginId: DESIGN_PLUGIN_ID, contributions: manifest.contributes.accountCollections ?? [],
+              }),
+              readCredentials: async () => credentials,
+              isCurrentAccount: current => current === credentials,
+              resolveAccountScopeKey: () => resolveAccountSettingsScopeKey(credentials),
+              resolveBaseUrl: () => homeUrl,
+            }).bind({
+              pluginId: DESIGN_PLUGIN_ID, occurrenceId: DESIGN_PLUGIN_ID,
+              signal: signal ?? new AbortController().signal, isOccurrenceCurrent: () => true,
+              ...(args.context ? { requester: { approvalContext: args.context } } : {}),
+            });
+            if (!storage) {
+              signal?.throwIfAborted();
+              throw unavailable();
+            }
+            const workId = await readHomeDesignPreviewWorkArtifactId(storage, previewArtifactId, signal);
+            if (workId === undefined) return undefined;
+            const work = await readKeyholdingHeader(workId, { signal, authorizationHeaders });
+            return work && work.ownerAccountId === contentAccountId ? workId : undefined;
+          },
           writeWorkflowPublicCopy: async ({ expectedRevision, idScope, ...copy }) => {
             if (!expectedRevision) {
               await create({ ...copy, idScope, authorizationHeaders });

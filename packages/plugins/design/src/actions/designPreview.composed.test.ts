@@ -31,7 +31,8 @@ import * as design from '../manifest.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
 import { designAccountStorageAccess, designActions } from './designActions.js';
 import { designExportActions } from './designExportActions.js';
-import { designPreviewActions, designPreviewSources } from './designPreviewActions.js';
+import { designPreviewActions } from './designPreviewActions.js';
+import { designPreviewSources } from './designPreviewSources.js';
 import { readRepoDesignEditor } from '../ui/repoDesignEditor.js';
 import { DesignRepoPagesResultSchema, DesignRepoWorkReadResultSchema, encodeDesignRepoActionMedia } from './designRepoContracts.js';
 

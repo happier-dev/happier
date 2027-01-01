@@ -360,7 +360,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
             const accountStorage = createPluginUiAccountStorageScope({
                 pluginId: DESIGN_PLUGIN_ID, accountLifetime, signal, readAvailability,
             });
-            const workId = await readHomeDesignPreviewWorkArtifactId(accountStorage, { serverId: account.serverId, artifactId }, signal);
+            const workId = await readHomeDesignPreviewWorkArtifactId(accountStorage, artifactId, signal);
             if (workId === undefined) return undefined;
             const work = await account.readArtifactHeader(workId, { fresh: true, signal });
             return work?.ownerAccountId === account.accountId ? work.id : undefined;

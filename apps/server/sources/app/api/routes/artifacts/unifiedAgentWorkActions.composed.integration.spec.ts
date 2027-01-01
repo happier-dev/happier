@@ -46,6 +46,10 @@ import { accountRoutes } from '../account/accountRoutes';
 import { registerCommunityIndexRoutes } from '../communityIndex/registerCommunityIndexRoutes';
 import { artifactsRoutes } from './artifactsRoutes';
 import { publicShareRoutes } from '../share/publicShareRoutes';
+import { pluginDataRoutes } from '../plugins/data/pluginDataRoutes';
+import { registerPluginAvailabilityRoutes } from '@/app/plugins/availability/routes';
+import { materializePluginCollectionContractsFromManifestTx } from '@/app/plugins/data/collections/contracts';
+import { inTx } from '@/storage/inTx';
 import { loadPublicShareViewerContent } from '../share/publicShareViewerClient';
 import { db } from '@/storage/db';
 import { eventRouter } from '@/app/events/eventRouter';
@@ -63,6 +67,7 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
     let executor: ReturnType<typeof createActionExecutor>;
     const context = { surface: 'cli', authority: 'present_user', bypassApprovals: true } as const;
     const issuedLinks: string[] = [];
+    let saveDesignPreviewSource: (source: Readonly<{ id: string; workArtifactId: string }>) => Promise<void>;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-int-action-seams-', initAuth: true,
@@ -78,6 +83,27 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
             } });
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         accountId = account.id;
+        const refs = await inTx(tx => materializePluginCollectionContractsFromManifestTx({ tx, manifest: design.manifest }));
+        const ref = refs.find(({ collectionId }) => collectionId === 'preview-sources');
+        if (!ref) throw new Error('Missing Design source collection');
+        const contract = await db.pluginCollectionContract.findFirstOrThrow({ where: ref });
+        await db.accountPluginIntent.create({ data: {
+            accountId, pluginId: ref.pluginId, desiredVersion: design.manifest.version, enabled: true,
+            offlineUiHosting: 'disabled', writableCollections: [ref], revision: BigInt(1),
+        } });
+        await db.accountPluginRelease.create({ data: {
+            accountId, pluginId: ref.pluginId, version: design.manifest.version,
+            archiveDigestSha256: `sha256:${'f'.repeat(64)}`, normalizedManifest: JSON.parse(JSON.stringify(design.manifest)),
+            collectionContracts: [...refs], uiSlots: [],
+        } });
+        saveDesignPreviewSource = async ({ id, workArtifactId }) => {
+            await db.pluginCollectionRow.create({ data: {
+                ...ref, accountId, rowId: id, revision: 1, contractId: contract.id,
+                contentEnvelope: { t: 'plain', v: { workArtifactId } },
+                projections: { create: { accountId, pluginId: ref.pluginId, collectionId: ref.collectionId, rowId: id,
+                    fieldId: 'id', typedEncodedValue: JSON.stringify(id), rowRevision: 1 } },
+            } });
+        };
         token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         app = Fastify().withTypeProvider<ZodTypeProvider>();
         enableSchemaValidation(app);
@@ -86,6 +112,8 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
         accountRoutes(app);
         artifactsRoutes(app);
         registerCommunityIndexRoutes(app);
+        pluginDataRoutes(app);
+        registerPluginAvailabilityRoutes(app);
         publicShareRoutes(app);
         startSocket(app);
         await app.listen({ port: 0, host: '127.0.0.1' });
@@ -215,17 +243,19 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
         } finally { await kit.dispose(); }
     });
 
-    it('withdraws a recreated direct preview link when its stored Design is permanently deleted', async () => {
+    it.each(['App-selected source', 'CLI-selected source'] as const)(
+        'withdraws a direct preview link using the %s when its stored Design is deleted', async source => {
         const execute = (async (id: string, input: unknown) => {
             const result = await executor.execute(ArtifactActionIdV1Schema.parse(id), input, context);
             if (!result.ok) throw new PluginError({ code: 'test_host_action_failed', message: JSON.stringify(result) });
             return result.result;
         }) as ActionsService['execute'];
-        // The plugin owns the private association. Its collection transport is separate from the real
-        // CLI, authenticated HTTP, SQLite, publication and guest-read paths under test.
+        // Persist the source produced by the real Design Action at the collection transport boundary.
+        // The CLI reads that row through Home's authenticated Collection route.
         const sources = new Map<string, { id: string; workArtifactId: string }>();
         const storage = { account: { kv: { get: async () => null }, collection: () => ({
             put: async (value: { id: string; workArtifactId: string }) => {
+                await saveDesignPreviewSource(value);
                 sources.set(value.id, value);
                 return { revision: 1 };
             },
@@ -272,6 +302,31 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
         }
         try {
             const deleted = await publishWork('First Design');
+            if (source === 'CLI-selected source') {
+                const firstLink = await openPublicLink(deleted.previewId);
+                expect(firstLink.open.body).not.toContain(deleted.artifactId);
+                const { headerVersion, bodyVersion } = await readWireArtifact(deleted.artifactId);
+                const result = await executor.execute('artifact.delete', {
+                    artifactId: deleted.artifactId, expectedRevision: { headerVersion, bodyVersion },
+                }, context);
+                expect(result).toMatchObject({ ok: true });
+                expect((await firstLink.guest()).statusCode).toBe(404);
+
+                // The published preview outlives its Design, so it can still get an ordinary link.
+                const afterDeletion = await openPublicLink(deleted.previewId);
+                expect((await afterDeletion.guest()).statusCode).toBe(200);
+
+                // With the plugin off its private association can't be read; the preview can still be shared.
+                const withoutPlugin = await publishWork('Design with the plugin off');
+                const intent = { accountId_pluginId: { accountId, pluginId: design.manifest.id } };
+                await db.accountPluginIntent.update({ where: intent, data: { enabled: false } });
+                try {
+                    await openPublicLink(withoutPlugin.previewId);
+                } finally {
+                    await db.accountPluginIntent.update({ where: intent, data: { enabled: true } });
+                }
+                return;
+            }
             const retained = await publishWork('Second Design');
             const rejected = await executor.execute('artifact.public_link.create', {
                 artifactId: deleted.previewId, designSourceArtifactId: retained.previewId,
@@ -303,9 +358,7 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
             expect((await replacementLink.guest()).statusCode).toBe(404);
 
             // Once the link is gone, the direct preview uses Design's private association by preview ID.
-            const designSourceArtifactId = await readHomeDesignPreviewWorkArtifactId(storage.account!, {
-                serverId: origin, artifactId: deleted.previewId,
-            });
+            const designSourceArtifactId = await readHomeDesignPreviewWorkArtifactId(storage.account!, deleted.previewId);
             const recreatedLink = await openPublicLink(deleted.previewId, designSourceArtifactId);
             expect(await readWireArtifact(deleted.artifactId)).toHaveProperty('hasOpenDesignPreviewLink', true);
             const inventory = await app.inject({ url: '/v1/artifacts', headers: { authorization: `Bearer ${token}` } });

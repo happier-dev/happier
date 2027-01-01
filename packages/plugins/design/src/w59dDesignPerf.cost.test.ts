@@ -7,7 +7,8 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './actions/designActionIds.js';
 import { designAccountStorageAccess } from './actions/designActions.js';
-import { designPreviewActions, designPreviewSources } from './actions/designPreviewActions.js';
+import { designPreviewActions } from './actions/designPreviewActions.js';
+import { designPreviewSources } from './actions/designPreviewSources.js';
 import { placeDesignBlock, refreshDesignBlockInstance } from './artifacts/designBlocks.js';
 import { importDesignHtml } from './artifacts/designMarkup.js';
 import { editLayers } from './artifacts/designWorkV1.js';

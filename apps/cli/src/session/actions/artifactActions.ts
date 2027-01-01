@@ -99,7 +99,8 @@ export function createCliArtifactActions(params: Readonly<{
         case 'artifact.public_link.create': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
           return await params.store.publicLinks({ actionId: args.actionId,
-            input: input.audience === 'signed_in' ? input : { ...input, commentMode: input.commentMode ?? 'off' }, signal },
+            input: input.audience === 'signed_in' ? input : { ...input, commentMode: input.commentMode ?? 'off' },
+            signal, context: args.context },
           params.onPublicLinkIssued, effectAuthorization?.(args.context, args.actionId), params.resolveReviewLinkMaterial);
         }
         case 'artifact.public_link.update': {

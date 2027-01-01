@@ -36,6 +36,11 @@
       "types": "./dist/actions/designRenderActions.d.ts",
       "default": "./dist/actions/designRenderActions.js"
     },
+    "./preview-sources": {
+      "happier-source": "./src/actions/designPreviewSources.ts",
+      "types": "./dist/actions/designPreviewSources.d.ts",
+      "default": "./dist/actions/designPreviewSources.js"
+    },
     "./project-prompt": {
       "happier-source": "./src/artifacts/projectDesignPrompt.ts",
       "types": "./dist/artifacts/projectDesignPrompt.d.ts",
