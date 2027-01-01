@@ -419,7 +419,9 @@ export function PullRequestGlance(props: PullRequestGlanceProps): ReactElement {
   const text = usePluginTranslation();
   const model = React.useMemo(() => projectPullRequestGlanceV1(props.binding), [props.binding]);
   const offlineMachine = useWaitingMachine(model.watch.kind === 'paused' ? model.watch.machineId : null)?.machineName;
-  const watch = watchLineText(text, model.watch, props.agent, offlineMachine);
+  // Saving a watch asks the computer that watches and can take many seconds.
+  const watch = props.configuring ? { value: text('plugins.triage.tasks.write.saving', 'Saving…'), tone: 'secondary' as const }
+    : watchLineText(text, model.watch, props.agent, offlineMachine);
   const latest = props.binding.latestUpdate;
   const policy = props.binding.watch.policy;
   const showMenu = model.watch.kind !== 'terminal';
@@ -443,7 +445,7 @@ export function PullRequestGlance(props: PullRequestGlanceProps): ReactElement {
       {model.freshness.kind === 'current' ? null : <PullRequestFailureDetails codes={[model.freshness.failure.code]}
         requestId={model.freshness.failure.requestId} />}
       <Row gap="small" align="center" testID={`pr-glance.watch:${model.watch.kind}`}>
-        {model.watch.kind === 'fixing' ? <Spinner size="small" tone="secondary" accessibilityLabel={watch.value} />
+        {props.configuring || model.watch.kind === 'fixing' ? <Spinner size="small" tone="secondary" accessibilityLabel={watch.value} />
           : model.watch.kind === 'exhausted' ? <Icon name="attention" size="small" tone="warning" />
             : <Icon name="watch" size="small" tone={model.watch.kind === 'off' ? 'muted' : 'secondary'} />}
         <Stack grow><Text variant="body" tone={watch.tone} value={watch.value} numberOfLines={1} /></Stack>

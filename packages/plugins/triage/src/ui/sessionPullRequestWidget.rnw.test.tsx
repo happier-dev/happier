@@ -668,6 +668,19 @@ describe('Companion PR glance controls', () => {
     expect(calls[1]).toMatchObject({ policy: { mode: 'address' }, visitorText: 'ask' });
   });
 
+  it('says Saving until a changed watch is stored', async () => {
+    let store!: () => void;
+    const fixture = await mountGlance(() => new Promise(resolve => {
+      store = () => resolve({ kind: 'updated', bindingId: 'binding-1', revision: 8 });
+    }));
+    expect(await fixture.queryByText('Saving…')).toBeUndefined();
+    await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Watch mode: Notify' })); });
+    await act(async () => { await fixture.press(await modeRow(fixture, 'Analyse')); });
+    await expect(fixture.getByText('Saving…')).resolves.toBeDefined();
+    await act(async () => { store(); await Promise.resolve(); });
+    await vi.waitFor(async () => expect(await fixture.queryByText('Saving…')).toBeUndefined());
+  });
+
   it('says when a change did not go through instead of showing it as applied', async () => {
     const fixture = await mountGlance(() => {
       throw new Error('revision changed');
