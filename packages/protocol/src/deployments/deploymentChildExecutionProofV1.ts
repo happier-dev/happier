@@ -16,8 +16,8 @@ export const DeploymentArchiveOriginV1Schema = lazyZodSchema(() => z.strictObjec
 }));
 export type DeploymentArchiveOriginV1 = z.infer<typeof DeploymentArchiveOriginV1Schema>;
 
-export function isDeploymentCandidateFolderChildV1(child: Readonly<{ actionId: string; kind: string; phase?: string }>)
-    : child is Readonly<{ actionId: string; kind: 'review' | 'member'; phase?: string }> {
+export function isDeploymentCandidateFolderChildV1<Child extends Readonly<{ actionId: string; kind: string; phase?: string }>>(child: Child)
+    : child is Child & Readonly<{ kind: 'review' | 'member' }> {
     return (child.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 || child.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1)
         && (child.kind === 'review' || child.kind === 'member' && child.phase !== 'cleanup');
 }
