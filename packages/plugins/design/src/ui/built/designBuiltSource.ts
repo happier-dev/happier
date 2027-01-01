@@ -191,6 +191,21 @@ export type DesignBuiltSource = Readonly<{
     takenOver(sourceInput: DesignBuildChangeSource, designVersion: number): Promise<boolean>;
 }>;
 
+export async function answerDesignBuildChange(actions: DesignBuiltActions, source: DesignBuildChangeSource,
+    signal: AbortSignal, newestNumber?: number): Promise<boolean> {
+    const { findChange, accept } = actions;
+    if (!findChange || !accept) return false;
+    const listed = newestNumber === undefined ? await actions.list(signal).catch(() => undefined) : undefined;
+    const number = newestNumber ?? listed?.reduce<number | undefined>((latest, build) =>
+        latest === undefined || build.number > latest ? build.number : latest, undefined);
+    if (number === undefined) return false;
+    const change = await findChange(number, source, signal).catch(() => undefined);
+    if (!change) return false;
+    // Unsaved, the observation stays open and can be answered again.
+    await accept(change.number, change.observationId, true).catch(() => {});
+    return true;
+}
+
 const linePoints = (line: Strokes[number]): DesignBuiltDrawing[number] => line.map(({ x, y }) => [x, y] as const);
 
 /** Said about the whole picture, without a line of one's own. */
@@ -414,13 +429,9 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
             await actions.recordChange?.(number, observationId, sessionId, inputId).catch(() => {});
         },
         async takenOver(sourceInput, version) {
-            const newest = controls?.versions[0];
-            if (!newest) return false;
-            const change = await actions.findChange?.(newest.number, sourceInput, signal).catch(() => undefined);
-            if (!change) return false;
+            if (!await answerDesignBuildChange(actions, sourceInput, signal, controls?.versions[0]?.number)) return false;
             own = { version, at: Date.now() };
-            // Unsaved, it stands there as open and can be answered again.
-            await actions.accept?.(change.number, change.observationId, true).catch(() => {}).then(again);
+            again();
             return true;
         },
     };

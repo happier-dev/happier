@@ -226,6 +226,7 @@ it('accepts the second proposal that came while the design was closed, and hands
 
 it.each([
     { scenario: 'after reopening', matched: true },
+    { scenario: 'from Session Refine', matched: true, sessionRefine: true },
     { scenario: 'on another device after a newer Built', matched: true, newer: true, otherDevice: true },
     { scenario: 'another proposal for the same frame and Session', matched: false },
     { scenario: 'a proposal with no source input', matched: false, noSource: true },
@@ -305,12 +306,13 @@ it.each([
     const sibling = { ...observation, id: 'sibling-gap', number: 2, text: 'The header has a second gap.' };
     const { number } = await save('3a2eb97c-be3e-4547-bf38-86f6f006cd3a', 'approve' in scenario ? [observation, sibling] : [observation]);
     const executeAction = homeActions(home);
-    async function open(device: Map<string, JsonValue>, canEdit = true) {
+    async function open(device: Map<string, JsonValue>, canEdit = true, sessionRefine = false) {
         const view = surface();
         const reopened = () => ({ artifactId: ref.artifactId, revision: home.revisions.get(ref.artifactId)!,
             title: 'Plans', work: home.rows.get(ref.artifactId)! });
         await act(async () => { view.detach = mountDesignEditor({
-            element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'studio', canEdit, onStatus,
+            element: view.element, signal: view.signal, serverId: ref.serverId, canEdit, onStatus,
+            ...(sessionRefine ? { chrome: 'details', refinement: true, sessionId: session.sessionId } : { chrome: 'studio' }),
             waitForHandoffApproval: async receipt => {
                 await approval;
                 if ('lookup' in scenario) {
@@ -403,7 +405,7 @@ it.each([
     await viewer.press(`Built ${'newer' in scenario ? number + 1 : number}`);
     expect(viewer.button('Change the design')).toBeUndefined();
     await viewer.close();
-    const view = await open('otherDevice' in scenario ? new Map() : sendingDevice);
+    const view = await open('otherDevice' in scenario ? new Map() : sendingDevice, true, 'sessionRefine' in scenario);
     reads.length = 0;
     await act(async () => view.chip()!.click());
     expect(view.review()).toContain('Why With a gap');

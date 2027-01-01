@@ -27,7 +27,7 @@ import { DiscussionMessageRefV1Schema, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@
 import type { DesignHistoryActions } from './editor/DesignWorkHistory.js';
 import { createSavedDesignBuildHandoff, type SavedDesignBuildRequest } from './built/savedDesignBuildHandoff.js';
 import { designBuiltName } from './built/DesignBuiltSwitch.js';
-import { createDesignBuiltSource, designBuiltActions, type DesignBuiltSource } from './built/designBuiltSource.js';
+import { answerDesignBuildChange, createDesignBuiltSource, designBuiltActions, type DesignBuiltSource } from './built/designBuiltSource.js';
 import { listDesignProjects, type DesignProjectChoice } from './designProjects.js';
 import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS, DESIGN_PLUGIN_ID, designActionName } from '../actions/designActionIds.js';
 import { DesignPreviewListResultSchema, readDesignPreviewLinkQuestion } from '../actions/designPreviewContracts.js';
@@ -2034,10 +2034,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         const { work: edited, inverse } = editLinkedDesignLayers(snapshot, repoTokenModes, frameId, operations, revision.bodyVersion);
         const frameRevision = edited.frames[frameId]!.frameRevision;
         await adoptMutation({ revision }, 'proposal', { frameId, frameRevision });
-        if (cause?.sourceInputId && await builtSource?.takenOver({
-          sourceSessionId: cause.sourceSessionId, sourceInputId: cause.sourceInputId,
-        }, revision.bodyVersion)) {
-          input.onStatus(say('plugins.design.built.designIsChanged', 'The design is changed'));
+        if (cause?.sourceInputId) {
+          const source = { sourceSessionId: cause.sourceSessionId, sourceInputId: cause.sourceInputId };
+          const answered = builtSource
+            ? await builtSource.takenOver(source, revision.bodyVersion)
+            : await answerDesignBuildChange(
+                designBuiltActions(input.executeAction, proposal.target.ref, { mayDelete: false, mayAnswer: true }), source, observationSignal);
+          if (answered) input.onStatus(say('plugins.design.built.designIsChanged', 'The design is changed'));
         }
         if (committed?.frames[frameId]?.frameRevision !== frameRevision || artifactBasis().revision.bodyVersion !== revision.bodyVersion) return;
         layerHistory.record({ frameId, inverse });
