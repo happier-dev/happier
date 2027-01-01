@@ -1,3 +1,4 @@
+import { WORKFLOW_ORIGIN_REPORT_GRANT_KIND } from '@happier-dev/protocol/workflows/workflowOriginReportV1';
 import { findOtherComputerSignInInTx, hasOtherComputerSignIn } from '@/app/auth/accountSignIns';
 import { readStoredSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import { machineSecretGrantStorageKey } from '@/app/deployments/environmentSecretGrantRepository';
@@ -33,6 +34,11 @@ export async function readPlacementWaitingForRequesterSignInInTx(tx: Tx, session
 }
 
 export async function deleteSessionRequesterSignInGrantsInTx(tx: Tx, machineIdsByAccount: ReadonlyMap<string, readonly string[]>): Promise<void> {
-    await tx.machineSecretGrant.deleteMany({ where: { kind: 'session', name: { not: { startsWith: sessionProjectGrantNamePrefix } },
-        OR: [...machineIdsByAccount].map(([accountId, machineIds]) => ({ machineId: { in: [...machineIds] }, session: { accountId } })) } });
+    await tx.machineSecretGrant.deleteMany({ where: {
+        AND: [
+            { OR: [{ kind: 'session', name: { not: { startsWith: sessionProjectGrantNamePrefix } } },
+                { kind: WORKFLOW_ORIGIN_REPORT_GRANT_KIND }] },
+            { OR: [...machineIdsByAccount].map(([accountId, machineIds]) => ({ machineId: { in: [...machineIds] }, session: { accountId } })) },
+        ],
+    } });
 }

@@ -1,3 +1,4 @@
+import { workflowOriginReportLocalId } from '@happier-dev/protocol/workflows/workflowOriginReportV1';
 import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { classifyWorkerUpdateEventV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { readSessionMessageCollectV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -142,7 +143,7 @@ import { createPreparedDeferredStartupBootstrap } from '@/agent/runtime/startup/
 import { adaptAgentSessionRuntimeAuthControl } from './runtimeAuthControlAdapter';
 import type { DeferredStartupBootstrapResult } from '@/agent/runtime/startup/deferredStartupTypes';
 import type { RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
-import { followCurrentSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
+import { followCurrentSessionCommittedTranscriptLocalIds, getSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import type { InFlightSteerController } from '@/agent/runtime/permissions/bindModeQueue';
 import {
   runPermissionModePromptLoop,
@@ -2414,7 +2415,11 @@ async function runHostedSessionRuntime(
     if (config.hostContextOnlyInput) return config.hostContextOnlyInput;
     const originSessionId = currentLifecycleSession.sessionId;
     const protectedOrigin = protectedRequesterLaunch?.projection.sessionId === originSessionId;
-    if (!protectedOrigin && (!accountCredentials || !workflowAccountId)) return undefined;
+    const scopedOrigin = !!runtimeOpts.sessionAttachSecret?.restrictedSessionRuntime
+      && currentLifecycleSession.getStoredContentEncryptionContext().mode === 'e2ee'
+      && !currentLifecycleSession.isTranscriptKeptOutsideHome() && !!daemonTurnContributionsBridge?.deliverWorkflowOrigin;
+    const daemonOrigin = protectedOrigin || scopedOrigin;
+    if (!daemonOrigin && (!accountCredentials || !workflowAccountId)) return undefined;
     if (currentWorkflowInput?.sessionId !== originSessionId) {
       const deliverWorkflowOrigin = async (demand: import('@/agent/runtime/session/process/workflowOriginDaemonProtocol').WorkflowOriginDaemonDemand,
         signal: AbortSignal) => {
@@ -2425,17 +2430,31 @@ async function runHostedSessionRuntime(
       };
       const admittedOwner: WorkflowOriginDeliveryReader = {
         async readPage(cursor, signal) {
+          // Read stored offers first. The same port then consumes any existing requester inputs.
+          const readScoped = scopedOrigin && !cursor?.startsWith('requester:');
+          const sourceCursor = scopedOrigin && cursor ? cursor.slice(cursor.indexOf(':') + 1) : cursor;
           const page = await deliverWorkflowOrigin({
             kind: 'page',
             sessionEncryptionMode: currentLifecycleSession.getStoredContentEncryptionContext().mode,
-            ...(cursor === undefined ? {} : { cursor }),
-          }, signal);
+            ...(readScoped ? { scopedHomeReport: true } : {}),
+            ...(sourceCursor ? { cursor: sourceCursor } : {}),
+          }, signal).catch(error => {
+            if (!scopedOrigin || readScoped || signal.aborted) throw error;
+            logger.warnLocalFile(`${config.uiLogPrefix} Workflow requester context unavailable`, { originSessionId });
+            return { kind: 'page' as const, workers: [], steps: [], incomplete: true, nextCursor: undefined };
+          });
           if (page.kind !== 'page') throw new Error('workflow_origin_delivery_unavailable');
           const workers = page.workers.map(worker => {
             if (worker.update.workerKind !== 'workflow_run') throw new Error('workflow_origin_delivery_unavailable');
-            return { ...worker, update: worker.update };
+            if (worker.stored && scopedOrigin) getSessionCommittedTranscriptLocalIds(currentLifecycleSession)
+              .add(workflowOriginReportLocalId(worker.update.workerId, worker.revision));
+            return { ...worker, update: worker.update,
+              promptUpdate: worker.promptUpdate?.workerKind === 'workflow_run' ? worker.promptUpdate : undefined };
           });
-          return { ...page, workers };
+          const nextCursor = !scopedOrigin ? page.nextCursor : readScoped
+            ? page.nextCursor ? `home:${page.nextCursor}` : protectedOrigin ? 'requester:' : undefined
+            : page.nextCursor ? `requester:${page.nextCursor}` : undefined;
+          return { ...page, workers, nextCursor };
         },
         async isStepDeliverable(localInputId, offer, signal) {
           const result = await deliverWorkflowOrigin({ kind: 'step_current', localInputId, offer }, signal);
@@ -2444,28 +2463,32 @@ async function runHostedSessionRuntime(
         async reportStepWithdrawn(localInputId, offer, signal) {
           await deliverWorkflowOrigin({ kind: 'step_withdrawn', localInputId, offer }, signal);
         },
-        async isWorkerCurrent(worker, signal) {
-          const result = await deliverWorkflowOrigin({ kind: 'worker_current', worker }, signal);
+        async isWorkerCurrent({ stored, ...worker }, signal) {
+          const result = await deliverWorkflowOrigin({ kind: 'worker_current', worker,
+            ...(stored && scopedOrigin ? { scopedHomeReport: true } : {}) }, signal);
           return result.kind === 'worker_current' && result.current;
         },
-        async acknowledgeWorker(runId, revision, signal) {
-          await deliverWorkflowOrigin({ kind: 'worker_acknowledged', runId, revision }, signal);
+        async acknowledgeWorker(runId, revision, signal, stored) {
+          await deliverWorkflowOrigin({ kind: 'worker_acknowledged', runId, revision,
+            ...(stored && scopedOrigin ? { scopedHomeReport: true } : {}) }, signal);
         },
       };
-      const token = protectedOrigin ? runtimeAuthority.sessionCredentials.token : accountCredentials?.token;
-      if (!token) return undefined;
-      const owner = protectedOrigin ? { admittedOwner } : accountCredentials && workflowAccountId ? {
+      const token = daemonOrigin ? runtimeAuthority.sessionCredentials.token : accountCredentials?.token;
+      if (!token && !scopedOrigin) return undefined;
+      const owner = daemonOrigin ? { admittedOwner } : accountCredentials && workflowAccountId ? {
         accountId: workflowAccountId, originSessionId, machineId,
         sessionEncryptionMode: currentLifecycleSession.getStoredContentEncryptionContext().mode,
-        storage: createWorkflowRunStorageClient({ token, machineId }),
+        storage: createWorkflowRunStorageClient({ token: accountCredentials.token, machineId }),
         resolveEncryption: async (signal: AbortSignal) => await resolveAutomationWorkerAccountEncryption({
-          token, credentials: accountCredentials, signal,
+          token: accountCredentials.token, credentials: accountCredentials, signal,
         }),
       } : null;
       if (!owner) return undefined;
       currentWorkflowInput = { sessionId: originSessionId, port: createWorkflowOriginContextInputPort({
         ...owner,
-        readOriginBinding: (signal) => readSessionWorkflowOriginBinding({ token, sessionId: originSessionId, signal }),
+        ...(token && !scopedOrigin ? {
+          readOriginBinding: (signal: AbortSignal) => readSessionWorkflowOriginBinding({ token, sessionId: originSessionId, signal }),
+        } : {}),
         readDispatchFact: async (localInputId, signal) => {
           if (currentLifecycleSession.sessionId !== originSessionId) throw new Error('workflow_origin_session_changed');
           return await readWorkflowDispatchFact(localInputId, signal);

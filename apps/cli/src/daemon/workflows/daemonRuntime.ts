@@ -418,6 +418,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
   credentials: StoredCredentials;
   accountId: string;
   machineOwnerAccountId?: string;
+  installedTransportToken?: string;
   serverId?: string;
   /** Built from this Machine's own sign-in, not a claimed requester's. Absent counts as a requester's runtime. */
   machineOwnRuntime?: boolean;
@@ -774,6 +775,10 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         machineId: input.machineId,
         machineOwnRuntime: params.machineOwnRuntime,
         canReportWorkflowOnStop: params.accountId === params.machineOwnerAccountId,
+        ...(params.installedTransportToken && params.accountId !== params.machineOwnerAccountId && input.installationIdentity ? {
+          scopedReportHome: { token: params.installedTransportToken, serverId, serverHttpBaseUrl: readBaseUrl(),
+            installationId: input.installationIdentity.installationId },
+        } : {}),
         preparePullRequestPublication,
         onCommittedTransition: async transition => {
           if (!transition.publicationRecovery) {

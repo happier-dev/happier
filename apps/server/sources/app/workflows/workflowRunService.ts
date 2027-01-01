@@ -1,3 +1,5 @@
+import { keepScopedWorkflowOriginReportInTx } from './scopedWorkflowOriginReport';
+import { clearScopedWorkflowOriginReportsInTx } from './scopedWorkflowOriginReportGrantStorage';
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { openWorkflowResultRecipientStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { hasOutstandingWorkflowResult, workflowDeliveryRecipient, workflowDeliveryResultConditions, workflowResultRecipient, workflowResultRecipientArms, workflowResultRecipientSelect, workflowResultRecipientWhere } from './workflowResultRecipient';
@@ -2265,6 +2267,7 @@ export async function handoverWorkflowRunResult(params: Readonly<{
             data: { resultRecipientSessionId: returningToOrigin ? null : recipientSessionId, resultRecipientEnvelope: recipientEnvelope, updatedAt: row.updatedAt },
         });
         if (updated.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
+        if (!returningToOrigin) await clearScopedWorkflowOriginReportsInTx(tx, { sessionId: originSessionId, name: runId });
         const stepRefusal = await handOverStepManagers();
         if (stepRefusal?.error === "manager_forbidden") throw new WorkflowRunServiceError("run_access_denied");
         if (stepRefusal?.error === "manager_cycle") throw new WorkflowRunServiceError("ineligible_state");
@@ -2279,42 +2282,44 @@ export async function handoverWorkflowRunResult(params: Readonly<{
 
 /** Acknowledgement suppresses the current recipient's composed snapshot. */
 export async function ackWorkflowRunOriginDelivery(params: Readonly<{ accountId: string; runId: string; recipientSessionId: string; revision: number }>) {
+    return await inTx(tx => ackWorkflowRunOriginDeliveryInTx(tx, params), { transactionClass: "workflow-ack-run-origin-delivery" });
+}
+
+export async function ackWorkflowRunOriginDeliveryInTx(tx: Tx, params: Parameters<typeof ackWorkflowRunOriginDelivery>[0]) {
     if (!Number.isSafeInteger(params.revision) || params.revision < 0) throw new WorkflowRunServiceError("invalid_input");
-    return await inTx(async (tx) => {
-        await loadAccountModeTx(tx, params.accountId);
-        const row = await tx.automationRun.findFirst({
-            where: workflowRunIdentityWhere(params),
-            select: { ...workflowRunSummaryTargetSelect, ...workflowResultRecipientSelect, state: true, revision: true, originDeliveryAckRevision: true, updatedAt: true },
-        });
-        if (!row) throw new WorkflowRunServiceError("run_not_found");
-        if (workflowDeliveryRecipient(row) !== params.recipientSessionId) throw new WorkflowRunServiceError("currentness_conflict");
-        const session = await tx.session.findFirst({ where: { id: params.recipientSessionId, accountId: params.accountId, archivedAt: null }, select: { id: true } });
-        if (!session) throw new WorkflowRunServiceError("run_not_found");
-        if (row.originDeliveryAckRevision === null || params.revision > row.revision) throw new WorkflowRunServiceError("invalid_input");
-        if (params.revision <= row.originDeliveryAckRevision) {
-            return { acknowledgedRevision: row.originDeliveryAckRevision };
+    await loadAccountModeTx(tx, params.accountId);
+    const row = await tx.automationRun.findFirst({
+        where: workflowRunIdentityWhere(params),
+        select: { ...workflowRunSummaryTargetSelect, ...workflowResultRecipientSelect, state: true, revision: true, originDeliveryAckRevision: true, updatedAt: true },
+    });
+    if (!row) throw new WorkflowRunServiceError("run_not_found");
+    if (workflowDeliveryRecipient(row) !== params.recipientSessionId) throw new WorkflowRunServiceError("currentness_conflict");
+    const session = await tx.session.findFirst({ where: { id: params.recipientSessionId, accountId: params.accountId, archivedAt: null }, select: { id: true } });
+    if (!session) throw new WorkflowRunServiceError("run_not_found");
+    if (row.originDeliveryAckRevision === null || params.revision > row.revision) throw new WorkflowRunServiceError("invalid_input");
+    if (params.revision <= row.originDeliveryAckRevision) {
+        return { acknowledgedRevision: row.originDeliveryAckRevision };
+    }
+    const updated = await tx.automationRun.updateMany({
+        where: { ...workflowRunIdentityWhere(params), state: row.state, originSessionId: row.originSessionId,
+            resultRecipientSessionId: row.resultRecipientSessionId, revision: { gte: params.revision }, originDeliveryAckRevision: { lt: params.revision } },
+        data: { originDeliveryAckRevision: params.revision, updatedAt: row.updatedAt },
+    });
+    if (updated.count === 1) {
+        if (params.revision === row.revision && WORKFLOW_RUN_WORKER_REPORT_STATES_V1.some(state => state === row.state)) {
+            await publishWorkflowRunChangeTx(tx, [params.accountId], params.runId, {
+                summary: workflowRunSummaryTarget(row), attentionChanged: false, originDeliveryAckOnly: true,
+            });
         }
-        const updated = await tx.automationRun.updateMany({
-            where: { ...workflowRunIdentityWhere(params), state: row.state, originSessionId: row.originSessionId,
-                resultRecipientSessionId: row.resultRecipientSessionId, revision: { gte: params.revision }, originDeliveryAckRevision: { lt: params.revision } },
-            data: { originDeliveryAckRevision: params.revision, updatedAt: row.updatedAt },
-        });
-        if (updated.count === 1) {
-            if (params.revision === row.revision && WORKFLOW_RUN_WORKER_REPORT_STATES_V1.some(state => state === row.state)) {
-                await publishWorkflowRunChangeTx(tx, [params.accountId], params.runId, {
-                    summary: workflowRunSummaryTarget(row), attentionChanged: false, originDeliveryAckOnly: true,
-                });
-            }
-            return { acknowledgedRevision: params.revision };
-        }
-        const current = await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId },
-            select: { ...workflowResultRecipientSelect, state: true, originDeliveryAckRevision: true } });
-        if (workflowDeliveryRecipient(current) !== params.recipientSessionId
-            || current.originDeliveryAckRevision === null || current.originDeliveryAckRevision < params.revision) {
-            throw new WorkflowRunServiceError("currentness_conflict");
-        }
-        return { acknowledgedRevision: current.originDeliveryAckRevision! };
-    }, { transactionClass: "workflow-ack-run-origin-delivery" });
+        return { acknowledgedRevision: params.revision };
+    }
+    const current = await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId },
+        select: { ...workflowResultRecipientSelect, state: true, originDeliveryAckRevision: true } });
+    if (workflowDeliveryRecipient(current) !== params.recipientSessionId
+        || current.originDeliveryAckRevision === null || current.originDeliveryAckRevision < params.revision) {
+        throw new WorkflowRunServiceError("currentness_conflict");
+    }
+    return { acknowledgedRevision: current.originDeliveryAckRevision! };
 }
 
 /**
@@ -5181,7 +5186,7 @@ export async function recordWorkflowRunOriginInputWithdrawn(params: Readonly<{
     });
 }
 
-export async function transitionWorkflowRun(params: Readonly<{ accountId: string; runId: string; machineId: string; parentAttempt: number; expectedRevision: number; state: WorkflowRunState; errorCode?: string | null; checkpointEnvelope: string; revisionRecord?: WorkflowRunRevisionRecordV1; resultEnvelope?: string | null; custodyState?: WorkflowCustodyState; settleCustodyWhenClear?: true; releaseObservationReservation?: true; discussionRound?: WorkflowDiscussionRoundProgressV1; invocationTransitions?: readonly Readonly<{ id: string; expectedLifecycle: WorkflowInvocationLifecycleV1; lifecycle: WorkflowInvocationLifecycleV1; expectedContentRevision: bigint }>[]; accountCurrentness: AutomationAccountCurrentnessWitnessV1 }> & WorkflowLifecyclePoolInput) {
+export async function transitionWorkflowRun(params: Readonly<{ accountId: string; runId: string; machineId: string; parentAttempt: number; expectedRevision: number; state: WorkflowRunState; errorCode?: string | null; checkpointEnvelope: string; revisionRecord?: WorkflowRunRevisionRecordV1; resultEnvelope?: string | null; scopedOriginReport?: Readonly<{ content: { t: 'encrypted'; c: string }; installationId: string }>; custodyState?: WorkflowCustodyState; settleCustodyWhenClear?: true; releaseObservationReservation?: true; discussionRound?: WorkflowDiscussionRoundProgressV1; invocationTransitions?: readonly Readonly<{ id: string; expectedLifecycle: WorkflowInvocationLifecycleV1; lifecycle: WorkflowInvocationLifecycleV1; expectedContentRevision: bigint }>[]; accountCurrentness: AutomationAccountCurrentnessWitnessV1 }> & WorkflowLifecyclePoolInput) {
     return await inTx(async (tx) => {
         if (!Number.isSafeInteger(params.parentAttempt) || params.parentAttempt < 0) throw new WorkflowRunServiceError("invalid_input");
         const transitionsToTerminal = AUTOMATION_RUN_TERMINAL_STATES.some(
@@ -5391,6 +5396,14 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
                 },
         });
         if (updated.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
+        if (params.scopedOriginReport && mode === 'e2ee' && transitionsToTerminal && !sameTerminalCustodySettlement
+            && previous.originSessionId && previous.resultRecipientSessionId === null && previous.originDeliveryAckRevision !== null) {
+            await keepScopedWorkflowOriginReportInTx(tx, {
+                accountId: params.accountId, machineId: params.machineId, installationId: params.scopedOriginReport.installationId,
+                sessionId: previous.originSessionId, runId: params.runId, revision: previous.revision + 1,
+                content: params.scopedOriginReport.content,
+            });
+        }
         if (revisionRecord) {
             const previousEdit = await tx.workflowRunInvocation.findFirst({
                 where: { ...workflowRunRevisionSlot, runId: params.runId },

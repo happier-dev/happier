@@ -51,6 +51,10 @@ import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionGetResultV1Schema, WorkflowInvocationGetResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { decodeExternalActionHttpBodyV1, encodeExternalActionHttpBodyV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
+import type { RecordedHttpProxyRequest } from '../../src/testkit/httpRequestRecordingProxy';
+import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
+import { bindScopedWorkflowOriginReportPath, WORKFLOW_ORIGIN_REPORT_GRANT_KIND, workflowOriginReportLocalIdPrefix } from '@happier-dev/protocol/workflows/workflowOriginReportV1';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../../plugins/triage/src/internalTasks/configuration';
 import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 import { createCliActionApprovalPresenter } from '../../../../apps/cli/src/cli/actions/createCliActionApprovalPresenter';
@@ -68,6 +72,7 @@ import { createOwnAcpAgent } from '../../src/testkit/ownAcpAgent';
 import { repoRootDir } from '../../src/testkit/paths';
 import { startChannelTransportBoundary } from '../../src/testkit/providers/channelTransportBoundary';
 import { pairRecoveryMachineFixture } from '../../src/testkit/recoveryMachinePairing';
+import { readTrackedRunnerPid } from '../../src/testkit/providers/harness/daemonRunnerContinuity';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { bindSessionMcpAgent } from '../../src/testkit/sessionMcpAgent';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
@@ -98,6 +103,21 @@ let encryptedOutsider: Person;
 let guestWorkflowTeamId: string;
 let people: Record<Mode, Readonly<{ owner: Person; guest: Person; stranger: Person }>>;
 const restore: (() => void)[] = [];
+let beforeReportRequest: ((request: RecordedHttpProxyRequest) => Promise<void>) | undefined;
+let beforeReportResponse: ((path: string) => Promise<void>) | undefined;
+
+function reportCustody(sessionId: string, runId: string) {
+  const database = new DatabaseSync(join(fixture.server.dataDir, 'happier-server-light.sqlite'), { readOnly: true });
+  try {
+    const prefix = workflowOriginReportLocalIdPrefix(runId);
+    return {
+      grant: database.prepare('SELECT "resourceRevision" FROM "MachineSecretGrant" WHERE "kind" = ? AND "sessionId" = ? AND "name" = ?')
+        .get(WORKFLOW_ORIGIN_REPORT_GRANT_KIND, sessionId, runId)?.resourceRevision ?? null,
+      stored: database.prepare('SELECT "localId" FROM "SessionMessage" WHERE "sessionId" = ? AND substr("localId", 1, ?) = ?')
+        .all(sessionId, prefix.length, prefix).map(row => row.localId),
+    };
+  } finally { database.close(); }
+}
 
 function accountIdOf(person: Person) {
   const accountId = readAccountIdFromToken(person.credentials.token);
@@ -164,6 +184,13 @@ beforeAll(async () => {
   testDir = createRunDirs({ runLabel: 'core' }).testDir(`guest-workflow-${randomUUID()}`);
   fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
     serverStartupTimeoutMs: 180_000,
+    advertiseRequestObservationEndpoint: true,
+    requestObservation: {
+      captureRequestBody: request => request.path.endsWith('/machine-secret-grants') || request.path.endsWith('/workflow-origin-report'),
+      captureResponseBody: request => request.path.endsWith('/workflow-origin-report'),
+      onRequestStart: request => beforeReportRequest?.(request),
+      beforeForwardResponse: request => beforeReportResponse?.(request.path),
+    },
     serverEnv: { ...FEATURES, HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
   const encrypted = { owner: await fixture.createAccount('encrypted-owner'), guest: await fixture.createAccount('encrypted-guest'),
     stranger: await fixture.createAccount('encrypted-stranger') };
@@ -190,8 +217,15 @@ beforeAll(async () => {
 afterEach(async () => { await fixture?.stopDaemons(); }, 180_000);
 afterAll(async () => { for (const undo of restore) undo(); await fixture?.stop(); }, 180_000);
 
-it.each(modes.flatMap(mode => (['full', 'restricted', 'own'] as const).map(access => ({ mode, access }))))(
-  'handles an Agent Workflow start through the App ($mode, $access)', async ({ mode, access }) => {
+type ReportJourney = 'ordinary' | 'restart before Agent acceptance' | 'withdraw before storage';
+const appWorkflowCases = [
+  ...modes.flatMap(mode => (['full', 'restricted', 'own'] as const).map(access => ({ mode, access, journey: 'ordinary' } as const))),
+  ...(['restart before Agent acceptance', 'withdraw before storage'] satisfies readonly ReportJourney[])
+    .map(journey => ({ mode: 'encrypted', access: 'full', journey } as const)),
+];
+
+it.each(appWorkflowCases)(
+  'handles an Agent Workflow start through the App ($mode, $access) — $journey', async ({ mode, access, journey }) => {
     const { owner, guest, stranger: author } = people[mode];
     const custodian = access === 'own' ? guest : owner;
     const usesScopedSend = access === 'restricted' || (mode === 'encrypted' && access === 'full');
@@ -238,18 +272,21 @@ it.each(modes.flatMap(mode => (['full', 'restricted', 'own'] as const).map(acces
     });
     await guest.withPersonActionClient(async (execute, compose, openSession) => {
       const wakeText = `ready-${randomUUID()}`;
-      const { sessionId } = directSession ?? await (async () => {
+      const startAskingSession = async (wakeText: string) => {
         const started = await joinSessionStart({ executeAsPerson: execute }, machine.target.serverId,
           await execute('session.spawn_new', {
             executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
             agentTarget, permissionMode: 'default', approvalProfileId: null, connectedServices: credential.choice,
             terminal: { mode: 'plain' }, initialInput: { text: wakeText },
+            ...(mode === 'encrypted' && access === 'full' ? { transcriptStorage: 'persisted' } : {}),
           }));
         if (!started.ok) throw new Error(`Session start refused: ${JSON.stringify(started)}`);
         const session = SessionSpawnNewActionResultV1Schema.parse(started.result);
         if (session.type !== 'success') throw new Error(`Session start: ${JSON.stringify(session)}`);
         return session;
-      })();
+      };
+      const { sessionId } = directSession ?? await startAskingSession(wakeText);
+      const sibling = journey === 'withdraw before storage' ? await startAskingSession(`sibling-${randomUUID()}`) : undefined;
       if (mode === 'encrypted' && access !== 'own') expect(sessionId).toMatch(/^scoped-start-/u);
       expect(storedSession(sessionId).accountId).toBe(accountIdOf(guest));
 
@@ -270,8 +307,50 @@ it.each(modes.flatMap(mode => (['full', 'restricted', 'own'] as const).map(acces
       });
       const agentPolicy = { actionId: 'workflow.run.start', audience: 'agent' } as const;
       expect(await execute('actions.policy.set', { ...agentPolicy, mode: 'ask_first' })).toMatchObject({ ok: true });
+      const runId = randomUUID();
+      const reportPath = bindScopedWorkflowOriginReportPath(sessionId);
+      const release = Promise.withResolvers<void>();
+      let reportHeld = false;
+      let heldReportRequestId: number | undefined;
+      const readProofFrame = ({ body }: RecordedHttpProxyRequest) =>
+        body?.complete && !body.truncated ? decodeExternalActionHttpBodyV1(JSON.parse(body.text)) : null;
+      const findCompletedReport = (path: string) => fixture.requestProxy?.entries().find(entry =>
+        entry.statusCode === 200 && entry.path === path && readProofFrame(entry));
+      const scopedRead = (path: string, captured: RecordedHttpProxyRequest, body: unknown) => {
+        const proof = readProofFrame(captured);
+        const auth = captured.headers.authorization;
+        if (!proof || typeof auth !== 'string') throw new Error('Expected the Session’s authenticated report request');
+        const frame = encodeExternalActionHttpBodyV1(proof.headers, body);
+        if (!frame) throw new Error('Expected a valid Session proof frame');
+        return fetchJson(new URL(path, fixture.server.baseUrl).href, { method: 'POST',
+          headers: { Authorization: auth, 'Content-Type': 'application/json', [EXTERNAL_ACTION_HTTP_BODY_HEADER_V1]: 'v1' },
+          body: JSON.stringify(frame) });
+      };
+      const downgrade = async () => {
+        const request = bindMachineAccessActionHttpRequestV1('machines.access.grant.set', {
+          ...machine.target, level: 'view', accessClass: 'restricted',
+          principal: { kind: 'account', accountId: accountIdOf(guest) },
+        });
+        expect(await fetchJson(new URL(request.path, fixture.server.baseUrl).href, { method: request.method,
+          headers: { Authorization: `Bearer ${owner.auth.token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(request.body) })).toMatchObject({ status: 200, data: { kind: 'saved' } });
+      };
+      if (journey === 'withdraw before storage') {
+        // Capture the Session proof during startup, then hold every later read before Home can store the report.
+        await waitFor(() => Boolean(findCompletedReport(reportPath)), { context: 'asking Session performs its first signed report read' });
+        beforeReportRequest = async request => {
+          if (request.path !== reportPath) return;
+          heldReportRequestId ??= request.id;
+          reportHeld = true;
+          await release.promise;
+        };
+      }
+      if (journey === 'restart before Agent acceptance') beforeReportResponse = async path => {
+        if (path !== reportPath || reportCustody(sessionId, runId).stored.length === 0) return;
+        reportHeld = true;
+        await release.promise;
+      };
       try {
-        const runId = randomUUID();
         const asked = await agent.execute('workflow.run.start', {
           runId, source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
         }, deliver);
@@ -297,6 +376,52 @@ it.each(modes.flatMap(mode => (['full', 'restricted', 'own'] as const).map(acces
         expect(settled, JSON.stringify(settled)).toMatchObject({ observation: 'terminal', run: { id: runId, state: 'succeeded' } });
         const { run, acceptedContext } = await readRun();
         expect(run.origin).toMatchObject({ kind: 'direct', originSessionId: sessionId });
+        if (journey !== 'ordinary') {
+          await waitFor(() => reportHeld, { context: journey, timeoutMs: 60_000 });
+          if (journey === 'withdraw before storage') {
+            expect(reportCustody(sessionId, runId)).toEqual({ grant: run.revision, stored: [] });
+            const readWithoutSessionProof = async (token: string) => fetchJson(new URL(reportPath, fixture.server.baseUrl).href, {
+              method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ operation: 'pull' }),
+            });
+            for (const person of [owner, guest]) expect((await readWithoutSessionProof(person.auth.token)).status).toBe(403);
+            if (!sibling || !heldReportRequestId) throw new Error('Expected authenticated Sessions and a pending report');
+            const siblingPath = bindScopedWorkflowOriginReportPath(sibling.sessionId);
+            await waitFor(() => Boolean(findCompletedReport(siblingPath)), { context: 'sibling Session performs a signed report read' });
+            const siblingProof = findCompletedReport(siblingPath);
+            const askingProof = findCompletedReport(reportPath);
+            if (!siblingProof || !askingProof) throw new Error('Expected both Sessions’ signed report requests');
+            const request = { operation: 'current', runId, revision: run.revision };
+            expect(await scopedRead(siblingPath, siblingProof, request)).toMatchObject({ status: 200, data: { current: false } });
+            expect((await scopedRead(reportPath, siblingProof, { operation: 'pull' })).status).toBe(403);
+            const grantPath = `/v1/sessions/${sessionId}/machine-secret-grants`;
+            const signInRequest = fixture.requestProxy?.entries()
+              .filter(entry => entry.path === grantPath && entry.statusCode === 200)
+              .map(entry => readProofFrame(entry)?.body ?? (entry.body?.complete ? JSON.parse(entry.body.text) : null))
+              .find(body => body && typeof body === 'object' && 'operation' in body && body.operation === 'read');
+            if (!signInRequest) throw new Error('Expected the Session’s genuine credential read request');
+            expect((await scopedRead(grantPath, askingProof, signInRequest)).status).toBe(403);
+            await downgrade();
+            expect(reportCustody(sessionId, runId)).toEqual({ grant: null, stored: [] });
+            release.resolve();
+            await waitFor(() => fixture.requestProxy?.entries().some(entry =>
+              entry.id === heldReportRequestId && entry.endedAtMs !== null) === true, { context: 'the pending report read settles after access drops' });
+            expect(reportCustody(sessionId, runId)).toEqual({ grant: null, stored: [] });
+            expect((await readRun()).run).toMatchObject({ state: 'succeeded', originDeliveryAckRevision: 0 });
+            return;
+          }
+          expect(reportCustody(sessionId, runId)).toEqual({
+            grant: null, stored: [`${workflowOriginReportLocalIdPrefix(runId)}${run.revision}`],
+          });
+          expect((await readRun()).run.originDeliveryAckRevision).toBe(0);
+          const runnerPid = await readTrackedRunnerPid({ daemon: machine.daemon.state, sessionId });
+          beforeReportResponse = undefined;
+          await machine.restart(async () => {
+            process.kill(runnerPid, 'SIGKILL');
+            release.resolve();
+          });
+          await deliver?.(`reopen asking Session ${randomUUID()}`);
+        }
         if (mode === 'encrypted' && access === 'full') {
           const { invocationDetails } = WorkflowInvocationListResultV1Schema.parse(await read(
             'workflow.run.invocations.list', { runId, includeContent: true },
@@ -331,8 +456,33 @@ it.each(modes.flatMap(mode => (['full', 'restricted', 'own'] as const).map(acces
           const body = JSON.stringify(raw);
           return body?.includes('"workerKind":"workflow_run"') && body.includes(runId);
         });
-        expect(reports).toHaveLength(1);
+        expect.soft(reports).toHaveLength(1);
+        if (mode === 'encrypted' && access === 'full') {
+          const isReportPrompt = (text: string) => text.includes('worker_kind="workflow_run"')
+            && text.includes(`worker_id=${JSON.stringify(runId)}`)
+            && text.includes('owner_state="succeeded"');
+          if (reports.length === 1 && page) {
+            const prompt = await waitForFakeClaudeUserText(fake.logPath, isReportPrompt);
+            const reply = fakeClaudeEchoResponseText(prompt);
+            await waitFor(() => page.text().includes(reply), { context: 'the asking Agent answers after receiving the Workflow report' });
+          }
+          expect(reportCustody(sessionId, runId)).toEqual({
+            grant: null, stored: [`${workflowOriginReportLocalIdPrefix(runId)}${run.revision}`],
+          });
+          if (journey === 'restart before Agent acceptance') {
+            await downgrade();
+            const afterDowngrade = await read('session.transcript.get', { sessionId, includeEvents: true, includeRaw: true });
+            expect(JSON.stringify(afterDowngrade)).toContain(runId);
+            expect(reportCustody(sessionId, runId).stored).toHaveLength(1);
+          }
+          const providerInputs = await readFakeClaudeLogEvents(fake.logPath);
+          expect(providerInputs.filter(event => event.type === 'sdk_stdin'
+            && typeof event.userText === 'string' && isReportPrompt(event.userText))).toHaveLength(1);
+        }
       } finally {
+        beforeReportRequest = undefined;
+        beforeReportResponse = undefined;
+        release.resolve();
         await agent.stop();
         await execute('actions.policy.reset', agentPolicy);
       }

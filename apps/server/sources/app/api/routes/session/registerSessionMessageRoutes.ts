@@ -1,3 +1,6 @@
+import { SCOPED_WORKFLOW_ORIGIN_REPORT_ROUTE, ScopedWorkflowOriginReportRequestSchema, ScopedWorkflowOriginReportResponseSchema } from '@happier-dev/protocol/workflows/workflowOriginReportV1';
+import { deliverScopedWorkflowOriginReportInTx } from '@/app/workflows/scopedWorkflowOriginReport';
+import { ackWorkflowRunOriginDeliveryInTx } from '@/app/workflows/workflowRunService';
 import { projectSessionDiagnosticContentForRecipient, projectSessionNotDeliveredForRecipient } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { UsageTimingBoundsV1Schema, UsageWriteTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -284,6 +287,22 @@ const sessionReactionFailureStatus = {
 import { registerHomeSessionInputPictureRoutes } from './registerHomeSessionInputPictureRoutes';
 
 export function registerSessionMessageRoutes(app: Fastify) {
+    app.post(SCOPED_WORKFLOW_ORIGIN_REPORT_ROUTE, {
+        preHandler: app.authenticate,
+        config: { restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId' } },
+        schema: { params: z.strictObject({ sessionId: z.string() }), body: ScopedWorkflowOriginReportRequestSchema,
+            response: { 200: ScopedWorkflowOriginReportResponseSchema, 403: z.looseObject({ error: z.string() }) } },
+    }, async (request, reply) => {
+        const origin = request.restrictedMachineSessionAdmission;
+        if (origin?.kind !== 'runtime-call' || origin.sessionId !== request.params.sessionId || origin.accountId !== request.userId) {
+            return reply.code(403).send({ error: 'workflow_origin_delivery_unavailable' });
+        }
+        const report = await inTx(tx => deliverScopedWorkflowOriginReportInTx(tx, origin, request.body, identity =>
+            ackWorkflowRunOriginDeliveryInTx(tx, { accountId: origin.accountId, recipientSessionId: origin.sessionId, ...identity })),
+        { transactionClass: 'workflow-scoped-origin-report' });
+        return report === null ? reply.code(403).send({ error: 'workflow_origin_delivery_unavailable' }) : reply.send(report);
+    });
+
     registerHomeSessionInputPictureRoutes(app);
     app.get('/v1/sessions/:sessionId/messages/:messageId/pictures/:uploadId', {
         preHandler: app.authenticate,

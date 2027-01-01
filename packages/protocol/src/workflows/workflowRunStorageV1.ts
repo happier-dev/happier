@@ -31,6 +31,11 @@ export function supportsWorkflowRunOnStopV1(value: unknown): boolean {
   return typeof value === 'object' && value !== null && 'workflowRunOnStop' in value && value.workflowRunOnStop === 1;
 }
 
+export function supportsScopedWorkflowOriginReportV1(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && 'scopedWorkflowOriginReport' in value
+    && value.scopedWorkflowOriginReport === 1;
+}
+
 // This existing probe also carries additive Run storage wire capabilities.
 export const WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH = '/v3/workflow-runs/film-capability';
 export function supportsWorkflowRunFilmV1(value: unknown): boolean {

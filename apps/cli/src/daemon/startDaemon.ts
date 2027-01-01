@@ -1066,7 +1066,7 @@ export async function startDaemon(
       ? async (scope?: Readonly<{ credentials: StoredCredentials; accountId: string; serverId: string; machineOwnRuntime?: true }>) => {
           const { createProductionDaemonWorkflowRuntime } = await import('./workflows/daemonRuntime');
           if (scope) {
-            return createProductionDaemonWorkflowRuntime({ ...scope, machineOwnerAccountId: externalActionAccountId,
+            return createProductionDaemonWorkflowRuntime({ ...scope, machineOwnerAccountId: externalActionAccountId, installedTransportToken: credentials.token,
               secretSources: authoritativeSecretSources, admissionDrain, readTryItView, admitWorkflowCheckout });
           }
           return workflowRuntime ??= createProductionDaemonWorkflowRuntime({

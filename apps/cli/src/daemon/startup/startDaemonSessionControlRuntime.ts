@@ -16390,6 +16390,18 @@ export async function startDaemonSessionControlRuntime(
               return await isCurrent() ? { ok: true, result: { kind: 'admitted_facts', facts: {
                 kind: 'session_prompt_sources', project: null, sources } } } : unavailable;
             }
+            if (operation.kind === 'workflow_origin.delivery' && operation.demand.scopedHomeReport && trackedSession
+              && scopedRequester?.start?.binding.accountEncryptionMode === 'e2ee'
+              && trackedSession.happySessionId === sessionId && !request.context.executionRunSnapshotId) {
+              const { deliverAdmittedWorkflowOrigin } = await import('../agentRuntime/deliverAdmittedWorkflowOrigin');
+              return deliverAdmittedWorkflowOrigin({ sessionId, machineId: params.machineId, demand: operation.demand,
+                serverHttpBaseUrl: params.serverBaseUrl,
+                scopedHome: { token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl },
+                signal: context.signal ?? shutdownCancellationDomains.daemonWorkSignal,
+                isCurrent: async () => !context.signal?.aborted
+                  && isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession) && await context.isCurrent(),
+              });
+            }
             const bootstrap = requester?.bootstrap;
             if (!trackedSession || request.context.executionRunSnapshotId || !bootstrap?.homeServerIdentityId
               || trackedSession.happySessionId !== sessionId || bootstrap.getBoundSessionId() !== sessionId

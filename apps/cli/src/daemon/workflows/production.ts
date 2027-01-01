@@ -3,6 +3,7 @@ import { WorkflowBrowserSecretFillInputV1Schema } from '@happier-dev/protocol/br
 import { readBrowserSurfaceSessionAccountIdV1 } from '@happier-dev/protocol/browser/session/surfaceId';
 import type { DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { WORKFLOW_STEP_STOPPED_BY_PERSON } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { sealScopedWorkflowOriginReport } from './sealScopedWorkflowOriginReport';
 import { PromptDocReadResultV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
@@ -3348,6 +3349,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   machineId: string;
   machineOwnRuntime?: boolean;
   canReportWorkflowOnStop?: boolean;
+  scopedReportHome?: Parameters<typeof sealScopedWorkflowOriginReport>[0]['home'];
   resolveAccountEncryption: (signal?: AbortSignal) => Promise<WorkflowRunAccountEncryptionV1>;
   isAcceptedAuthorizationCurrent: WorkflowAcceptedAuthorizationCurrentness;
   waitForNewWorkAdmission?: (signal?: AbortSignal) => Promise<void>;
@@ -6737,7 +6739,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (cannotBeContinued && result.state === 'interrupted' && result.reason !== WORKFLOW_STEP_STOPPED_WITH_DAEMON) {
         result = { ...result, state: 'failed' };
       }
-      let terminalState = result.state === 'succeeded' ? 'succeeded' : result.state;
+      let terminalState: WorkflowRunSummaryV1['state'] = result.state;
       const skippedErrorCode = terminalState === 'skipped' ? (result.skippedReason ?? result.reason) : undefined;
       const terminalReasonMessage = terminalState === 'skipped' ? result.skippedSummary : result.reasonMessage;
       if (((terminalState === 'skipped' || terminalState === 'failed')
@@ -6832,7 +6834,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         const transition = {
           operation: 'transition', runId: claim.runId, parentAttempt: claim.attempt,
           accountCurrentness: encryption.witness,
-          expectedRevision: durableStore.revision,
           state: terminalState, checkpointEnvelope,
           ...((terminalState === 'failed' || terminalState === 'interrupted' || terminalState === 'skipped' || runCancelCleanup) && (skippedErrorCode ?? result.reason)
             ? { errorCode: skippedErrorCode ?? result.reason } : {}),
@@ -6844,11 +6845,22 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             invocationTransitions: [{ id: rootBeforeSettlement.id, expectedLifecycle: rootBeforeSettlement.lifecycle, expectedContentRevision: rootBeforeSettlement.contentRevision, lifecycle: rootTerminal }],
           }),
         } as const;
+        const prepareSettlement = async (expectedRevision: number) => {
+          const scopedOriginReport = params.scopedReportHome && encryption.runCrypto.mode === 'e2ee'
+            && isWorkflowRunStartedByOriginAgentV1(accepted) && !accepted.origin?.executionRunStarter
+            && (terminalState !== 'cancelled' || result.terminalCancellation === 'child_cancelled')
+            ? await sealScopedWorkflowOriginReport({ home: params.scopedReportHome, accountId: params.accountId,
+              accepted, run: { id: claim.runId, state: terminalState, attentionRequired: false },
+              revision: expectedRevision + 1, finalResult: result.finalResult, signal: claim.signal })
+            : undefined;
+          return { ...transition, expectedRevision, ...(scopedOriginReport ? { scopedOriginReport } : {}) };
+        };
+        const prepared = await prepareSettlement(durableStore.revision);
         let committed: WorkflowRunSummaryV1;
         let reconciledLostReply = false;
         try {
           claim.signal?.removeEventListener('abort', discardAnswerRecording);
-          committed = WorkflowRunSummaryV1Reader.parse(await storage.execute(transition));
+          committed = WorkflowRunSummaryV1Reader.parse(await storage.execute(prepared));
         } catch (error) {
           const snapshot = parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }));
           if (useFrontierReceipt && snapshot.run.state === 'running' && isWorkflowParentCurrentnessConflict(error)) {
@@ -6877,10 +6889,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               // One control-aware CAS reconciliation is sufficient: either all
               // authored work completed and succeeds, or the paused boundary is
               // durably settled. A second conflict remains visible to recovery.
-              committed = WorkflowRunSummaryV1Reader.parse(await storage.execute({
-                ...transition,
-                expectedRevision: snapshot.run.revision,
-              }));
+              committed = WorkflowRunSummaryV1Reader.parse(await storage.execute(await prepareSettlement(snapshot.run.revision)));
             } else {
               throw error;
             }

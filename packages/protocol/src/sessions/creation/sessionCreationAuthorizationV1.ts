@@ -1,3 +1,4 @@
+import { SCOPED_WORKFLOW_ORIGIN_REPORT_ROUTE } from '../../workflows/workflowOriginReportV1.js';
 import { isBackgroundRunRequestV1, isScopedDetachedRunActionIdV1 } from '../../actions/actionIds.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -64,6 +65,7 @@ type RestrictedSessionRuntimeCallV1 = Readonly<{
  * owner, and each route's own Session access check still runs. Writes are listed one by one.
  */
 export const RESTRICTED_SESSION_RUNTIME_CALLS_V1 = [
+  { method: 'POST', route: SCOPED_WORKFLOW_ORIGIN_REPORT_ROUTE },
   { method: 'GET', route: '/v2/sessions/:sessionId/messages/by-local-id/:localId' },
   { method: 'GET', route: '/v1/sessions/:sessionId/messages' },
   { method: 'GET', route: '/v1/sessions/:sessionId/turns' },

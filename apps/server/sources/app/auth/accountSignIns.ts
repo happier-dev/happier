@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { clearScopedWorkflowOriginReportsInTx } from "@/app/workflows/scopedWorkflowOriginReportGrantStorage";
 import { OTHER_COMPUTER_SIGN_IN_METHOD_V1, type AccountSignIn, type LegacySignInsStatus } from "@happier-dev/protocol/auth/accountSignIns";
 import { ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
 import type { AccountStatusV1 } from "@happier-dev/protocol/home/governance";
@@ -179,6 +180,7 @@ export async function retireSignInBoundStateInTx(tx: Tx, accountId: string, scop
     });
     const removed = await tx.accountPushToken.deleteMany({ where: { accountId, ...signIn } });
     await tx.accountLiveActivityTarget.deleteMany({ where: { accountId, ...signIn } });
+    if (scope === "all") await clearScopedWorkflowOriginReportsInTx(tx, { session: { accountId } });
     if (removed.count > 0) await markAccountPushRegistrationsChanged(tx, [accountId]);
 }
 
@@ -202,6 +204,7 @@ export async function restrictOtherComputerSignInInTx(tx: Tx, accountId: string,
         data: { kind: RESTRICTED_SESSION_SIGN_IN },
     });
     if (narrowed.count !== 1) return false;
+    await clearScopedWorkflowOriginReportsInTx(tx, { session: { accountId }, machineId });
     await retireAccountSignInCredentialInTx(tx, accountId, id);
     return true;
 }
@@ -211,6 +214,7 @@ export async function revokeOtherComputerSignInsInTx(tx: Tx, accountId: string, 
     const signIns = await tx.accountSignIn.findMany({ where, select: { id: true, kind: true } });
     if (!signIns.length) return [];
     await tx.accountSignIn.deleteMany({ where });
+    await clearScopedWorkflowOriginReportsInTx(tx, { session: { accountId }, machineId });
     for (const { id, kind } of signIns) {
         if (kind === "terminal") await retireAccountSignInCredentialInTx(tx, accountId, id);
     }

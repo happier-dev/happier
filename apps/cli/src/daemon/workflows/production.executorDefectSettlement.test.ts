@@ -1,3 +1,5 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { AxiosError, type AxiosResponse } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
@@ -144,6 +146,41 @@ function makeCoordinator(params: Readonly<{
 }
 
 describe('Workflow code/finish production execution and deterministic executor defect settlement', () => {
+  it('omits a scoped terminal report when the kept Session read fails', async () => {
+    const sessionId = 'asking-session';
+    const runId = '00000000-0000-4000-8000-00000000f014';
+    const { snapshot } = await materializeWorkflow({
+      runId, blocks: [{ kind: 'code', id: 'value', code: 'return 1;', timeoutMs: 10_000, input: [] }],
+    });
+    if (snapshot.origin?.kind !== 'direct') throw new Error('Expected a direct-origin Workflow fixture');
+    const homeDir = await mkdtemp(join(tmpdir(), 'workflow-scoped-report-'));
+    vi.stubEnv('HAPPIER_HOME_DIR', homeDir);
+    vi.resetModules();
+    try {
+      const { configuration } = await import('@/configuration');
+      const { resolveReleaseRingScopedBasename } = await import('@/cli/runtime/publicReleaseChannel');
+      const { sealScopedWorkflowOriginReport } = await import('./sealScopedWorkflowOriginReport');
+      await mkdir(join(homeDir, 'tmp'), { recursive: true });
+      // A file where the kept Session directory belongs makes the real read reject.
+      await writeFile(join(homeDir, 'tmp', resolveReleaseRingScopedBasename('daemon-scoped-sessions',
+        configuration.publicReleaseRing)), '');
+      const input = {
+        home: { token: 'fixture', serverId: 'home', serverHttpBaseUrl: 'http://home.test', installationId: 'installation' },
+        accountId, accepted: { ...snapshot, origin: { ...snapshot.origin, originSessionId: sessionId } },
+        run: { id: runId, state: 'succeeded', attentionRequired: false }, revision: 1,
+      } as const;
+      await expect(sealScopedWorkflowOriginReport(input)).resolves.toBeUndefined();
+      const controller = new AbortController();
+      const cancel = new Error('Run cancelled');
+      controller.abort(cancel);
+      await expect(sealScopedWorkflowOriginReport({ ...input, signal: controller.signal })).rejects.toBe(cancel);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+      await rm(homeDir, { recursive: true, force: true });
+    }
+  });
+
   it('offers Retry after a Task plan write commits but loses its reply, and saves only one plan', async () => {
     const runId = '00000000-0000-4000-8000-00000000f013';
     const actionId = INTERNAL_TASK_CREATE_ACTION_ID_V1;

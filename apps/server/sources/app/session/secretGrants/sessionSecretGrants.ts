@@ -1,3 +1,4 @@
+import { WORKFLOW_ORIGIN_REPORT_GRANT_KIND } from '@happier-dev/protocol/workflows/workflowOriginReportV1';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import {
@@ -690,15 +691,15 @@ async function readLentInstallationInTx(tx: Tx, input: Readonly<{
 
 /** Archive or delete retires the Session's placement; idle and runtime exit do not (R5). */
 export async function deleteSessionSecretGrantsInTx(tx: Tx, sessionId: string): Promise<void> {
-    await tx.machineSecretGrant.deleteMany({ where: { kind: 'session', sessionId } });
+    await tx.machineSecretGrant.deleteMany({ where: { kind: { in: ['session', WORKFLOW_ORIGIN_REPORT_GRANT_KIND] }, sessionId } });
 }
 
 /** A Session that moved leaves nothing readable for the Machine it left. */
 export async function deleteLeftMachineSessionSecretGrantsInTx(tx: Tx, placement: Readonly<{ sessionId: string; machineId: string }>): Promise<void> {
-    await tx.machineSecretGrant.deleteMany({ where: { kind: 'session', sessionId: placement.sessionId, NOT: { machineId: placement.machineId } } });
+    await tx.machineSecretGrant.deleteMany({ where: { kind: { in: ['session', WORKFLOW_ORIGIN_REPORT_GRANT_KIND] }, sessionId: placement.sessionId, NOT: { machineId: placement.machineId } } });
 }
 
 /** Machine revoke retires every Session grant sealed to it; deployment grants keep their own lifecycle. */
 export async function deleteMachineSessionSecretGrantsInTx(tx: Tx, machineId: string): Promise<void> {
-    await tx.machineSecretGrant.deleteMany({ where: { kind: 'session', machineId } });
+    await tx.machineSecretGrant.deleteMany({ where: { kind: { in: ['session', WORKFLOW_ORIGIN_REPORT_GRANT_KIND] }, machineId } });
 }

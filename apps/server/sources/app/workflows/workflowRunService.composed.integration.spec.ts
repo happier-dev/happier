@@ -1,3 +1,7 @@
+import { workflowOriginReportLocalId } from '@happier-dev/protocol/workflows/workflowOriginReportV1';
+import { HISTORICAL_IMPORT_TRANSCRIPT_OBSERVATION_PROVENANCE } from '@/app/session/sessionTranscriptWrite';
+import { deliverScopedWorkflowOriginReportInTx, keepScopedWorkflowOriginReportInTx } from './scopedWorkflowOriginReport';
+import { readWorkflowRunTimelineReturns } from './readWorkflowRunTimelineReturns';
 import { signExternalActionMachineRequestV1 } from "@happier-dev/protocol/actions/externalActionMachineSignature";
 import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { WorkflowRunUpdateNotificationV1Schema } from "@happier-dev/protocol/activity/webhookPayload";
@@ -496,6 +500,55 @@ describe("workflowRunService (integration)", () => {
         const session = await db.session.create({ data: { id: randomUUID(), tag: randomUUID(), accountId: account.id, metadata: "{}", encryptionMode: "plain" }, select: { id: true } });
         return { accountId: account.id, machineId: machine.id, sessionId: session.id };
     }
+
+    it("keeps historical rows out of delivery while returning the next scoped report", async () => {
+        const owner = await seed();
+        const accountId = (await createEnrolledE2eeFixtureAccount()).id;
+        const { machineId } = owner;
+        const installationId = await readMachineInstallationId(machineId);
+        await db.machine.update({ where: { id: machineId }, data: {
+            installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
+        } });
+        await makeShareEligibleForTest(owner.accountId, accountId);
+        await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: owner.accountId, machineId,
+            principal: { kind: 'account', accountId }, level: 'view', accessClass: 'full' }));
+        const sessionId = randomUUID();
+        const homeId = await getOrCreateServerIdentityId();
+        await db.session.create({ data: { id: sessionId, tag: randomUUID(), accountId, metadata: 'fixture',
+            encryptionMode: 'e2ee', seq: 1, runtimeMachineTarget: { homeId, accountId, sessionId, machineId, installationId } } });
+        await db.accessKey.create({ data: { accountId, sessionId, machineId, data: 'fixture' } });
+        const origin = { accountId, sessionId, machineId, installationId };
+        const ids = [randomUUID(), randomUUID()].sort();
+        const [earlier, later] = [ids[0]!, ids[1]!];
+        const revision = 2;
+        const time = new Date();
+        const content = { t: 'encrypted', c: 'Y2lwaGVydGV4dA==' } as const;
+        for (const id of [earlier, later]) {
+            await db.automationRun.create({ data: { id, accountId, linkedAccountId: accountId, originKind: 'direct', causeKind: null,
+                originSessionId: sessionId, state: 'succeeded', workflowCustodyState: 'settled', originDeliveryAckRevision: 0,
+                revision, scheduledAt: time, dueAt: time, finishedAt: time, workflowAcceptedSnapshotEnvelope: 'fixture',
+                resultEnvelope: 'fixture' } });
+            await inTx(tx => keepScopedWorkflowOriginReportInTx(tx, { ...origin, runId: id, revision, content }));
+        }
+        // A storage fixture for the provenance boundary. The encrypted body is inert.
+        await db.sessionMessage.create({ data: { sessionId, seq: 1, localId: workflowOriginReportLocalId(earlier, revision),
+            messageRole: 'agent', content, transcriptObservationProvenance: HISTORICAL_IMPORT_TRANSCRIPT_OBSERVATION_PROVENANCE } });
+        const acknowledge = vi.fn(async () => {});
+        const deliver = (request: Parameters<typeof deliverScopedWorkflowOriginReportInTx>[2]) =>
+            inTx(tx => deliverScopedWorkflowOriginReportInTx(tx, origin, request, acknowledge));
+
+        await expect.soft(deliver({ operation: 'current', runId: earlier, revision })).resolves.toEqual({ current: false });
+        await expect.soft(deliver({ operation: 'ack', runId: earlier, revision })).resolves.toEqual({ current: false });
+        expect.soft(acknowledge).not.toHaveBeenCalled();
+        await expect.soft(deliver({ operation: 'pull' })).resolves.toEqual({ nextCursor: earlier });
+        await expect(deliver({ operation: 'pull', cursor: earlier })).resolves.toEqual({
+            nextCursor: later, report: { runId: later, revision, content },
+        });
+        await expect(deliver({ operation: 'current', runId: later, revision })).resolves.toEqual({ current: true });
+        await expect(inTx(tx => readWorkflowRunTimelineReturns(tx, accountId, [sessionId]))).resolves.toEqual([
+            expect.objectContaining({ run_id: later, starter_id: sessionId, recipient_id: sessionId }),
+        ]);
+    });
 
     it.each(["unclaimed", "claimed"] as const)("settles failed Run custody and retains the right computer schedule (%s)", async claim => {
         const { accountId, machineId } = await seed();

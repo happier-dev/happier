@@ -1,3 +1,4 @@
+import { clearScopedWorkflowOriginReportsInTx } from "@/app/workflows/scopedWorkflowOriginReportGrantStorage";
 import { withdrawAccountFilteredVersionClosesInTx } from '@/app/automations/deploymentVersionCloseOccurrence';
 import { withdrawHostedEscrowArmsInTx } from '@/app/automations/automationArmingGrant';
 import { cancelAccountPendingDeploymentsInTx } from '@/app/deployments/deploymentPendingService';
@@ -286,6 +287,7 @@ export async function applyAccountEncryptionTransitionInTx(
         await withdrawAccountFilteredVersionClosesInTx(tx, params.accountId);
     }
     if (sourceMode.mode !== params.toMode) {
+        await clearScopedWorkflowOriginReportsInTx(tx, { session: { accountId: params.accountId } });
         // Lookup equality belongs to the source mode; retaining a Plain tag after conversion would expose its identity.
         await tx.automationRun.updateMany({
             where: { accountId: params.accountId, repositoryWorkflowLookupKey: { not: null } },
