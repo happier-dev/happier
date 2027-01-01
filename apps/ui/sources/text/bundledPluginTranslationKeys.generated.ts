@@ -12910,6 +12910,14 @@ export type BundledPluginTranslationKey =
     | 'settingsAgents.plugins.claude.fields.claudeUnifiedTerminalQuestionResponseLocation.options.terminal_only.title'
     | 'settingsAgents.plugins.claude.fields.claudeUnifiedTerminalQuestionResponseLocation.subtitle'
     | 'settingsAgents.plugins.claude.fields.claudeUnifiedTerminalQuestionResponseLocation.title'
+    | 'settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.options.allow_once.subtitle'
+    | 'settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.options.allow_once.title'
+    | 'settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.options.ask.subtitle'
+    | 'settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.options.ask.title'
+    | 'settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.options.deny.subtitle'
+    | 'settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.options.deny.title'
+    | 'settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.subtitle'
+    | 'settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.title'
     | 'settingsAgents.plugins.claude.sessionRetention.accountRevisionConflict'
     | 'settingsAgents.plugins.claude.sessionRetention.accountWriteFailed'
     | 'settingsAgents.plugins.claude.sessionRetention.applied'
@@ -25904,6 +25912,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "settingsAgents.plugins.claude.fields.claudeUnifiedTerminalQuestionResponseLocation.options.terminal_only.title",
   "settingsAgents.plugins.claude.fields.claudeUnifiedTerminalQuestionResponseLocation.subtitle",
   "settingsAgents.plugins.claude.fields.claudeUnifiedTerminalQuestionResponseLocation.title",
+  "settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.options.allow_once.subtitle",
+  "settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.options.allow_once.title",
+  "settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.options.ask.subtitle",
+  "settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.options.ask.title",
+  "settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.options.deny.subtitle",
+  "settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.options.deny.title",
+  "settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.subtitle",
+  "settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.title",
   "settingsAgents.plugins.claude.sessionRetention.accountRevisionConflict",
   "settingsAgents.plugins.claude.sessionRetention.accountWriteFailed",
   "settingsAgents.plugins.claude.sessionRetention.applied",

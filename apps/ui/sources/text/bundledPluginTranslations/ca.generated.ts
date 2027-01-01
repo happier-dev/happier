@@ -12910,6 +12910,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "settingsAgents.plugins.claude.fields.claudeUnifiedTerminalQuestionResponseLocation.options.terminal_only.title": "Només terminal",
   "settingsAgents.plugins.claude.fields.claudeUnifiedTerminalQuestionResponseLocation.subtitle": "Tria on respondre preguntes durant les sessions de terminal unificat.",
   "settingsAgents.plugins.claude.fields.claudeUnifiedTerminalQuestionResponseLocation.title": "Respondre preguntes",
+  "settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.options.allow_once.subtitle": "Aprova cada ordre que coincideixi una sola vegada. L’ordre s’executa sense revisió.",
+  "settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.options.allow_once.title": "Aprova automàticament",
+  "settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.options.ask.subtitle": "Mostra la sol·licitud i espera la teva decisió.",
+  "settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.options.ask.title": "Pregunta’m",
+  "settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.options.deny.subtitle": "Rebutja la sol·licitud sense preguntar-te.",
+  "settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.options.deny.title": "Denega automàticament",
+  "settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.subtitle": "S’aplica quan Happier reconeix una comprovació de seguretat de Claude en suprimir fitxers en una sessió YOLO que fa servir l’Agent SDK.",
+  "settingsAgents.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.title": "Comprovacions de seguretat en suprimir fitxers",
   "settingsAgents.plugins.claude.sessionRetention.accountRevisionConflict": "El mínim del compte ha canviat. Revisa el valor actual abans de tornar a desar.",
   "settingsAgents.plugins.claude.sessionRetention.accountWriteFailed": "No s’ha pogut desar el mínim del compte. Torna-ho a provar.",
   "settingsAgents.plugins.claude.sessionRetention.applied": "Configurat",
@@ -13024,11 +13032,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
     ],
     [
       12876,
-      12936
+      12944
     ],
     [
-      12978,
-      12981
+      12986,
+      12989
     ]
   ],
   "happier.agent.codebuddy": [
@@ -13045,8 +13053,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       12865
     ],
     [
-      12937,
-      12937
+      12945,
+      12945
     ]
   ],
   "happier.agent.codex": [
@@ -13063,8 +13071,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       2253
     ],
     [
-      12952,
-      12953
+      12960,
+      12961
     ]
   ],
   "happier.agent.copilot": [
@@ -13105,8 +13113,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       12867
     ],
     [
-      12938,
-      12938
+      12946,
+      12946
     ]
   ],
   "happier.agent.droid": [
@@ -13219,8 +13227,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       592
     ],
     [
-      12939,
-      12943
+      12947,
+      12951
     ]
   ],
   "happier.agent.pi": [
@@ -13229,8 +13237,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       8151
     ],
     [
-      12944,
-      12951
+      12952,
+      12959
     ]
   ],
   "happier.analytics-views": [
@@ -13369,8 +13377,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       3195
     ],
     [
-      12982,
-      12989
+      12990,
+      12997
     ]
   ],
   "happier.design": [
@@ -14173,8 +14181,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       5804
     ],
     [
-      12954,
-      12970
+      12962,
+      12978
     ]
   ],
   "happier.voice.google": [
@@ -14187,8 +14195,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       7214
     ],
     [
-      12971,
-      12972
+      12979,
+      12980
     ]
   ],
   "happier.voice.openai": [
@@ -14201,8 +14209,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       8140
     ],
     [
-      12973,
-      12974
+      12981,
+      12982
     ]
   ],
   "happier.voice.openai-compat": [
@@ -14215,8 +14223,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       8150
     ],
     [
-      12975,
-      12976
+      12983,
+      12984
     ]
   ],
   "happier.voice.xai": [
@@ -14229,8 +14237,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       12849
     ],
     [
-      12977,
-      12977
+      12985,
+      12985
     ]
   ]
 });

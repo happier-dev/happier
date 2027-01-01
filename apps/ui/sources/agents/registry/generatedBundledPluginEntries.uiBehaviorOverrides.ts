@@ -1235,7 +1235,8 @@ const CLAUDE_PREDECESSOR_MESSAGE_META_DEFAULTS = {
   "claudeUnifiedTerminalPermissionResponseLocation": "app_and_terminal",
   "claudeUnifiedTerminalQuestionResponseLocation": "app_and_terminal",
   "claudeUnifiedTerminalResumeChoice": "ask_every_time",
-  "claudeUnifiedTerminalWorkspaceTrust": "ask_every_time"
+  "claudeUnifiedTerminalWorkspaceTrust": "ask_every_time",
+  "claudeYoloRemovalSafetyPolicy": "ask"
 } as const;
 
 export type BundledAgentPredecessorMessageMetaWriter = Readonly<{

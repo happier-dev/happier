@@ -70,7 +70,7 @@ export type SessionAccessActionInputById = {
     };
     readonly "session.public_link.create": {
         sessionId: string;
-        expiresAt?: number | undefined;
+        expiresAt?: null | number | undefined;
         maxUses?: number | undefined;
         isConsentRequired?: boolean | undefined;
         networkOff?: boolean | undefined;

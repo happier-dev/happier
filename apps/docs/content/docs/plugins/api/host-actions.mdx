@@ -2154,7 +2154,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `artifact.public_link.create`
 
-**Create document link** — Create an anonymous or signed-in link to a document.
+**Create document link** — Create an anonymous or signed-in link to a document. A new public link ends after 7 days unless you name another end. Pass null for no end.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -2166,7 +2166,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `preserveExisting` (boolean): Keep the link that is already there
 - `artifactId` (text, required): Artifact id
-- `expiresAt` (integer): Expires at
+- `expiresAt` (json): Expires at — A new public link ends after 7 days unless you name another end. Pass null for no end.
 - `maxUses` (integer): Max uses
 - `isConsentRequired` (boolean): Is consent required
 - `designSourceArtifactId` (text): Design source artifact id
@@ -26012,7 +26012,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.public_link.create`
 
-**Create Session public link** — No additional description is published.
+**Create Session public link** — Make a link that lets anyone who has it read a session. A new public link ends after 7 days unless you name another end. Pass null for no end.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `optional` result; `deferred` flow.
@@ -26024,7 +26024,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `sessionId` (text, required): Session id
 - `recipientAccountId` (text): Recipient account id
-- `expiresAt` (number): Expires at
+- `expiresAt` (json): Expires at — A new public link ends after 7 days unless you name another end. Pass null for no end.
 - `maxUses` (integer): Max uses
 - `isConsentRequired` (boolean): Is consent required
 - `networkOff` (boolean): Network off
