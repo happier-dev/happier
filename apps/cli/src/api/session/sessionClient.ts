@@ -7576,14 +7576,19 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     /** `cause` is why the Run ended, when that is what keeps it from taking the message. */
-    async blockExecutionRunPendingDelivery(runId: string, localId: string, cause?: SessionRuntimeIssueV1): Promise<boolean> {
+    async blockExecutionRunPendingDelivery(
+        runId: string,
+        localId: string,
+        cause?: SessionRuntimeIssueV1,
+        reason: 'session_input_target_unavailable' | 'delivery_outcome_uncertain' = 'session_input_target_unavailable',
+    ): Promise<boolean> {
         const result = await blockPendingExecutionRunDelivery({
             signal: this.socketAckAbortController.signal,
             socket: this.socket,
             sessionId: this.sessionId,
             recipient: { kind: 'execution_run', runId },
             localId,
-            reason: 'session_input_target_unavailable',
+            reason,
             ...(cause ? { runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(cause) } : {}),
         });
         if (result.pendingQueueState && this.materializationRuntime.applyPendingQueueState(result.pendingQueueState)) {

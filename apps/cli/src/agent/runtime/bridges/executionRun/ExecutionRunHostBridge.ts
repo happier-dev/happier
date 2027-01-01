@@ -666,6 +666,10 @@ type ExecutionRunTurnInput = Readonly<{
     observe: (outcome: SessionProviderInputOutcome) => void;
   }>;
 }>;
+type StoppedRunClaims = Readonly<{ reopenedLocalId: string | undefined }>;
+type PendingRunInputReturn = 'caller' | 'before_close' | StoppedRunClaims;
+type ReturnLostClaims = boolean | StoppedRunClaims;
+
 type InterruptedInputContinuation = 'resume' | 'restart_input';
 type RequestedTurnInput = ExecutionRunTurnInput & Readonly<{
   requestedBy: ExecutionRunRequestedBy;
@@ -1856,7 +1860,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     });
   }
 
-  private returnWaitingRunInputs(runId: string, returnLostClaims?: boolean): void {
+  private returnWaitingRunInputs(runId: string, returnLostClaims?: ReturnLostClaims): void {
     void this.reconcilePendingExecutionRunTarget(runId, { returnLostClaims }).catch(() => {
       logger.warn('[EXECUTION RUN] Waiting messages of a finished Run could not be returned', { runId });
     });
@@ -4305,7 +4309,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     },
     toolResult: { output: any; isError?: boolean; meta?: Record<string, unknown> },
     structuredMeta?: ExecutionRunStructuredMeta,
-    pendingReturn?: 'caller' | 'before_close',
+    pendingReturn?: PendingRunInputReturn,
   ): Promise<void> {
     await runInExecutionRunTranscriptSecretScope(this.readRunTranscriptSecrets(runId),
       () => this.finishRunInRunSecretScope(runId, next, toolResult, structuredMeta, pendingReturn));
@@ -4349,7 +4353,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     },
     toolResult: { output: any; isError?: boolean; meta?: Record<string, unknown> },
     structuredMeta?: ExecutionRunStructuredMeta,
-    pendingReturn?: 'caller' | 'before_close',
+    pendingReturn?: PendingRunInputReturn,
   ): Promise<void> {
     let terminalTransitionClaimed = false;
     const reportArtifacts = this.reportArtifacts;
@@ -4441,7 +4445,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
               logger.warn('[EXECUTION RUN] Waiting messages of a finished Run could not be returned', { runId });
             });
           } else if (pendingReturn !== 'caller') {
-            this.returnWaitingRunInputs(runId);
+            this.returnWaitingRunInputs(runId, pendingReturn);
           }
         }
         void this.emitLifecycleHookEvent({
@@ -6633,10 +6637,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
    * authority. A failed registry read or transient resume failure leaves the rows queued.
    *
    * A return scheduled by this host uses its own Run state and skips ordinary-input recovery.
-   * `returnLostClaims` also gives back what the Home handed out but this host never received. Only a Run whose
-   * whole life was in this process may ask for it: after a restart the Agent may have taken such a message.
+   * Returning all lost claims as unsent requires evidence from this process. On explicit Stop, the refused
+   * rejoin input has that evidence. Other claims without local custody have an uncertain outcome.
    */
-  async reconcilePendingExecutionRunTarget(runId: string, options?: Readonly<{ returnLostClaims?: boolean }>): Promise<void> {
+  async reconcilePendingExecutionRunTarget(runId: string, options?: Readonly<{ returnLostClaims?: ReturnLostClaims }>): Promise<void> {
     const returningWaitingInputs = options !== undefined;
     const retained = returningWaitingInputs ? undefined : await this.recoverRetainedRun(runId);
     // The durable wait owns the next input. Its replay opens the controller and
@@ -6665,7 +6669,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private async reconcileExecutionRunPendingDeliveries(
     runId: string,
     absentFromRegistry: boolean,
-    options?: Readonly<{ returnLostClaims?: boolean }>,
+    options?: Readonly<{ returnLostClaims?: ReturnLostClaims }>,
     releasePreparationBinding?: () => boolean,
   ): Promise<void> {
     const returningWaitingInputs = options !== undefined;
@@ -6676,8 +6680,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     ) return;
 
     const statuses = await host.listExecutionRunPendingDeliveryStatuses(runId);
+    const returnLostClaims = options?.returnLostClaims;
+    const stoppedClaims = typeof returnLostClaims === 'object' ? returnLostClaims : undefined;
     const queued = statuses.filter((entry) => entry.status === 'queued'
-      || options?.returnLostClaims === true && entry.status === 'delivering' && host.hasPendingProviderInput?.(entry.localId) === false);
+      || (returnLostClaims === true || stoppedClaims !== undefined) && entry.status === 'delivering'
+        && host.hasPendingProviderInput?.(entry.localId) === false);
     if (queued.length === 0) {
       releasePreparationBinding?.();
       return;
@@ -6794,7 +6801,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     for (const entry of queued) {
       if ((waitingForNativeExit && (isExplicitRecovery(entry) || isLateReturn(entry)))
         || (reportsHeld && (isQueuedRunPersonMessage(entry) || isLateReturn(entry)))) continue;
-      await block(entry.localId);
+      if (stoppedClaims && entry.status === 'delivering' && entry.localId !== stoppedClaims.reopenedLocalId) {
+        await host.blockExecutionRunPendingDelivery(runId, entry.localId, undefined, 'delivery_outcome_uncertain');
+      } else {
+        await block(entry.localId);
+      }
     }
   }
 
@@ -7265,6 +7276,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         if (childId && this.runs.get(childId)?.status === 'running') await this.stopWithIntent(childId, intent);
         await custody.settled;
       }
+      // Releasing the controller also retires its rejoin binding. Carry its exact
+      // before-effect refusal into the existing terminal Pending return.
+      const pendingReturn = intent === 'session_closed' ? 'before_close'
+        : intent === 'explicit_stop' && run?.runClass === 'long_lived'
+          ? { reopenedLocalId: this.reopeningPendingInput.get(runId)?.localId } : undefined;
       const result = await stopExecutionRun({
         runId,
         intent: intent === 'session_closed' ? 'explicit_stop' : intent,
@@ -7291,7 +7307,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         voiceAgentManager: this.voiceAgentManager,
         getNowMs: this.getNowMs,
         finishRun: (id, status, result, meta) =>
-          this.finishRun(id, status, result, meta, intent === 'session_closed' ? 'before_close' : undefined),
+          this.finishRun(id, status, result, meta, pendingReturn),
         onPublicStateUpdated: (updatedRunId) => this.emitPublicStateUpdated(updatedRunId),
         ...(intent === 'session_closed' ? {} : {
           onStopped: async (run: ExecutionRunState) => await this.emitLifecycleHookEvent({

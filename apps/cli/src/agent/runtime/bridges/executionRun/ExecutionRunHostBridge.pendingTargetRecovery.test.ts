@@ -304,7 +304,8 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
     readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];
   }, reviewComments?: ReturnType<typeof createReviewRunCommentService>, runtimeAccountId = resolution?.runtimeAccountId,
   resolveComposerAttachmentForDispatch?: NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['resolveComposerAttachmentForDispatch'],
-  returnHome?: { credentials: StoredCredentials; origin: string }) {
+  returnHome?: { credentials: StoredCredentials; origin: string },
+  checkConnectedServicesGenerationCurrent?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['checkConnectedServicesGenerationCurrent']) {
   const reviewer = reviewerRole ? resolveExecutionRunRoleV1({ roleId: 'reviewer',
     accountRoleOverrides: { status: 'ready', overrides: {} } }) : undefined;
   if (reviewerRole && !reviewer) throw new Error('Expected the reviewer role');
@@ -340,6 +341,7 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
   });
   const manager = new ExecutionRunHostBridge({
     ...(reviewComments ? { reviewComments } : {}),
+    checkConnectedServicesGenerationCurrent,
     ...(resolution ? { resolveExecutionRunProfileCatalog: async () => resolution } : {}),
     ...(runtimeAccountId ? { runtimeAccountId } : {}),
     ...(onPublicStateUpdated ? { onPublicStateUpdated } : {}),
@@ -1334,6 +1336,109 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       }
     } finally { await home.close(); }
   }, 50_000);
+
+  it.each(['Home returns 503 during rejoin', 'Home stays available', 'the replacement Agent accepts', 'the claim has no local outcome'] as const)(
+    'settles a claimed message when stopping a long-lived Run after account rotation: %s', async scenario => {
+      const home = await createProtectedFirstInputHomeHarness();
+      const deliverReplacementClaim = Promise.withResolvers<void>();
+      const localId = 'waiting-after-rotation';
+      const accepted = scenario === 'the replacement Agent accepts';
+      const unknown = scenario === 'the claim has no local outcome';
+      let generationChecks = 0;
+      try {
+        const session = await home.createSession('', { enqueueImmediately: false, pairedTerminal: true,
+          executionRunPending: true, hostReturnedAnswers: true,
+          async deliverSocketReply({ event, response }) {
+            if (!accepted && (unknown || generationChecks > 0) && event === SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2
+              && response && typeof response === 'object' && 'message' in response
+              && response.message && typeof response.message === 'object' && 'localId' in response.message
+              && response.message.localId === localId) {
+              await deliverReplacementClaim.promise;
+            }
+            return response;
+          },
+        });
+        const homeGet = vi.mocked(axios.get).getMockImplementation()!;
+        const http = vi.spyOn(axios, 'get');
+        const { sessionId } = session;
+        const { manager, runs } = createHarness(false, false, undefined, sessionId, session.client,
+          undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+          async () => ({ current: ++generationChecks > 1 }));
+        session.client['executionRunPendingTargetListeners'].clear();
+        const native = createNativeSessionBoundary(() => 'provider-run');
+        nativeOpen.mockImplementation(request => native.open(request));
+        try {
+          const { runId } = await manager.start({ sessionId, cwd: directory, instructions: 'starter', intent: 'agent',
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', localInputId: 'start-starter' });
+          await vi.waitFor(() => expect(native.inputs.map(input => input.inputIds)).toEqual([['start-starter']]), { timeout: 5000 });
+          native.complete('Initial answer');
+          await vi.waitFor(() => expect(manager.getPublic(runId)).toMatchObject({
+            status: 'running', turnInFlight: false, inputTurns: { last: { state: 'completed' } },
+          }), { timeout: 5000 });
+          const run = runs.get(runId)!;
+          if (!unknown) runs.set(runId, { ...run, launch: { ...run.launch, cwd: directory,
+            connectedServicesRegistration: { runKey: runId, materializationKey: 'before-rotation' },
+          } });
+          expect(await session.client.enqueueSessionUserMessageWithDisposition({ localId, text: localId,
+            recipient: { kind: 'execution_run', runId }, requestedAction: { v: 1, kind: 'enqueue' },
+          })).toMatchObject({ status: 'accepted' });
+
+          if (accepted) {
+            await vi.waitFor(async () => expect(
+              await session.client.readDurableProviderInputAcceptanceV1(localId, runId),
+            ).toBe('accepted'), { timeout: 8000 });
+          } else {
+            await vi.waitFor(async () => {
+              if (!unknown) expect(generationChecks).toBeGreaterThan(0);
+              expect(session.client.hasPendingProviderInput(localId)).toBe(false);
+              expect(await session.readPending()).toEqual([expect.objectContaining({ localId, deliveryState: 'delivering' })]);
+              expect(native.inputs.map(input => input.inputIds)).toEqual([['start-starter']]);
+            }, { timeout: 8000 });
+          }
+
+          let readsWhileAway = 0;
+          let away = scenario === 'Home returns 503 during rejoin';
+          const pendingPath = `/v2/sessions/${sessionId}/execution-runs/${runId}/pending`;
+          http.mockImplementation(async (url, ...args) => {
+            if (away && new URL(String(url)).pathname === pendingPath) {
+              readsWhileAway++;
+              throw Object.assign(new Error('Home is unavailable'), { isAxiosError: true, response: { status: 503 } });
+            }
+            return await homeGet(url, ...args);
+          });
+          if (away) {
+            await expect(manager.reconcilePendingExecutionRunTarget(runId)).rejects.toMatchObject({ response: { status: 503 } });
+          }
+          expect(await manager.stop(runId, manager.get(runId), { stoppedByPerson: true })).toMatchObject({ ok: true });
+          expect(manager.getPublic(runId)).toMatchObject({ status: 'cancelled' });
+          if (away) {
+            await vi.waitFor(() => expect(readsWhileAway).toBeGreaterThan(1));
+            expect(await session.readPending()).toEqual([expect.objectContaining({ localId, deliveryState: 'delivering' })]);
+          }
+          away = false;
+          deliverReplacementClaim.resolve();
+          if (accepted) {
+            expect(await session.client.readDurableProviderInputAcceptanceV1(localId, runId)).toBe('accepted');
+            expect(await session.readPending()).toEqual([]);
+            expect(native.inputs.map(input => input.inputIds)).toEqual([['start-starter'], [localId]]);
+            expect(session.packets.filter(packet => packet.event === SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2)).toEqual([]);
+          } else {
+            await vi.waitFor(async () => expect(await session.readPending()).toEqual([expect.objectContaining({ localId,
+              deliveryState: 'blocked', deliveryBlockedReason: unknown ? 'delivery_outcome_uncertain' : 'session_input_target_unavailable',
+            })]), { timeout: 8000 });
+            await manager.reconcilePendingExecutionRunTarget(runId);
+            expect(native.inputs.map(input => input.inputIds)).toEqual([['start-starter']]);
+          }
+        } finally {
+          deliverReplacementClaim.resolve();
+          http.mockImplementation(homeGet);
+          await manager.dispose();
+          await session.close();
+        }
+      } finally { await home.close(); }
+    }, 40_000,
+  );
 
   it('leaves a resting bounded Run closed when its queued return was removed before claim, including after reconnect', async () => {
     const harness = createHarness();
