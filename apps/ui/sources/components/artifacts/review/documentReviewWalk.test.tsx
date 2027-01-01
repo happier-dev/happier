@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Dimensions } from 'react-native';
 import { ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1, type ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { captureDocPassageV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { openStoredReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/content';
@@ -93,7 +94,7 @@ async function openLetter(input: Readonly<{ name: string; newest: 2 | 3; bodyVer
     const makeReview = (reviewId: string, reviewRounds: readonly Record<string, unknown>[]) => {
         const artifact = plain(reviewId, { kind: 'review.v1', v: 1, reviewId, title: 'Letter' }, JSON.stringify({ v: 1, rounds: reviewRounds }), 1);
         // Review reads carry the Artifact without the hints its own list adds.
-        const contentArtifact = projectArtifactBoundaryReadRow(artifact);
+        const contentArtifact = ArtifactHttpReadV1Schema.parse(projectArtifactBoundaryReadRow(artifact));
         const last = reviewRounds.at(-1) ?? { state: 'completed', ordinal: 1, finishedAt: 2 };
         const row = { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'document', sourceKind: 'direct', state: last.state,
             currentRoundOrdinal: last.ordinal, startedAt: 1, finishedAt: last.finishedAt, createdAt: 1, updatedAt: 2, counts: { total: 3, needsDecision: 3 } };
