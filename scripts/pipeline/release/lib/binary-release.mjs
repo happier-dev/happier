@@ -11,7 +11,6 @@ import { createGzip } from 'node:zlib';
 import '../../../../packages/cli-common/registerSourceRuntime.mjs';
 import { resolveTarCreateArgs } from './archive-tar-options.mjs';
 import { fileSha256 } from './artifact-checksums.mjs';
-import { prepareMinisignSecretKeyFile } from './minisign-secret-key.mjs';
 import { parseArgs, releaseControlNodeArgs } from './release-script-arguments.mjs';
 
 const { listPublicReleaseRingCatalogEntries, normalizePublicReleaseRingId } = await import('@happier-dev/release-runtime/releaseRings');
@@ -46,7 +45,7 @@ export {
   SERVER_BINARY_DEFAULT_EXTERNALS,
 };
 export { fileSha256 } from './artifact-checksums.mjs';
-export { prepareMinisignSecretKeyFile } from './minisign-secret-key.mjs';
+export { signReleaseFile } from './minisign-sign.mjs';
 export { parseArgs } from './release-script-arguments.mjs';
 
 export const RELEASE_CHANNELS = new Set(listPublicReleaseRingCatalogEntries().map((entry) => entry.id));
@@ -654,38 +653,6 @@ export async function writeChecksumsFile({ product, version, artifacts, outDir }
   await writeFile(checksumsPath, `${lines.join('\n')}\n`, 'utf-8');
   return checksumsPath;
 }
-
-export async function maybeSignFile({ path, trustedComment = '' }) {
-  const sigPath = `${path}.minisig`;
-  const keyRaw = String(process.env.MINISIGN_SECRET_KEY ?? '').trim();
-  await rm(sigPath, { force: true });
-  if (!keyRaw) return null;
-  if (!commandExists('minisign')) {
-    throw new Error('[release] MINISIGN_SECRET_KEY is set but minisign is not installed');
-  }
-  const preparedKey = await prepareMinisignSecretKeyFile(keyRaw);
-  const hasPassphrase = Object.prototype.hasOwnProperty.call(process.env, 'MINISIGN_PASSPHRASE');
-  const passphrase = String(process.env.MINISIGN_PASSPHRASE ?? '');
-  const keyPath = preparedKey.path;
-  const args = ['-S', '-s', keyPath, '-m', path, '-x', sigPath];
-  if (trustedComment) {
-    args.push('-t', trustedComment);
-  }
-  try {
-    await execOrThrow('minisign', args, {
-      stdio: ['pipe', 'inherit', 'inherit'],
-      // Support empty passphrases (operators sometimes intentionally leave the key unencrypted).
-      // If the env var is present, always feed a newline to avoid minisign prompting/hanging.
-      input: hasPassphrase ? `${passphrase}\n` : undefined,
-    });
-  } finally {
-    if (preparedKey.temp) {
-      await rm(preparedKey.cleanupPath ?? keyPath, { recursive: true, force: true });
-    }
-  }
-  return sigPath;
-}
-
 
 export function readVersionFromPackageJson(path) {
   const raw = JSON.parse(readFileSync(path, 'utf-8'));

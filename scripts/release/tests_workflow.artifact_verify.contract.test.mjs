@@ -17,7 +17,7 @@ test('release-npm leaves signed CLI binary assets to the dedicated binary publis
 
   assert.doesNotMatch(
     raw,
-    /release-prepare-binary-assets|MINISIGN_|bootstrap-minisign/,
+    /release-prepare-binary-assets|MINISIGN2?_|bootstrap-minisign/,
     'npm package preparation must not sign or prepare the separately published CLI binary release',
   );
   assert.match(raw, /node scripts\/pipeline\/run\.mjs npm-release[\s\S]*?--mode pack/);

@@ -245,6 +245,13 @@ function candidateStandaloneCliRecord({
       sha256: 'a'.repeat(64),
       filePath: join(root, `checksums-happier-v${version}.txt.minisig`),
     },
+    signature2: {
+      kind: 'minisign-signature',
+      fileName: `checksums-happier-v${version}.txt.minisig2`,
+      sizeBytes: 31,
+      sha256: 'd'.repeat(64),
+      filePath: join(root, `checksums-happier-v${version}.txt.minisig2`),
+    },
     notarization: ['darwin-x64', 'darwin-arm64'].map((target, index) => ({
       target,
       evidence: {
@@ -2903,6 +2910,14 @@ test('candidate admission rejects an incomplete native matrix before artifact ve
       },
       expected: /exact bound checksums-happier.*minisig/u,
     },
+    {
+      label: 'missing minisign 2 binding',
+      manifest: {
+        ...baseManifest,
+        standaloneCli: { ...completeStandaloneCli, signature2: null },
+      },
+      expected: /exact bound checksums-happier.*minisig2/u,
+    },
   ];
   for (const { label, manifest, expected } of invalidManifests) {
     let artifactVerificationCalled = false;
@@ -3758,6 +3773,7 @@ test('complete candidate capture rewrites and reloads every real filesystem arti
       '',
     ].join('\n'));
     const signatureBytes = Buffer.from('test-minisign-signature\n');
+    const signature2Bytes = Buffer.from('test-minisign-2-signature\n');
     await Promise.all([
       writeFile(sdkPath, sdkBytes),
       writeFile(pluginUiPath, pluginUiBytes),
@@ -3769,6 +3785,7 @@ test('complete candidate capture rewrites and reloads every real filesystem arti
       ...evidenceInputs.map(({ fileName, bytes }) => writeFile(join(nativeRoot, fileName), bytes)),
       writeFile(join(nativeRoot, `checksums-happier-v${version}.txt`), checksumBytes),
       writeFile(join(nativeRoot, `checksums-happier-v${version}.txt.minisig`), signatureBytes),
+      writeFile(join(nativeRoot, `checksums-happier-v${version}.txt.minisig2`), signature2Bytes),
     ]);
     const installers = Object.fromEntries(installerInputs.map(([field, kind, fileName, bytes]) => [
       field,
@@ -3827,6 +3844,13 @@ test('complete candidate capture rewrites and reloads every real filesystem arti
           sha256: sha256(signatureBytes),
           filePath: join(nativeRoot, `checksums-happier-v${version}.txt.minisig`),
         },
+        signature2: {
+          kind: 'minisign-signature',
+          fileName: `checksums-happier-v${version}.txt.minisig2`,
+          sizeBytes: signature2Bytes.length,
+          sha256: sha256(signature2Bytes),
+          filePath: join(nativeRoot, `checksums-happier-v${version}.txt.minisig2`),
+        },
         notarization: evidenceInputs.map(({ target, fileName, bytes }) => ({
           target,
           evidence: {
@@ -3866,6 +3890,7 @@ test('complete candidate capture rewrites and reloads every real filesystem arti
       ...sourceCandidate.standaloneCli.archives.map(({ archivePath }) => archivePath),
       sourceCandidate.standaloneCli.checksums.filePath,
       sourceCandidate.standaloneCli.signature.filePath,
+      sourceCandidate.standaloneCli.signature2.filePath,
       ...sourceCandidate.standaloneCli.notarization.map(({ evidence }) => evidence.filePath),
     ];
     const reloadedPaths = [
@@ -3878,6 +3903,7 @@ test('complete candidate capture rewrites and reloads every real filesystem arti
       ...reloaded.standaloneCli.archives.map(({ archivePath }) => archivePath),
       reloaded.standaloneCli.checksums.filePath,
       reloaded.standaloneCli.signature.filePath,
+      reloaded.standaloneCli.signature2.filePath,
       ...reloaded.standaloneCli.notarization.map(({ evidence }) => evidence.filePath),
     ];
     assert.equal(reloaded.standaloneCli.archives.length, 5);

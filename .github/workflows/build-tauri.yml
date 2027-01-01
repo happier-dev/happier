@@ -589,6 +589,7 @@ jobs:
           cargo test --locked --manifest-path apps/ui/src-tauri/Cargo.toml
           --test background_command_test --test build_support_test
           --test capture_permissions_test --test desktop_uninstall_test
+          --test updater_signature_test
 
       - name: Build desktop candidate binary
         env:
@@ -746,9 +747,10 @@ jobs:
             --ui-dir "apps/ui" \
             --candidate-dir "dist/tauri/candidate/${PLATFORM_KEY}"
 
-      - name: Validate updater public key (production)
-        if: inputs.environment == 'production'
-        run: node scripts/pipeline/run.mjs tauri-validate-updater-pubkey --config-path apps/ui/src-tauri/tauri.conf.json
+      - name: Validate updater public key
+        env:
+          RELEASE_ENVIRONMENT: ${{ inputs.environment }}
+        run: node scripts/pipeline/run.mjs tauri-validate-updater-pubkey --environment "$RELEASE_ENVIRONMENT"
 
       - name: Check private signing availability
         id: signing
@@ -1004,6 +1006,8 @@ jobs:
           UI_VERSION: ${{ needs.resolve_source.outputs.ui_version }}
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           MINISIGN_PASSPHRASE: ${{ secrets.MINISIGN_PASSPHRASE }}
+          MINISIGN2_SECRET_KEY: ${{ secrets.MINISIGN2_SECRET_KEY }}
+          MINISIGN2_PASSPHRASE: ${{ secrets.MINISIGN2_PASSPHRASE }}
         run: |
           set -euo pipefail
           node scripts/pipeline/run.mjs tauri-prepare-assets \
@@ -1224,5 +1228,4 @@ jobs:
             --prerelease false \
             --notes="$RELEASE_MESSAGE" \
             --release-message="$RELEASE_MESSAGE" \
-            --repo "$GH_REPO" \
-            --public-key scripts/release/installers/happier-release.pub
+            --repo "$GH_REPO"

@@ -202,7 +202,7 @@ export function resolveMutagenEngineReleaseAssetBundle(params: Readonly<{
     targetTriple,
     archive: asset(`happier-mutagen-v${version}-${targetTriple}.${extension}`),
     checksums: asset(checksumsName),
-    checksumsSig: asset(`${checksumsName}.minisig`),
+    checksumsSig: asset(`${checksumsName}.minisig2`),
   };
 }
 

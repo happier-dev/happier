@@ -21,6 +21,10 @@ export function sha256File(path) {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
 }
 
+/** 0.2 releases have only the first signature; every 0.3 release has both. */
+const cliReleaseSignatureNames = (/** @type {string} */ version) => ['.minisig', ...(version.startsWith('0.2.') ? [] : ['.minisig2'])]
+  .map((suffix) => `checksums-happier-v${version}.txt${suffix}`);
+
 /**
  * The CLI release asset bundle for one platform, named exactly as `resolveReleaseAssetBundle`
  * (`packages/release-runtime/src/assets.ts`) resolves it.
@@ -33,10 +37,12 @@ export function resolveCliReleaseAssetNames({ names, os = 'linux', arch = 'x64' 
   }
   const version = /** @type {string} */ (versions[0]);
   const checksums = `checksums-happier-v${version}.txt`;
-  const required = [checksums, `${checksums}.minisig`, `happier-v${version}-${os}-${arch}.tar.gz`];
+  const signatures = cliReleaseSignatureNames(version);
+  const archive = `happier-v${version}-${os}-${arch}.tar.gz`;
+  const required = [checksums, ...signatures, archive];
   const missing = required.filter((name) => !names.includes(name));
   if (missing.length > 0) throw new Error(`CLI release assets are missing: ${missing.join(', ')}`);
-  return { version, checksums, signature: `${checksums}.minisig`, archive: required[2] };
+  return { version, checksums, signatures, archive };
 }
 
 /**
@@ -47,7 +53,7 @@ export function resolveCliReleaseAssetNames({ names, os = 'linux', arch = 'x64' 
 export function stageCliReleaseAssets({ sourceDir, stageDir }) {
   const bundle = resolveCliReleaseAssetNames({ names: readdirSync(sourceDir) });
   mkdirSync(stageDir, { recursive: true });
-  for (const name of [bundle.checksums, bundle.signature, bundle.archive]) {
+  for (const name of [bundle.checksums, ...bundle.signatures, bundle.archive]) {
     copyFileSync(join(sourceDir, name), join(stageDir, name));
   }
   const expected = readFileSync(join(stageDir, bundle.checksums), 'utf8')
@@ -161,7 +167,7 @@ export async function downloadPinnedCliAssets({ repo, tag, destDir, token }) {
   await downloadReleaseAssets({
     repo,
     tag,
-    names: [checksums, `${checksums}.minisig`, `happier-v${version}-linux-x64.tar.gz`],
+    names: [checksums, ...cliReleaseSignatureNames(version), `happier-v${version}-linux-x64.tar.gz`],
     destDir,
     token,
   });

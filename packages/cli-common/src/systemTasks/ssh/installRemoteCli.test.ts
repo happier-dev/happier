@@ -48,7 +48,7 @@ describe('SSH bootstrap CLI source', () => {
         response.end(JSON.stringify([{ tag_name: 'cli-v0.2.20', draft: false, prerelease: false }]));
       } else {
         response.end(JSON.stringify({ tag_name: 'cli-v0.2.20', assets: [
-          'happier-v0.2.20-linux-x64.tar.gz', 'checksums-happier-v0.2.20.txt', 'checksums-happier-v0.2.20.txt.minisig',
+          'happier-v0.2.20-linux-x64.tar.gz', 'checksums-happier-v0.2.20.txt', 'checksums-happier-v0.2.20.txt.minisig2',
         ].map(name => ({ name, browser_download_url: `https://releases.example/${name}` })) }));
       }
     });

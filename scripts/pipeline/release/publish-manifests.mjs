@@ -77,7 +77,7 @@ async function main() {
     parseArtifactChecksums(checksumsRaw).map((entry) => [entry.name, entry.sha256]),
   );
   const archiveMetadata = parseArtifactArchiveMetadata(checksumsRaw);
-  const checksumsSigName = `checksums-${product}-v${version}.txt.minisig`;
+  const checksumsSigName = `checksums-${product}-v${version}.txt.minisig2`;
   const checksumsSigPresent = entries.includes(checksumsSigName);
   if (!checksumsSigPresent) {
     throw new Error(`[release] minisign signature asset missing: ${checksumsSigName}`);

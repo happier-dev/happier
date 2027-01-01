@@ -113,7 +113,7 @@ describe('createRunnerArtifactAcquisitionSink', () => {
             channel: 'stable',
             url: `${base}/${vector.artifactName}`,
             checksumsUrl: `${base}/checksums.txt`,
-            checksumsSignatureUrl: `${base}/checksums.txt.minisig`,
+            checksumsSignatureUrl: `${base}/checksums.txt.minisig2`,
             sizeBytes: 3,
             entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 1, mode: 0o755 }],
         } as const;

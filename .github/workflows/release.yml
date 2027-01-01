@@ -1717,14 +1717,13 @@ jobs:
           file_count="$(find "$CANDIDATE_DATA_DIR" -mindepth 1 -maxdepth 1 -type f | wc -l | tr -d ' ')"
           products="$(wc -w <<<"$CLI_RELEASE_PRODUCTS" | tr -d ' ')"
           case "$archive_count:$evidence_count:$file_count" in
-            20:8:36|35:14:63|"$((products * 5)):$((products * 2)):$((products * 9))") ;;
+            20:8:40|35:14:70|"$((products * 5)):$((products * 2)):$((products * 10))") ;;
             *) exit 1 ;;
           esac
           test "$(find "$CANDIDATE_DATA_DIR" -mindepth 1 -maxdepth 1 ! -type f | wc -l | tr -d ' ')" = "0"
           node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/verify-artifacts.mjs \
             --artifacts-dir "$CANDIDATE_DATA_DIR" \
             --checksums "$CANDIDATE_DATA_DIR/checksums-happier-v${RELEASE_VERSION}.txt" \
-            --public-key apps/website/public/happier-release.pub \
             --require-all-artifacts-checksummed \
             --require-signature \
             --skip-archive-admission \
@@ -1762,6 +1761,8 @@ jobs:
           CLI_NODE_REQUEST: ${{ needs.admit_cli_graph_node.outputs.request }}
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           MINISIGN_PASSPHRASE: ${{ secrets.MINISIGN_PASSPHRASE }}
+          MINISIGN2_SECRET_KEY: ${{ secrets.MINISIGN2_SECRET_KEY }}
+          MINISIGN2_PASSPHRASE: ${{ secrets.MINISIGN2_PASSPHRASE }}
         run: node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/release-node.mjs
   release_node_verify:
     needs: [admit_cli_graph_node]
@@ -1934,6 +1935,8 @@ jobs:
           RELEASE_NODE_REQUEST: ${{ needs.admit_cli_graph_node.outputs.request }}
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           MINISIGN_PASSPHRASE: ${{ secrets.MINISIGN_PASSPHRASE }}
+          MINISIGN2_SECRET_KEY: ${{ secrets.MINISIGN2_SECRET_KEY }}
+          MINISIGN2_PASSPHRASE: ${{ secrets.MINISIGN2_PASSPHRASE }}
         run: node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/release-node.mjs
 
   release_node_npm:

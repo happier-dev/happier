@@ -192,7 +192,6 @@ export async function runCandidateBinarySmoke(
       manifestPath,
       destinationParent: tmpdir(),
       selection: {
-        installers: ['publicKey'],
         standaloneCli: 'all',
       },
       rmImpl: removeCapturedRootImpl,
@@ -219,8 +218,6 @@ export async function runCandidateBinarySmoke(
           artifactsDir,
           '--checksums',
           candidate.standaloneCli.checksums.filePath,
-          '--public-key',
-          candidate.installers.publicKey.filePath,
         ],
         {
           cwd: REPO_ROOT,

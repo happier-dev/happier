@@ -169,7 +169,7 @@ export async function buildCliBinaryArtifacts(
     refreshCliBinaryArtifactRuntimeAssetBuildManifestImpl,
     packagePreparedTargetBinaryImpl,
     writeChecksumsFileImpl,
-    maybeSignFileImpl,
+    signReleaseFileImpl,
     cleanupTempDirBestEffortImpl = cleanupTempDirBestEffort,
     mkdirImpl = mkdir,
     rmImpl = rm,
@@ -244,8 +244,8 @@ export async function buildCliBinaryArtifacts(
       ?? releaseOwners.packagePreparedTargetBinary;
     const writeChecksums = writeChecksumsFileImpl
       ?? releaseOwners.writeChecksumsFile;
-    const maybeSign = maybeSignFileImpl
-      ?? releaseOwners.maybeSignFile;
+    const signReleaseFile = signReleaseFileImpl
+      ?? releaseOwners.signReleaseFile;
 
     const restorePackageVersion = await patchCliPackageVersion(
       normalizedRepoRoot,
@@ -323,10 +323,10 @@ export async function buildCliBinaryArtifacts(
           product, version: normalizedVersion, outDir: normalizedOutDir,
           artifacts: artifacts.filter((artifact) => artifact.name.startsWith(`${product}-v`)),
         });
-        const componentSignature = await maybeSign({
+        const componentSignatures = await signReleaseFile({
           path: componentChecksums, trustedComment: `${product} ${normalizedVersion} ${normalizedChannel}`,
         });
-        for (const assetPath of [componentChecksums, componentSignature].filter(Boolean)) {
+        for (const assetPath of [componentChecksums, ...Object.values(componentSignatures ?? {})]) {
           artifacts.push({ name: basename(assetPath), path: assetPath, os: 'manifest', arch: product });
         }
       }
@@ -336,7 +336,7 @@ export async function buildCliBinaryArtifacts(
         artifacts,
         outDir: normalizedOutDir,
       });
-      const signaturePath = await maybeSign({
+      const signatures = await signReleaseFile({
         path: checksumsPath,
         trustedComment: `happier ${normalizedVersion} ${normalizedChannel}`,
       });
@@ -353,7 +353,7 @@ export async function buildCliBinaryArtifacts(
           arch: artifact.arch,
         })),
         checksumsPath,
-        signaturePath,
+        ...signatures,
       };
     } catch (error) {
       primaryFailure = error;
@@ -441,6 +441,7 @@ export async function main(
     artifacts: result.artifacts.map((artifact) => artifact.name),
     checksums: result.checksumsPath,
     signature: result.signaturePath,
+    signature2: result.signature2Path,
   };
   logImpl(JSON.stringify(output, null, 2));
 }

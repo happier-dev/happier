@@ -1,6 +1,6 @@
 import http from 'node:http';
 import https from 'node:https';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -12,6 +12,7 @@ import * as tar from 'tar';
 import { prepareFirstPartyComponentPayloadFromGitHubRelease, resolveFirstPartyComponentRelease } from './prepareFirstPartyComponentPayloadFromGitHubRelease.js';
 import { ensureLocalFirstPartyComponentCommand, ensureLocalRelayServerInstallCommand, resolveInstalledLocalFirstPartyCommand } from '../systemTasks/executors/happierJsonExecutor.js';
 import { installVersionedPayload, readInstalledVersionMarkersSync, resolveFirstPartyInstallLayout } from './index.js';
+import { createMinisignTestSigner } from '../../../../scripts/testing/releaseArtifactFixtures.mjs';
 
 const override = 'HAPPIER_FIRST_PARTY_RELEASE_API_BASE_URL';
 const params = { componentId: 'happier-cli', channel: 'stable', os: 'darwin', arch: 'arm64' } as const;
@@ -32,7 +33,7 @@ async function mirror() {
     if (req.url === '/repos/happier-dev/happier/releases/tags/cli-stable') {
       const archive = `happier-v99.0.0-${process.platform}-${process.arch}.${process.platform === 'win32' ? 'zip' : 'tar.gz'}`;
       res.end(JSON.stringify({ assets: [...new Set([
-        'happier-v99.0.0-darwin-arm64.tar.gz', archive, 'checksums-happier-v99.0.0.txt', 'checksums-happier-v99.0.0.txt.minisig',
+        'happier-v99.0.0-darwin-arm64.tar.gz', archive, 'checksums-happier-v99.0.0.txt', 'checksums-happier-v99.0.0.txt.minisig2',
       ])].map((name) => ({ name, browser_download_url: `${baseUrl}/${name}` })) }));
     } else {
       res.end('not signed by the official publisher');
@@ -62,15 +63,11 @@ it('verifies a private release after the authenticated asset API redirects to an
   await tar.c({ cwd: root, file: archivePath, gzip: true }, ['payload']);
   const archive = await readFile(archivePath);
   const checksums = `${createHash('sha256').update(archive).digest('hex')}  ${archiveName}\n`;
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-  const prefix = Buffer.from('45640000000000000000', 'hex');
-  const key = Buffer.concat([prefix, publicKey.export({ type: 'spki', format: 'der' }).subarray(-32)]);
-  const signature = sign(null, Buffer.from(checksums), privateKey);
-  const globalSignature = sign(null, Buffer.concat([signature, Buffer.from('fixture')]), privateKey);
-  const signatureText = `untrusted comment: fixture\n${Buffer.concat([prefix, signature]).toString('base64')}\ntrusted comment: fixture\n${globalSignature.toString('base64')}\n`;
+  const signer = createMinisignTestSigner();
+  const signatureText = signer.sign(checksums);
   const documents = new Map([
     ['checksums-happier-v99.0.0.txt', Buffer.from(checksums)],
-    ['checksums-happier-v99.0.0.txt.minisig', Buffer.from(signatureText)],
+    ['checksums-happier-v99.0.0.txt.minisig2', Buffer.from(signatureText)],
     [archiveName, archive],
   ]);
   const downloads: Array<{ name: string; credentialPresent: boolean }> = [];
@@ -119,7 +116,7 @@ it('verifies a private release after the authenticated asset API redirects to an
   vi.stubEnv(override, undefined);
   const prepared = await prepareFirstPartyComponentPayloadFromGitHubRelease({
     ...params, githubRepo: 'fixture/private', githubToken: 'fixture-private-release',
-    minisignPubkeyFile: `untrusted comment: fixture\n${key.toString('base64')}\n`,
+    minisignPubkeyFile: signer.publicKeyFile,
   });
   cleanups.push(prepared.cleanup);
   expect(await readFile(join(prepared.payloadRoot, 'happier'), 'utf8')).toBe('fixture executable');
@@ -149,7 +146,7 @@ describe('development first-party release mirror', () => {
       const os = process.platform === 'win32' ? 'windows' : process.platform;
       const archive = `happier-server-v${versionId}-${os}-${process.arch}.${os === 'windows' ? 'zip' : 'tar.gz'}`;
       const checksums = `checksums-happier-server-v${versionId}.txt`;
-      res.end(JSON.stringify({ assets: [archive, checksums, `${checksums}.minisig`].map((name) => ({
+      res.end(JSON.stringify({ assets: [archive, checksums, `${checksums}.minisig2`].map((name) => ({
         name, browser_download_url: `${baseUrl}/${name}`,
       })) }));
     });
@@ -198,7 +195,7 @@ describe('development first-party release mirror', () => {
       const os = process.platform === 'win32' ? 'windows' : process.platform;
       const checksums = `checksums-happier-server-v${published}.txt`;
       res.end(req.url?.includes('/releases/tags/') ? JSON.stringify({ assets: [
-        `happier-server-v${published}-${os}-${process.arch}.${os === 'windows' ? 'zip' : 'tar.gz'}`, checksums, `${checksums}.minisig`,
+        `happier-server-v${published}-${os}-${process.arch}.${os === 'windows' ? 'zip' : 'tar.gz'}`, checksums, `${checksums}.minisig2`,
       ].map((name) => ({ name, browser_download_url: `${baseUrl}/${name}` })) }) : 'not signed by the official publisher');
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

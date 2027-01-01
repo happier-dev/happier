@@ -36,7 +36,7 @@ export const COMMAND_HELP_PUBLISH = {
       '--keychain-account <name>',
     ],
     bullets: [
-      'Requires MINISIGN_SECRET_KEY (+ MINISIGN_PASSPHRASE if encrypted).',
+      'Requires MINISIGN_SECRET_KEY and MINISIGN2_SECRET_KEY (+ MINISIGN_PASSPHRASE and MINISIGN2_PASSPHRASE if encrypted).',
       'Publishes a rolling tag (cli-stable/cli-preview/cli-dev) and a versioned tag (cli-vX.Y.Z...).',
     ],
     examples: ['node scripts/pipeline/run.mjs publish-cli-binaries --channel preview --release-message "CLI preview"'],
@@ -58,7 +58,7 @@ export const COMMAND_HELP_PUBLISH = {
       '--keychain-service <name>         (default: happier/pipeline).',
       '--keychain-account <name>',
     ],
-    bullets: ['Requires MINISIGN_SECRET_KEY (+ MINISIGN_PASSPHRASE if encrypted).'],
+    bullets: ['Requires MINISIGN_SECRET_KEY and MINISIGN2_SECRET_KEY (+ MINISIGN_PASSPHRASE and MINISIGN2_PASSPHRASE if encrypted).'],
     examples: ['node scripts/pipeline/run.mjs publish-hstack-binaries --channel preview --release-message "Stack preview"'],
   },
 
@@ -98,7 +98,7 @@ export const COMMAND_HELP_PUBLISH = {
       '--keychain-service <name>         (default: happier/pipeline).',
       '--keychain-account <name>',
     ],
-    bullets: ['Requires MINISIGN_SECRET_KEY (+ MINISIGN_PASSPHRASE if encrypted).'],
+    bullets: ['Requires MINISIGN_SECRET_KEY and MINISIGN2_SECRET_KEY (+ MINISIGN_PASSPHRASE and MINISIGN2_PASSPHRASE if encrypted).'],
     examples: ['node scripts/pipeline/run.mjs publish-server-runtime --channel preview --release-message "Relay server preview"'],
   },
 

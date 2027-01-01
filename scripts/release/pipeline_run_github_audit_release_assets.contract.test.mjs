@@ -19,6 +19,7 @@ test('pipeline release-asset audit accepts a complete envelope and refuses a mis
     'happier-v1.2.3-preview.123.2-linux-x64.tar.gz',
     'checksums-happier-v1.2.3-preview.123.2.txt',
     'checksums-happier-v1.2.3-preview.123.2.txt.minisig',
+    'checksums-happier-v1.2.3-preview.123.2.txt.minisig2',
   ];
   const args = [
     'github-audit-release-assets',
@@ -35,13 +36,13 @@ test('pipeline release-asset audit accepts a complete envelope and refuses a mis
   const res = run([...args, JSON.stringify(assets)]);
 
   assert.equal(res.status, 0, `expected exit 0, got ${res.status} stderr=${res.stderr}`);
-  assert.match(res.stdout, /expected: 3 found: 3/);
+  assert.match(res.stdout, /expected: 4 found: 4/);
   assert.match(res.stdout, /\[pipeline\] OK/);
 
   const missingSignature = run([...args, JSON.stringify(assets.slice(0, -1))]);
   assert.equal(missingSignature.status, 1, missingSignature.stdout);
   assert.match(missingSignature.stderr, /MISSING assets:/);
-  assert.ok(missingSignature.stderr.includes(assets[2]), missingSignature.stderr);
+  assert.ok(missingSignature.stderr.includes(assets[3]), missingSignature.stderr);
   assert.doesNotMatch(missingSignature.stdout, /\[pipeline\] OK/);
 });
 

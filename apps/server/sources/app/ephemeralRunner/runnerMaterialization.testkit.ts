@@ -118,12 +118,12 @@ export function artifactNetwork() {
     const checksums = 'checksums-happier-runner-v0.3.0.txt';
     const files = new Map([
         [`${base}/${checksums}`, zipVector.checksumsText],
-        [`${base}/${checksums}.minisig`, zipVector.signatureFile],
+        [`${base}/${checksums}.minisig2`, zipVector.signatureFile],
         [`${base}/latest.json`, JSON.stringify({
             schemaVersion: 'v1', product: 'happier-runner', channel: 'stable', version: '0.3.0',
             publishedAt: '2026-09-08T00:00:00.000Z',
             records: [{ schemaVersion: 'v1', product: 'happier-runner', channel: 'stable', version: '0.3.0', os: 'linux', arch: 'x64',
-                url: `${base}/${zipVector.artifactName}`, sha256: zipVector.artifactSha256, signature: `${base}/${checksums}.minisig`,
+                url: `${base}/${zipVector.artifactName}`, sha256: zipVector.artifactSha256, signature: `${base}/${checksums}.minisig2`,
                 publishedAt: '2026-09-08T00:00:00.000Z', minSupportedVersion: null, rolloutPercent: 100,
                 critical: false, notesUrl: null, build: { commitSha: 'b'.repeat(40), workflowRunId: '123' },
                 publication: { workflowRunId: '456' } }],
@@ -155,7 +155,7 @@ export function artifactNetwork() {
         channel: 'stable',
         url: `${base}/${zipVector.artifactName}`,
         checksumsUrl: `${base}/${checksums}`,
-        checksumsSignatureUrl: `${base}/${checksums}.minisig`,
+        checksumsSignatureUrl: `${base}/${checksums}.minisig2`,
         sizeBytes: 123,
         entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 100, mode: 0o755 }],
     }]);

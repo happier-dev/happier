@@ -4,9 +4,9 @@ import { mkdtemp, writeFile, readFile, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { maybeSignFile } from '../pipeline/release/lib/binary-release.mjs';
+import { signReleaseFile } from '../pipeline/release/lib/minisign-sign.mjs';
 
-test('maybeSignFile feeds a newline to minisign when MINISIGN_PASSPHRASE is set to an empty string', async () => {
+test('signReleaseFile feeds a newline to minisign when a passphrase is set to an empty string', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'happier-minisign-empty-passphrase-'));
 
   const minisignOutPath = join(dir, 'minisign-stdin.txt');
@@ -25,7 +25,7 @@ test('maybeSignFile feeds a newline to minisign when MINISIGN_PASSPHRASE is set 
       '  exit 4',
       'fi',
       'printf "%s" "${line}" > "${out}"',
-      'exit 0',
+      'while [ "$#" -gt 0 ]; do if [ "$1" = -x ]; then echo signature > "$2"; fi; shift; done',
       '',
     ].join('\n'),
     'utf-8',
@@ -41,8 +41,10 @@ test('maybeSignFile feeds a newline to minisign when MINISIGN_PASSPHRASE is set 
     process.env.PATH = `${dir}:${envSnapshot.PATH ?? ''}`;
     process.env.MINISIGN_SECRET_KEY = 'untrusted comment: minisign secret key\nRWQ....\n';
     process.env.MINISIGN_PASSPHRASE = '';
+    process.env.MINISIGN2_SECRET_KEY = 'untrusted comment: minisign2 secret key\nU0w....\n';
+    process.env.MINISIGN2_PASSPHRASE = '';
 
-    await maybeSignFile({ path: payloadPath });
+    await signReleaseFile({ path: payloadPath });
 
     const stdinLine = await readFile(minisignOutPath, 'utf-8');
     assert.equal(stdinLine, '');

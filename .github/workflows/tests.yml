@@ -4571,6 +4571,8 @@ jobs:
       HAPPIER_EMBEDDED_POLICY_ENV: preview
       MINISIGN_SECRET_KEY: ""
       MINISIGN_PASSPHRASE: ""
+      MINISIGN2_SECRET_KEY: ""
+      MINISIGN2_PASSPHRASE: ""
     defaults:
       run:
         shell: bash

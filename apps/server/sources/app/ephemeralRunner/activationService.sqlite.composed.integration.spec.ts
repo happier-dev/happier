@@ -242,7 +242,7 @@ describe('Runner activation and draft lifecycle', () => {
             channel,
             url: `${releaseUrl}/happier-runner-v${version}-linux-x64.zip`,
             checksumsUrl: `${releaseUrl}/checksums-happier-runner-v${version}.txt`,
-            checksumsSignatureUrl: `${releaseUrl}/checksums-happier-runner-v${version}.txt.minisig`,
+            checksumsSignatureUrl: `${releaseUrl}/checksums-happier-runner-v${version}.txt.minisig2`,
             sizeBytes: 123,
             entries: [{ path: 'happier-runner', kind: 'file' as const, sizeBytes: 100, mode: 0o755 }],
         } satisfies VerifiedRunnerArtifactV1;

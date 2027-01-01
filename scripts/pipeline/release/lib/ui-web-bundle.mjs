@@ -7,7 +7,7 @@ import {
   createDeterministicArchive,
   ensureCleanDir,
   ensureFileExists,
-  maybeSignFile,
+  signReleaseFile,
   writeChecksumsFile,
 } from './binary-release.mjs';
 import { precompressUiWebAssets } from '../../../../apps/stack/scripts/build/precompress_ui_web_assets.mjs';
@@ -153,7 +153,7 @@ export async function createUiWebReleaseArtifacts({ version, distDir, outDir }) 
     artifacts,
     outDir: dest,
   });
-  const signaturePath = await maybeSignFile({
+  const signatures = await signReleaseFile({
     path: checksumsPath,
     trustedComment: `${UI_WEB_PRODUCT} ${v}`,
   });
@@ -164,6 +164,6 @@ export async function createUiWebReleaseArtifacts({ version, distDir, outDir }) 
     outDir: dest,
     artifacts,
     checksums: checksumsPath,
-    signature: signaturePath,
+    ...signatures,
   };
 }

@@ -61,7 +61,7 @@ async function listSourceVersions(dir: string): Promise<string[]> {
     let names: string[];
     try { names = await readdir(dir); } catch { return []; }
     const filenames = new Set(names);
-    return names.flatMap((name) => filenames.has(`${name}.minisig`) ? CHECKSUMS_NAME.exec(name)?.[1] ?? [] : [])
+    return names.flatMap((name) => filenames.has(`${name}.minisig2`) ? CHECKSUMS_NAME.exec(name)?.[1] ?? [] : [])
         .sort((left, right) => right.localeCompare(left, 'en', { numeric: true }));
 }
 
@@ -72,7 +72,7 @@ async function listSourceVersions(dir: string): Promise<string[]> {
 async function readSourceVersion(dir: string, version: string, trustRoots: RunnerArtifactTrustRoots): Promise<SourceVersionPublication> {
     const checksumsName = `checksums-happier-runner-v${version}.txt`;
     const [checksumsText, checksumsSignatureFile] = await Promise.all([
-        readOptionalText(join(dir, checksumsName)), readOptionalText(join(dir, `${checksumsName}.minisig`))]);
+        readOptionalText(join(dir, checksumsName)), readOptionalText(join(dir, `${checksumsName}.minisig2`))]);
     const invalidTargets = new Set<RunnerArtifactTarget>();
     // Unsigned output is a build waiting for the operator, not a publication.
     if (checksumsText === null || checksumsSignatureFile === null) return { checksumsName, artifacts: [], invalidTargets };
@@ -121,7 +121,7 @@ export async function readSourceRunnerPublication(input: Readonly<{
         artifacts: publication.artifacts.map((artifact) => ({
             identity: artifact.identity, channel: input.channel, url: `${base}/${artifact.archiveName}`,
             checksumsUrl: `${base}/${publication.checksumsName}`,
-            checksumsSignatureUrl: `${base}/${publication.checksumsName}.minisig`,
+            checksumsSignatureUrl: `${base}/${publication.checksumsName}.minisig2`,
             sizeBytes: artifact.sizeBytes, entries: artifact.entries,
         })),
     };
@@ -138,7 +138,7 @@ export function registerSourceRunnerPublicationRoutes(app: FastifyInstance): voi
             for (const version of await listSourceVersions(dir)) {
                 const publication = await readSourceVersion(dir, version, trustRoots);
                 if (publication.artifacts.length === 0) continue;
-                if (name === publication.checksumsName || name === `${publication.checksumsName}.minisig`) {
+                if (name === publication.checksumsName || name === `${publication.checksumsName}.minisig2`) {
                     return reply.type('text/plain; charset=utf-8').send(createReadStream(join(dir, name)));
                 }
                 if (publication.artifacts.some((artifact) => artifact.archiveName === name)) {

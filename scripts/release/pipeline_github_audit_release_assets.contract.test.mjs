@@ -30,6 +30,7 @@ test('audit-release-assets fails when expected assets are missing', async () => 
       'happier-v1.2.3-preview.123.2-linux-x64.tar.gz',
       'checksums-happier-v1.2.3-preview.123.2.txt',
       'checksums-happier-v1.2.3-preview.123.2.txt.minisig',
+      'checksums-happier-v1.2.3-preview.123.2.txt.minisig2',
     ]),
   ]);
 
@@ -55,6 +56,7 @@ test('audit-release-assets succeeds when all expected assets are present', async
       'happier-v1.2.3-preview.123.2-linux-arm64.tar.gz',
       'checksums-happier-v1.2.3-preview.123.2.txt',
       'checksums-happier-v1.2.3-preview.123.2.txt.minisig',
+      'checksums-happier-v1.2.3-preview.123.2.txt.minisig2',
     ]),
   ]);
 

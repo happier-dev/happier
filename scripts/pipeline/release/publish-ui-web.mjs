@@ -106,14 +106,17 @@ function ensureMinisign(repoRoot, opts) {
 
 async function preflightMinisignKey({ dryRun }) {
   if (dryRun) return;
-  const keyRaw = String(process.env.MINISIGN_SECRET_KEY ?? '').trim();
-  if (!keyRaw) {
-    fail('[pipeline] MINISIGN_SECRET_KEY is required to publish signed ui-web release artifacts.');
-  }
   const { prepareMinisignSecretKeyFile } = await import('./lib/minisign-secret-key.mjs');
-  const prepared = await prepareMinisignSecretKeyFile(keyRaw);
-  if (prepared.temp) {
-    await rm(prepared.cleanupPath ?? prepared.path, { recursive: true, force: true });
+  const { RELEASE_SIGNATURES } = await import('./lib/minisign-sign.mjs');
+  for (const { keyName } of RELEASE_SIGNATURES) {
+    const keyRaw = String(process.env[keyName] ?? '').trim();
+    if (!keyRaw) {
+      fail(`[pipeline] ${keyName} is required to publish signed ui-web release artifacts.`);
+    }
+    const prepared = await prepareMinisignSecretKeyFile(keyRaw, keyName);
+    if (prepared.temp) {
+      await rm(prepared.cleanupPath ?? prepared.path, { recursive: true, force: true });
+    }
   }
 }
 
@@ -126,28 +129,26 @@ async function finalizePreparedUiWebArtifact({ artifactsDir, version, dryRun }) 
   const archiveName = `happier-ui-web-v${version}-web-any.tar.gz`;
   const archivePath = path.join(artifactsDir, archiveName);
   const checksumsPath = path.join(artifactsDir, `checksums-happier-ui-web-v${version}.txt`);
-  const signaturePath = `${checksumsPath}.minisig`;
   if (dryRun) {
     console.log(`[dry-run] finalize prepared UI-web artifact ${path.relative(process.cwd(), archivePath)}`);
-    return { archivePath, checksumsPath, signaturePath };
+    return;
   }
   const names = fs.readdirSync(artifactsDir).sort();
   if (names.length !== 1 || names[0] !== archiveName) {
     fail(`Prepared UI-web candidate must contain exactly ${archiveName} (found: ${names.join(', ') || '<empty>'}).`);
   }
-  const { maybeSignFile, writeChecksumsFile } = await import('./lib/binary-release.mjs');
+  const { signReleaseFile, writeChecksumsFile } = await import('./lib/binary-release.mjs');
   await writeChecksumsFile({
     product: 'happier-ui-web',
     version,
     artifacts: [{ name: archiveName, path: archivePath, os: 'web', arch: 'any' }],
     outDir: artifactsDir,
   });
-  const signature = await maybeSignFile({
+  const signatures = await signReleaseFile({
     path: checksumsPath,
     trustedComment: `happier-ui-web ${version}`,
   });
-  if (signature !== signaturePath) fail('Prepared UI-web candidate did not produce its required minisign signature.');
-  return { archivePath, checksumsPath, signaturePath };
+  if (!signatures) fail('Prepared UI-web candidate did not produce its required minisign signatures.');
 }
 
 async function main() {
@@ -274,7 +275,6 @@ async function main() {
       '--notes', notes,
       `--release-message=${releaseMessage}`,
       '--repo', repoSlug,
-      '--public-key', 'scripts/release/installers/happier-release.pub',
       ...(dryRun ? ['--dry-run'] : []),
     ], { cwd: repoRoot });
     return;
@@ -306,14 +306,13 @@ async function main() {
   const artifactsDir = withinRepo(repoRoot, 'dist/release-assets/ui-web');
   const checksums = withinRepo(repoRoot, `dist/release-assets/ui-web/checksums-happier-ui-web-v${uiVersion}.txt`);
   const tarball = withinRepo(repoRoot, `dist/release-assets/ui-web/happier-ui-web-v${uiVersion}-web-any.tar.gz`);
-  const signature = withinRepo(repoRoot, `dist/release-assets/ui-web/checksums-happier-ui-web-v${uiVersion}.txt.minisig`);
 
   if (preparedArtifacts) {
     await finalizePreparedUiWebArtifact({ artifactsDir, version: uiVersion, dryRun });
   }
 
   if (!dryRun) {
-    for (const p of [tarball, checksums, signature]) {
+    for (const p of [tarball, checksums, `${checksums}.minisig`, `${checksums}.minisig2`]) {
       if (!fs.existsSync(p)) fail(`Missing expected artifact: ${path.relative(repoRoot, p)}`);
     }
   } else {
@@ -329,8 +328,6 @@ async function main() {
       path.relative(repoRoot, artifactsDir),
       '--checksums',
       path.relative(repoRoot, checksums),
-      '--public-key',
-      'scripts/release/installers/happier-release.pub',
       '--skip-smoke',
     ],
     { cwd: repoRoot },
@@ -378,7 +375,6 @@ async function main() {
       '--notes', notes,
       `--release-message=${releaseMessage}`,
       '--repo', repoSlug,
-      '--public-key', 'scripts/release/installers/happier-release.pub',
       ...(dryRun ? ['--dry-run'] : []),
     ], { cwd: repoRoot });
   }

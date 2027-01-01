@@ -10,9 +10,9 @@
       }
     },
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFCRTk2MjE4RjNCMEYxRUYKUldUdjhiRHpHR0xwcTFIUjMvb1FBbW5HOUFYSkd5aGlHa204MWZuRk50ekF5WVZQdU1mVkRWWnkK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduMiBwdWJsaWMga2V5IEFFQjQ2Mzg3REIwMzVEMkYKVTB3dlhRUGJoMk8wcnJrVVZTQmFMZFE1MHdYdnIzR2Y5bm9MY1FZNGRnM1lwVjJseU4rZ0NqNmgK",
       "endpoints": [
-        "https://github.com/happier-dev/happier/releases/download/ui-desktop-alpha/latest.json"
+        "https://github.com/happier-dev/happier/releases/download/ui-desktop-alpha/latest-v2.json"
       ]
     }
   },

@@ -24,7 +24,7 @@ async function releaseMirror(pages: readonly unknown[][]) {
       return;
     }
     const version = url.pathname.endsWith('/cli-v0.3.9') ? '0.3.9' : '0.2.20';
-    const names = [`happier-v${version}-linux-x64.tar.gz`, `checksums-happier-v${version}.txt`, `checksums-happier-v${version}.txt.minisig`];
+    const names = [`happier-v${version}-linux-x64.tar.gz`, `checksums-happier-v${version}.txt`, `checksums-happier-v${version}.txt.minisig2`];
     res.end(JSON.stringify({ assets: names.map((name) => ({ name, browser_download_url: `${baseUrl}/${name}` })) }));
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

@@ -1248,7 +1248,7 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
       releaseRequests.push(request.url ?? '');
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(JSON.stringify({ assets: [
-        'checksums-happier-v1.2.3.txt', 'checksums-happier-v1.2.3.txt.minisig',
+        'checksums-happier-v1.2.3.txt', 'checksums-happier-v1.2.3.txt.minisig2',
       ].map(name => ({ name, browser_download_url: `http://127.0.0.1/${name}` })) }));
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));

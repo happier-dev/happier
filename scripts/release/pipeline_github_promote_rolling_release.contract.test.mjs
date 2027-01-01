@@ -15,13 +15,28 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 
-import { createBaseCliRuntimeSmokeFixtureFiles, createMinisignTestSigner } from '../testing/releaseArtifactFixtures.mjs';
+import {
+  createBaseCliRuntimeSmokeFixtureFiles,
+  createMinisignProgramKey,
+  createMinisignTestSigner,
+  releaseTestKeyNodeArgs,
+  useMinisignProgram,
+} from '../testing/releaseArtifactFixtures.mjs';
 
 const repoRoot = resolve(new URL('../..', import.meta.url).pathname);
 const scriptPath = resolve(repoRoot, 'scripts/pipeline/github/promote-rolling-release.mjs');
 const nodeArchiveScript = resolve(repoRoot, 'scripts/pipeline/release/node-archive.mjs');
 const targetSha = '0123456789abcdef0123456789abcdef01234567';
 const oldSha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+
+useMinisignProgram();
+const signer = createMinisignTestSigner();
+const signer02 = createMinisignProgramKey();
+// The promotion starts verify-artifacts as a child, which takes the test keys from here.
+process.env.NODE_OPTIONS = [
+  process.env.NODE_OPTIONS ?? '',
+  ...releaseTestKeyNodeArgs({ publicKeyFile: signer.publicKeyFile, publicKeyFile02: signer02.publicKeyFile }),
+].join(' ');
 
 function sha256(value) {
   return createHash('sha256').update(value).digest('hex');
@@ -72,11 +87,9 @@ function fixture({ missingRolling = false } = {}) {
   const archive = readFileSync(join(source, archiveName));
   const checksumsName = 'checksums-happier-v1.2.3-preview.4.txt';
   const checksums = `${sha256(archive)}  ${archiveName}\n`;
-  const signer = createMinisignTestSigner();
-  const publicKey = join(root, 'release-test.pub');
-  writeFileSync(publicKey, signer.publicKeyFile);
   writeFileSync(join(source, checksumsName), checksums);
-  writeFileSync(join(source, `${checksumsName}.minisig`), signer.sign(checksums));
+  signer02.signFile(join(source, checksumsName));
+  writeFileSync(join(source, `${checksumsName}.minisig2`), signer.sign(checksums));
   writeFileSync(join(rolling, 'old-asset'), 'old\n');
 
   const log = join(root, 'gh.log');
@@ -425,12 +438,11 @@ exit 2
     backupRef,
     release1Tag,
     release77Tag,
-    publicKey,
     source,
   };
 }
 
-function args(publicKey = 'scripts/release/installers/happier-release.pub') {
+function args() {
   return [
     scriptPath,
     '--source-tag', 'cli-v1.2.3-preview.4',
@@ -440,7 +452,6 @@ function args(publicKey = 'scripts/release/installers/happier-release.pub') {
     '--notes', 'Current version: 1.2.3-preview.4',
     '--prerelease', 'true',
     '--repo', 'test/test',
-    '--public-key', publicKey,
   ];
 }
 
@@ -458,7 +469,7 @@ test('rolling promotion removes an abandoned staging draft from an older target 
   try {
     writeFileSync(testFixture.staleOtherDraftState, '1');
     writeFileSync(testFixture.staleOtherRefState, oldSha);
-    execFileSync(process.execPath, args(testFixture.publicKey), {
+    execFileSync(process.execPath, args(), {
       cwd: repoRoot,
       env: {
         ...process.env,
@@ -480,7 +491,7 @@ test('rolling promotion removes an abandoned staging draft from an older target 
 test('rolling promotion retries a read-only asset audit without retaining partial bytes', () => {
   const testFixture = fixture();
   try {
-    const result = spawnSync(process.execPath, args(testFixture.publicKey), {
+    const result = spawnSync(process.execPath, args(), {
       cwd: repoRoot,
       env: {
         ...process.env,
@@ -500,7 +511,7 @@ test('rolling promotion retries a read-only asset audit without retaining partia
 test('rolling promotion rejects a corrupt channel alias after download recovery without replacing its predecessor', () => {
   const testFixture = fixture();
   try {
-    const result = spawnSync(process.execPath, args(testFixture.publicKey), {
+    const result = spawnSync(process.execPath, args(), {
       cwd: repoRoot,
       env: {
         ...process.env,
@@ -525,7 +536,7 @@ for (const phase of ['immutable', 'staged', 'published']) {
   test(`rolling promotion retries a truncated ${phase} asset read with a complete fresh download`, () => {
     const testFixture = fixture();
     try {
-      const result = spawnSync(process.execPath, args(testFixture.publicKey), {
+      const result = spawnSync(process.execPath, args(), {
         cwd: repoRoot,
         env: {
           ...process.env,
@@ -557,7 +568,7 @@ for (const [error, attempts] of [
   test(`rolling promotion leaves predecessor unchanged when asset reads fail: ${error}`, () => {
     const testFixture = fixture();
     try {
-      const result = spawnSync(process.execPath, args(testFixture.publicKey), {
+      const result = spawnSync(process.execPath, args(), {
         cwd: repoRoot,
         env: {
           ...process.env,
@@ -591,7 +602,7 @@ test('existing rolling replacement stages privately, restores after publish fail
       PATH: `${testFixture.bin}:${process.env.PATH ?? ''}`,
       HAPPIER_TEST_FAIL_UPLOAD_NUMBER: '2',
     };
-    const failed = spawnSync(process.execPath, args(testFixture.publicKey), {
+    const failed = spawnSync(process.execPath, args(), {
       cwd: repoRoot,
       env,
       encoding: 'utf8',
@@ -608,7 +619,7 @@ test('existing rolling replacement stages privately, restores after publish fail
 
     writeFileSync(testFixture.uploadCounter, '0');
     writeFileSync(testFixture.log, '');
-    const failedSwitch = spawnSync(process.execPath, args(testFixture.publicKey), {
+    const failedSwitch = spawnSync(process.execPath, args(), {
       cwd: repoRoot,
       env: {
         ...env,
@@ -628,7 +639,7 @@ test('existing rolling replacement stages privately, restores after publish fail
 
     writeFileSync(testFixture.uploadCounter, '0');
     writeFileSync(testFixture.log, '');
-    execFileSync(process.execPath, args(testFixture.publicKey), {
+    execFileSync(process.execPath, args(), {
       cwd: repoRoot,
       env: { ...env, HAPPIER_TEST_FAIL_UPLOAD_NUMBER: '0' },
       encoding: 'utf8',
@@ -651,6 +662,7 @@ test('existing rolling replacement stages privately, restores after publish fail
       [
         'checksums-happier-v1.2.3-preview.4.txt',
         'checksums-happier-v1.2.3-preview.4.txt.minisig',
+        'checksums-happier-v1.2.3-preview.4.txt.minisig2',
         testFixture.aliasName,
         testFixture.archiveName,
       ].sort(),
@@ -664,7 +676,7 @@ test('existing rolling replacement stages privately, restores after publish fail
     }
 
     writeFileSync(testFixture.log, '');
-    execFileSync(process.execPath, args(testFixture.publicKey), {
+    execFileSync(process.execPath, args(), {
       cwd: repoRoot,
       env: { ...env, HAPPIER_TEST_FAIL_UPLOAD_NUMBER: '0' },
       encoding: 'utf8',
@@ -685,7 +697,7 @@ for (const [label, prepare, expected] of [
     const testFixture = fixture();
     try {
       const extraEnv = prepare(testFixture) ?? {};
-      const result = spawnSync(process.execPath, args(testFixture.publicKey), {
+      const result = spawnSync(process.execPath, args(), {
         cwd: repoRoot,
         env: { ...process.env, PATH: `${testFixture.bin}:${process.env.PATH ?? ''}`, ...extraEnv },
         encoding: 'utf8',
@@ -707,7 +719,7 @@ test('rolling promotion rejects an immutable tag whose SHA differs from the auth
     const mismatchedSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
     const result = spawnSync(
       process.execPath,
-      args(testFixture.publicKey).map((arg, index, all) => (all[index - 1] === '--target-sha' ? mismatchedSha : arg)),
+      args().map((arg, index, all) => (all[index - 1] === '--target-sha' ? mismatchedSha : arg)),
       {
         cwd: repoRoot,
         env: {
@@ -733,7 +745,7 @@ test('rolling promotion rejects an immutable tag whose SHA differs from the auth
 test('a non-404 predecessor read failure aborts before any release or tag mutation', () => {
   const testFixture = fixture();
   try {
-    const result = spawnSync(process.execPath, args(testFixture.publicKey), {
+    const result = spawnSync(process.execPath, args(), {
       cwd: repoRoot,
       env: {
         ...process.env,
@@ -762,7 +774,7 @@ test('a transport failure while confirming deletion is not accepted as successfu
       PATH: `${testFixture.bin}:${process.env.PATH ?? ''}`,
       HAPPIER_TEST_FAIL_DELETE_CONFIRM_READ: '1',
     };
-    const result = spawnSync(process.execPath, args(testFixture.publicKey), {
+    const result = spawnSync(process.execPath, args(), {
       cwd: repoRoot,
       env,
       encoding: 'utf8',
@@ -773,7 +785,7 @@ test('a transport failure while confirming deletion is not accepted as successfu
     assert.match(readFileSync(testFixture.log, 'utf8'), /-X DELETE repos\/test\/test\/releases\/1/);
 
     writeFileSync(testFixture.log, '');
-    execFileSync(process.execPath, args(testFixture.publicKey), { cwd: repoRoot, env, encoding: 'utf8' });
+    execFileSync(process.execPath, args(), { cwd: repoRoot, env, encoding: 'utf8' });
     assert.equal(existsSync(testFixture.backupRef), false);
     assert.equal(existsSync(testFixture.stagingRef), false);
   } finally {
@@ -791,7 +803,7 @@ test('retry restores a predecessor stranded under the deterministic backup tag b
     );
     writeFileSync(testFixture.backupRef, oldSha);
     writeFileSync(testFixture.channelRef, targetSha);
-    const result = spawnSync(process.execPath, args(testFixture.publicKey), {
+    const result = spawnSync(process.execPath, args(), {
       cwd: repoRoot,
       env: {
         ...process.env,
@@ -813,7 +825,7 @@ test('retry restores a predecessor stranded under the deterministic backup tag b
 test('an initially missing rolling release retries one private draft before publishing the complete replacement', () => {
   const testFixture = fixture({ missingRolling: true });
   try {
-    const failed = spawnSync(process.execPath, args(testFixture.publicKey), {
+    const failed = spawnSync(process.execPath, args(), {
       cwd: repoRoot,
       env: {
         ...process.env,
@@ -834,7 +846,7 @@ test('an initially missing rolling release retries one private draft before publ
 
     writeFileSync(testFixture.uploadCounter, '0');
     writeFileSync(testFixture.log, '');
-    execFileSync(process.execPath, args(testFixture.publicKey), {
+    execFileSync(process.execPath, args(), {
       cwd: repoRoot,
       env: {
         ...process.env,
@@ -862,7 +874,7 @@ test('an initially missing rolling release retries one private draft before publ
 test('rolling promotion retries a transient GitHub asset upload connectivity failure', () => {
   const testFixture = fixture();
   try {
-    const result = spawnSync(process.execPath, args(testFixture.publicKey), {
+    const result = spawnSync(process.execPath, args(), {
       cwd: repoRoot,
       env: {
         ...process.env,
@@ -887,7 +899,7 @@ test('rolling promotion retries a transient GitHub asset upload connectivity fai
 test('rolling promotion retries an upload whose HTTP/2 stream GitHub refused', () => {
   const testFixture = fixture();
   try {
-    const result = spawnSync(process.execPath, args(testFixture.publicKey), {
+    const result = spawnSync(process.execPath, args(), {
       cwd: repoRoot,
       env: {
         ...process.env,
@@ -912,7 +924,7 @@ test('rolling promotion retries an upload whose HTTP/2 stream GitHub refused', (
 test('draft creation uses the mutation response while GitHub release listings are stale', () => {
   const testFixture = fixture({ missingRolling: true });
   try {
-    execFileSync(process.execPath, args(testFixture.publicKey), {
+    execFileSync(process.execPath, args(), {
       cwd: repoRoot,
       env: { ...process.env, PATH: `${testFixture.bin}:${process.env.PATH ?? ''}`, HAPPIER_TEST_DELAY_DRAFT_VISIBILITY: '1' },
       encoding: 'utf8',

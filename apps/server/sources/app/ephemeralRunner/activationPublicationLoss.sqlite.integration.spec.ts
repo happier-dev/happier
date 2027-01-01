@@ -191,7 +191,7 @@ describe("ephemeral Runner activation recovery after publication loss", () => {
                 channel: "stable",
                 url: "https://github.com/happier-dev/happier/releases/download/runner-v0.3.0/happier-runner-v0.3.0-linux-x64.zip",
                 checksumsUrl: "https://github.com/happier-dev/happier/releases/download/runner-v0.3.0/checksums-happier-runner-v0.3.0.txt",
-                checksumsSignatureUrl: "https://github.com/happier-dev/happier/releases/download/runner-v0.3.0/checksums-happier-runner-v0.3.0.txt.minisig",
+                checksumsSignatureUrl: "https://github.com/happier-dev/happier/releases/download/runner-v0.3.0/checksums-happier-runner-v0.3.0.txt.minisig2",
                 sizeBytes: 321,
                 entries: [{ path: "happier-runner", kind: "file", sizeBytes: 300, mode: 0o755 }],
             }]);

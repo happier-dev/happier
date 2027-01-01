@@ -56,8 +56,8 @@ test('bootstrap-minisign script accepts Windows sha256sum output that prefixes t
   await mkdir(runnerTemp, { recursive: true });
   await mkdir(fixtureDir, { recursive: true });
 
-  const expectedSha = '37b600344e20c19314b2e82813db2bfdcc408b77b876f7727889dbd46d539479';
-  const assetName = 'minisign-0.12-win64.zip';
+  const expectedSha = 'c96dba875b7b8ad9c0e5f1341182ee1854f03f8b0315dfd7faa39a9770297bf9';
+  const assetName = 'minisign-2.0.1-win64.zip';
   const fixtureArchivePath = join(fixtureDir, assetName);
   await writeFile(fixtureArchivePath, 'dummy-minisign-zip', 'utf8');
 
@@ -175,8 +175,8 @@ test(`bootstrap-minisign selects a compatible binary on ${os} ${arch}`, async ()
   await mkdir(runnerTemp, { recursive: true });
   await mkdir(fixtureDir, { recursive: true });
 
-  const expectedSha = '37b600344e20c19314b2e82813db2bfdcc408b77b876f7727889dbd46d539479';
-  const assetName = 'minisign-0.12-win64.zip';
+  const expectedSha = 'c96dba875b7b8ad9c0e5f1341182ee1854f03f8b0315dfd7faa39a9770297bf9';
+  const assetName = 'minisign-2.0.1-win64.zip';
   const fixtureArchivePath = join(fixtureDir, assetName);
   await writeFile(fixtureArchivePath, 'dummy-minisign-zip', 'utf8');
 
@@ -230,8 +230,7 @@ done
     `#!/usr/bin/env bash
 set -euo pipefail
 case "$1" in
-  *minisign-0.11-macos.zip) echo "e7c410ae8b8960d7087392472b040bda9b2f307c76df0384ac37f9ad103fc893  $1" ;;
-  *minisign-0.12-macos.zip) echo "89000b19535765f9cffc65a65d64a820f433ef6db8020667f7570e06bf6aac63  $1" ;;
+  *minisign-2.0.1-macos.zip) echo "ee31659a00637be255009ebfe056a3cd99d7fce08bc4e48dfdabf7e89c95aea6  $1" ;;
   *) echo "${expectedSha}  $1" ;;
 esac
 `,
@@ -262,11 +261,8 @@ while [[ "$#" -gt 0 ]]; do
   esac
 done
 if [[ "${os}" == Darwin ]]; then
-  # Native extraction/execution boundary: upstream 0.12 is arm64-only,
-  # whereas the inspected 0.11 binary is universal.
-  exit_code=0
-  if [[ "$archive" == *minisign-0.12-macos.zip && "${arch}" == x86_64 ]]; then exit_code=97; fi
-  printf '#!/usr/bin/env bash\\nexit %s\\n' "$exit_code" > "$destination/minisign"
+  # The upstream macOS binary is universal.
+  printf '#!/usr/bin/env bash\\nexit 0\\n' > "$destination/minisign"
   chmod +x "$destination/minisign"
   exit 0
 fi
@@ -329,8 +325,8 @@ test('bootstrap-minisign extracts the Windows archive with the system tar when G
     }
   }
 
-  const expectedSha = '37b600344e20c19314b2e82813db2bfdcc408b77b876f7727889dbd46d539479';
-  const fixtureArchivePath = join(fixtureDir, 'minisign-0.12-win64.zip');
+  const expectedSha = 'c96dba875b7b8ad9c0e5f1341182ee1854f03f8b0315dfd7faa39a9770297bf9';
+  const fixtureArchivePath = join(fixtureDir, 'minisign-2.0.1-win64.zip');
   await writeFile(fixtureArchivePath, 'dummy-minisign-zip', 'utf8');
   const stubs = {
     uname: `#!/usr/bin/env bash\nif [[ "$1" = "-m" ]]; then echo x86_64; else echo MINGW64_NT-10.0; fi\n`,
@@ -360,3 +356,26 @@ test('bootstrap-minisign extracts the Windows archive with the system tar when G
   assert.match(String(result.stdout).trim(), /minisign-win64[\\/]x86_64$/);
   await rm(root, { recursive: true, force: true });
 });
+
+for (const [present, reused] of [['minisign 0.12', false], ['minisign 2.0.1', true]]) {
+test(`bootstrap-minisign ${reused ? 'uses' : 'replaces'} an installed ${present}`, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'bootstrap-minisign-present-'));
+  try {
+    const binDir = join(root, 'bin');
+    await mkdir(binDir);
+    // The download boundary: reaching it means the installed program was not accepted.
+    for (const [name, body] of [['minisign', `echo ${present}`], ['curl', 'exit 42']]) {
+      await writeFile(join(binDir, name), `#!/bin/sh\n${body}\n`);
+      await chmod(join(binDir, name), 0o755);
+    }
+    const result = spawnSync('bash', [join(repoRoot, '.github', 'actions', 'bootstrap-minisign', 'bootstrap-minisign.sh')], {
+      cwd: repoRoot,
+      env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, RUNNER_TEMP: root, GITHUB_PATH: '' },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, reused ? 0 : 42, result.stderr);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+}

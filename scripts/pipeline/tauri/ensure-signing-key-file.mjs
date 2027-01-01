@@ -46,7 +46,8 @@ export function ensureTauriSigningKeyFile(opts) {
 
   if (looksLikePath && !looksLikeInline) {
     if (opts.dryRun) return asPath;
-    throw new Error(`TAURI_SIGNING_PRIVATE_KEY points at a missing file path: ${raw}`);
+    // The value may be the key itself with its line breaks lost: never repeat it.
+    throw new Error('TAURI_SIGNING_PRIVATE_KEY is one line and names no existing file. Set it to the path of the key file or to the whole key.');
   }
 
   const normalized = raw.includes('\\n') ? raw.replaceAll('\\n', '\n') : raw;

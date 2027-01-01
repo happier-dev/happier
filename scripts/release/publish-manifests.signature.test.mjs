@@ -52,7 +52,7 @@ test('publish-manifests projects Runner bounds only from the signed checksum env
       `# happier-artifact-v1 ${JSON.stringify({ name: archiveName, ...metadata })}`,
       '',
     ].join('\n'), 'utf-8');
-    await writeFile(join(artifactsDir, `${checksumsName}.minisig`), 'signature', 'utf-8');
+    await writeFile(join(artifactsDir, `${checksumsName}.minisig2`), 'signature', 'utf-8');
 
     const result = runPublishManifests({ artifactsDir, outDir, product, version });
     assert.equal(result.status, 0, result.stderr);
@@ -96,7 +96,7 @@ test('publish-manifests emits signature URL when minisign asset exists', async (
       'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  happier-v1.2.3-linux-x64.tar.gz\n',
       'utf-8'
     );
-    await writeFile(join(artifactsDir, 'checksums-happier-v1.2.3.txt.minisig'), 'signature', 'utf-8');
+    await writeFile(join(artifactsDir, 'checksums-happier-v1.2.3.txt.minisig2'), 'signature', 'utf-8');
 
     const result = runPublishManifests({ artifactsDir, outDir });
     assert.equal(result.status, 0, result.stderr);
@@ -107,7 +107,7 @@ test('publish-manifests emits signature URL when minisign asset exists', async (
     assert.equal(latest.records.length, 1);
     assert.equal(
       latest.records[0].signature,
-      'https://example.com/downloads/cli-stable/checksums-happier-v1.2.3.txt.minisig'
+      'https://example.com/downloads/cli-stable/checksums-happier-v1.2.3.txt.minisig2'
     );
   });
 });
@@ -127,7 +127,7 @@ test('publish-manifests fails closed on malformed checksum lines', async () => {
       ].join('\n'),
       'utf-8'
     );
-    await writeFile(join(artifactsDir, 'checksums-happier-v1.2.3.txt.minisig'), 'signature', 'utf-8');
+    await writeFile(join(artifactsDir, 'checksums-happier-v1.2.3.txt.minisig2'), 'signature', 'utf-8');
 
     const result = runPublishManifests({ artifactsDir, outDir });
     const combinedOutput = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;

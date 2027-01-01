@@ -387,13 +387,15 @@ test('build-tauri workflow validates updater pubkey via pipeline script', async 
   const buildSteps = parsed?.jobs?.finalize?.steps;
   assert.ok(Array.isArray(buildSteps), 'build-tauri workflow should define jobs.finalize.steps');
 
-  const step = buildSteps.find((s) => s?.name === 'Validate updater public key (production)');
+  const step = buildSteps.find((s) => s?.name === 'Validate updater public key');
   assert.ok(step, 'workflow should contain updater pubkey validation step');
+  assert.equal(step.if, undefined, 'an alpha carries the same key as a production build');
+  assert.equal(step.env?.RELEASE_ENVIRONMENT, '${{ inputs.environment }}', 'each channel is checked in the config file it is built with');
 
   const runScript = String(step.run ?? '');
   assert.match(
     runScript,
-    /node scripts\/pipeline\/run\.mjs tauri-validate-updater-pubkey/,
+    /node scripts\/pipeline\/run\.mjs tauri-validate-updater-pubkey --environment "\$RELEASE_ENVIRONMENT"/,
     'workflow should delegate updater pubkey validation to the pipeline command (no inline heredoc)',
   );
   assert.doesNotMatch(

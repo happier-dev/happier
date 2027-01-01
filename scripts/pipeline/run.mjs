@@ -56,6 +56,7 @@ import { publishablePlugins, releaseTargets } from './release/component-registry
 import { selectPluginPublications, selectPluginVersions } from './release/plugin-publication.mjs';
 import { buildPublicReleaseContractV1 } from './release/public-release-contract.mjs';
 import { resolveReleaseEnvironmentChannel } from './release/resolve-release-environment-channel.mjs';
+import { resolveTauriChannelConfigFile } from './tauri/channel-config.mjs';
 import {
   RELEASE_VALIDATION_PROFILE_IDS,
   resolveReleaseValidationProfile,
@@ -3665,13 +3666,16 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         args: rest,
         options: {
           'config-path': { type: 'string', default: '' },
+          environment: { type: 'string', default: '' },
           'dry-run': { type: 'boolean', default: false },
         },
         allowPositionals: false,
       });
 
-      const configPath = String(values['config-path'] ?? '').trim();
-      if (!configPath) fail('--config-path is required');
+      const configPath = values.environment
+        ? path.join('apps/ui/src-tauri', resolveTauriChannelConfigFile(values.environment))
+        : String(values['config-path'] ?? '').trim();
+      if (!configPath) fail('--environment or --config-path is required');
       const dryRun = values['dry-run'] === true;
 
       runTauriValidateUpdaterPubkey({

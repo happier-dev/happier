@@ -9,7 +9,7 @@ import { bundleWorkspaceDeps } from '../../../apps/cli/scripts/bundleWorkspaceDe
 import { writeRunnerReleaseZip } from '../../../apps/cli/scripts/writeRunnerReleaseZip.mjs';
 
 import {
-  CLI_STACK_TARGETS, commandExists, compileBunBinary, ensureFileExists, execOrThrow, maybeSignFile,
+  CLI_STACK_TARGETS, commandExists, compileBunBinary, ensureFileExists, execOrThrow, signReleaseFile,
   normalizeChannel, parseArgs, readVersionFromPackageJson, resolveRepoRoot, resolveTargets, writeChecksumsFile,
 } from './lib/binary-release.mjs';
 import {
@@ -236,8 +236,8 @@ async function main() {
       artifacts.push({ ...artifact, archiveMetadata: { sizeBytes: archive.size, entries } });
     }
     const checksumsPath = await writeChecksumsFile({ product: 'happier-runner', version, artifacts, outDir });
-    const signaturePath = await maybeSignFile({ path: checksumsPath, trustedComment: `happier-runner ${version} ${channel}` });
-    console.log(JSON.stringify({ product: 'happier-runner', channel, version, artifacts: artifacts.map(({ name }) => name), checksums: checksumsPath, signature: signaturePath }, null, 2));
+    const signatures = await signReleaseFile({ path: checksumsPath, trustedComment: `happier-runner ${version} ${channel}` });
+    console.log(JSON.stringify({ product: 'happier-runner', channel, version, artifacts: artifacts.map(({ name }) => name), checksums: checksumsPath, ...signatures }, null, 2));
   } finally {
     await restorePackageVersion();
     await rm(tempDir, { recursive: true, force: true });

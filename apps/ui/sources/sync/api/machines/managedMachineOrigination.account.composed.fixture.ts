@@ -46,6 +46,11 @@ import { testAccountActionCustody } from '../../../../../cli/src/rpc/handlers/ex
 const packaged = vi.hoisted(() => ({ artifacts: [] as unknown[], declarations: [] as unknown[],
     files: new Map<number, Uint8Array>(), reads: 0 }));
 const native = vi.hoisted(() => ({ fetch: vi.fn<typeof fetch>() }));
+// The release key is a boundary: the fixture is a published 0.2.17 list, signed again with a test key.
+vi.mock('@happier-dev/release-runtime/minisign', async original => ({
+    ...await original<typeof import('@happier-dev/release-runtime/minisign')>(),
+    DEFAULT_MINISIGN_PUBLIC_KEY: (await import('./managedMachineOrigination.signedRelease.fixture.json')).default.publicKeyFile,
+}));
 vi.mock('expo-constants', async original => {
     const module = await original<typeof import('expo-constants')>();
     return { ...module, default: { ...module.default,
@@ -361,7 +366,7 @@ it.each(selectedCases)('%s host carries the designed Create/Send review through 
         expect(address.pathname).toBe(`/repos/happier-dev/happier/releases/tags/cli-v${signedRelease.version}`);
         return Response.json({ assets: [
             `checksums-happier-v${signedRelease.version}.txt`,
-            `checksums-happier-v${signedRelease.version}.txt.minisig`,
+            `checksums-happier-v${signedRelease.version}.txt.minisig2`,
             `happier-v${signedRelease.version}-linux-x64.tar.gz`,
         ].map(name => ({ name, browser_download_url: `${signedRelease.source}${name}` })) });
     };
@@ -978,7 +983,7 @@ it.each(selectedCases)('%s host carries the designed Create/Send review through 
                     stdout = 'Linux\nx86_64\n/home/guest\n';
                 }
                 else if (command.includes(signedRelease.source) && command.includes('checksums-happier-')) {
-                    stdout = command.includes('.txt.minisig') ? signedRelease.signatureText : signedRelease.checksumsText;
+                    stdout = command.includes('.txt.minisig2') ? signedRelease.signatureText : signedRelease.checksumsText;
                 }
                 else if (command.includes('current_target=') && command.includes('version_path')) stdout = 'current=\nprevious=\n';
                 else if (command.includes('managed_guest_cli_absent')) stdout = 'managed_guest_cli_absent\n';

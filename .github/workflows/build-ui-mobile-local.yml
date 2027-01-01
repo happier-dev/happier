@@ -205,6 +205,10 @@ on:
         required: false
       MINISIGN_PASSPHRASE:
         required: false
+      MINISIGN2_SECRET_KEY:
+        required: false
+      MINISIGN2_PASSPHRASE:
+        required: false
 
 permissions:
   contents: read
@@ -575,6 +579,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           MINISIGN_PASSPHRASE: ${{ secrets.MINISIGN_PASSPHRASE }}
+          MINISIGN2_SECRET_KEY: ${{ secrets.MINISIGN2_SECRET_KEY }}
+          MINISIGN2_PASSPHRASE: ${{ secrets.MINISIGN2_PASSPHRASE }}
           APP_VERSION: ${{ needs.build_android.outputs.app_version }}
           AUTHORIZED_SHA: ${{ needs.build_android.outputs.candidate_sha }}
           RELEASE_MESSAGE: ${{ inputs.release_message }}

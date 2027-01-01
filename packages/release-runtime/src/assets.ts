@@ -85,7 +85,7 @@ export function resolveReleaseAssetBundle({
     throw new Error(`[release-assets] unable to derive version from checksums filename: ${checksumsName}`);
   }
 
-  const checksumsSigName = `${checksumsName}.minisig`;
+  const checksumsSigName = `${checksumsName}.minisig2`;
   const base = `${product}-v${version}-${os}-${arch}`;
   const zipName = `${base}.zip`;
   const tgzName = resolveReleaseArtifactArchiveName({ product, version, os, arch });

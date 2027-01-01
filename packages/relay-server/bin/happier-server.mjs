@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdir, readFile, rm, stat } from 'node:fs/promises';
+import { mkdir, rm, stat } from 'node:fs/promises';
 import { homedir, platform, arch, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -8,6 +8,7 @@ import { resolveServerReleaseAssets, resolveUiWebReleaseAssets } from '../src/re
 import { resolveRunnerCacheRoot, resolveServerRunnerTarget } from '../src/target.mjs';
 import { getRunnerTagRetirement, parseRunnerInvocation } from '../src/runnerConfig.mjs';
 import { extractReleaseArchiveIntoCache } from '../src/archiveCache.mjs';
+import { DEFAULT_MINISIGN_PUBLIC_KEY } from '@happier-dev/release-runtime/minisign';
 import { downloadVerifiedReleaseAssetBundle } from '@happier-dev/release-runtime/verifiedDownload';
 import { fetchGitHubReleaseByTag } from '@happier-dev/release-runtime/github';
 
@@ -59,9 +60,6 @@ async function main() {
   });
   const assets = resolveServerReleaseAssets({ release, os: target.os, arch: target.arch });
 
-  const pubkeyPath = new URL('../assets/happier-release.pub', import.meta.url);
-  const pubkeyFile = await readFile(pubkeyPath, 'utf-8');
-
   const tmp = join(tmpdir(), `happier-server-${process.pid}-${Date.now()}`);
   await mkdir(tmp, { recursive: true });
   try {
@@ -80,7 +78,7 @@ async function main() {
           checksumsSig: assets.checksumsSig,
         },
         destDir: tmp,
-        pubkeyFile,
+        pubkeyFile: DEFAULT_MINISIGN_PUBLIC_KEY,
         userAgent: 'happier-server-runner',
       });
 
@@ -120,7 +118,7 @@ async function main() {
             checksumsSig: uiAssets.checksumsSig,
           },
           destDir: tmp,
-          pubkeyFile,
+          pubkeyFile: DEFAULT_MINISIGN_PUBLIC_KEY,
           userAgent: 'happier-server-runner',
         });
 

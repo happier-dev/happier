@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-minisign_version="0.12"
+minisign_version="2.0.1"
 
 os="$(uname -s | tr '[:upper:]' '[:lower:]')"
 arch="$(uname -m | tr '[:upper:]' '[:lower:]')"
 
-if command -v minisign >/dev/null 2>&1; then
+# Version 1 and earlier cannot write or check a .minisig2 file.
+present_version="$(minisign -v 2>/dev/null || true)"
+if [[ "${present_version}" =~ ^minisign\ ([0-9]+)\. ]] && (( BASH_REMATCH[1] >= 2 )); then
   echo "minisign already present: $(command -v minisign)" >&2
   exit 0
 fi
@@ -22,18 +24,16 @@ expected_sha=""
 case "${os}" in
   linux)
     asset="minisign-${minisign_version}-linux.tar.gz"
-    expected_sha="9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73"
+    expected_sha="a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d"
     ;;
   darwin)
-    # 0.12's macOS binary is arm64-only; 0.11 is universal (x86_64 + arm64).
-    minisign_version="0.11"
     asset="minisign-${minisign_version}-macos.zip"
-    expected_sha="e7c410ae8b8960d7087392472b040bda9b2f307c76df0384ac37f9ad103fc893"
+    expected_sha="ee31659a00637be255009ebfe056a3cd99d7fce08bc4e48dfdabf7e89c95aea6"
     ;;
   msys*|mingw*|cygwin*)
     # Only used if someone runs this composite action on Windows.
     asset="minisign-${minisign_version}-win64.zip"
-    expected_sha="37b600344e20c19314b2e82813db2bfdcc408b77b876f7727889dbd46d539479"
+    expected_sha="c96dba875b7b8ad9c0e5f1341182ee1854f03f8b0315dfd7faa39a9770297bf9"
     ;;
   *)
     echo "Unsupported OS for minisign bootstrap: ${os} (arch=${arch})" >&2

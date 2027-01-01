@@ -62,7 +62,7 @@ test('--skip-build refuses a prebuilt export missing the Voice detector assets',
 
   const result = spawnSync(process.execPath, [script, '--skip-build', '--dist-dir', distDir, '--out-dir', outDir], {
     encoding: 'utf8',
-    env: { ...process.env, MINISIGN_SECRET_KEY: '', MINISIGN_PASSPHRASE: '' },
+    env: { ...process.env, MINISIGN_SECRET_KEY: '', MINISIGN_PASSPHRASE: '', MINISIGN2_SECRET_KEY: '', MINISIGN2_PASSPHRASE: '' },
   });
 
   assert.equal(result.status, 1, result.stderr || result.stdout);
@@ -75,6 +75,8 @@ test('createUiWebReleaseArtifacts packages dist into a deterministic ui-web tarb
   const prevKey = process.env.MINISIGN_SECRET_KEY;
   const prevPassphrase = process.env.MINISIGN_PASSPHRASE;
   process.env.MINISIGN_SECRET_KEY = '';
+  const prevKey2 = process.env.MINISIGN2_SECRET_KEY;
+  process.env.MINISIGN2_SECRET_KEY = '';
   process.env.MINISIGN_PASSPHRASE = '';
 
   const root = await mkdtemp(join(tmpdir(), 'happier-ui-web-bundle-'));
@@ -114,6 +116,8 @@ test('createUiWebReleaseArtifacts packages dist into a deterministic ui-web tarb
     await rm(root, { recursive: true, force: true });
     if (prevKey == null) delete process.env.MINISIGN_SECRET_KEY;
     else process.env.MINISIGN_SECRET_KEY = prevKey;
+    if (prevKey2 == null) delete process.env.MINISIGN2_SECRET_KEY;
+    else process.env.MINISIGN2_SECRET_KEY = prevKey2;
     if (prevPassphrase == null) delete process.env.MINISIGN_PASSPHRASE;
     else process.env.MINISIGN_PASSPHRASE = prevPassphrase;
   }

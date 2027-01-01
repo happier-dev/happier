@@ -9,6 +9,7 @@ function fail(message) {
 function isInstallablePayload(name) {
   return !name.endsWith('.sig')
     && !name.endsWith('.minisig')
+    && !name.endsWith('.minisig2')
     && !name.endsWith('.sha256')
     && !name.endsWith('.json')
     && !name.endsWith('.txt');

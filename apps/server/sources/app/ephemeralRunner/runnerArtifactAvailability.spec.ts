@@ -1,10 +1,11 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { generateKeyPairSync } from 'node:crypto';
 import { RunnerArtifactAvailabilityProjectionV1Schema } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
 import zipVector from '../../../../../packages/release-runtime/tests/fixtures/runnerZipMinisign.json';
-// Test-only OpenSSL-signed publication; production release keys are never accessed.
+// Test-only publication signed by the minisign program; production release keys are never accessed.
 const { artifactName: RELEASE_ARTIFACT_NAME, artifactSha256: RELEASE_ARTIFACT_SHA256 } = zipVector;
 import { createRunnerArtifactPublicationSnapshotStore, readPublishedRunnerArtifacts, resolveRunnerArtifactAvailability } from './runnerArtifactAvailability';
+import { createMinisignTestSigner } from '../../../../../scripts/testing/releaseArtifactFixtures.mjs';
 
 const releaseBase = 'https://github.com/happier-dev/happier/releases/download/runner-v0.3.0';
 const rollingReleaseBase = 'https://github.com/happier-dev/happier/releases/download/runner-stable';
@@ -21,14 +22,9 @@ function networkFixture(options: {
     const manifestChannel = options.manifestChannel ?? 'stable';
     const metadata = { sizeBytes: 321, entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 300, mode: 0o755 }] } as const;
     const signedChecksumsText = `${RELEASE_ARTIFACT_SHA256}  ${RELEASE_ARTIFACT_NAME}\n# happier-artifact-v1 ${JSON.stringify({ name: RELEASE_ARTIFACT_NAME, ...metadata })}\n`;
-    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-    const keyId = Buffer.from('0102030405060708', 'hex');
-    const rawPublicKey = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
-    const signature = sign(null, Buffer.from(signedChecksumsText), privateKey);
-    const trustedSuffix = Buffer.from('runner-metadata-fixture');
-    const signatureFile = ['untrusted comment: test', Buffer.concat([Buffer.from('Ed'), keyId, signature]).toString('base64'),
-        `trusted comment: ${trustedSuffix.toString()}`, sign(null, Buffer.concat([signature, trustedSuffix]), privateKey).toString('base64'), ''].join('\n');
-    const publicKeyFile = `untrusted comment: test\n${Buffer.concat([Buffer.from('Ed'), keyId, rawPublicKey]).toString('base64')}\n`;
+    const signer = createMinisignTestSigner({ trustedComment: 'runner-metadata-fixture' });
+    const signatureFile = signer.sign(signedChecksumsText);
+    const publicKeyFile = signer.publicKeyFile;
     const manifest = JSON.stringify({
         schemaVersion: 'v1', product: 'happier-runner', channel: manifestChannel, version: '0.3.0',
         records: ['linux-x64', 'linux-arm64', 'darwin-arm64'].map((target) => {
@@ -37,7 +33,7 @@ function networkFixture(options: {
                 schemaVersion: 'v1', product: 'happier-runner', channel: manifestChannel, version: '0.3.0', os, arch,
                 url: `${releaseBase}/happier-runner-v0.3.0-${target}.zip`,
                 sha256: options.manifestDigest ?? RELEASE_ARTIFACT_SHA256,
-                signature: `${releaseBase}/${checksumsName}.minisig`,
+                signature: `${releaseBase}/${checksumsName}.minisig2`,
                 publishedAt: '2026-09-08T00:00:00.000Z', minSupportedVersion: null,
                 rolloutPercent: 100, critical: false, notesUrl: null,
                 build: { commitSha: 'b'.repeat(40), workflowRunId: '123' },
@@ -50,7 +46,7 @@ function networkFixture(options: {
     });
     const files = new Map<string, string>([
         [`${releaseBase}/${checksumsName}`, options.tamperedChecksums ? signedChecksumsText.replace(RELEASE_ARTIFACT_SHA256, 'b'.repeat(64)) : signedChecksumsText],
-        [`${releaseBase}/${checksumsName}.minisig`, signatureFile],
+        [`${releaseBase}/${checksumsName}.minisig2`, signatureFile],
         [`${releaseBase}/latest.json`, manifest],
         [`${rollingReleaseBase}/latest.json`, manifest],
     ]);
@@ -85,10 +81,8 @@ function networkFixture(options: {
 }
 
 function rollingPublicationFixture() {
-    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-    const keyId = Buffer.from('0102030405060708', 'hex');
-    const rawPublicKey = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
-    const publicKeyFile = `untrusted comment: test-only public key\n${Buffer.concat([Buffer.from('Ed'), keyId, rawPublicKey]).toString('base64')}\n`;
+    const signer = createMinisignTestSigner({ trustedComment: 'test-only publication' });
+    const publicKeyFile = signer.publicKeyFile;
     let rollingVersion = '0.3.0';
     let rollingAvailable = true;
     const requests: string[] = [];
@@ -102,20 +96,12 @@ function rollingPublicationFixture() {
         const checksumsText = `${digest}  ${archiveName}\n`;
         const metadata = { sizeBytes: 321, entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 300, mode: 0o755 }] };
         const signedChecksumsText = `${checksumsText.trim()}\n# happier-artifact-v1 ${JSON.stringify({ name: archiveName, ...metadata })}\n`;
-        const signature = sign(null, Buffer.from(signedChecksumsText), privateKey);
-        const trustedSuffix = Buffer.from(`test-only-${version}`);
-        const signatureFile = [
-            'untrusted comment: test-only signature',
-            Buffer.concat([Buffer.from('Ed'), keyId, signature]).toString('base64'),
-            `trusted comment: ${trustedSuffix.toString()}`,
-            sign(null, Buffer.concat([signature, trustedSuffix]), privateKey).toString('base64'),
-            '',
-        ].join('\n');
+        const signatureFile = signer.sign(signedChecksumsText);
         const manifest = JSON.stringify({
             schemaVersion: 'v1', product: 'happier-runner', channel: 'stable', version,
             records: [{
                 schemaVersion: 'v1', product: 'happier-runner', channel: 'stable', version, os: 'linux', arch: 'x64',
-                url: `${base}/${archiveName}`, sha256: digest, signature: `${base}/${checksumsName}.minisig`,
+                url: `${base}/${archiveName}`, sha256: digest, signature: `${base}/${checksumsName}.minisig2`,
                 publishedAt: '2026-09-08T00:00:00.000Z', minSupportedVersion: null,
                 rolloutPercent: 100, critical: false, notesUrl: null,
                 build: { commitSha: 'b'.repeat(40), workflowRunId: '123' },
@@ -141,7 +127,7 @@ function rollingPublicationFixture() {
                 : release.base;
             const names = tag === 'runner-stable'
                 ? ['latest.json']
-                : ['latest.json', release.checksumsName, `${release.checksumsName}.minisig`, release.archiveName];
+                : ['latest.json', release.checksumsName, `${release.checksumsName}.minisig2`, release.archiveName];
             return Response.json({ tag_name: tag, draft: false,
                 assets: names.map((name) => ({ name, browser_download_url: `${base}/${name}` })),
             });
@@ -152,7 +138,7 @@ function rollingPublicationFixture() {
             const release = publication(version);
             if (url === `${release.base}/latest.json`) return new Response(release.manifest);
             if (url === `${release.base}/${release.checksumsName}`) return new Response(release.checksumsText);
-            if (url === `${release.base}/${release.checksumsName}.minisig`) return new Response(release.signatureFile);
+            if (url === `${release.base}/${release.checksumsName}.minisig2`) return new Response(release.signatureFile);
         }
         return new Response('', { status: 404 });
     };

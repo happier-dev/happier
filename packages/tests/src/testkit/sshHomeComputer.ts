@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 import { writePersonalHomeServerArtifactCapability } from '@happier-dev/cli-common/firstPartyRuntime';
 
+import { createMinisignTestSigner } from '../../../../scripts/testing/releaseArtifactFixtures.mjs';
 import { repoRootDir } from './paths';
 import { createServerContainerNetwork, docker } from './sshServerContainer';
 import type { HsetupLaunch } from './uiE2e/desktopSetup/desktopSystemTaskHost';
@@ -23,19 +24,14 @@ async function writeSignedServerRelease(releaseDir: string, stageDir: string): P
   const archive = `happier-server-v${version}-linux-${process.arch}.tar.gz`;
   await run('tar', ['-czf', join(releaseDir, archive), '-C', stageDir, 'happier-server']);
   const checksums = `${createHash('sha256').update(await readFile(join(releaseDir, archive))).digest('hex')}  ${archive}\n`;
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-  const prefix = Buffer.concat([Buffer.from('Ed'), Buffer.alloc(8)]);
-  const signature = sign(null, Buffer.from(checksums), privateKey);
-  const comment = 'fixture';
-  const commentSignature = sign(null, Buffer.concat([signature, Buffer.from(comment)]), privateKey);
+  const signer = createMinisignTestSigner({ trustedComment: 'fixture' });
   const list = `checksums-happier-server-v${version}.txt`;
   await writeFile(join(releaseDir, list), checksums);
-  await writeFile(join(releaseDir, `${list}.minisig`), `untrusted comment: ${comment}\n${Buffer.concat([prefix, signature]).toString('base64')}\n`
-    + `trusted comment: ${comment}\n${commentSignature.toString('base64')}\n`);
-  await writeFile(join(releaseDir, 'release.json'), JSON.stringify({ assets: [archive, list, `${list}.minisig`].map(name => ({
+  await writeFile(join(releaseDir, `${list}.minisig2`), signer.sign(checksums));
+  await writeFile(join(releaseDir, 'release.json'), JSON.stringify({ assets: [archive, list, `${list}.minisig2`].map(name => ({
     name, browser_download_url: `http://127.0.0.1:${RELEASE_PORT}/${name}`,
   })) }));
-  return Buffer.concat([prefix, publicKey.export({ type: 'spki', format: 'der' }).subarray(-32)]).toString('base64');
+  return signer.publicKeyFile.split('\n')[1]!;
 }
 
 /**
@@ -61,7 +57,7 @@ registerHooks({ load(url, context, nextLoad) {
   const loaded = nextLoad(url, context);
   if (!url.includes('/release-runtime/src/minisign.ts')) return loaded;
   const source = String(typeof loaded.source === 'string' ? loaded.source : Buffer.from(loaded.source));
-  return { ...loaded, source: source.replace(/RW[A-Za-z0-9+\\/]{54}/u, ${JSON.stringify(publisher)}) };
+  return { ...loaded, source: source.replace(/U0[A-Za-z0-9+\\/]{54}/u, ${JSON.stringify(publisher)}) };
 } });
 `);
   await writeFile(join(files, 'release-host.mjs'), `import { createReadStream } from 'node:fs';

@@ -1128,14 +1128,14 @@ built; nothing at runtime (environment, setting, Home projection) can add or cha
 owns the decision: a missing, empty, malformed or secret-key-shaped value yields the fixed key alone.
 The checksum, size and archive-entry checks are unchanged.
 
-1. Generate a key for this Stack on a trusted machine: `minisign -G -p runner.pub -s runner.key`.
+1. Generate a key for this Stack on a trusted machine with minisign 2: `minisign -G -p runner.pub -s runner.key`.
    Keep `runner.key` off the Stack, out of the repository, its environment and any log.
 2. Build the package on the Stack's checkout: `node scripts/pipeline/release/build-runner-binaries.mjs`
    (Linux x64; no `MINISIGN_SECRET_KEY`). It writes the archive and
    `checksums-happier-runner-v<version>.txt` to `dist/release-assets/runner/`.
 3. Sign that checksums file where `runner.key` lives:
    `minisign -S -s runner.key -m checksums-happier-runner-v<version>.txt`, and copy only the
-   resulting `.minisig` back beside it.
+   resulting `.minisig2` back beside it.
 4. Prepare the Stack with `HAPPIER_BUILD_SOURCE_RUNNER_PUBLIC_KEY_FILE=/path/to/runner.pub`. The source
    server builder compiles the key and that publication directory in; the source web builder
    (`build_source_web_ui.mjs`) compiles the key into the app as

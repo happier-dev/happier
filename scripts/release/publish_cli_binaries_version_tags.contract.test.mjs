@@ -71,7 +71,8 @@ for (const { channel, rollingTag, versionSuffix } of [
   });
 }
 
-test('publish-cli-binaries rejects an invalid MINISIGN_SECRET_KEY before build without disclosing it', async () => {
+for (const invalidKey of ['MINISIGN_SECRET_KEY', 'MINISIGN2_SECRET_KEY']) {
+test(`publish-cli-binaries rejects an invalid ${invalidKey} before build without disclosing it`, async () => {
   const invalidSecret = 'RWQpH1vH1vH1vH1vH1vH1vH1vH1vH1vH1vH1vH1vH1';
   const result = spawnSync(
     process.execPath,
@@ -87,12 +88,16 @@ test('publish-cli-binaries rejects an invalid MINISIGN_SECRET_KEY before build w
       'false',
       '--check-installers',
       'false',
+      '--authorized-sha',
+      'a'.repeat(40),
     ],
     {
       cwd: repoRoot,
       env: {
         ...process.env,
-        MINISIGN_SECRET_KEY: invalidSecret,
+        MINISIGN_SECRET_KEY: 'untrusted comment: test key\nRWQ\n',
+        MINISIGN2_SECRET_KEY: 'untrusted comment: test key\nU0w\n',
+        [invalidKey]: invalidSecret,
         MINISIGN_PASSPHRASE: 'x',
         HAPPIER_RELEASE_PUBLISHED_VERSIONS_JSON: JSON.stringify({ github: {}, npm: {} }),
       },
@@ -105,8 +110,10 @@ test('publish-cli-binaries rejects an invalid MINISIGN_SECRET_KEY before build w
   assert.equal(result.status, 1);
   const output = `${String(result.stdout ?? '')}\n${String(result.stderr ?? '')}`;
   assert.doesNotMatch(output, new RegExp(invalidSecret));
+  assert.match(output, new RegExp(`${invalidKey} looks truncated`));
   assert.doesNotMatch(output, /build-cli-binaries\.mjs/i, 'should fail before running the heavy build');
 });
+}
 
 test('publish-cli-binaries allocates dev versions from the published CLI channel instead of workflow run number', async () => {
   const cliBaseVersion = readPackageVersion('apps/cli/package.json');

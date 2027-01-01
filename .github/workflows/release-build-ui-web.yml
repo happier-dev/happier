@@ -74,6 +74,8 @@ jobs:
         env:
           MINISIGN_SECRET_KEY: ""
           MINISIGN_PASSPHRASE: ""
+          MINISIGN2_SECRET_KEY: ""
+          MINISIGN2_PASSPHRASE: ""
           APP_ENV: ${{ fromJSON(inputs.request).webEnv.APP_ENV }}
           EXPO_UPDATES_CHANNEL: ${{ fromJSON(inputs.request).webEnv.EXPO_UPDATES_CHANNEL }}
           EXPO_APP_SCHEME: ${{ fromJSON(inputs.request).appScheme }}

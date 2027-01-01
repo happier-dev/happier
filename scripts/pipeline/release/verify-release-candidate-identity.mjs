@@ -4,7 +4,6 @@
 
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { readFile } from 'node:fs/promises';
 
 import {
   parseWorkflowRunPath,
@@ -406,7 +405,7 @@ async function readAuthenticatedManifest(baseUrl, repository, tag, token, produc
   };
   const checksumName = `checksums-${product}-v${version}.txt`;
   const [bytes, checksums, signature] = await Promise.all([
-    readAsset('latest.json'), readAsset(checksumName), readAsset(`${checksumName}.minisig`),
+    readAsset('latest.json'), readAsset(checksumName), readAsset(`${checksumName}.minisig2`),
   ]);
   const verified = verifyReleaseArtifactBytes({
     artifactName: 'latest.json', artifactBytes: bytes,
@@ -442,8 +441,8 @@ export async function resolvePublishedCandidate(input, environment = process.env
   return { version: input.version, sourceSha: input.sourceSha, tag: identity.sourceTag };
 }
 
-/** @param {string[]} [argv] @param {Record<string, string | undefined>} [environment] */
-export async function main(argv = process.argv.slice(2), environment = process.env) {
+/** @param {string[]} [argv] @param {Record<string, string | undefined>} [environment] @param {string} [releasePublicKey] default: the release key */
+export async function main(argv = process.argv.slice(2), environment = process.env, releasePublicKey) {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -459,7 +458,6 @@ export async function main(argv = process.argv.slice(2), environment = process.e
       'retained-stack-version': { type: 'string', default: '' },
       'retained-server-version': { type: 'string', default: '' },
       'retained-runner-version': { type: 'string', default: '' },
-      'public-key': { type: 'string', default: '' },
       'candidate-product': { type: 'string', default: '' },
       'candidate-version': { type: 'string', default: '' },
       'candidate-build-run-id': { type: 'string' },
@@ -698,7 +696,7 @@ export async function main(argv = process.argv.slice(2), environment = process.e
       const immutableSha = await resolveGitRef(baseUrl, input.repository, `tags/${retainedTag}`, token);
       validateResolvedCandidateIdentities({ candidateSourceSha: input.candidateSourceSha,
         resolved: [{ kind: 'tag', name: retainedTag, sha: immutableSha }] });
-      const publicKey = await readFile(values['public-key'] || new URL('../../release/installers/happier-release.pub', import.meta.url), 'utf8');
+      const publicKey = releasePublicKey ?? (await import('@happier-dev/release-runtime/minisign')).DEFAULT_MINISIGN_PUBLIC_KEY;
       const immutable = await readAuthenticatedManifest(baseUrl, input.repository, retainedTag, token,
         manifest.product, retainedVersion, publicKey);
       const rolling = await readAuthenticatedManifest(baseUrl, input.repository, manifest.tag, token,

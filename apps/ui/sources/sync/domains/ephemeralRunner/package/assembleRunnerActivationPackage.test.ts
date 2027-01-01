@@ -1,7 +1,7 @@
 import { signRunnerActivationStatementV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { TextReader, TextWriter, Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter } from '@zip.js/zip.js';
 import { assembleRunnerActivationPackage } from './assembleRunnerActivationPackage';
@@ -13,6 +13,7 @@ import type { RunnerArtifactArchiveMetadataV1 } from '@happier-dev/protocol/ephe
 import { type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import { createMinisignTestSigner } from '../../../../../../../scripts/testing/releaseArtifactFixtures.mjs';
 
 const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
 
@@ -94,11 +95,9 @@ async function fixture(
     const { privateKey, publicKey } = generateKeyPairSync('ed25519');
     const publicBytes = publicKey.export({ type: 'spki', format: 'der' }).subarray(-32);
     const secretBytes = Buffer.concat([privateKey.export({ type: 'pkcs8', format: 'der' }).subarray(-32), publicBytes]);
-    const keyId = Buffer.alloc(8, 9);
-    const signature = sign(null, Buffer.from(checksumsText), privateKey);
-    const comment = 'fixture';
-    const checksumsSignatureFile = ['untrusted comment: fixture', Buffer.concat([Buffer.from('Ed'), keyId, signature]).toString('base64'), `trusted comment: ${comment}`, sign(null, Buffer.concat([signature, Buffer.from(comment)]), privateKey).toString('base64')].join('\n');
-    const minisignPublicKeyFile = `untrusted comment: fixture\n${Buffer.concat([Buffer.from('Ed'), keyId, publicBytes]).toString('base64')}`;
+    const signer = createMinisignTestSigner({ keyIdByte: 9 });
+    const checksumsSignatureFile = signer.sign(checksumsText);
+    const minisignPublicKeyFile = signer.publicKeyFile.trimEnd();
     const activationFile = {
         v: 1,
         home: { v: 1, homeServerIdentityId: 'srv_fixture_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] } satisfies HomeConnectionDescriptorV1,

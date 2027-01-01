@@ -10,7 +10,9 @@ import {
   normalizePublicReleaseChannel,
   resolveRollingReleaseTagSuffix,
 } from '../release/lib/public-release-rings.mjs';
+import { signReleaseFile } from '../release/lib/minisign-sign.mjs';
 import { createSignedReleaseAssetEnvelope } from '../release/lib/signed-asset-envelope.mjs';
+import { findUpdaterArtifact } from './verify-updater-manifest.mjs';
 
 function fail(message) {
   console.error(message);
@@ -134,6 +136,26 @@ function copyFile(repoRoot, fromFile, toFile, opts) {
 }
 
 /**
+ * Writes the feed of 0.3 and later apps: latest.json with a minisign 2 signature for each artifact.
+ * latest.json itself keeps the signatures 0.2 apps check.
+ *
+ * @param {{ latestJson: string; latestV2Json: string; artifactsDir: string }} paths
+ */
+async function writeLatestV2Json({ latestJson, latestV2Json, artifactsDir }) {
+  const feed = JSON.parse(fs.readFileSync(latestJson, 'utf8'));
+  for (const entry of Object.values(feed.platforms)) {
+    const artifact = findUpdaterArtifact(artifactsDir, entry);
+    const signed = await signReleaseFile({ path: artifact, trustedComment: `file:${path.basename(artifact)}\tversion:${feed.version}` });
+    if (!signed) throw new Error('MINISIGN_SECRET_KEY and MINISIGN2_SECRET_KEY are required to sign the desktop update feed.');
+    entry.signature = fs.readFileSync(signed.signature2Path).toString('base64');
+    // The feed carries the signature; neither file is published.
+    fs.rmSync(signed.signaturePath);
+    fs.rmSync(signed.signature2Path);
+  }
+  fs.writeFileSync(latestV2Json, `${JSON.stringify(feed, null, 2)}\n`);
+}
+
+/**
  * @param {string} uiVersion
  */
 function normalizeBaseVersion(uiVersion) {
@@ -200,6 +222,7 @@ async function main() {
   );
 
   const latestJsonRel = path.join(publishDir, 'latest.json');
+  const latestV2JsonRel = path.join(publishDir, 'latest-v2.json');
 
   run(
     opts,
@@ -226,11 +249,22 @@ async function main() {
     { cwd: repoRoot },
   );
 
+  if (opts.dryRun) {
+    console.log(`[dry-run] sign updater artifacts for ${latestV2JsonRel}`);
+  } else {
+    await writeLatestV2Json({
+      latestJson: path.resolve(repoRoot, latestJsonRel),
+      latestV2Json: path.resolve(repoRoot, latestV2JsonRel),
+      artifactsDir: path.resolve(repoRoot, artifactsDir),
+    });
+  }
+
   // Assemble per-release payloads (folder names intentionally stable and public).
   // These are uploaded to GitHub Releases.
   if (rollingSuffix) {
     const rollingDir = path.join(publishDir, releaseTag);
     copyFile(repoRoot, latestJsonRel, path.join(rollingDir, 'latest.json'), opts);
+    copyFile(repoRoot, latestV2JsonRel, path.join(rollingDir, 'latest-v2.json'), opts);
     copyDir(repoRoot, artifactsDir, rollingDir, opts);
   } else {
     const versionedDir = path.join(publishDir, 'ui-desktop-v');
@@ -240,6 +274,7 @@ async function main() {
     }
     copyDirFlattened(repoRoot, artifactsDir, versionedDir, opts);
     copyFile(repoRoot, latestJsonRel, path.join(versionedDir, 'latest.json'), opts);
+    copyFile(repoRoot, latestV2JsonRel, path.join(versionedDir, 'latest-v2.json'), opts);
     const assetNames = fs.readdirSync(versionedDir, { withFileTypes: true })
       .filter((entry) => entry.isFile())
       .map((entry) => entry.name)

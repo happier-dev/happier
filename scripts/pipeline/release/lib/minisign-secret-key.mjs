@@ -6,19 +6,20 @@ import { join } from 'node:path';
 
 /**
  * @param {string} raw
+ * @param {string} [name] The variable the key came from, for the messages.
  */
-export async function prepareMinisignSecretKeyFile(raw) {
+export async function prepareMinisignSecretKeyFile(raw, name = 'MINISIGN_SECRET_KEY') {
   const value = String(raw ?? '').trim();
   if (!value) {
-    throw new Error('[release] MINISIGN_SECRET_KEY is empty');
+    throw new Error(`[release] ${name} is empty`);
   }
 
   // minisign secret keys are multi-line. When operators try to paste them into dotenv files,
   // only the first line often survives, leading to confusing minisign errors later.
   if (value.startsWith('untrusted comment:') && !/[\r\n]/.test(value)) {
     throw new Error(
-      '[release] MINISIGN_SECRET_KEY looks truncated (dotenv files cannot reliably store multiline minisign keys). ' +
-        'Set MINISIGN_SECRET_KEY to a file path containing the full secret key, or load it via Keychain secrets.',
+      `[release] ${name} looks truncated (dotenv files cannot reliably store multiline minisign keys). ` +
+        `Set ${name} to a file path containing the full secret key, or load it via Keychain secrets.`,
     );
   }
 
@@ -32,12 +33,13 @@ export async function prepareMinisignSecretKeyFile(raw) {
     // If this looks like a path but doesn't exist, fail fast with guidance instead of writing
     // an invalid one-line key file and letting minisign error later.
     if (value.includes('/') || value.includes('\\') || value.endsWith('.key')) {
-      throw new Error(`[release] MINISIGN_SECRET_KEY points to a missing file: ${value}`);
+      // The value may be the key itself with its line breaks lost: never repeat it.
+      throw new Error(`[release] ${name} is one line and names no existing file. Set it to the path of the secret key file or to the whole key with its line breaks.`);
     }
     if (value.length < 128) {
       throw new Error(
-        '[release] MINISIGN_SECRET_KEY looks truncated (dotenv files cannot reliably store multiline minisign keys). ' +
-          'Set MINISIGN_SECRET_KEY to a file path containing the full secret key, or load it via Keychain secrets.',
+        `[release] ${name} looks truncated (dotenv files cannot reliably store multiline minisign keys). ` +
+          `Set ${name} to a file path containing the full secret key, or load it via Keychain secrets.`,
       );
     }
   }

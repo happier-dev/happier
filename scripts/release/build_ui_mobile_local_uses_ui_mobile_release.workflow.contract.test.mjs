@@ -13,7 +13,7 @@ test('Android source build cannot publish APKs and trusted control publishes the
   const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
   const build = workflow.jobs.build_android;
   assert.equal(build.permissions.contents, 'read');
-  assert.doesNotMatch(JSON.stringify(build), /MINISIGN_|RELEASE_BOT_|publish-apk-release\.mjs/);
+  assert.doesNotMatch(JSON.stringify(build), /MINISIGN2?_|RELEASE_BOT_|publish-apk-release\.mjs/);
   assert.match(build.steps.find((step) => step.name === 'EAS build (local runner) (pipeline)').run, /--publish-apk-release false/);
   assert.equal(build.outputs.candidate_sha, '${{ steps.candidate.outputs.candidate_sha }}');
   assert.equal(build.outputs.app_version, '${{ steps.candidate.outputs.app_version }}');

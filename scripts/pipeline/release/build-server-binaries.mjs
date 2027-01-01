@@ -18,8 +18,8 @@ import {
   readVersionFromPackageJson,
   resolveRepoRoot,
   resolveTargets,
-  maybeSignFile,
   writeChecksumsFile,
+  signReleaseFile,
 } from './lib/binary-release.mjs';
 import { resolveUiWebBuildEnvForChannel } from './lib/public-release-rings.mjs';
 
@@ -105,7 +105,7 @@ async function main() {
     artifacts,
     outDir,
   });
-  const signaturePath = await maybeSignFile({
+  const signatures = await signReleaseFile({
     path: checksumsPath,
     trustedComment: `happier-server ${version} ${channel}`,
   });
@@ -122,7 +122,7 @@ async function main() {
     serverComponent,
     artifacts: artifacts.map((artifact) => artifact.name),
     checksums: checksumsPath,
-    signature: signaturePath,
+    ...signatures,
   };
   console.log(JSON.stringify(output, null, 2));
 }

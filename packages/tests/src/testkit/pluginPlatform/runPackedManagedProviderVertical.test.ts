@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -6,6 +6,7 @@ import { basename, join, resolve } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createMinisignTestSigner } from '../../../../../scripts/testing/releaseArtifactFixtures.mjs';
 import type {
   PackedChannelProviderLifecycleEvidence,
   PackedManagedProviderPreparedInput,
@@ -29,44 +30,11 @@ import * as packedManagedProviderContinuity from '../../plugin-platform/runPacke
 
 const roots: string[] = [];
 
-const TEST_MINISIGN_KEY_ID = Buffer.from('0102030405060708', 'hex');
-const TEST_MINISIGN_KEY_PAIR = generateKeyPairSync('ed25519');
-const TEST_MINISIGN_RAW_PUBLIC_KEY = Buffer.from(
-  TEST_MINISIGN_KEY_PAIR.publicKey.export({ format: 'der', type: 'spki' }),
-).subarray(-32);
-const TEST_MINISIGN_PUBLIC_KEY = [
-  'untrusted comment: packed managed candidate fixture minisign public key',
-  Buffer.concat([
-    Buffer.from('Ed'),
-    TEST_MINISIGN_KEY_ID,
-    TEST_MINISIGN_RAW_PUBLIC_KEY,
-  ]).toString('base64'),
-  '',
-].join('\n');
+const TEST_MINISIGN = createMinisignTestSigner();
+const TEST_MINISIGN_PUBLIC_KEY = TEST_MINISIGN.publicKeyFile;
 const TEST_CANDIDATE_ARTIFACT_VERIFICATION = Object.freeze({
   trustedMinisignPublicKey: TEST_MINISIGN_PUBLIC_KEY,
 });
-
-function signTestMinisign(message: Buffer): Buffer {
-  const signature = sign(null, message, TEST_MINISIGN_KEY_PAIR.privateKey);
-  const trustedSuffix = Buffer.from('timestamp:0', 'utf8');
-  const globalSignature = sign(
-    null,
-    Buffer.concat([signature, trustedSuffix]),
-    TEST_MINISIGN_KEY_PAIR.privateKey,
-  );
-  return Buffer.from([
-    'untrusted comment: packed managed candidate fixture signature',
-    Buffer.concat([
-      Buffer.from('Ed'),
-      TEST_MINISIGN_KEY_ID,
-      signature,
-    ]).toString('base64'),
-    `trusted comment: ${trustedSuffix.toString('utf8')}`,
-    globalSignature.toString('base64'),
-    '',
-  ].join('\n'), 'utf8');
-}
 
 async function fixtureRoot(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), 'packed-managed-entrypoint-test-'));
@@ -245,7 +213,9 @@ async function writeInputFixture(params: Readonly<{
       .concat('\n'),
   );
   const signaturePath = `${checksumsPath}.minisig`;
-  const signatureBytes = signTestMinisign(checksumsBytes);
+  const signatureBytes = Buffer.from('the signature 0.2 reads\n');
+  const signature2Path = `${checksumsPath}.minisig2`;
+  const signature2Bytes = Buffer.from(TEST_MINISIGN.sign(checksumsBytes));
   const installerDefinitions = [
     ['shell', 'shell', 'install-dev.sh', Buffer.from('shell installer')],
     ['powershell', 'powershell', 'install-dev.ps1', Buffer.from('powershell installer')],
@@ -260,6 +230,7 @@ async function writeInputFixture(params: Readonly<{
     ...nativeArchives.map((artifact) => writeFile(artifact.archivePath, artifact.bytes)),
     writeFile(checksumsPath, checksumsBytes),
     writeFile(signaturePath, signatureBytes),
+    writeFile(signature2Path, signature2Bytes),
     ...notarization.map(([target, bytes]) => (
       writeFile(join(root, `${target}.cli.json`), bytes)
     )),
@@ -332,6 +303,13 @@ async function writeInputFixture(params: Readonly<{
         sizeBytes: signatureBytes.length,
         sha256: createHash('sha256').update(signatureBytes).digest('hex'),
         filePath: signaturePath,
+      },
+      signature2: {
+        kind: 'minisign-signature',
+        fileName: basename(signature2Path),
+        sizeBytes: signature2Bytes.length,
+        sha256: createHash('sha256').update(signature2Bytes).digest('hex'),
+        filePath: signature2Path,
       },
       notarization: notarization.map(([target, bytes]) => ({
         target,

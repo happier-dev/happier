@@ -96,7 +96,7 @@ export async function inspectImmutableReleaseCandidate(params) {
       version: sourceTag.slice(spec.tagPrefix.length),
     },
   );
-  const signatureName = `${checksumsName}.minisig`;
+  const signatureNames = [`${checksumsName}.minisig`, `${checksumsName}.minisig2`];
 
   const entries = await readdir(directory, { withFileTypes: true }).catch(() =>
     fail(`immutable candidate directory does not exist: ${directory}`),
@@ -109,9 +109,9 @@ export async function inspectImmutableReleaseCandidate(params) {
       );
   }
   const names = entries.map((entry) => entry.name).sort();
-  if (!names.includes(checksumsName) || !names.includes(signatureName)) {
+  if (![checksumsName, ...signatureNames].every((name) => names.includes(name))) {
     fail(
-      `immutable ${product} ${version} candidate is missing ${checksumsName} or its Minisign signature.`,
+      `immutable ${product} ${version} candidate is missing ${checksumsName} or one of its Minisign signatures.`,
     );
   }
   const componentEnvelopes = new Set(
@@ -119,14 +119,15 @@ export async function inspectImmutableReleaseCandidate(params) {
       ? CLI_OPTIONAL_COMPONENT_PRODUCTS.flatMap((component) => [
           `checksums-${component}-v${version}.txt`,
           `checksums-${component}-v${version}.txt.minisig`,
+          `checksums-${component}-v${version}.txt.minisig2`,
         ])
       : [],
   );
   const competing = names.filter(
     (name) =>
-      /^checksums-.+\.txt(?:\.minisig)?$/u.test(name) &&
+      /^checksums-.+\.txt(?:\.minisig2?)?$/u.test(name) &&
       name !== checksumsName &&
-      name !== signatureName &&
+      !signatureNames.includes(name) &&
       !componentEnvelopes.has(name),
   );
   if (competing.length > 0)
@@ -156,7 +157,7 @@ export async function inspectImmutableReleaseCandidate(params) {
     fail(`immutable candidate checksum manifest is empty: ${checksumsName}`);
   if (new Set(payloadNames).size !== payloadNames.length)
     fail(`checksum manifest contains duplicate asset names: ${checksumsName}`);
-  const expected = new Set([...payloadNames, checksumsName, signatureName]);
+  const expected = new Set([...payloadNames, checksumsName, ...signatureNames]);
   const unsigned = names.filter((name) => !expected.has(name));
   const missing = [...expected].filter((name) => !names.includes(name));
   if (unsigned.length > 0 || missing.length > 0) {
@@ -172,7 +173,7 @@ export async function inspectImmutableReleaseCandidate(params) {
     version,
     sourceTag,
     checksumsName,
-    signatureName,
+    signatureNames,
     assetNames: Object.freeze(payloadNames),
   });
 }

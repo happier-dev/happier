@@ -6,8 +6,6 @@ import { normalizePublicReleaseChannel } from '../lib/public-release-rings.mjs';
 import { releaseControlNodeArgs } from '../lib/release-script-arguments.mjs';
 import { getBinaryPublishProductSpec } from './product-specs.mjs';
 
-const DEFAULT_PUBLIC_KEY_PATH = 'scripts/release/installers/happier-release.pub';
-
 /**
  * @typedef {{ kind: string; ref: string } | null} ReleaseValidationSource
  * @typedef {{
@@ -88,15 +86,15 @@ export function resolveArtifactVerifyTarget({ repoRoot, source, options = {} }) 
       repoRoot,
       options.checksums || join(spec.artifactsDir, `checksums-${spec.checksumProductStem}-v${version}.txt`),
     );
-    const publicKeyPath = resolve(repoRoot, options.publicKey || DEFAULT_PUBLIC_KEY_PATH);
     return {
       artifactsDir,
       checksumsPath,
-      publicKeyPath,
+      publicKeyPath: options.publicKey ? resolve(repoRoot, options.publicKey) : undefined,
       skipSmoke: options.skipSmoke === true,
       preflightPaths: [
         checksumsPath,
         `${checksumsPath}.minisig`,
+        `${checksumsPath}.minisig2`,
         options.manifestsInArtifactsRoot
           ? resolve(artifactsDir, 'latest.json')
           : resolve(repoRoot, spec.manifestOutDir, 'v1', spec.manifestProduct, channel, 'latest.json'),

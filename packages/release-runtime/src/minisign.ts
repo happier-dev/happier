@@ -1,30 +1,38 @@
-import { ed25519 } from '@noble/curves/ed25519';
-import { blake2b } from '@noble/hashes/blake2.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { slh_dsa_sha2_128s } from '@noble/post-quantum/slh-dsa.js';
 import { toByteArray } from 'base64-js';
 
 /**
- * Pure cross-runtime Minisign verification.
+ * Pure cross-runtime Minisign 2 verification.
  *
  * This module is imported by Node release tooling, the web/native/desktop
  * clients and the Happier Runner package assembler, so it must not reach for
  * Node crypto, the Node `Buffer` global, the filesystem or the network.
+ *
+ * A `.minisig2` file holds three lines: an untrusted comment, the signature
+ * line and the trusted comment. The signature covers SHA-256(file) followed by
+ * the trusted comment.
  */
 
-const ED25519_ALGORITHM = new Uint8Array([0x45, 0x64]); // 'Ed', legacy detached signature
-const ED25519_PREHASHED_ALGORITHM = new Uint8Array([0x45, 0x44]); // 'ED', BLAKE2b-512 prehashed
+const MINISIGN2_ALGORITHM = new Uint8Array([0x53, 0x4c]); // 'SL'
+const MINISIGN2_CONTEXT = 'minisign';
+const KEY_ID_END = 10;
+const PUBLIC_KEY_LINE_BYTES = KEY_ID_END + 32;
+const SIGNATURE_LINE_BYTES = KEY_ID_END + 7856;
+const TRUSTED_COMMENT_PREFIX = 'trusted comment: ';
 
-// Cofactorless RFC 8032 verification, matching the libsodium/OpenSSL behaviour
-// every released Happier artifact was verified with before this core existed.
-const ED25519_VERIFY_OPTIONS = { zip215: false } as const;
-
-export const DEFAULT_MINISIGN_PUBLIC_KEY = `untrusted comment: minisign public key 91AE28177BF6E43C
-RWQ85PZ7FyiukYbL3qv/bKnwgbT68wLVzotapeMFIb8n+c7pBQ7U8W2t
+// The release public key. The desktop updater has the same one in apps/ui/src-tauri/tauri*.conf.json.
+export const DEFAULT_MINISIGN_PUBLIC_KEY = `untrusted comment: minisign2 public key AEB46387DB035D2F
+U0wvXQPbh2O0rrkUVSBaLdQ50wXvr3Gf9noLcQY4dg3YpV2lyN+gCj6h
 `;
 
 function decodeBase64Line(line: string, expectedBytes: number): Uint8Array {
   const bytes = toByteArray(String(line ?? '').trim());
   if (bytes.length !== expectedBytes) {
     throw new Error(`[minisign] expected ${expectedBytes} bytes, got ${bytes.length}`);
+  }
+  if (!bytesEqual(bytes.subarray(0, 2), MINISIGN2_ALGORITHM)) {
+    throw new Error('[minisign] not a minisign 2 key or signature');
   }
   return bytes;
 }
@@ -42,7 +50,6 @@ function utf8Bytes(value: string): Uint8Array {
 }
 
 function parseMinisignPublicKeyFile(pubkeyFile: string): Readonly<{
-  signatureAlgorithm: Uint8Array;
   keyId: Uint8Array;
   rawPublicKey: Uint8Array;
 }> {
@@ -51,36 +58,25 @@ function parseMinisignPublicKeyFile(pubkeyFile: string): Readonly<{
     .map((line) => line.trim())
     .filter(Boolean);
   if (lines.length < 2) throw new Error('[minisign] invalid public key file');
-  const bytes = decodeBase64Line(lines[lines.length - 1] ?? '', 42);
-  return {
-    signatureAlgorithm: bytes.subarray(0, 2),
-    keyId: bytes.subarray(2, 10),
-    rawPublicKey: bytes.subarray(10, 42),
-  };
+  const bytes = decodeBase64Line(lines[lines.length - 1] ?? '', PUBLIC_KEY_LINE_BYTES);
+  return { keyId: bytes.subarray(2, KEY_ID_END), rawPublicKey: bytes.subarray(KEY_ID_END) };
 }
 
 function parseMinisignSignatureFile(sigFile: string): Readonly<{
-  signatureAlgorithm: Uint8Array;
   keyId: Uint8Array;
   signature: Uint8Array;
-  trustedSuffix: Uint8Array;
-  globalSignature: Uint8Array;
+  trustedComment: Uint8Array;
 }> {
   const lines = String(sigFile ?? '').split('\n');
-  if (lines.length < 4) throw new Error('[minisign] invalid signature file');
-
-  const untrustedBytes = decodeBase64Line(String(lines[1] ?? ''), 74);
+  const bytes = decodeBase64Line(String(lines[1] ?? ''), SIGNATURE_LINE_BYTES);
   const trustedComment = String(lines[2] ?? '');
-  if (!trustedComment.startsWith('trusted comment: ')) {
+  if (!trustedComment.startsWith(TRUSTED_COMMENT_PREFIX)) {
     throw new Error('[minisign] unexpected trusted comment format');
   }
-
   return {
-    signatureAlgorithm: untrustedBytes.subarray(0, 2),
-    keyId: untrustedBytes.subarray(2, 10),
-    signature: untrustedBytes.subarray(10, 74),
-    trustedSuffix: utf8Bytes(trustedComment.slice('trusted comment: '.length)),
-    globalSignature: decodeBase64Line(String(lines[3] ?? ''), 64),
+    keyId: bytes.subarray(2, KEY_ID_END),
+    signature: bytes.subarray(KEY_ID_END),
+    trustedComment: utf8Bytes(trustedComment.slice(TRUSTED_COMMENT_PREFIX.length)),
   };
 }
 
@@ -102,25 +98,12 @@ export function verifyMinisign(params: Readonly<{
       : (params.message ?? new Uint8Array());
     const pubkey = parseMinisignPublicKeyFile(params.pubkeyFile);
     const sig = parseMinisignSignatureFile(params.sigFile);
-
-    if (!bytesEqual(pubkey.signatureAlgorithm, ED25519_ALGORITHM)) return false;
     if (!bytesEqual(pubkey.keyId, sig.keyId)) return false;
-
-    let payload: Uint8Array;
-    if (bytesEqual(sig.signatureAlgorithm, ED25519_ALGORITHM)) {
-      payload = message;
-    } else if (bytesEqual(sig.signatureAlgorithm, ED25519_PREHASHED_ALGORITHM)) {
-      payload = blake2b(message, { dkLen: 64 });
-    } else {
-      return false;
-    }
-
-    if (!ed25519.verify(sig.signature, payload, pubkey.rawPublicKey, ED25519_VERIFY_OPTIONS)) return false;
-    return ed25519.verify(
-      sig.globalSignature,
-      concatBytes(sig.signature, sig.trustedSuffix),
+    return slh_dsa_sha2_128s.verify(
+      sig.signature,
+      concatBytes(sha256(message), sig.trustedComment),
       pubkey.rawPublicKey,
-      ED25519_VERIFY_OPTIONS,
+      { context: utf8Bytes(MINISIGN2_CONTEXT) },
     );
   } catch {
     return false;

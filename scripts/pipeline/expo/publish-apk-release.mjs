@@ -84,6 +84,7 @@ function immutableEnvelopeAssetPaths(input) {
     input.apkAbs,
     path.join(assetDir, checksumsName),
     path.join(assetDir, `${checksumsName}.minisig`),
+    path.join(assetDir, `${checksumsName}.minisig2`),
   ];
 }
 
@@ -206,8 +207,6 @@ function promoteRollingRelease(input) {
       input.rollingMeta.notes,
       `--release-message=${input.releaseMessage}`,
       ...(repo ? ['--repo', repo] : []),
-      '--public-key',
-      'scripts/release/installers/happier-release.pub',
       ...(input.opts.dryRun ? ['--dry-run'] : []),
     ],
     { cwd: input.repoRoot },

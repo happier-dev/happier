@@ -256,12 +256,12 @@ export const COMMAND_HELP_RELEASE_INTERNALS = {
       '--dry-run                         Wrapper flag.',
       '--artifacts-dir <dir>             Script flag (default: dist/release-assets).',
       '--checksums <path>                Script flag; defaults to first checksums-*.txt found.',
-      '--public-key <path>               Script flag; or set MINISIGN_PUBLIC_KEY.',
+      '--public-key <path>               Script flag or MINISIGN_PUBLIC_KEY for .minisig2 (default: the built-in release key); .minisig always needs the 0.2 key.',
       '--skip-smoke                      Skip optional smoke tests; native CLI version attestation still runs.',
     ],
     bullets: ['This is safety-critical; prefer running it in CI in addition to local runs.'],
     examples: [
-      'node scripts/pipeline/run.mjs release-verify-artifacts --artifacts-dir dist/release-assets/cli --public-key scripts/release/installers/happier-release.pub',
+      'node scripts/pipeline/run.mjs release-verify-artifacts --artifacts-dir dist/release-assets/cli',
     ],
   },
 

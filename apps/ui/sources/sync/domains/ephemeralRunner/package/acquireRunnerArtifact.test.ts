@@ -1,20 +1,14 @@
-import { generateKeyPairSync, sign } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import vector from '../../../../../../../packages/release-runtime/tests/fixtures/runnerZipMinisign.json';
 
 import { acquireRunnerArtifact } from './acquireRunnerArtifact';
+import { createMinisignTestSigner } from '../../../../../../../scripts/testing/releaseArtifactFixtures.mjs';
 
 function signedPublication(sizeBytes: number, artifactName = vector.artifactName) {
     const metadata = { sizeBytes, entries: [{ path: 'happier-runner', kind: 'file' as const, sizeBytes: 1, mode: 0o755 }] };
     const checksumsText = `${vector.artifactSha256}  ${artifactName}\n# happier-artifact-v1 ${JSON.stringify({ name: artifactName, ...metadata })}\n`;
-    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-    const keyId = Buffer.alloc(8, 7);
-    const signature = sign(null, Buffer.from(checksumsText), privateKey);
-    const comment = Buffer.from('fixture');
-    return { metadata, checksumsText,
-        signatureFile: ['untrusted comment: fixture', Buffer.concat([Buffer.from('Ed'), keyId, signature]).toString('base64'),
-            'trusted comment: fixture', sign(null, Buffer.concat([signature, comment]), privateKey).toString('base64')].join('\n'),
-        publicKeyFile: `untrusted comment: fixture\n${Buffer.concat([Buffer.from('Ed'), keyId, publicKey.export({ type: 'spki', format: 'der' }).subarray(-32)]).toString('base64')}` };
+    const signer = createMinisignTestSigner();
+    return { metadata, checksumsText, signatureFile: signer.sign(checksumsText), publicKeyFile: signer.publicKeyFile };
 }
 
 describe('acquireRunnerArtifact', () => {
@@ -26,7 +20,7 @@ describe('acquireRunnerArtifact', () => {
         const artifact = {
             identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: vector.artifactSha256 },
             channel: 'stable', url: `${base}/${vector.artifactName}`,
-            checksumsUrl: `${base}/checksums.txt`, checksumsSignatureUrl: `${base}/checksums.txt.minisig`, ...signed.metadata,
+            checksumsUrl: `${base}/checksums.txt`, checksumsSignatureUrl: `${base}/checksums.txt.minisig2`, ...signed.metadata,
         } as const;
         // Genuine network/file boundaries are injected; parsing, signature and digest decisions remain real.
         const fetchImpl: typeof fetch = async (input) => {
@@ -59,7 +53,7 @@ describe('acquireRunnerArtifact', () => {
             identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: vector.artifactSha256 },
             channel: 'stable', url: `${base}/${vector.artifactName}`,
             checksumsUrl: `${base}/checksums-happier-runner-v0.3.0.txt`,
-            checksumsSignatureUrl: `${base}/checksums-happier-runner-v0.3.0.txt.minisig`, ...signed.metadata,
+            checksumsSignatureUrl: `${base}/checksums-happier-runner-v0.3.0.txt.minisig2`, ...signed.metadata,
         } as const;
         const downloads: string[] = [];
         // Genuine network/file boundaries; the trust roots come from the build, never from the Home.
@@ -98,9 +92,9 @@ describe('acquireRunnerArtifact', () => {
             let cleaned = false;
             const artifact = { identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: vector.artifactSha256 },
                 channel: 'stable', url: `${base}/${vector.artifactName}`, checksumsUrl: `${base}/checksums.txt`,
-                checksumsSignatureUrl: `${base}/checksums.txt.minisig`, ...signed.metadata } as const;
+                checksumsSignatureUrl: `${base}/checksums.txt.minisig2`, ...signed.metadata } as const;
             await expect(acquireRunnerArtifact({ artifact, minisignPublicKeyFile: signed.publicKeyFile,
-                fetchImpl: async input => new Response(String(input).endsWith('.minisig') ? signed.signatureFile
+                fetchImpl: async input => new Response(String(input).endsWith('.minisig2') ? signed.signatureFile
                     : String(input) === artifact.checksumsUrl ? signed.checksumsText : bytes),
                 createSink: async () => ({ writeBytes: async () => {}, close: async () => { closed = true; },
                     cleanup: async () => { cleaned = true; }, source: async () => ({ kind: 'memory', bytes }),
@@ -115,10 +109,10 @@ describe('acquireRunnerArtifact', () => {
         const urls: string[] = [];
         const base = 'https://releases.example/runner-v0.3.0';
         await expect(acquireRunnerArtifact({ artifact: { identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'b'.repeat(64) },
-            channel: 'stable', url: `${base}/${vector.artifactName}`, checksumsUrl: `${base}/checksums.txt`, checksumsSignatureUrl: `${base}/checksums.txt.minisig`,
+            channel: 'stable', url: `${base}/${vector.artifactName}`, checksumsUrl: `${base}/checksums.txt`, checksumsSignatureUrl: `${base}/checksums.txt.minisig2`,
             sizeBytes: 1, entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 1, mode: 0o755 }] },
         minisignPublicKeyFile: vector.publicKeyFile, fetchImpl: async input => { const url = String(input); urls.push(url);
-            return new Response(url.endsWith('.minisig') ? vector.signatureFile : vector.checksumsText); },
+            return new Response(url.endsWith('.minisig2') ? vector.signatureFile : vector.checksumsText); },
         createSink: async () => { throw new Error('sink must not open'); } })).rejects.toThrow('runner_artifact_identity_mismatch');
         expect(urls).toHaveLength(2);
     });
@@ -131,11 +125,11 @@ describe('acquireRunnerArtifact', () => {
         const artifact = {
             identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: vector.artifactSha256 },
             channel: 'stable', url: `${base}/${artifactName}`,
-            checksumsUrl: `${base}/checksums.txt`, checksumsSignatureUrl: `${base}/checksums.txt.minisig`, ...signed.metadata,
+            checksumsUrl: `${base}/checksums.txt`, checksumsSignatureUrl: `${base}/checksums.txt.minisig2`, ...signed.metadata,
         } as const;
         await expect(acquireRunnerArtifact({ artifact, minisignPublicKeyFile: signed.publicKeyFile,
             fetchImpl: async input => { const url = String(input); urls.push(url);
-                return new Response(url.endsWith('.minisig') ? signed.signatureFile : signed.checksumsText); },
+                return new Response(url.endsWith('.minisig2') ? signed.signatureFile : signed.checksumsText); },
             createSink: async () => { throw new Error('sink must not open'); } }))
             .rejects.toThrow('runner_artifact_reference_invalid');
         expect(urls).toEqual([]);

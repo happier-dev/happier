@@ -174,11 +174,12 @@ test('programmatic CLI binary build stays in the caller output root and propagat
           await writeFile(path, 'checksum-fixture\n');
           return path;
         },
-        maybeSignFileImpl: async (params) => {
+        signReleaseFileImpl: async (params) => {
           calls.sign.push(params);
-          const path = `${params.path}.minisig`;
-          await writeFile(path, 'signature-fixture\n');
-          return path;
+          const [signaturePath, signature2Path] = [`${params.path}.minisig`, `${params.path}.minisig2`];
+          await writeFile(signaturePath, 'signature-fixture\n');
+          await writeFile(signature2Path, 'signature-2-fixture\n');
+          return { signaturePath, signature2Path };
         },
         cleanupTempDirBestEffortImpl: async ({ tempDir }) => {
           await rm(tempDir, { recursive: true, force: true });
@@ -234,7 +235,7 @@ test('programmatic CLI binary build stays in the caller output root and propagat
         path: join(fixture.outputRoot, `${product}-v0.2.10-candidate.7-linux-x64.tar.gz`),
         os: 'linux',
         arch: 'x64',
-      })).concat(optionalProducts.flatMap((product) => ['', '.minisig'].map((suffix) => ({
+      })).concat(optionalProducts.flatMap((product) => ['', '.minisig', '.minisig2'].map((suffix) => ({
         name: `checksums-${product}-v0.2.10-candidate.7.txt${suffix}`,
         path: join(fixture.outputRoot, `checksums-${product}-v0.2.10-candidate.7.txt${suffix}`),
         os: 'manifest',
@@ -247,6 +248,10 @@ test('programmatic CLI binary build stays in the caller output root and propagat
       signaturePath: join(
         fixture.outputRoot,
         'checksums-happier-v0.2.10-candidate.7.txt.minisig',
+      ),
+      signature2Path: join(
+        fixture.outputRoot,
+        'checksums-happier-v0.2.10-candidate.7.txt.minisig2',
       ),
     });
     assert.ok(
@@ -304,7 +309,7 @@ test('programmatic CLI binary build embeds the requested version and restores pa
         outDir,
         `checksums-happier-v${version}.txt`,
       ),
-      maybeSignFileImpl: async () => null,
+      signReleaseFileImpl: async () => null,
       cleanupTempDirBestEffortImpl: async () => ({ timedOut: false }),
     },
   );
@@ -405,7 +410,7 @@ test('Darwin finalization refreshes managed-runtime integrity before payload evi
         };
       },
       writeChecksumsFileImpl: async ({ outDir }) => join(outDir, 'checksums.txt'),
-      maybeSignFileImpl: async () => null,
+      signReleaseFileImpl: async () => null,
       cleanupTempDirBestEffortImpl: async ({ tempDir }) => {
         await rm(tempDir, { recursive: true, force: true });
         return { timedOut: false };
@@ -495,7 +500,7 @@ test('workspace-source managed runtime construction stays inside the inherited l
           outDir,
           'checksums-happier-v0.2.10.txt',
         ),
-        maybeSignFileImpl: async () => null,
+        signReleaseFileImpl: async () => null,
         cleanupTempDirBestEffortImpl: async () => ({ timedOut: false }),
       },
     );

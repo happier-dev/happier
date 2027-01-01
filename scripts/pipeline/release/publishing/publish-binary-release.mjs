@@ -32,7 +32,6 @@ const GITHUB_RELEASE_SCRIPT_RELATIVE_PATH = 'scripts/pipeline/github/publish-rel
 const ROLLING_PROMOTION_SCRIPT_RELATIVE_PATH = 'scripts/pipeline/github/promote-rolling-release.mjs';
 const INSTALLER_SYNC_SCRIPT_RELATIVE_PATH = 'scripts/pipeline/release/sync-installers.mjs';
 const MINISIGN_BOOTSTRAP_RELATIVE_PATH = '.github/actions/bootstrap-minisign/bootstrap-minisign.sh';
-const RELEASE_PUBLIC_KEY_RELATIVE_PATH = 'scripts/release/installers/happier-release.pub';
 
 /**
  * @param {unknown} value
@@ -145,14 +144,17 @@ function ensureMinisign(repoRoot, productSpec, opts) {
  */
 async function preflightMinisignKey(productSpec, opts) {
   if (opts.dryRun) return;
-  const keyRaw = String(process.env.MINISIGN_SECRET_KEY ?? '').trim();
-  if (!keyRaw) {
-    throw new Error(`[pipeline] MINISIGN_SECRET_KEY is required to publish signed ${productSpec.minisignRequirementLabel}.`);
-  }
   const { prepareMinisignSecretKeyFile } = await import('../lib/minisign-secret-key.mjs');
-  const prepared = await prepareMinisignSecretKeyFile(keyRaw);
-  if (prepared.temp) {
-    await rm(prepared.cleanupPath ?? prepared.path, { recursive: true, force: true });
+  const { RELEASE_SIGNATURES } = await import('../lib/minisign-sign.mjs');
+  for (const { keyName } of RELEASE_SIGNATURES) {
+    const keyRaw = String(process.env[keyName] ?? '').trim();
+    if (!keyRaw) {
+      throw new Error(`[pipeline] ${keyName} is required to publish signed ${productSpec.minisignRequirementLabel}.`);
+    }
+    const prepared = await prepareMinisignSecretKeyFile(keyRaw, keyName);
+    if (prepared.temp) {
+      await rm(prepared.cleanupPath ?? prepared.path, { recursive: true, force: true });
+    }
   }
 }
 
@@ -373,7 +375,6 @@ export async function publishBinaryReleaseMain(options = {}) {
       '--notes', notes,
       `--release-message=${releaseMessage}`,
       '--repo', repoSlug,
-      '--public-key', RELEASE_PUBLIC_KEY_RELATIVE_PATH,
       ...(opts.dryRun ? ['--dry-run'] : []),
     ]), { cwd: repoRoot });
     return { product: productSpec.id, channel, version };
@@ -456,7 +457,6 @@ export async function publishBinaryReleaseMain(options = {}) {
         '--notes', notes,
         `--release-message=${releaseMessage}`,
         '--repo', repoSlug,
-        '--public-key', RELEASE_PUBLIC_KEY_RELATIVE_PATH,
         ...(opts.dryRun ? ['--dry-run'] : []),
       ]), { cwd: repoRoot });
     }

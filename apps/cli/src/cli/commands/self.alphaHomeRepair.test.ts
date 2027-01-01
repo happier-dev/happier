@@ -106,7 +106,7 @@ it.skipIf(process.platform === 'win32').each([false, true])(
         const product = tag === 'server-alpha' ? 'happier-server' : 'happier';
         const version = tag === 'server-alpha' ? newHomeVersion : configuration.currentCliVersion;
         const os = process.platform === 'darwin' ? 'darwin' : 'linux';
-        const names = [`checksums-${product}-v${version}.txt`, `checksums-${product}-v${version}.txt.minisig`,
+        const names = [`checksums-${product}-v${version}.txt`, `checksums-${product}-v${version}.txt.minisig2`,
           `${product}-v${version}-${os}-${process.arch}.tar.gz`];
         response.setHeader('content-type', 'application/json');
         response.end(JSON.stringify({ tag_name: tag, body: `Rolling release.\n\nCurrent version: v${version}`,

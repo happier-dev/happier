@@ -54,14 +54,14 @@ describe('prepareFirstPartyComponentPayloadFromGitHubRelease', () => {
             assets: [
                 { name: 'hstack-v1.2.3-linux-x64.tar.gz', browser_download_url: 'https://example.test/archive.tgz' },
                 { name: 'checksums-hstack-v1.2.3.txt', browser_download_url: 'https://example.test/checksums.txt' },
-                { name: 'checksums-hstack-v1.2.3.txt.minisig', browser_download_url: 'https://example.test/checksums.txt.minisig' },
+                { name: 'checksums-hstack-v1.2.3.txt.minisig2', browser_download_url: 'https://example.test/checksums.txt.minisig2' },
             ],
         });
         resolveReleaseAssetBundleMock.mockReturnValue({
             version: '1.2.3',
             archive: { name: 'hstack-v1.2.3-linux-x64.tar.gz', url: 'https://example.test/archive.tgz' },
             checksums: { name: 'checksums-hstack-v1.2.3.txt', url: 'https://example.test/checksums.txt' },
-            checksumsSig: { name: 'checksums-hstack-v1.2.3.txt.minisig', url: 'https://example.test/checksums.txt.minisig' },
+            checksumsSig: { name: 'checksums-hstack-v1.2.3.txt.minisig2', url: 'https://example.test/checksums.txt.minisig2' },
         });
         downloadVerifiedReleaseAssetBundleMock.mockResolvedValue({
             archivePath: '/tmp/archive.tgz',
@@ -121,14 +121,14 @@ describe('prepareFirstPartyComponentPayloadFromGitHubRelease', () => {
                 assets: [
                     { name: 'hstack-v1.2.3-linux-x64.tar.gz', browser_download_url: 'https://example.test/archive.tgz' },
                     { name: 'checksums-hstack-v1.2.3.txt', browser_download_url: 'https://example.test/checksums.txt' },
-                    { name: 'checksums-hstack-v1.2.3.txt.minisig', browser_download_url: 'https://example.test/checksums.txt.minisig' },
+                    { name: 'checksums-hstack-v1.2.3.txt.minisig2', browser_download_url: 'https://example.test/checksums.txt.minisig2' },
                 ],
             });
             resolveReleaseAssetBundleMock.mockReturnValue({
                 version: '1.2.3',
                 archive: { name: 'hstack-v1.2.3-linux-x64.tar.gz', url: 'https://example.test/archive.tgz' },
                 checksums: { name: 'checksums-hstack-v1.2.3.txt', url: 'https://example.test/checksums.txt' },
-                checksumsSig: { name: 'checksums-hstack-v1.2.3.txt.minisig', url: 'https://example.test/checksums.txt.minisig' },
+                checksumsSig: { name: 'checksums-hstack-v1.2.3.txt.minisig2', url: 'https://example.test/checksums.txt.minisig2' },
             });
             downloadVerifiedReleaseAssetBundleMock.mockResolvedValue({
                 archivePath: '/tmp/archive.tgz',

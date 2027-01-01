@@ -138,7 +138,7 @@ export async function ensureReactNativeLibsodiumNativeBuild({
       await writeFile(archive, bytes);
       await run('tar', ['-xzf', archive, '-C', staging], { cwd: staging, env });
       const cwd = join(staging, `libsodium-${LIBSODIUM_VERSION}`);
-      if (!quiet) console.log(`[native] Building minisign- and SHA-256-verified libsodium ${LIBSODIUM_VERSION} for ${platform}`);
+      if (!quiet) console.log(`[native] Building SHA-256-verified libsodium ${LIBSODIUM_VERSION} for ${platform}`);
       // The official release publishes source for iOS and Android.
       const outputs = await buildFromSignedSource({ cwd, env, platform, quiet });
       if (!await hasNativeBuild(cwd, platform)) {

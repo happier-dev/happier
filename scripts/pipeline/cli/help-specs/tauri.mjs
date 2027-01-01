@@ -21,8 +21,8 @@ const TAURI_RELEASE_ENVIRONMENTS = formatPublicReleaseChannelChoices({
 export const COMMAND_HELP_TAURI = {
   'tauri-validate-updater-pubkey': {
     summary: 'Validate that the Tauri updater public key matches the configured signing key.',
-    usage: 'node scripts/pipeline/run.mjs tauri-validate-updater-pubkey --config-path <path> [--dry-run]',
-    options: ['--config-path <path>            Required.', '--dry-run'],
+    usage: 'node scripts/pipeline/run.mjs tauri-validate-updater-pubkey (--environment <env> | --config-path <path>) [--dry-run]',
+    options: [`--environment <${TAURI_RELEASE_ENVIRONMENTS}>  Checks the config file this channel is built with.`, '--config-path <path>            Checks this file.', '--dry-run'],
     bullets: ['Run this when rotating signing keys or updating the updater config.'],
     examples: [
       'node scripts/pipeline/run.mjs tauri-validate-updater-pubkey --config-path apps/ui/src-tauri/tauri.conf.json',

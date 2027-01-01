@@ -149,6 +149,7 @@ function main() {
   }
   expected.add(`checksums-${product}-v${version}.txt`);
   expected.add(`checksums-${product}-v${version}.txt.minisig`);
+  expected.add(`checksums-${product}-v${version}.txt.minisig2`);
 
   const found = new Set(assets);
   const missing = [...expected].filter((name) => !found.has(name));

@@ -18,6 +18,17 @@ function run(args) {
   });
 }
 
+test('validate-updater-pubkey refuses the test key that stands in for the release key', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'happier-tauri-pubkey-'));
+  const configPath = path.join(dir, 'tauri.conf.json');
+  const pubkey = Buffer.from('untrusted comment: TEST PLACEHOLDER minisign2 public key\nU0wnfdyMo1y0j6DxUsVu4VGGFE5vrIvq7mM5OHvy3bCNQhGNK4chZ2Jd\n').toString('base64');
+  await writeFile(configPath, JSON.stringify({ plugins: { updater: { pubkey } } }), 'utf8');
+
+  const res = run(['--config-path', configPath]);
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /TEST PLACEHOLDER/);
+});
+
 test('validate-updater-pubkey fails when config contains placeholder', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'happier-tauri-pubkey-'));
   const configPath = path.join(dir, 'tauri.conf.json');

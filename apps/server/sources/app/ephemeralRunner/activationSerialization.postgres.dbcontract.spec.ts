@@ -161,7 +161,7 @@ describe('Activation resource serialization (PostgreSQL)', () => {
         const publicationSnapshots = createRunnerArtifactPublicationSnapshotStore();
         publicationSnapshots.write(`${process.env.HAPPIER_GITHUB_REPO ?? 'happier-dev/happier'}\u0000stable\u00000.3.0`, [{
             identity: artifact, channel: 'stable', url: 'https://example.test/happier-runner',
-            checksumsUrl: 'https://example.test/checksums', checksumsSignatureUrl: 'https://example.test/checksums.minisig',
+            checksumsUrl: 'https://example.test/checksums', checksumsSignatureUrl: 'https://example.test/checksums.minisig2',
             sizeBytes: 100, entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 100, mode: 0o755 }],
         }]);
         const options = { homeServerIdentityId, artifactSource: { publicationSnapshots } };

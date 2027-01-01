@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { accessSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -106,6 +106,7 @@ import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTrans
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { updateSettings } from '@/persistence';
+import { createMinisignTestSigner } from '../../../../../scripts/testing/releaseArtifactFixtures.mjs';
 
 function publishAccountSettings(
   settings = accountSettingsParse({}),
@@ -183,18 +184,9 @@ async function prepareSignedOptionalRelease(kind: 'memory' | 'voice' | 'iroh-nat
   const archiveName = `${product}-v${version}-${os}-${process.arch}.tar.gz`;
   const checksumName = `checksums-${product}-v${version}.txt`;
   const checksums = `${createHash('sha256').update(bytes).digest('hex')}  ${archiveName}\n`;
-  const keys = generateKeyPairSync('ed25519');
-  const keyId = Buffer.from('0123456789abcdef', 'hex');
-  const publicBytes = Buffer.from(keys.publicKey.export({ format: 'jwk' }).x!, 'base64url');
-  boundary.publicKey = `untrusted comment: test key\n${Buffer.concat([Buffer.from('Ed'), keyId, publicBytes]).toString('base64')}\n`;
-  const signature = sign(null, Buffer.from(checksums), keys.privateKey);
-  const suffix = Buffer.from('test');
-  const signedFile = [
-    'untrusted comment: test signature',
-    Buffer.concat([Buffer.from('Ed'), keyId, signature]).toString('base64'),
-    'trusted comment: test',
-    sign(null, Buffer.concat([signature, suffix]), keys.privateKey).toString('base64'),
-  ].join('\n');
+  const signer = createMinisignTestSigner();
+  boundary.publicKey = signer.publicKeyFile;
+  const signedFile = signer.sign(checksums);
   const asset = (name: string, content: Buffer | string) => ({
     name,
     browser_download_url: `data:application/octet-stream;base64,${Buffer.from(content).toString('base64')}`,
@@ -204,7 +196,7 @@ async function prepareSignedOptionalRelease(kind: 'memory' | 'voice' | 'iroh-nat
     browser_download_url: `${process.env.HAPPIER_FIRST_PARTY_RELEASE_API_BASE_URL}/iroh-archive`,
   } : asset(archiveName, bytes);
   if (kind === 'iroh-native') boundary.irohArchive = bytes;
-  boundary.release = { assets: [archive, asset(checksumName, checksums), asset(`${checksumName}.minisig`, signedFile)] };
+  boundary.release = { assets: [archive, asset(checksumName, checksums), asset(`${checksumName}.minisig2`, signedFile)] };
 }
 
 beforeEach(async () => {

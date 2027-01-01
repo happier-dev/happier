@@ -185,8 +185,10 @@ hdev self update
 Pin to a specific published version:
 
 ```bash
-happier self update --to 0.1.2
+happier self update --to 0.3.0
 ```
+
+This also installs an older 0.3 version when you name one. Going back from 0.3 to 0.2 is not supported.
 
 `self update` downloads the release and verifies its signature, checks that the new `happier`
 starts on this machine before switching to it, and — when the background service is running —
