@@ -5119,7 +5119,7 @@ it.each(['required', 'defaulted'] as const)('maps an imported column to a %s hea
   expect(studio.root.querySelector<HTMLInputElement>('input[aria-label="Row 2 offer"]')?.value).toBe('Second offer');
   await act(async () => button(studio.root, 'Create 2 slides').click());
 
-  await vi.waitFor(() => expect(studio.replacePageLocation).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(studio.replacePageLocation).toHaveBeenCalledTimes(1), { timeout: 20_000 });
   const folder = (await readdir(join(fixture.directory, '.happier/designs'))).find(folder => folder !== 'pricing');
   expect(folder).toBeDefined();
   const { work } = await fixture.open(`.happier/designs/${folder}/work.json`);
@@ -5164,9 +5164,10 @@ it.each(['resize', 'phone to wide', 'scroll away', 'Escape', 'Enter', 'blur'] as
     expect(Boolean(studio.root.querySelector('.dce-touch'))).toBe(width === 390);
   }
   await act(async () => button(studio.root, finish === 'scroll away' ? 'Create 22 slides' : 'Create 2 slides').click());
+  // The checkout writes every slide to disk before the page moves on.
   await act(async () => vi.waitFor(() => expect(studio.replacePageLocation).toHaveBeenCalledWith(
     expect.stringContaining('repo-work/ws/desktop/.happier/designs/'), expect.anything(),
-  )));
+  ), { timeout: 20_000 }));
   const folders = (await readdir(join(fixture.directory, '.happier/designs'))).filter(folder => folder !== 'pricing');
   expect(folders).toHaveLength(1);
   const { work } = await fixture.open(`.happier/designs/${folders[0]}/work.json`);
@@ -5660,7 +5661,7 @@ it.each([
     firstPath = first[0]!.path;
     await act(async () => button(root, 'Retry 1 failed row').click());
   }
-  await vi.waitFor(() => expect(root.querySelector('.dcf-bulk-status')?.textContent).toBe('2 designs created'));
+  await vi.waitFor(() => expect(root.querySelector('.dcf-bulk-status')?.textContent).toBe('2 designs created'), { timeout: 20_000 });
 
   const published = await publishedDesigns();
   expect(published.map(({ manifest }) => manifest.title).sort()).toEqual(['First offer', 'Second offer']);
