@@ -52,6 +52,8 @@ type OfferedPlan = Readonly<Omit<PlanInput, 'compare' | 'copy' | 'joins' | 'revi
     trackerDestination?: TriageTaskCreationDestinationV1;
     /** The plan was answered. Another card or device may have saved its Tasks just before. */
     answered?: boolean;
+    /** A started offer follows the Tasks it saved while the card is presented. */
+    started?: boolean;
     changePlanId?: string;
     deliveryKey?: string;
     begunTaskIds?: ReadonlySet<string>;
@@ -168,8 +170,8 @@ function projectReview(
 }
 
 /** What another look at the saved job may still replace. */
-function awaitsLookup(state: Presentation['state']): boolean {
-    return state.kind === 'unsaved' || (state.kind === 'changed' && !state.change && !state.look);
+function awaitsLookup(state: Presentation['state'], followsSaved: boolean): boolean {
+    return state.kind === 'unsaved' || (state.kind === 'changed' && !state.change && !state.look) || (followsSaved && state.kind === 'saved');
 }
 
 /** Steps routed elsewhere keep their dependent work out of the lead's Start. */
@@ -210,7 +212,7 @@ export type PlanTaskSaveOffer = {
 };
 
 /** Presents the bound Account's Task-owner answers for the offer currently on the card. */
-export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, title, milestones, tasks, visible, answered, changePlanId, deliveryKey, begunTaskIds, selectTasksBeforeSave, trackerDestination: offeredDestination }: OfferedPlan) {
+export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, title, milestones, tasks, visible, answered, started, changePlanId, deliveryKey, begunTaskIds, selectTasksBeforeSave, trackerDestination: offeredDestination }: OfferedPlan) {
     const home = serverId ?? resolveServerIdForSessionIdFromLocalCache(sessionId);
     const { binding, executeCaptured, executeValue, isCurrent, ready, resolution } = useMountedActionExecution(home);
     const trackerPress = usePlanTrackerPress(executeCaptured, sessionId);
@@ -321,30 +323,40 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         }
     }, [executeValue]);
 
-    const readOfferedPlan = React.useEffectEvent(async () => {
-        const reply = await ask(makePlan(), true);
-        const presented = presentReply(reply, 'lookup');
+    const readOfferedPlan = React.useEffectEvent(async (seen: Presentation) => {
+        const savedTasks = started && seen.state.kind === 'saved' ? seen.saved?.tasks : undefined;
+        const reply = savedTasks ? null : await ask(makePlan(), true);
+        const presented = savedTasks ? seen : presentReply(reply, 'lookup');
         if (answered && kind === 'session_plan_offer'
             && (reply?.status === 'refused' && reply.reason === 'task_plan_not_saved'
                 || reply?.status === 'plan_applied' && !reply.tasks.length)) {
             return { ...(presented ?? UNSAVED), savedAssignments: new Map<string, SavedPlanStepAssignment>() };
         }
-        if (!presented || reply?.status !== 'plan_applied' || !reply.tasks.length) return presented;
+        const mappedTasks = savedTasks ?? (reply?.status === 'plan_applied' ? reply.tasks : undefined);
+        const readScope = reply?.status === 'plan_applied' ? reply.scope : scope;
+        if (!presented || !mappedTasks?.length || !readScope) return presented;
         try {
-            const { selected, outside, assignments } = await readPlanStartTasks(executeValue, reply.tasks.map(({ taskId }) => taskId), reply.scope, sessionId);
+            const { selected, outside, assignments } = await readPlanStartTasks(executeValue, mappedTasks.map(({ taskId }) => taskId), readScope, sessionId);
             const savedAssignments = new Map<string, SavedPlanStepAssignment>();
-            for (const { planTaskId, taskId } of reply.tasks) {
+            for (const { planTaskId, taskId } of mappedTasks) {
                 const assignment = assignments.get(taskId);
                 if (assignment) savedAssignments.set(planTaskId, assignment);
             }
             if (answered && kind === 'session_plan_offer') {
                 const settled = new Set(selected.filter(isPlanStepSettled).map(todo => todo.id));
-                const selection = selectLeadSteps(reply.tasks, tasks, (planTaskId, taskId) => {
+                const selection = selectLeadSteps(mappedTasks, tasks, (planTaskId, taskId) => {
                     const assignment = savedAssignments.get(planTaskId);
                     return outside.has(taskId) || (assignment !== undefined && assignment.kind !== 'returned' && !settled.has(taskId));
                 }, settled);
-                return { ...presented, savedAssignments, stepAssignments: selection?.waiting,
-                    hasWorkToStart: (selection?.included.size ?? reply.tasks.length) > 0 };
+                let stepAssignments = selection?.waiting;
+                if (savedTasks) for (const [planTaskId, result] of seen.stepAssignments ?? []) {
+                    if (result.kind === 'refused' || result.kind === 'uncertain'
+                        || (result.kind === 'blocked' && result.reason !== 'blocker_not_terminal')) {
+                        (stepAssignments ??= new Map()).set(planTaskId, result);
+                    }
+                }
+                return { ...presented, savedAssignments, stepAssignments,
+                    hasWorkToStart: (selection?.included.size ?? mappedTasks.length) > 0 };
             }
             return { ...presented, savedAssignments,
                 hasWorkToStart: answered || kind === 'session_work' ? undefined : selected.some(todo =>
@@ -355,17 +367,18 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         }
     });
     const hasTasks = tasks.length > 0;
-    const waits = awaitsLookup(state);
+    const followsSaved = started === true && hasTasks;
+    const canLookup = awaitsLookup(state, followsSaved);
     React.useEffect(() => {
-        // Its change is used on another page, so a hidden card that says "changed" looks again when the person is back.
-        if (!visible && waits && state.kind === 'changed') offer.lookedUp = undefined;
-        if (!visible || !binding || !ready || !hasPlan || !waits) return;
+        // Catch up on a hidden card's Tasks or plan change when the person comes back.
+        if (!visible && (followsSaved || (state.kind === 'changed' && canLookup))) offer.lookedUp = undefined;
+        if (!visible || !binding || !ready || !hasPlan || !canLookup) return;
         const moment = answered ? 'answered' : 'open';
         let disposed = false;
         let queued = false;
         const lookup = (): void => {
             const seen = offer.presented;
-            if (disposed || active.current !== offer || !isCurrent() || !awaitsLookup(seen.state)) return;
+            if (disposed || active.current !== offer || !isCurrent() || !awaitsLookup(seen.state, followsSaved)) return;
             if (offer.lookup) {
                 if (!queued) {
                     queued = true;
@@ -377,17 +390,22 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
                 return;
             }
             offer.lookedUp = moment;
-            offer.lookup = readOfferedPlan().then(presented => {
+            offer.lookup = readOfferedPlan(seen).then(presented => {
                 if (active.current !== offer || !isCurrent() || offer.presented !== seen) return;
                 publish(presented ?? { ...seen });
             }).finally(() => { offer.lookup = undefined; });
         };
-        const watch = !answered && hasTasks && kind !== 'session_work'
+        const watch = (!answered || followsSaved) && hasTasks && kind !== 'session_work'
             ? registerActivePluginAccountDataChangeWatch({
                 pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
                 selection: { kind: 'internalTasks' },
                 lifetime: binding,
-                onInvalidated: lookup,
+                onInvalidated: change => {
+                    const saved = followsSaved ? offer.presented.saved : undefined;
+                    if (saved && change?.tasks.length && !change.tasks.some(address =>
+                        address.ownerAccountId === binding.scope.accountId && saved.tasks.some(({ taskId }) => taskId === address.taskId))) return;
+                    lookup();
+                },
             })
             : null;
         if (offer.lookedUp !== moment) lookup();
@@ -395,7 +413,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             disposed = true;
             watch?.dispose();
         };
-    }, [visible, answered, binding, ready, hasPlan, hasTasks, kind, offer, state.kind, waits, isCurrent, publish]);
+    }, [visible, answered, binding, ready, hasPlan, hasTasks, kind, offer, state.kind, followsSaved, canLookup, isCurrent, publish]);
 
     const giveSteps = React.useCallback(async (
         account: ServerAccountScopeLifetime, saved: SavedPlanTasks, plan: PlanInput,

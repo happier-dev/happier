@@ -68,6 +68,11 @@ export function usePlanStepAgents(
         }
     }
     const addresses = serverId ? [...sessionIds].map(sessionId => ({ serverId, sessionId })) : [];
+    const readsBotMarks = addresses.length > 0;
+    const botRowsScope = React.useMemo(() => readsBotMarks && serverId
+        ? { sessionListBotRowsByServerId: [serverId] } : EMPTY_STORAGE_SCOPE, [readsBotMarks, serverId]);
+    const botSessionIds = useStorage(state => new Set(addresses.flatMap(({ serverId, sessionId }) =>
+        state.sessionListBotRowsByServerId[serverId]?.[sessionId] === undefined ? [] : [sessionId])), botRowsScope, shallow);
     const titles = useSessionDisplayTitles(addresses);
     const titlesBySession = new Map(addresses.map(({ sessionId }, index) => [sessionId, titles[index]]));
     const { accounts: profiles, status: profilesStatus } = useHomeAccountProfileRead(serverId, peopleIds, scope?.accountId);
@@ -92,7 +97,8 @@ export function usePlanStepAgents(
                     assignment: saved.kind === 'person' ? { kind: 'given', held: true } : { kind: 'given' } };
             }
             const name = titlesBySession.get(saved.sessionId) ?? t('common.unknown');
-            return { ...step, who: { kind: 'agent', name, mark: null },
+            return { ...step, who: botSessionIds.has(saved.sessionId) ? { kind: 'bot', id: saved.sessionId, name }
+                : { kind: 'agent', name, mark: <Icon name="chat-circle" size={16} /> },
                 assignment: saved.kind === 'returned' ? { kind: 'returned' } : { kind: 'given' } };
         }
         if (savedAssignmentsPending && !assignment) return { ...step, who: { kind: 'loading' } };

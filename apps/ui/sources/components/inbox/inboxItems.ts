@@ -9,6 +9,7 @@ import { describeManagedProvisionerKind } from '@/components/settings/machines/m
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { classifyInboxSessionCandidate, readInboxSessionTopRequest, type InboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
 import { type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
+import { buildTaskAddressKeyV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import { taskAskNoticeTitle } from './taskAskNoticeTitle';
 import { sharedCheckNoticeText, type SharedCheckNotice } from './sharedCheckNoticeText';
 import { isWorkSuggestionNoticeV1, projectAccountNoticeInboxItemV1, projectOpenUsageNoticeHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
@@ -223,6 +224,7 @@ export type InboxItemsInput = Readonly<{
     workflowServerId: string | null;
     accountServerId: string | null;
     notices: readonly AccountNoticeInboxEntry[];
+    tasksByAddress?: ReadonlyMap<string, Readonly<{ title: string }>>;
     managedComputerNoticeNames?: ReadonlyMap<AccountNoticeArtifact, string>;
     signInDescriptions?: ReadonlyMap<string, string>;
     executionRuns?: readonly InboxExecutionRun[];
@@ -557,10 +559,13 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             ? 'projects.deployments.monitoring.homeCheck.inboxRecovered'
             : 'projects.deployments.monitoring.homeCheck.inboxFailing', { name: homeCheck.name }) : null;
         const title = row.taskAsk ? taskAskNoticeTitle(row.taskAsk) : computerTitle ?? checkTitle;
+        const taskTitle = row.taskAsk?.event === 'asked'
+            ? input.tasksByAddress?.get(buildTaskAddressKeyV1(row.taskAsk.task))?.title : undefined;
         rows.push({ ...row, ...failing, ...reviewByline, ...signInPresentation,
             // A way to help asks for a choice, like a question.
             ...(isWorkSuggestionNoticeV1(entry.header) ? { type: 'decision' as const } : {}),
             ...(title ? { title } : {}),
+            ...(taskTitle ? { context: taskTitle } : {}),
             ...(copy ? { title: copy.title, context: copy.body, excerpt: copy.body } : {}),
             ...(computerContext ? { context: computerContext, excerpt: computerContext } : {}),
             ...(computer || row.sharedChartCheckConsent ? { wrapNoticeCopy: true as const } : {}),

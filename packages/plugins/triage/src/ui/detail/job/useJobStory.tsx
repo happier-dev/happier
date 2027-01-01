@@ -115,20 +115,6 @@ function JobStory(props: StoryProps & Readonly<{
   const open = React.useCallback((task: TriageJobTask) => {
     void openTriageLinkedEntry(host, task.ref);
   }, [host]);
-  const nameOf = React.useCallback((accountId: string) => self?.get(accountId) ?? undefined, [self]);
-  const renderWho = React.useCallback((piece: TriageJobPiece) => {
-    const person = piece.assignee?.kind === 'person' ? piece.assignee.accountId : undefined;
-    const name = person === undefined ? undefined : nameOf(person);
-    if (name !== undefined) return renderTriageAssigneeFace(name, person);
-    const brand = activity?.get(piece.key)?.brandPluginId;
-    return brand === undefined ? null : <BrandMark pluginId={brand} size="small" />;
-  }, [activity, nameOf]);
-  const viewer = accountScope?.accountId;
-  const doerOf = React.useCallback((piece: TriageJobPiece): TriageJobDoer | undefined => {
-    const person = piece.assignee?.kind === 'person' ? piece.assignee.accountId : undefined;
-    const name = (person === undefined ? undefined : nameOf(person)) ?? activity?.get(piece.key)?.agentName;
-    return name === undefined ? undefined : { name, you: person !== undefined && person === viewer };
-  }, [activity, nameOf, viewer]);
   const questionSessionId = React.useCallback((task: TriageJobTask) => activity?.get(task.key)?.sessionId, [activity]);
   const addressedQuestionSessionId = React.useCallback((task: TriageJobTask) => {
     const question = activity?.get(task.key);
@@ -149,8 +135,11 @@ function JobStory(props: StoryProps & Readonly<{
   const cameBack = React.useMemo(() => model === null || around === null ? null : phaseCameBackModel(model, around, finishedPhase), [around, model, finishedPhase]);
   const canReuse = !props.readingEntry && accountScope !== undefined && model?.readPhaseRecipe !== undefined
     && finishedPhase?.tasks.some(task => task.state !== 'canceled') === true;
-  const completionIds = React.useMemo(() => {
+  const assigneeIds = React.useMemo(() => {
     const ids = new Set<string>();
+    for (const piece of model?.pieces ?? []) {
+      if (piece.assignee?.kind === 'person') ids.add(piece.assignee.accountId);
+    }
     const readRecipe = model?.readPhaseRecipe;
     if (canReuse && readRecipe) {
       for (const { key } of finishedPhase?.tasks ?? []) {
@@ -161,9 +150,23 @@ function JobStory(props: StoryProps & Readonly<{
     return [...ids];
   }, [canReuse, finishedPhase, model]);
   const directory = useTriageAssigneeDirectory({
-    scope: accountScope, happier: completionIds.length > 0, assignedIds: completionIds,
+    scope: accountScope, happier: assigneeIds.length > 0, assignedIds: assigneeIds,
   });
-  const completionNames = useTriageAssigneeNames(self, directory);
+  const assigneeNames = useTriageAssigneeNames(self, directory);
+  const nameOf = React.useCallback((accountId: string) => assigneeNames?.get(accountId) ?? undefined, [assigneeNames]);
+  const renderWho = React.useCallback((piece: TriageJobPiece) => {
+    const person = piece.assignee?.kind === 'person' ? piece.assignee.accountId : undefined;
+    const name = person === undefined ? undefined : nameOf(person);
+    if (name !== undefined) return renderTriageAssigneeFace(name, person);
+    const brand = activity?.get(piece.key)?.brandPluginId;
+    return brand === undefined ? null : <BrandMark pluginId={brand} size="small" />;
+  }, [activity, nameOf]);
+  const viewer = accountScope?.accountId;
+  const doerOf = React.useCallback((piece: TriageJobPiece): TriageJobDoer | undefined => {
+    const person = piece.assignee?.kind === 'person' ? piece.assignee.accountId : undefined;
+    const name = (person === undefined ? undefined : nameOf(person)) ?? activity?.get(piece.key)?.agentName;
+    return name === undefined ? undefined : { name, you: person !== undefined && person === viewer };
+  }, [activity, nameOf, viewer]);
   const publishedRows = React.useContext(TriageRowBylinePublication);
   const reuse = usePhaseReuse(entryKey, text('plugins.triage.tasks.job.reuseStep', 'Save the Tasks'));
   const edits = useTriageJobEdits(model, sourceInstanceId, props.onApplied);
@@ -200,7 +203,7 @@ function JobStory(props: StoryProps & Readonly<{
     if (id === 'chat') { if (lead !== undefined) void openSession(lead.sessionId); }
     else if (id === 'recheck') retry?.();
     else if (id === 'reuse' && canReuse && model !== null) reuse.open(() => readPhaseReuse(model, finishedPhase, {
-      personName: id => completionNames?.get(id) ?? undefined,
+      personName: nameOf,
       readIssue: ref => publishedRows?.readRow(triageEntryRowKey(ref)),
     }));
     else if (id === 'move') move?.();

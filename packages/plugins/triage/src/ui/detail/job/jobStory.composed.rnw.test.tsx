@@ -121,7 +121,8 @@ function OutsideIssuesRead({ children, openAfterList }: React.PropsWithChildren<
 }
 
 async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner', address?: ReturnType<typeof internalTaskRef>, firstList?: 'fails' | 'never answers', narrow = false,
-  rows: React.ContextType<typeof TriageRowBylinePublication> = null, outside?: OutsideIssues) {
+  rows: React.ContextType<typeof TriageRowBylinePublication> = null, outside?: OutsideIssues,
+  peopleDirectory?: NonNullable<Parameters<typeof createPluginUiRnwSemanticSurfaceAdapter>[0]>['peopleDirectory']) {
   const scope = { serverId: 'home', accountId: viewer };
   let todos = [...inventory];
   // The job page and an open issue list each watch the Account: closing one leaves the other listening.
@@ -255,7 +256,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     } }) as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
       { dataClient: dataClient as PluginUiDataClient }),
     surfaceContext: createSurfaceContextFixture({ accountScope: scope }),
-    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, peopleDirectory, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
     handlers: { presentActionFailure: ({ failure }) => presentActionFailure(failure), notify: async ({ message }) => { notifications.push(message); }, openSurface: ({ view, subPath }: { view: unknown; subPath?: string }) => { opens.push(view); openedRefs.push(parseTriageRouteSubPathV1(subPath).selection); }, async executeAction({ action, input, signal }) {
       if (action === WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1) {
         keptWorkflows.push(input);
@@ -540,6 +541,21 @@ it('keeps the counts and the choice of List, Board and Flow with the Tasks on a 
     expect(section('triage-job-sub-tasks').textContent).toMatch(/Can start.*Working.*Done/s);
     expect(section('triage-job-sub-tasks').textContent).not.toContain('Needs you');
     expect(section('triage-job-sub-tasks').textContent).toContain(review.title);
+  } finally { await ui.dispose(); }
+});
+
+it('names the colleague who took a Task under Working', async () => {
+  const taken = task('taken', 'Paint the shop', { parentId: job.id, state: 'started', owner: 'peer',
+    ask: { to: 'peer', by: 'owner', at: 1, answer: 'taken', answeredAt: 2 } });
+  const ui = await openStory(job, [job, taken], 'owner', undefined, undefined, false, null, undefined, ({ enabled }) => ({
+    status: enabled ? 'ready' : 'idle', retry: () => undefined,
+    people: enabled ? [{ accountId: 'peer', name: 'Taylor' }] : [],
+  }));
+  try {
+    await pressLabel('Board');
+    const tasks = section('triage-job-sub-tasks');
+    expect(tasks.textContent).toContain('Working');
+    expect(tasks.textContent).toContain('Taylor works on it');
   } finally { await ui.dispose(); }
 });
 

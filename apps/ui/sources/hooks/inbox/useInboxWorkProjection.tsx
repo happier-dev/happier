@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { buildTaskAddressKeyV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { readTodoReturnAcceptanceV1 } from '@happier-dev/protocol/todos/todoLinkedTaskV1';
@@ -140,15 +141,17 @@ function useInboxTaskReturns(profileScope: ServerAccountScope | null, enabled: b
     const failed = read.status === 'unavailable';
     const retry = React.useMemo(() => binding && failed ? () => retryAccountTaskInventory(binding) : undefined, [binding, failed]);
     const inventory = 'inventory' in read ? read.inventory : null;
+    const tasksByAddress = React.useMemo(() => inventory ? new Map(inventory.todos.map(todo => [
+        buildTaskAddressKeyV1({ ownerAccountId: todo.ownerAccountId ?? inventory.scope.accountId, taskId: todo.id }), todo,
+    ])) : undefined, [inventory]);
     const retained = React.useRef(NO_TASK_RETURNS);
     const rows = React.useMemo(() => {
-        if (!inventory) return retained.current = NO_TASK_RETURNS;
+        if (!inventory || !tasksByAddress) return retained.current = NO_TASK_RETURNS;
         const { serverId, accountId } = inventory.scope;
         const next: InboxTaskReturn[] = [];
-        const byAddress = new Map(inventory.todos.map(todo => [JSON.stringify([todo.ownerAccountId, todo.id]), todo]));
         const jobOf = (todo: (typeof inventory.todos)[number]) => {
             const above = (child: typeof todo) => child.parentId === undefined ? undefined
-                : byAddress.get(JSON.stringify([child.ownerAccountId, child.parentId]));
+                : tasksByAddress.get(buildTaskAddressKeyV1({ ownerAccountId: child.ownerAccountId ?? accountId, taskId: child.parentId }));
             let job = above(todo);
             for (let higher = job; higher; higher = above(higher)) job = higher;
             return job?.title;
@@ -170,8 +173,8 @@ function useInboxTaskReturns(profileScope: ServerAccountScope | null, enabled: b
             });
         }
         return retained.current = retainDeep(retained.current, next);
-    }, [inventory]);
-    return { rows, loading: read.status === 'loading', failed, retry };
+    }, [inventory, tasksByAddress]);
+    return { rows, tasksByAddress, loading: read.status === 'loading', failed, retry };
 }
 
 function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, readPendingRequests: boolean) {
@@ -206,7 +209,7 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         [focusedApprovals, otherHomeApprovals]);
     const artifactSource = useInboxArtifactSource();
     const pluginSessionInbox = useInboxPluginSessionRows(waitForInitialResourceCoverage);
-    const { rows: taskReturns, loading: taskReturnsLoading, failed: taskReturnsFailed, retry: retryTaskReturns } =
+    const { rows: taskReturns, tasksByAddress, loading: taskReturnsLoading, failed: taskReturnsFailed, retry: retryTaskReturns } =
         useInboxTaskReturns(profileScope, readsDetails);
     const executionRuns = useInboxExecutionRunSource(readsDetails);
     const { workflowAttention, workflowRunIdsWithOccurrence, workflowRunIdsWithApproval } = useFullWorkflowAttentionSource(readsDetails);
@@ -444,9 +447,9 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         return next;
     }, [workGroups, membershipLoading, membershipComplete, failedRunRead, workflowRunIdsWithOccurrence, workflowRunIdsWithApproval]);
     return React.useMemo(() => ({ order, source, overview, openApprovalEntries, artifactSource, profileScope,
-        pluginSessionInbox, taskReturnsLoading, taskReturnsFailed, retryTaskReturns, executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention,
+        pluginSessionInbox, tasksByAddress, taskReturnsLoading, taskReturnsFailed, retryTaskReturns, executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention,
         automationRuns, approvalWorkflowRuns, attentionStandings, sessionsById, sessionPresentation: listedSessionPresentation, workGroups, membership, sessionListLoading, retrySessionList, sessionListHasMore }),
-    [order, source, overview, openApprovalEntries, artifactSource, profileScope, pluginSessionInbox, taskReturnsLoading, taskReturnsFailed, retryTaskReturns, executionRuns,
+    [order, source, overview, openApprovalEntries, artifactSource, profileScope, pluginSessionInbox, tasksByAddress, taskReturnsLoading, taskReturnsFailed, retryTaskReturns, executionRuns,
         workflowAttention, workflowRunOnceDeliveries, automationAttention, automationRuns, approvalWorkflowRuns, attentionStandings,
         sessionsById, listedSessionPresentation, workGroups, membership, sessionListLoading, retrySessionList, sessionListHasMore]);
 }

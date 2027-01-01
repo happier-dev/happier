@@ -330,7 +330,7 @@ function useCreateInboxModel(
 ): InboxModel {
     const isRecordingVisible = useSessionRecordingVisibility();
     const { order, source, overview, workGroups, sessionPresentation, openApprovalEntries, artifactSource, profileScope, pluginSessionInbox,
-        executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention, automationRuns, taskReturnsFailed, retryTaskReturns,
+        executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention, automationRuns, tasksByAddress, taskReturnsFailed, retryTaskReturns,
         attentionStandings, sessionsById, sessionListLoading, retrySessionList, sessionListHasMore } = projection;
     const liveItemsIncomplete = pluginSessionInbox.failed || taskReturnsFailed;
     const friends = useInboxFriendRequests();
@@ -470,7 +470,7 @@ function useCreateInboxModel(
     const projectedItems = React.useMemo(() => {
         const next = buildInboxItems({ order, workGroups, sessionPresentation, isRecordingVisible, workflowServerId: workflowAttention.serverId,
             workflowRunOnceDeliveries, automationPresentation,
-            accountServerId: profileScope?.serverId ?? null, notices: openAccountNotices, managedComputerNoticeNames, signInDescriptions: signInPresentation.descriptions,
+            accountServerId: profileScope?.serverId ?? null, notices: openAccountNotices, tasksByAddress, managedComputerNoticeNames, signInDescriptions: signInPresentation.descriptions,
             executionRuns: executionRuns.entries,
             machineDeletionEntries, machineSignIns, failedReceipts,
             pluginSessionRows: pluginSessionInbox.rows,
@@ -480,7 +480,7 @@ function useCreateInboxModel(
             reviewRequesterNames, deploymentQuestionSubjects, viewerAccountId: profileScope?.accountId ?? null }, previousItems.current);
         previousItems.current = next;
         return next;
-    }, [order, workGroups, sessionPresentation, isRecordingVisible, workflowAttention.serverId, workflowRunOnceDeliveries, automationPresentation, profileScope?.serverId, openAccountNotices, managedComputerNoticeNames, signInPresentation.descriptions, nextBoundaryMs, executionRuns.entries, machineDeletionEntries, machineSignIns, failedReceipts, discussionAttention.source, pluginDisplayNames, approvalTitles, approvalSourceDisplayNames, reviewRequesterNames, deploymentQuestionSubjects, profileScope?.accountId, pluginSessionInbox.rows, sessionsById, source.sessionListRowsByServerId, source.sessionMessagesById, attentionStandings]);
+    }, [order, workGroups, sessionPresentation, isRecordingVisible, workflowAttention.serverId, workflowRunOnceDeliveries, automationPresentation, profileScope?.serverId, openAccountNotices, tasksByAddress, managedComputerNoticeNames, signInPresentation.descriptions, nextBoundaryMs, executionRuns.entries, machineDeletionEntries, machineSignIns, failedReceipts, discussionAttention.source, pluginDisplayNames, approvalTitles, approvalSourceDisplayNames, reviewRequesterNames, deploymentQuestionSubjects, profileScope?.accountId, pluginSessionInbox.rows, sessionsById, source.sessionListRowsByServerId, source.sessionMessagesById, attentionStandings]);
 
     const sharedCauses = useInboxSharedCauses(overview.candidates, source.audienceScopes, projectedItems);
     const items = React.useMemo(() => {

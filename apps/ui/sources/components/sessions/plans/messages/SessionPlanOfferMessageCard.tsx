@@ -78,6 +78,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
         begunTaskIds, trackerDestination,
         sessionId, serverId, source, tasks, milestones: plan.milestones, visible: canSendMessages && presented,
         answered: offer.status !== 'waiting' && !continuing,
+        started: offer.status === 'started',
         deliveryKey: `plan-offer:${offerId}`,
     });
     const { account, input } = taskSave;

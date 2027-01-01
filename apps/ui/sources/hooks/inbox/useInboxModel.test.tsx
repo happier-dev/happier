@@ -3305,6 +3305,55 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         await screen.unmount();
     });
 
+    it('names an Inbox Task ask only when the existing inventory can open its exact Task', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const { PLUGIN_MANIFEST } = await import('@happier-dev/plugins-triage/manifest');
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const { serverId } = lifetime.scope;
+        const taskTitle = 'Order the fence';
+        const reads: (string | null)[] = [];
+        readInboxTasks = selection => {
+            reads.push(selection);
+            return Response.json({ tasks: [TaskResourceV1Schema.parse({ taskId: 'fence', ownerAccountId: 'colleague', access: 'view',
+                version: 1, encryptionMode: 'plain', encryptedDataKey: null,
+                content: { t: 'plain', v: { id: 'fence', title: taskTitle, done: false, createdAt: 1, updatedAt: 1 } } })] });
+        };
+        function notice(id: string, ownerAccountId: string) {
+            const fixture = createAccountNoticeArtifactFixture({ id, header: { title: 'task_ask', type: 'decision', page: undefined,
+                source: { kind: 'host', topic: 'task_ask', event: 'asked', actorAccountId: 'colleague', actorName: 'Nora',
+                    task: { ownerAccountId, taskId: 'fence' } } } });
+            const { page: _page, ...header } = fixture.header;
+            return { ...fixture, header, rawHeader: header };
+        }
+        const readable = notice('ask-readable', 'colleague');
+        const unavailable = notice('ask-unavailable', 'another-owner');
+        seedArtifacts({ [readable.id]: readable, [unavailable.id]: unavailable });
+        const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, installedPackagesById: { [PLUGIN_MANIFEST.id]: {
+            id: PLUGIN_MANIFEST.id, displayName: 'Triage', enabled: true, occurrenceId: 'triage-inbox-custody',
+            source: { kind: 'local', locator: '/triage/inbox' } } } };
+        const value: AppShellPluginUiProjectionValue = { pluginUiProjection: projection, pluginBrowserProjection: null,
+            phase: 'current', interactionEnabled: true, machineId: null, serverId, platform: 'web', accountLifetime: lifetime,
+            reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {} };
+        const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={value}><InboxModelProvider>
+            <Probe /><MountedInboxContent view="needs_you" />
+        </InboxModelProvider></AppShellPluginUiProjectionValueProvider>);
+        const rowText = (id: string) => {
+            const item = model?.items.find(entry => entry.focus.id === id);
+            const row = item && screen.findByTestId(`inbox.item.${item.key}`);
+            return row ? screen.getTextContent(row) : '';
+        };
+        try {
+            const generic = t('sessionWork.cameBack.person.noticeAsked', { name: 'Nora' });
+            await vi.waitFor(() => {
+                expect(rowText(readable.id)).toContain(generic);
+                expect(rowText(unavailable.id)).toContain(generic);
+                expect(reads).toEqual([null, null]);
+                expect(rowText(readable.id)).toContain(taskTitle);
+            });
+            expect(rowText(unavailable.id)).not.toContain(taskTitle);
+        } finally { await screen.unmount(); }
+    });
+
     it('names a Task’s comments after the Task and keeps that Task open once reading them took their row away', async () => {
         listRuns.mockResolvedValue(page([]));
         enableDiscussionReads();
