@@ -240,3 +240,85 @@ test('a finger pulls the corner of the selected cells, also past the edge, and s
         }
     });
 }, 60_000);
+
+test('reads the selected cells each time, however they are selected and also when they are the same again', async () => {
+    await withWorkbook(await readFile(workbook), `
+        window.now = null;
+        window.unselect = () => office.clearSelection();
+        window.reopen = async () => office.open(new Uint8Array(await (await fetch('/workbook.xlsx')).arrayBuffer()));
+        office.onSelect(value => { window.now = value && { range: value.place.range, cells: value.cells?.map(cell => cell.ref) ?? null }; });`, async page => {
+        type Now = { range: string; cells: string[] | null } | null;
+        const now = () => page.evaluate(() => (window as unknown as { now: Now }).now);
+        const center = async (part: 'column' | 'row', at: number) => {
+            const box = (await page.getByTestId(`xlsx-${part}-headers`).locator(`[data-${part === 'column' ? 'col' : 'row'}="${at}"]`).boundingBox())!;
+            return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        };
+        const { x: b } = await center('column', 1);
+        const row = async (number: number) => (await center('row', number - 1)).y;
+        const pull = async (from: { x: number; y: number }, to: { x: number; y: number }) => {
+            await page.mouse.move(from.x, from.y);
+            await page.mouse.down();
+            await page.mouse.move(to.x, to.y, { steps: 6 });
+            await page.mouse.up();
+        };
+        const cdp = await page.context().newCDPSession(page);
+        const finger = (type: 'touchStart' | 'touchMove' | 'touchEnd', at?: { x: number; y: number }) =>
+            cdp.send('Input.dispatchTouchEvent', { type, touchPoints: at ? [at] : [] });
+        const pullHandle = async (side: 'start' | 'end', to: { x: number; y: number }) => {
+            const box = (await page.locator(`.office-xlsx-corner[data-corner=${side}]`).boundingBox())!;
+            const from = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+            await finger('touchStart', from);
+            for (let step = 1; step <= 6; step += 1) {
+                await finger('touchMove', { x: from.x + (to.x - from.x) * step / 6, y: from.y + (to.y - from.y) * step / 6 });
+                await page.waitForTimeout(20);
+            }
+            await finger('touchEnd');
+        };
+        const prices = ['B4', 'B5', 'B6'];
+        const ways: readonly (readonly [string, string, () => Promise<void>, readonly string[]])[] = [
+            ['the mouse', 'B4:B6', async () => pull({ x: b, y: await row(4) }, { x: b, y: await row(6) }), prices],
+            ['the last handle', 'B4:B6', async () => { await page.touchscreen.tap(b, await row(4)); await expect.poll(now, { message: 'the cell to pull from' }).toMatchObject({ range: 'B4' }); await pullHandle('end', { x: b, y: await row(6) }); }, prices],
+            ['the first handle', 'B4:B6', async () => { await page.touchscreen.tap(b, await row(6)); await expect.poll(now, { message: 'the cell to pull from' }).toMatchObject({ range: 'B6' }); await pullHandle('start', { x: b, y: await row(4) }); }, prices],
+            ['the keys', 'B4:B6', async () => {
+                await page.mouse.click(b, await row(4));
+                await expect.poll(now).toMatchObject({ range: 'B4' });
+                for (let step = 0; step < 2; step += 1) await page.keyboard.press('Shift+ArrowDown');
+            }, prices],
+            ['a row', 'A6:XFD6', async () => { const { x, y } = await center('row', 5); await page.mouse.click(x, y); }, ['A6', 'B6', 'C6', 'D6']],
+            ['a column', 'B1:B1048576', async () => { const { x, y } = await center('column', 1); await page.mouse.click(x, y); }, prices],
+        ];
+        for (const [way, range, select, refs] of ways) {
+            for (const time of ['first', 'again', 'in the next version']) {
+                if (time === 'in the next version') await page.evaluate(() => (window as unknown as { reopen: () => Promise<void> }).reopen());
+                await select();
+                await expect.poll(now, { timeout: 5000, message: `${way}, ${time}` }).toEqual({ range, cells: expect.arrayContaining([...refs]) });
+                await page.evaluate(() => (window as unknown as { unselect: () => void }).unselect());
+                await expect.poll(now).toBeNull();
+                // The browser takes a tap right after a pull for half of a double tap, and sends no click.
+                await page.waitForTimeout(400);
+            }
+        }
+        // A cell pressed right after another one keeps its own value, whichever was read last.
+        await page.mouse.click(b, await row(4));
+        await page.mouse.click(b, await row(5));
+        await expect.poll(now).toEqual({ range: 'B5', cells: ['B5'] });
+        await page.waitForTimeout(600);
+        expect(await now()).toEqual({ range: 'B5', cells: ['B5'] });
+    });
+}, 120_000);
+
+test('opens the next version while a whole column is selected, and goes to a place that is one', async () => {
+    await withWorkbook(await readFile(workbook), `
+        window.now = null;
+        window.reopen = async () => office.open(new Uint8Array(await (await fetch('/workbook.xlsx')).arrayBuffer()));
+        window.visit = () => office.goTo({ format: 'xlsx', sheet: 'Prices', range: 'B1:B1048576' });
+        office.onSelect(value => { window.now = value && value.place.range; });`, async page => {
+        type Page = { now: string | null; reopen: () => Promise<void>; visit: () => Promise<void> };
+        const now = () => page.evaluate(() => (window as unknown as Page).now);
+        await page.getByTestId('xlsx-column-headers').locator('[data-col="1"]').click();
+        await expect.poll(now).toBe('B1:B1048576');
+        await page.evaluate(() => (window as unknown as Page).reopen());
+        await expect.poll(now).toBeNull();
+        await page.evaluate(() => (window as unknown as Page).visit());
+    });
+}, 60_000);

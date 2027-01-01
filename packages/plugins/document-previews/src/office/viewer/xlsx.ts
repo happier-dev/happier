@@ -104,7 +104,17 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
     const setPointed = (value: boolean) => { pointed = value; container.toggleAttribute('data-pointed', value); };
     const clearFind = () => container.removeAttribute('data-find-match');
     const point = () => { clearFind(); setPointed(true); };
-    container.addEventListener('pointerdown', point, { capture: true, signal });
+    // One signal decides when the selected cells are read: nothing is pressed any more. Keys press nothing, so each step of theirs is read.
+    // The viewer's own "settled" can't say it: it stays out when the same cells are selected again.
+    let pressed = false;
+    container.addEventListener('pointerdown', () => { pressed = true; point(); }, { capture: true, signal });
+    const release = () => {
+        if (!pressed) return;
+        pressed = false;
+        // With nothing selected yet, a finger's tap selects only with the click after it: until then the viewer still holds the cells from before.
+        if (context && selectionKey) update(context);
+    };
+    for (const type of ['pointerup', 'pointercancel', 'blur'] as const) window.addEventListener(type, release, { signal });
     // Pointing at the cell the viewer already holds changes nothing there, yet it is a selection again.
     container.addEventListener('click', () => { if (context) update(context); }, { signal });
     container.addEventListener('keydown', point, { capture: true, signal });
@@ -234,7 +244,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             selectionGeometry = next;
             publishSelection();
         }
-        if (api && range && ctx.snapshot.selectionSettled && !selectionCells && key !== pendingSelection) {
+        if (api && range && !pressed && !selectionCells && key !== pendingSelection) {
             const opening = edition?.signal;
             pendingSelection = key;
             void readSelection(api, index, bounds(range)).then(cells => {
@@ -303,8 +313,11 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         let failure: string | undefined;
         await context.run(async fresh => {
             const options = { expectVersion: fresh.snapshot.version };
-            const result = cells ? await fresh.navigation.selectCells({ sheetId: sheet.sheetId, selection: cells }, { ...options, focus })
+            const select = (selection: Cells) => fresh.navigation.selectCells({ sheetId: sheet.sheetId, selection }, { ...options, focus });
+            let result = cells ? await select(cells)
                 : await fresh.navigation.scrollToCell({ sheetId: sheet.sheetId, row: 0, col: 0 }, options);
+            // People can select a whole column, yet the viewer refuses to be sent to one. Its first cell stands for it.
+            if (cells && !result.ok && result.failure.code === 'missing-target') result = await select({ anchor: cells.anchor, focus: cells.anchor });
             if (!result.ok) failure = result.failure.code;
         });
         if (failure) throw new PluginError({ code: failure });
@@ -425,7 +438,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                     current = -1;
                     const lastSheet = sheets.find(sheet => sheet.name === previous.sheet);
                     if (lastSheet) {
-                        await navigate(lastSheet, previous.cells ?? undefined);
+                        // Where people were is a comfort; the file opens without it too.
+                        await navigate(lastSheet, previous.cells ?? undefined).catch(() => {});
                         opening.throwIfAborted();
                         const scroller = container.querySelector(scrollSelector);
                         if (scroller) {
