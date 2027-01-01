@@ -187,7 +187,14 @@ async function createSession(accountId: string) {
             userActionRequiredOccurrences: [{ requestId: "ask", sourceTurnId: turnId, requestKind: "user_action", occurredAt: Date.now(), ...occurrence }],
         })).toMatchObject({ ok: true });
     };
-    return { id, turn, answer, ask };
+    const clearRequests = async () => {
+        expect(await updateSessionAgentState({
+            actorUserId: accountId, sessionId: id,
+            expectedVersion: agentStateVersion, agentStateCiphertext: JSON.stringify({ write: agentStateVersion++ }),
+            pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
+        })).toMatchObject({ ok: true });
+    };
+    return { id, turn, answer, ask, clearRequests };
 }
 
 async function openStream(address: string, sessionId?: string, name = "session.finished", token = owner.token) {
@@ -263,6 +270,8 @@ describe("events a connected assistant subscribes to", () => {
         expect(verifier.verify(headers["webhook-signature"])).toBe(true);
 
         await session.answer(1, "All tests pass.");
+        await session.clearRequests();
+        pendingRequests = [];
         await session.turn("complete", "t1", 1);
         await session.turn("begin", "t2");
         await session.turn("cancel", "t2");
