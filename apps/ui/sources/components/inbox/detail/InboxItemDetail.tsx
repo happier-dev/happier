@@ -59,7 +59,7 @@ import { buildSettingHref } from '@/components/settings/catalog/settingDeclarati
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { t } from '@/text';
 
-import { INBOX_ITEM_DETAIL_REGISTRY, createInboxItemRoute, readInboxView, resolveInboxItemPageRoute, resolveInboxNoticeOwnPageRoute, resolveInboxNoticeSubjectRoute, type InboxItemDetailContext, type InboxItemFocus } from '../inboxItemFocus';
+import { INBOX_ITEM_DETAIL_REGISTRY, createInboxItemRoute, hasInboxItemOwnPage, readInboxView, resolveInboxItemPageRoute, resolveInboxNoticeOwnPageRoute, resolveInboxNoticeSubjectRoute, type InboxItemDetailContext, type InboxItemFocus } from '../inboxItemFocus';
 
 function describeOpenPage(focus: InboxItemFocus): string {
   return t(INBOX_ITEM_DETAIL_REGISTRY[focus.kind].openLabel);
@@ -109,9 +109,7 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
   if (selected?.discussion) openedDiscussion.current = { id: focus.id, anchor: selected.discussion.anchor };
   const discussionAnchor = focus.kind === 'discussion' && openedDiscussion.current?.id === focus.id ? openedDiscussion.current.anchor : undefined;
   const pageRoute = resolveInboxItemPageRoute(focus, { notice, discussionAnchor });
-  // A notice that points nowhere, or a shared cause, is its own content: the pane is its page, so there is nothing to open.
-  const hasOwnPage = focus.kind !== 'task_return' && (focus.kind !== 'cause' && focus.kind !== 'notice'
-    || resolveInboxNoticeOwnPageRoute(notice, focus.serverId) !== null);
+  const hasOwnPage = hasInboxItemOwnPage(focus, notice);
   const openLabel = describeOpenPage(focus);
   const renderControls = React.useCallback(
     () => (

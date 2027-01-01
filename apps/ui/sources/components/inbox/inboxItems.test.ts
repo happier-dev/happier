@@ -619,7 +619,7 @@ describe('one Inbox row projection', () => {
         // Anything else they write there is news as always.
         expect(rows([{ t: 'text', text: 'Blue' }]).map(item => item.view).sort()).toEqual(['needs_you', 'updates']);
     });
-    it('opens a mention in a Task’s comments on that Task, in the Tasks page with it selected', () => {
+    it('opens a mention in a Task’s comments on that Task, in the Tasks page with it selected and at that comment', () => {
         const scope = { serverId: 'home-b', accountId: 'me' };
         const entry = { source: { pluginId: 'happier.triage', localId: 'internal' }, kindId: 'task', collisionScope: 'personal', entryId: 'task-7' };
         const summary = DiscussionOpenedSummaryV1Schema.parse({ id: 'task-thread', ownerAccountId: 'me', encryptionMode: 'plain',
@@ -636,7 +636,7 @@ describe('one Inbox row projection', () => {
             messageRef: createDiscussionMessageRefV1({ serverId: 'home-b', discussionId: 'task-thread' }, committed) });
         const [mention] = buildInboxItems({ ...emptyInput, discussions: { scope, entries: [{ discussion: summary, occurrences: [{ message, type: 'mention' }] }] } });
         expect(mention?.focus).toEqual({ kind: 'discussion', serverId: 'home-b', id: 'task-thread', messageId: 'mention' });
-        expect(mention?.pageRoute).toBe('/plugins/happier.triage/tasks/e%2Chappier.triage%2Cinternal%2Ctask%2Cpersonal%2Ctask-7');
+        expect(mention?.pageRoute).toBe('/plugins/happier.triage/tasks/e%2Chappier.triage%2Cinternal%2Ctask%2Cpersonal%2Ctask-7?commentId=mention');
     });
     it.each(['blocked', 'decision', undefined] as const)('projects the canonical pending question subtype %s', async type => {
         const current = await input({ pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 1,

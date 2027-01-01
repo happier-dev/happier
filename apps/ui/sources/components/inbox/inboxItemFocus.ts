@@ -266,6 +266,12 @@ export function resolveInboxItemPageRoute(focus: InboxItemFocus, context?: Inbox
     return INBOX_ITEM_DETAIL_REGISTRY[focus.kind].route(focus, context);
 }
 
+/** Whether "open" leaves for another page. Returned Tasks about one issue, a shared cause and a notice that points nowhere are their own content. */
+export function hasInboxItemOwnPage(focus: InboxItemFocus, notice?: InboxItemDetailContext['notice']): boolean {
+    return focus.kind !== 'task_return' && focus.kind !== 'cause'
+        && (focus.kind !== 'notice' || resolveInboxNoticeOwnPageRoute(notice, focus.serverId) !== null);
+}
+
 function readInboxJumpSeq(raw: number | string | string[] | undefined): number | null {
     const value = Array.isArray(raw) ? raw[0] : raw;
     const seq = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN;

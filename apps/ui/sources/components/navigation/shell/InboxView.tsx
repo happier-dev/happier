@@ -8,7 +8,7 @@ import { HappierListDetailLayout, useHappierMaterialColorResolver } from '@happi
 import { Stack, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useInboxOtherHomeApprovalDemand } from '@/hooks/inbox/useInboxArtifactSource';
 import type { InboxView as InboxContentView } from '@/components/inbox/InboxContent';
-import { createInboxItemRoute, readInboxView, resolveInboxItemPageRoute, resolveInboxNoticeOwnPageRoute, type InboxItemDetailContext, type InboxItemFocus } from '@/components/inbox/inboxItemFocus';
+import { createInboxItemRoute, hasInboxItemOwnPage, readInboxView, resolveInboxItemPageRoute, type InboxItemDetailContext, type InboxItemFocus } from '@/components/inbox/inboxItemFocus';
 import { findInboxItemForFocus, readInboxItemSelectionKey } from '@/components/inbox/inboxItemNavigation';
 import { AppShellTailContext } from './appShellTail';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
@@ -235,7 +235,8 @@ const InboxKeyboardNavigation = React.memo(function InboxKeyboardNavigation(prop
 /**
  * Where the list is the whole page (a phone, or a window too narrow for the detail beside it), the
  * selected item opens its own page. A notice that points nowhere is its own content, so the Inbox is
- * its page: the notice replaces the list, and Back returns to it (lab P4 phone notice). So is a shared cause.
+ * its page: the notice replaces the list, and Back returns to it (lab P4 phone notice). So is a shared cause, and so
+ * are several returned Tasks about one issue.
  */
 function FocusedItemPage(props: Readonly<{ focus: InboxItemFocus | null; list: React.ReactNode; close: () => void }>) {
     const model = useInboxModel();
@@ -243,9 +244,8 @@ function FocusedItemPage(props: Readonly<{ focus: InboxItemFocus | null; list: R
     const focus = props.focus;
     const notice = focus?.kind === 'notice' ? model.accountNotices.find(entry => entry.artifact.id === focus.id)?.header
         ?? model.openUsageNotices.find(entry => entry.artifact.id === focus.id)?.header ?? null : null;
-    const hostsNotice = focus?.kind === 'notice' && (notice !== null || !model.isLoading)
-        && resolveInboxNoticeOwnPageRoute(notice, focus.serverId) === null;
-    if (focus && (hostsNotice || focus.kind === 'cause')) {
+    const awaitsNotice = focus?.kind === 'notice' && notice === null && model.isLoading;
+    if (focus && !awaitsNotice && !hasInboxItemOwnPage(focus, notice)) {
         const page = (
             <React.Suspense fallback={<PaneLoadingFallback />}>
                 <InboxItemDetail focus={focus} onClose={props.close} asPage={phone} />
