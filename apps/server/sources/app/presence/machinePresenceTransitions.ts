@@ -111,9 +111,50 @@ async function readMachinePresenceInTx(tx: Pick<Tx, '$queryRaw'>, machineId: str
     return parseStoredMachinePresence(rows[0]?.presenceTransitions);
 }
 
+function isNonNegativeSafeInt(value: unknown): value is number {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isPresenceOccurrence(value: unknown): value is Readonly<{ revision: number; occurredAt: number }> {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+    const record = value as Record<string, unknown>;
+    return Object.keys(record).length === 2
+        && isNonNegativeSafeInt(record.revision) && record.revision >= 1
+        && isNonNegativeSafeInt(record.occurredAt);
+}
+
+function readFastPresenceTransitions(value: unknown): MachinePresenceTransitionsV1 | undefined {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+    const record = value as Record<string, unknown>;
+    if (Object.keys(record).length !== 4
+        || record.v !== 1
+        || !isNonNegativeSafeInt(record.revision) || record.revision < 1
+        || (record.offline !== null && !isPresenceOccurrence(record.offline))
+        || (record.online !== null && !isPresenceOccurrence(record.online))) return undefined;
+    return record as unknown as MachinePresenceTransitionsV1;
+}
+
 export function parseStoredMachinePresence(stored: string | null | undefined) {
     if (stored == null) return { firstConnectedAt: null, transitions: null };
-    const presence = StoredMachinePresenceSchema.parse(JSON.parse(stored));
+    const raw: unknown = JSON.parse(stored);
+    if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+        const record = raw as Record<string, unknown>;
+        if ('firstConnectedAt' in record) {
+            if (Object.keys(record).length === 2 && isNonNegativeSafeInt(record.firstConnectedAt)) {
+                if (record.transitions === null) {
+                    return { firstConnectedAt: record.firstConnectedAt, transitions: null };
+                }
+                const transitions = readFastPresenceTransitions(record.transitions);
+                if (transitions !== undefined) {
+                    return { firstConnectedAt: record.firstConnectedAt, transitions };
+                }
+            }
+        } else {
+            const transitions = readFastPresenceTransitions(record);
+            if (transitions !== undefined) return { firstConnectedAt: null, transitions };
+        }
+    }
+    const presence = StoredMachinePresenceSchema.parse(raw);
     return 'firstConnectedAt' in presence ? presence : { firstConnectedAt: null, transitions: presence };
 }
 

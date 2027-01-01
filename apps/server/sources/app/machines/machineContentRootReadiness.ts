@@ -3,6 +3,7 @@ import { isPlainMachineDataKeyMarker } from "@happier-dev/protocol/machines/mach
 import { readEndedMachineSignInIdsInTx } from "@/app/auth/accountSignIns";
 import type { Tx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/db";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { encodeCanonicalBase64Url } from "@happier-dev/protocol/machines/peer/mediation/strictBase64Url";
 
 type MachineContentRootReadinessRow = Readonly<{
@@ -84,16 +85,19 @@ export async function listLegacyMachineRegistrationRePairIdsInTx(
     if (machineIds.length === 0) return new Set();
     // Defer this import. The predecessor cohort depends on authentication, which reads Machine admission.
     const { ownPersistentMachinePredecessorWhere } = await import("./machinePredecessorInstallations");
-    const rows = await tx.machine.findMany({
-        where: {
-            id: { in: [...machineIds] }, accountId, ...ownPersistentMachinePredecessorWhere,
-            account: { encryptionMode: "e2ee", accountScopedWriteV2At: { not: null } },
-        },
-        select: {
-            id: true, installationId: true, installationPublicKey: true, installationXWingPublicKey: true,
-            signInId: true, dataEncryptionKey: true, contentRootUpgradeV1: true,
-        },
-    });
+    const rows: Array<MachineContentRootReadinessRow & Readonly<{ dataEncryptionKey: Uint8Array | null }>> = [];
+    for (const ids of portableQueryChunks({ values: [...new Set(machineIds)], bindingsPerValue: 1, fixedBindings: 6 })) {
+        rows.push(...await tx.machine.findMany({
+            where: {
+                id: { in: [...ids] }, accountId, ...ownPersistentMachinePredecessorWhere,
+                account: { encryptionMode: "e2ee", accountScopedWriteV2At: { not: null } },
+            },
+            select: {
+                id: true, installationId: true, installationPublicKey: true, installationXWingPublicKey: true,
+                signInId: true, dataEncryptionKey: true, contentRootUpgradeV1: true,
+            },
+        }));
+    }
     const candidates = rows.filter(row => !isPlainMachineDataKeyMarker(row.dataEncryptionKey));
     if (candidates.length === 0) return new Set();
     const { readCurrentAccountPqBindingInTx } = await import("@/app/encryption/accountContentKeyAdmission");
@@ -106,13 +110,16 @@ export async function listLegacyMachineRegistrationRePairIdsInTx(
 export async function listMachinePairingRequiredIdsInTx(
     tx: Tx,
     accountId: string,
-    machines: readonly Readonly<{ id: string; signInId: string | null; legacySignInsRevoked: boolean }>[],
+    machines: readonly Readonly<{ id: string; signInId: string | null; legacySignInsRevoked: boolean; encryptionMode?: string }>[],
 ): Promise<ReadonlySet<string>> {
     if (machines.length === 0) return new Set();
     const endedSignIns = await readEndedMachineSignInIdsInTx(tx, accountId,
         machines[0]?.legacySignInsRevoked === true, machines.map(machine => machine.signInId));
-    const contentRootPairingRequiredIds = await listLegacyMachineRegistrationRePairIdsInTx(tx, accountId,
-        machines.map(machine => machine.id));
+    const e2eeCandidateIds = machines.flatMap(machine =>
+        machine.encryptionMode === undefined || machine.encryptionMode === "e2ee" ? [machine.id] : []);
+    const contentRootPairingRequiredIds = e2eeCandidateIds.length > 0
+        ? await listLegacyMachineRegistrationRePairIdsInTx(tx, accountId, e2eeCandidateIds)
+        : new Set<string>();
     return new Set(machines.flatMap(machine =>
         contentRootPairingRequiredIds.has(machine.id) || endedSignIns.has(machine.signInId) ? [machine.id] : []));
 }

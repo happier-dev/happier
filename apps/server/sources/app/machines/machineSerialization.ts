@@ -120,7 +120,9 @@ export function serializeMachineKeyBasis(
     row: Pick<MachineSerializationRow, 'dataEncryptionKey' | 'metadataVersion' | 'daemonStateVersion'>,
 ): MachineKeyBasisV1 {
     return {
-        dataEncryptionKey: row.dataEncryptionKey === null ? null : privacyKit.encodeBase64(new Uint8Array(row.dataEncryptionKey)),
+        dataEncryptionKey: row.dataEncryptionKey === null
+            ? null
+            : Buffer.from(row.dataEncryptionKey.buffer, row.dataEncryptionKey.byteOffset, row.dataEncryptionKey.byteLength).toString('base64'),
         metadataVersion: row.metadataVersion,
         daemonStateVersion: row.daemonStateVersion,
     };
@@ -140,14 +142,12 @@ export function serializeMachineRow(
         deploymentApp?: DeploymentAppMachineAssociationV1 | null;
     }> = {},
 ) {
-    const kind = MachineKindFromLegacyProjectionSchema.parse(row.kind);
+    const kind = row.kind === "persistent" || row.kind === "ephemeral_session_runner"
+        ? row.kind
+        : MachineKindFromLegacyProjectionSchema.parse(row.kind);
     const runnerContentKeyBinding = kind === "ephemeral_session_runner"
         ? RunnerMachineContentKeyBindingV1Schema.safeParse(row.runnerContentKeyBinding)
         : null;
-    const capabilityProjection =
-        MachineOperationProtocolCapabilitiesV1StoredReadSchema.safeParse(
-            row.operationProtocolCapabilities,
-        );
     const capabilityRevision =
         typeof row.operationProtocolCapabilitiesRevision === "number"
         && Number.isInteger(row.operationProtocolCapabilitiesRevision)
@@ -158,11 +158,19 @@ export function serializeMachineRow(
     // proves it was an accepted complete projection. Malformed or partial
     // persistence, or a revoked/replaced Machine, is deliberately
     // indistinguishable from unsupported.
-    const completeOperationProtocolCapabilities =
-        capabilityProjection.success
-        && capabilityRevision !== null
+    const canExposeCapabilities =
+        capabilityRevision !== null
         && row.revokedAt === null
         && row.replacedByMachineId === null
+        && row.operationProtocolCapabilities !== null
+        && row.operationProtocolCapabilities !== undefined;
+    const capabilityProjection = canExposeCapabilities
+        ? MachineOperationProtocolCapabilitiesV1StoredReadSchema.safeParse(
+            row.operationProtocolCapabilities,
+        )
+        : null;
+    const completeOperationProtocolCapabilities =
+        capabilityProjection?.success === true
             ? capabilityProjection.data
             : null;
     const operationProtocolCapabilities = completeOperationProtocolCapabilities === null
@@ -228,7 +236,7 @@ export function serializeMachineHostFacts(
     access: AccessibleMachineAccessV1,
 ) {
     return { id: row.id, managedMachineRef: serializeManagedMachineRef(row), managedInputRuntime: serializeManagedInputRuntime(row),
-        kind: MachineKindFromLegacyProjectionSchema.parse(row.kind), ...serializeMachinePresence(row),
+        kind: row.kind === 'persistent' || row.kind === 'ephemeral_session_runner' ? row.kind : MachineKindFromLegacyProjectionSchema.parse(row.kind), ...serializeMachinePresence(row),
         revokedAt: row.revokedAt?.getTime() ?? null,
         replacedByMachineId: row.replacedByMachineId ?? null, access };
 }

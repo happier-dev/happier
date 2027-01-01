@@ -89,23 +89,50 @@ function readFirstDecodedBase64Byte(value: string): number | null {
   return null;
 }
 
-function parseMachinePlainEnvelopeBytes(value: Uint8Array, strict = false): z.infer<
+const utf8Decoder = new TextDecoder();
+
+function isFiniteJsonValue(value: unknown): boolean {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      if (!isFiniteJsonValue(value[i])) return false;
+    }
+    return true;
+  }
+  if (typeof value === 'object') {
+    for (const key of Object.keys(value as Record<string, unknown>)) {
+      if (!isFiniteJsonValue((value as Record<string, unknown>)[key])) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function parseMachinePlainEnvelopeBytes(value: Uint8Array, strict = false, validateOnly = false): z.infer<
   typeof MachinePlainStoredContentEnvelopeSchema
 > | null {
   if (value.length === 0 || !canStartPlainMachineEnvelopeByte(value[0]!)) {
     return null;
   }
   try {
-    const parsed = (strict ? MachinePlainStoredContentEnvelopeSchema : MachinePlainStoredContentReadSchema).safeParse(
-      JSON.parse(new TextDecoder().decode(value)),
-    );
+    const raw: unknown = JSON.parse(utf8Decoder.decode(value));
+    if (validateOnly && !strict) {
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+      const record = raw as Record<string, unknown>;
+      if (!Object.prototype.hasOwnProperty.call(record, 't') || record.t !== 'plain'
+        || !Object.prototype.hasOwnProperty.call(record, 'v')
+        || !isFiniteJsonValue(record.v)) return null;
+      return { t: 'plain', v: record.v as z.infer<typeof MachinePlainStoredContentEnvelopeSchema>['v'] };
+    }
+    const parsed = (strict ? MachinePlainStoredContentEnvelopeSchema : MachinePlainStoredContentReadSchema).safeParse(raw);
     return parsed.success ? parsed.data : null;
   } catch {
     return null;
   }
 }
 
-function parseEncodedMachinePlainEnvelope(value: string, strict = false): z.infer<
+function parseEncodedMachinePlainEnvelope(value: string, strict = false, validateOnly = false): z.infer<
   typeof MachinePlainStoredContentEnvelopeSchema
 > | null {
   const firstByte = readFirstDecodedBase64Byte(value);
@@ -113,7 +140,7 @@ function parseEncodedMachinePlainEnvelope(value: string, strict = false): z.infe
     return null;
   }
   try {
-    return parseMachinePlainEnvelopeBytes(decodeBase64(value, 'base64'), strict);
+    return parseMachinePlainEnvelopeBytes(decodeBase64(value, 'base64'), strict, validateOnly);
   } catch {
     return null;
   }
@@ -131,9 +158,9 @@ export function isPlainMachineDataKeyMarker(
     && value.length === plainDataKeyMarkerBytes.length
     && plainDataKeyMarkerBytes.every((byte, index) => byte === value[index]))) return true;
   const envelope = typeof value === 'string'
-    ? parseEncodedMachinePlainEnvelope(value)
+    ? parseEncodedMachinePlainEnvelope(value, false, true)
     : value instanceof Uint8Array
-      ? parseMachinePlainEnvelopeBytes(value)
+      ? parseMachinePlainEnvelopeBytes(value, false, true)
       : null;
   return envelope?.v === null;
 }
@@ -192,8 +219,8 @@ export function encodePlainMachineStoredContent(value: unknown): string {
 }
 
 function isPlainMachineStoredContent(value: unknown, strict = false): boolean {
-  if (typeof value === 'string') return parseEncodedMachinePlainEnvelope(value, strict) !== null;
-  if (value instanceof Uint8Array) return parseMachinePlainEnvelopeBytes(value, strict) !== null;
+  if (typeof value === 'string') return parseEncodedMachinePlainEnvelope(value, strict, !strict) !== null;
+  if (value instanceof Uint8Array) return parseMachinePlainEnvelopeBytes(value, strict, !strict) !== null;
   return false;
 }
 

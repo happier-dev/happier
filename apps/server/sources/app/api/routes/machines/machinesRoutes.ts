@@ -226,7 +226,8 @@ async function readAccessibleMachineProjectionsInTx(
         && classifyMachineAvailabilityState(machine) === 'available') : [];
     const pairingRequiredIds = await listMachinePairingRequiredIdsInTx(tx, input.actorAccountId,
         pairingCandidates.map(({ machine }) => ({ id: machine.id, signInId: machine.signInId,
-            legacySignInsRevoked: machine.account.legacySignInsRevoked })));
+            legacySignInsRevoked: machine.account.legacySignInsRevoked,
+            encryptionMode: machine.account.encryptionMode })));
     const accessClasses = wantAccessClass
         ? input.admission
             ? await resolveEffectiveMachineAccessClassesInTx(tx, [...openings.keys()], input.actorAccountId)
@@ -1508,8 +1509,12 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
             if (daemonStateScope) hash.update(JSON.stringify({ daemonStateScope }));
             // The ordinary heartbeat only moves activeAt and census order. Keep
             // presence transitions and the admitted access projection in the validator.
-            for (const { activeAt: _heartbeat, ...row } of rows.toSorted((a, b) => a.id.localeCompare(b.id))) {
+            const sortedRows = rows.slice().sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+            for (const row of sortedRows) {
+                const activeAt = row.activeAt;
+                (row as { activeAt?: number }).activeAt = undefined;
                 hash.update(JSON.stringify(row));
+                row.activeAt = activeAt;
             }
             const etag = `W/"machine-census-v1-${hash.digest('hex')}"`;
             reply.header('Cache-Control', 'private, no-store');

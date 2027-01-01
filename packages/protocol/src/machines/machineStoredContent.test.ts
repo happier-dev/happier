@@ -164,6 +164,20 @@ describe('machineStoredContent', () => {
     expect(() => encodePlainMachineStoredContent(undefined)).toThrow(
       'Invalid plaintext machine content',
     );
+    const overflowEnvelope = Buffer.from('{"t":"plain","v":{"n":1e309}}', 'utf8').toString('base64');
+    expect(machineStoredContentMatchesAccountMode({
+      mode: 'plain',
+      metadata: overflowEnvelope,
+      dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+      storedRead: true,
+    })).toBe(false);
+    expect(() => decodePlainMachineStoredContent(overflowEnvelope)).toThrow(
+      'Invalid plaintext machine content',
+    );
+    const nestedProtoEnvelope = Buffer.from('{"t":"plain","v":{"__proto__":{"polluted":true},"host":"ok"}}', 'utf8').toString('base64');
+    const decodedProto = decodePlainMachineStoredContent(nestedProtoEnvelope) as Record<string, unknown>;
+    expect(Object.prototype.hasOwnProperty.call(decodedProto, '__proto__')).toBe(false);
+    expect(decodedProto).toEqual({ host: 'ok' });
   });
 
   it('enforces account-mode/content agreement without classifying encrypted bytes', () => {

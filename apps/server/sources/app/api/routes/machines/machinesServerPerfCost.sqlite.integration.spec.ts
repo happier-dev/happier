@@ -295,4 +295,95 @@ describe('Server hot-path DB query count contracts (SQLite)', () => {
             await app.close();
         }
     });
+
+    it('GET /v1/machines skips E2EE predecessor re-pair query on plain Accounts, skips capability schema parsing on revoked rows, and keeps heartbeat-invariant 304 ETag', async () => {
+        const { MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } = await import('@happier-dev/protocol/machines/machinePresenceTransitionsV1');
+        const { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } = await import('@happier-dev/protocol');
+        const { MachineOperationProtocolCapabilitiesV1StoredReadSchema } = await import('@happier-dev/protocol/machines/operationProtocolCapabilitiesV1');
+
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const plainDek = new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'));
+        const metadata = encodePlainMachineStoredContent({ host: 'cost-host' });
+        const now = Date.now();
+        const presenceTransitions = JSON.stringify({
+            firstConnectedAt: now - 60_000,
+            transitions: {
+                v: 1,
+                revision: 1,
+                online: { revision: 1, occurredAt: now - 30_000 },
+                offline: null,
+            },
+        });
+        const opsCaps = {
+            irohMachineEndpoint: { protocolVersions: [1], endpointId: 'a'.repeat(64) },
+        };
+        const liveMachine = await db.machine.create({
+            data: {
+                id: randomUUID(),
+                accountId: owner.id,
+                active: true,
+                lastActiveAt: new Date(now - 5_000),
+                installationId: randomUUID(),
+                metadata,
+                dataEncryptionKey: plainDek,
+                operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: opsCaps,
+                presenceTransitions,
+            },
+        });
+        await db.machine.createMany({
+            data: Array.from({ length: 4 }, (_, index) => ({
+                id: randomUUID(),
+                accountId: owner.id,
+                active: false,
+                lastActiveAt: new Date(now - (index + 2) * 10_000),
+                revokedAt: new Date(now - (index + 2) * 10_000),
+                installationId: randomUUID(),
+                metadata,
+                dataEncryptionKey: plainDek,
+                operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: opsCaps,
+                presenceTransitions,
+            })),
+        });
+
+        const app = createAuthenticatedTestApp();
+        machinesRoutes(app);
+        await app.ready();
+        try {
+            const headers = {
+                'x-test-user-id': owner.id,
+                accept: MACHINE_PRESENCE_EVENTS_PROJECTION_V1,
+                [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1',
+                ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+            };
+            const url = '/v1/machines?includeRevoked=true&revokedProjection=compact&daemonStateScope=active&pairingStatus=1&includeRentalWakeOwner=1';
+
+            const capsSpy = vi.spyOn(MachineOperationProtocolCapabilitiesV1StoredReadSchema, 'safeParse');
+            const measured = await countModels(() => app.inject({ method: 'GET', url, headers }));
+            expect(measured.value.statusCode).toBe(200);
+            const rows = measured.value.json() as Array<{ id: string; activeAt: number; revokedAt: number | null; operationProtocolCapabilities: unknown }>;
+            expect(rows).toHaveLength(5);
+            expect(rows.find(r => r.id === liveMachine.id)?.activeAt).toBe(now - 5_000);
+            expect(rows.find(r => r.id === liveMachine.id)?.operationProtocolCapabilities).toMatchObject(opsCaps);
+            expect(rows.filter(r => r.revokedAt !== null).every(r => r.operationProtocolCapabilities === null)).toBe(true);
+            // Plain Account skips the E2EE predecessor re-pair Machine.findMany (2 Machine.findMany instead of 3).
+            expect(measured.requests.filter(r => r.model === 'Machine' && r.action === 'findMany')).toHaveLength(2);
+            // Capability schema parses only the 1 live row, never the 4 revoked rows.
+            expect(capsSpy).toHaveBeenCalledTimes(1);
+
+            const etag = measured.value.headers.etag;
+            expect(typeof etag).toBe('string');
+            // Real heartbeats advance lastActiveAt without bumping @updatedAt.
+            await db.$executeRaw`UPDATE "Machine" SET "lastActiveAt" = ${new Date(now + 10_000)} WHERE "id" = ${liveMachine.id}`;
+            const heartbeat304 = await app.inject({
+                method: 'GET',
+                url,
+                headers: { ...headers, 'if-none-match': String(etag) },
+            });
+            expect(heartbeat304.statusCode).toBe(304);
+        } finally {
+            await app.close();
+        }
+    });
 });
