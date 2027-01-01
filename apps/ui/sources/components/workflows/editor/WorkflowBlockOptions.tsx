@@ -468,7 +468,7 @@ function WhenItRunsGroup(props: Readonly<{
                     <View style={[styles.fieldStack, props.pane ? styles.fieldStackPane : null]}>
                         {props.firstField}
                         <OnlyWhenField draft={draft} block={block} onOpen={props.onOpenCondition} testIDPrefix={testIDPrefix} />
-                        <WorkflowStepFailureOptions draft={draft} block={block} onChange={onChange} testIDPrefix={testIDPrefix}
+                        <WorkflowStepFailureOptions draft={draft} block={block} onChange={onChange} testIDPrefix={testIDPrefix} withoutErrorBranch={props.withoutErrorBranch}
                             {...(props.onOpenBlock === undefined ? {} : { onOpenBlock: props.onOpenBlock })} />
                     </View>
                 </BareSectionContent>
@@ -1012,7 +1012,7 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                 <BareSectionContent>
                     <View style={[styles.fieldStack, settingsTab ? styles.fieldStackPane : null]}>
                     <OnlyWhenField draft={draft} block={step} onOpen={() => props.onOpenPage('condition')} testIDPrefix={testIDPrefix} />
-                    <WorkflowStepFailureOptions draft={draft} block={step} onChange={onChange} testIDPrefix={testIDPrefix}
+                    <WorkflowStepFailureOptions draft={draft} block={step} onChange={onChange} testIDPrefix={testIDPrefix} withoutErrorBranch={props.withoutErrorBranch}
                         {...(props.onOpenBlock === undefined ? {} : { onOpenBlock: props.onOpenBlock })} />
                     <WorkflowStepTimeoutField
                         timeoutMs={step.timeoutMs}

@@ -1,10 +1,12 @@
 import type * as React from 'react';
 import type { WorkflowRunEditableStepFieldV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowBlockListRef } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowRunStepEngine } from '@/sync/domains/workflows/workflowRunStepEdits';
 import type { ScopedAuthoringComposerProps } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 
 import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
+import type { WorkflowAddBlockOffers } from './WorkflowAddBlockMenu';
 
 /**
  * The workflow document's presentation contract (04 §4.11): one document
@@ -17,6 +19,11 @@ import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
 export type WorkflowDocumentStepSlots = Readonly<{
     /** What a running Run still takes for this step while the document around it only reads. */
     openFields?: ReadonlySet<WorkflowRunEditableStepFieldV1>;
+    /**
+     * This person's own new step, which nobody else has yet, in a document that otherwise only reads. `whole`: it is
+     * written here like any step; `openFields`: its name and what `openFields` names.
+     */
+    ownNew?: 'whole' | 'openFields';
     /** The only engines a second person may pick for it; absent opens the ordinary picker. */
     openEngines?: readonly WorkflowRunStepEngine[];
     /** What may still be done with the step as a whole while the document only reads: its own overflow menu holds these. */
@@ -52,4 +59,9 @@ export type WorkflowDocumentPresentation = Readonly<{
     /** What a step's Output says on a page that doesn't read what the step returned, instead of offering a test of it. */
     outputNote?: string;
     step?: (blockId: string) => WorkflowDocumentStepSlots | null;
+    /** New steps that a document which otherwise only reads still takes: which kinds, and where (the place in the list). */
+    add?: Readonly<{
+        offers: WorkflowAddBlockOffers;
+        takes: (list: WorkflowBlockListRef, index: number) => boolean;
+    }>;
 }>;

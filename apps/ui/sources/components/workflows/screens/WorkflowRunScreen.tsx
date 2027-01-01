@@ -197,6 +197,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import type { ExecutionRunPromptResponse } from '@/components/tools/shell/permissions/executionRunPromptResponseTarget';
 import { RunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
+import { readWorkflowRunShownSteps } from '@/sync/domains/workflows/workflowRunStepEdits';
 import { readWorkflowStepEdits, useWorkflowStepEditLabels } from '../run/workflowStepEdits';
 import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute, createWorkflowRunStepsRoute, readWorkflowFailedStepEditIntent, readWorkflowReviewOverviewIntent, readWorkflowRunAgainIntent, readWorkflowRunTarget, resolveWorkflowRunOccurrenceTarget, type WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { WorkflowInvocationReview, type WorkflowInvocationReviewBuffers } from '../run/WorkflowInvocationReview';
@@ -1308,10 +1309,14 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const visibleDefinition = contentBelongsToActiveScope ? definition : null;
     const visibleAcceptedContext = contentBelongsToActiveScope ? acceptedContext : null;
     const visibleStepRevisions = contentBelongsToActiveScope ? detail?.definitionRevisionHistory : undefined;
-    const readStepEdits = React.useMemo(() => readWorkflowStepEdits(visibleStepRevisions), [visibleStepRevisions]);
+    // A Run starts again from `visibleDefinition`; its page also shows the steps added while it went on.
+    const runDefinition = React.useMemo(() => visibleDefinition === null ? null
+        : readWorkflowRunShownSteps({ definition: visibleDefinition, editor: detail?.editor, revisedDefinition: detail?.revisedDefinition }),
+    [detail?.editor, detail?.revisedDefinition, visibleDefinition]);
+    const readStepEdits = React.useMemo(() => readWorkflowStepEdits(visibleStepRevisions, visibleDefinition ?? undefined), [visibleDefinition, visibleStepRevisions]);
     const stepEdits = useWorkflowStepEditLabels(readStepEdits, accountLifetime);
     const leftOutSteps = React.useMemo(() => new Set([...readStepEdits].flatMap(([blockId, { leftOut }]) => leftOut ? [blockId] : [])), [readStepEdits]);
-    const shownDefinition = useWorkflowRunShownDefinition(visibleDefinition,
+    const shownDefinition = useWorkflowRunShownDefinition(runDefinition,
         visibleAcceptedContext?.source.kind === 'catalog' ? visibleAcceptedContext.source.ref : null);
     const reviewImproveWithoutRoundLimit = contentBelongsToActiveScope && detail?.reviewImproveWithoutRoundLimit === true;
     const visibleAuthoredDefinition = contentBelongsToActiveScope ? detail?.authoredDefinition : undefined;
@@ -2174,10 +2179,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const selectedReviewProgress = React.useMemo(() => activeGeneration && selectedProgress && selectedRelatedProgress
         ? { ...selectedProgress, result: selectedRelatedProgress.result, resultContract: selectedRelatedProgress.resultContract }
         : selectedProgress ?? projectUnconfirmedWorkflowWaitReview({
-        definition: visibleDefinition, frozenChildren: visibleAcceptedContext?.frozenChildren,
+        definition: runDefinition, frozenChildren: visibleAcceptedContext?.frozenChildren,
         invocation: selectedInvocation, structure: selectedInvocationId === null ? undefined : invocationStructure.get(selectedInvocationId),
     }), [activeGeneration, invocationStructure, selectedInvocation, selectedInvocationId, selectedProgress, selectedRelatedProgress,
-        visibleAcceptedContext?.frozenChildren, visibleDefinition]);
+        visibleAcceptedContext?.frozenChildren, runDefinition]);
     const settleReview = React.useCallback((run: WorkflowRunSummaryV1, acceptedInvocationId?: string) => {
         if (acceptedInvocationId) setAcceptedReview({ contentIdentity, invocationId: acceptedInvocationId });
         getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(run)], activeAccountScope);
@@ -3298,7 +3303,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                                     && selectedReviewProgress.result !== undefined && readWorkflowPlanResult(selectedReviewProgress.result) !== null)))
                     ? (onDiscuss, placement) => <>{pausedReviewFeedback}{renderExperimentQuestion(<WorkflowInvocationReview key={`${contentIdentity}:${selectedInvocation.id}`}
                         run={summary} callerAccess={{ canEdit: canEdit || canAnswerSelectedReview }} acceptedContext={visibleAcceptedContext ?? undefined} invocation={selectedInvocation}
-                        definition={visibleDefinition ?? undefined}
+                        definition={runDefinition ?? undefined}
                         progress={selectedReviewProgress} contentRevision={selectedInvocationContentRevision} buffers={reviewBuffers}
                         generation={selectedGeneration} previousAttemptResult={previousAttemptResult}
                         waitPresentation={selectedOpenPrContext ? {

@@ -533,6 +533,13 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
         gap: theme.space.s4,
         marginLeft: 'auto',
     },
+    /** A step taken out: for how many pieces, and the way back beside it. */
+    leftOutLine: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        columnGap: theme.space.s8,
+    },
     // The canonical composer owns the prompt field's own chrome and focus
     // treatment; this frame only positions it inside the step row.
     promptFrame: {

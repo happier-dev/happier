@@ -3,6 +3,7 @@ import type { WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import * as React from 'react';
 
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
+import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { ValueFieldSelect, type ValueFieldSelectItem } from '@/components/ui/forms/ValueFieldSelect';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -26,8 +27,9 @@ export function WorkflowRunHeldEngineSelect(props: Readonly<{
         // The Workflow's own choice, which a step without one follows.
         if (engine.agentTarget == null) return { id, title: t('workflows.page.useWorkflowsValue') };
         const modelId = readAuthoredSessionModelRef(engine)?.modelId;
-        const shown = presentEngine({ agentTargetKey: resolveBackendTargetKeyV2(engine.agentTarget), ...(modelId === undefined ? {} : { modelId }) }, ICON_SIZE.sm);
-        return { id, title: shown.label ?? t('workflows.input.unavailable'), icon: shown.icon };
+        const agentTargetKey = resolveBackendTargetKeyV2(engine.agentTarget);
+        const shown = presentEngine({ agentTargetKey, ...(modelId === undefined ? {} : { modelId }) }, ICON_SIZE.sm);
+        return { id, title: shown.label ?? formatAgentLikeIdForDisplay(agentTargetKey), icon: shown.icon };
     }, [presentEngine, props.workflowRoles]);
     const items = React.useMemo(() => props.engines.map((engine, index) => present(engine, String(index))), [present, props.engines]);
     const current = readWorkflowRunStepEngine(props.step.execution);

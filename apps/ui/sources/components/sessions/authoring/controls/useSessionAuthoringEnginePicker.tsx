@@ -6,6 +6,7 @@ import { projectMachineAgentForAuthoredSelection } from '@/agents/machineAgents/
 import type { SessionAgentPickerSelection } from '@/components/sessions/agentPicker/buildSessionAgentPickerDetailContent';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import { useAgentUiSettings } from '@/agents/catalog/useAgentUiSettings';
+import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import { t } from '@/text';
 import { formatMachineAgentExecutionState } from '@/components/machines/agents/machineAgentCopy';
 import { resolveSessionAgentPickerSelectionFields } from '@/components/sessions/agentPicker/sessionAgentPickerSelectionFields';
@@ -250,6 +251,6 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
         selectedNotReadyReason: selectedBlocked ? formatMachineAgentExecutionState(selectedReadiness) : null,
         label: inheritSelected ? inheritOption.label
             : selected ? (selectedBlocked ? `${selected.label} · ${formatMachineAgentExecutionState(selectedReadiness)}` : selected.label)
-                : (params.values.agentTarget ? t('workflows.input.unavailable') : t('common.default')),
+                : (selectedKey !== null ? params.facts?.othersWork ? formatAgentLikeIdForDisplay(selectedKey) : t('workflows.input.unavailable') : t('common.default')),
     };
 }

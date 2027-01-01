@@ -59,7 +59,11 @@ import { WorkflowEventValueContext } from './WorkflowEventValueContext';
  * foot holds only what the step changes, as bordered chips, and "…" for the rest.
  */
 
+/** What somebody who didn't start the Run may name in a new step of theirs, beside its inputs: the rest is fetched with the starter's sign-in. */
+const HELD_STEP_REFERENCE_KINDS = ['file', 'session'] as const;
+
 type WorkflowStepPromptFieldProps = Readonly<{
+    heldReferencesOnly?: boolean;
     custody: AuthoringComposerCustodyEntry;
     /** Where this document's references, files and attachments are addressed from. */
     composerScope: AuthoringComposerScope;
@@ -133,7 +137,8 @@ const WorkflowStepPromptField = React.memo(React.forwardRef<
                 referenceStates={props.referenceStates}
                 onChangeDocument={props.editable ? props.onChangeDocument : undefined}
                 onBlur={props.editable ? props.onCommitDocument : undefined}
-                attachmentsEnabled
+                attachmentsEnabled={props.heldReferencesOnly !== true}
+                {...(props.heldReferencesOnly === true ? { suggestionKinds: HELD_STEP_REFERENCE_KINDS } : {})}
                 placeholder={t('workflows.editor.promptPlaceholder')}
                 editable={props.editable}
                 voiceAffordance="dictation"
@@ -168,6 +173,8 @@ export const WorkflowStepPrompt = React.forwardRef<ScopedAuthoringComposerHandle
     onFocusPrompt: () => void;
     onRequestEdit?: () => void;
     agentInputContext?: WorkflowStepPromptFieldProps['agentInputContext'];
+    /** A new step in somebody else's Run names only what that Run can read. */
+    heldReferencesOnly?: boolean;
 }>>(function WorkflowStepPrompt(props, ref) {
     // The prompt's handlers close over the current document through a ref, so
     // they stay referentially stable while the whole draft changes underneath.
@@ -214,6 +221,7 @@ export const WorkflowStepPrompt = React.forwardRef<ScopedAuthoringComposerHandle
             onCommitDocument={props.onCommitDocument}
             onFocusPrompt={handleFocusPrompt}
             agentInputContext={props.agentInputContext}
+            heldReferencesOnly={props.heldReferencesOnly}
             editing={props.editing}
             {...(props.onRequestEdit === undefined ? {} : { onRequestEdit: handleRequestEdit })}
         />
@@ -452,6 +460,7 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                         onCommitDocument={props.onCommitDocument}
                         onFocusPrompt={onSelect}
                         agentInputContext={agentInputContext}
+                        heldReferencesOnly={props.slots?.ownNew === 'openFields'}
                         editing={props.editing !== false}
                         {...(props.onRequestEdit === undefined ? {} : { onRequestEdit: props.onRequestEdit })}
                     />}

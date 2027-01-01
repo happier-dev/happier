@@ -146,6 +146,8 @@ export function WorkflowStepFailureOptions(
     onChange: (next: WorkflowEditorDraft) => void;
     /** Opens a step of the error branch, where it is written. */
     onOpenBlock?: (blockId: string) => void;
+    /** No steps of its own for a failure: the Run this step joins takes none. */
+    withoutErrorBranch?: boolean | undefined;
     /** Only how often it tries again, for a step whose failure leads nowhere else. */
     retryOnly?: boolean;
     /** A running Run keeps the answer to "repeat what it did" that it began with; only the number changes. */
@@ -303,7 +305,7 @@ export function WorkflowStepFailureOptions(
           </WorkflowFieldPair>
         </View>
       ) : null}
-      {!retryOnly && supportsWorkflowFailureHandler(block) ? (
+      {!retryOnly && props.withoutErrorBranch !== true && supportsWorkflowFailureHandler(block) ? (
         <View style={rowStyle}>
           <WorkflowFieldPair label={t('workflows.stepFailure.firstRun')} trackKey="first-run" labelAlign="control">
             <View style={styles.branch}>

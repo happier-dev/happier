@@ -88,6 +88,8 @@ export function WorkflowStepIoStepTab(
     /** What a running Run still takes for this step while the rest only reads. */
     openFields?: WorkflowDocumentStepSlots['openFields'];
     openEngines?: WorkflowDocumentStepSlots['openEngines'];
+    /** This person's own new step in somebody else's Run (`WorkflowStepPrompt`). */
+    heldReferencesOnly?: boolean;
     testIDPrefix: string;
   }>,
 ): React.ReactElement | null {
@@ -155,6 +157,7 @@ function StepTabBody(
         </View>
         <WorkflowStepIoPromptBox>
           <WorkflowStepPrompt
+            heldReferencesOnly={props.heldReferencesOnly}
             step={step}
             readDraft={readCurrentDraft}
             custody={props.composerCustody.entryFor(step.id)}

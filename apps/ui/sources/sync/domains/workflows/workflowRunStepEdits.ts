@@ -1,6 +1,8 @@
+import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
-import { findWorkflowBlock, findWorkflowBlockListRef, getWorkflowBlockList, rewriteWorkflowBlocks, walkWorkflowBlocks, type WorkflowBlockListRef } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import { projectWorkflowRunStepSettingsV1, readWorkflowRunStepSettingsV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
+import { createWorkflowLeafBlock, findWorkflowBlock, findWorkflowBlockListRef, getWorkflowBlockList, insertWorkflowBlock, rewriteWorkflowBlocks, walkWorkflowBlocks, type WorkflowBlockListRef } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { compareWorkflowRunDefinitionRevisionV1, projectWorkflowRunStepSettingsV1, readWorkflowRunStepSettingsV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
+import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowRunEditedEngineV1, WorkflowRunStepSettingsV1 } from '@happier-dev/protocol/workflows/workflowRunStepSettingsV1';
 import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowStep, type WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowV1';
 
@@ -15,18 +17,51 @@ export function withoutWorkflowRunSteps(definition: WorkflowDefinitionV1, leftOu
         list => list.some(({ id }) => leftOut.has(id)) ? list.filter(({ id }) => !leftOut.has(id)) : list);
 }
 
+const blockIdsOf = (definition: WorkflowDefinitionV1): ReadonlySet<string> =>
+    new Set(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).map(({ id }) => id));
+
+/** `into` with the steps of `from` that `take` names, each in its list behind the nearest step before it that stands there. */
+function withStepsFrom(into: WorkflowDefinitionV1, from: WorkflowDefinitionV1, take: (blockId: string) => boolean): WorkflowDefinitionV1 {
+    const lists = new Map<string, readonly WorkflowBlock[]>();
+    rewriteWorkflowBlocks(from, block => block, (list, key) => { lists.set(key, list); return list; });
+    return rewriteWorkflowBlocks(into, block => block, (list, key) => {
+        const source = lists.get(key) ?? [];
+        if (!source.some(({ id }) => take(id))) return list;
+        const merged = [...list];
+        source.forEach((block, index) => {
+            if (!take(block.id)) return;
+            let before = index - 1;
+            while (before >= 0 && !merged.some(({ id }) => id === source[before]!.id)) before -= 1;
+            merged.splice(before < 0 ? 0 : merged.findIndex(({ id }) => id === source[before]!.id) + 1, 0, block);
+        });
+        return merged;
+    });
+}
+
+/** The steps a Run was started with, and in their places the ones added to it while it went on. */
+function withAddedWorkflowRunSteps(started: WorkflowDefinitionV1, current: WorkflowDefinitionV1): WorkflowDefinitionV1 {
+    const known = blockIdsOf(started);
+    return [...blockIdsOf(current)].every(id => known.has(id)) ? started : withStepsFrom(started, current, id => !known.has(id));
+}
+
+/** The steps a Run's page shows: what it was started with, and the ones added to it since, also after it ended. */
+export function readWorkflowRunShownSteps({ definition, editor, revisedDefinition }: Pick<WorkflowRunGetResultV1, 'definition' | 'editor' | 'revisedDefinition'>): WorkflowDefinitionV1 {
+    return withAddedWorkflowRunSteps(definition, revisedDefinition ?? (editor?.kind === 'available' ? editor.definition : definition));
+}
+
 /**
  * A running Run's steps with only the edits its update takes, and which steps those are. What a step is told goes
  * out as it was written, so the Run's owner decides about a mention or an attachment, not this screen.
  * `onto` puts them on another revision of the same Run: each setting this person changed, and nothing else of the step.
  * The steps in `leftOut` are taken out of what is sent; `edited` still holds them, in their place.
+ * A step that stands in neither `base` nor `onto` is this person's own new one (`added`): it goes along whole.
  */
 export function projectWorkflowRunStepEdits(
     base: WorkflowDefinitionV1,
     edited: WorkflowDefinitionV1,
     onto: WorkflowDefinitionV1 = base,
     leftOut: ReadonlySet<string> = NOTHING_LEFT_OUT,
-): Readonly<{ definition: WorkflowDefinitionV1; blockIds: readonly string[] }> {
+): Readonly<{ definition: WorkflowDefinitionV1; blockIds: readonly string[]; added: readonly string[] }> {
     const blocksById = (definition: WorkflowDefinitionV1) =>
         new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).map(block => [block.id, block]));
     const baseById = blocksById(base);
@@ -51,8 +86,10 @@ export function projectWorkflowRunStepEdits(
         blockIds.push(current.id);
         return block;
     });
-    return { definition: withoutWorkflowRunSteps(definition, leftOut),
-        blockIds: [...blockIds.filter(blockId => !leftOut.has(blockId)), ...leftOut] };
+    const inRun = blockIdsOf(onto);
+    const added = [...editedById.keys()].filter(blockId => !baseById.has(blockId) && !inRun.has(blockId));
+    return { definition: withoutWorkflowRunSteps(added.length === 0 ? definition : withStepsFrom(definition, edited, id => added.includes(id)), leftOut),
+        blockIds: [...blockIds.filter(blockId => !leftOut.has(blockId)), ...added, ...leftOut], added };
 }
 
 /** A Run's steps with the ones it left out back in their place, as the Run was started with them. */
@@ -61,19 +98,45 @@ export function restoreWorkflowRunLeftOutSteps(
     authored: WorkflowDefinitionV1,
     leftOut: ReadonlySet<string>,
 ): WorkflowDefinitionV1 {
-    if (leftOut.size === 0) return definition;
-    const authoredLists = new Map<string, readonly WorkflowBlock[]>();
-    rewriteWorkflowBlocks(authored, block => block, (list, key) => { authoredLists.set(key, list); return list; });
-    return rewriteWorkflowBlocks(definition, block => block, (list, key) => {
-        const before = authoredLists.get(key) ?? [];
-        if (!before.some(block => leftOut.has(block.id))) return list;
-        const restored = [...list];
-        before.forEach((block, index) => {
-            if (!leftOut.has(block.id)) return;
-            restored.splice(restored.findIndex(({ id }) => id === before[index - 1]?.id) + 1, 0, block);
-        });
-        return restored;
-    });
+    return leftOut.size === 0 ? definition : withStepsFrom(definition, authored, id => leftOut.has(id));
+}
+
+/**
+ * The lists of a Run that is going on that take a new step at all. The Run's owner decides that; a Wait, the step
+ * everybody may add, asks it for each list, so this page holds no copy of the rule.
+ */
+export function readWorkflowRunListsTakingSteps(definition: WorkflowDefinitionV1, started: WorkflowDefinitionV1): (list: WorkflowBlockListRef) => boolean {
+    const probe = createWorkflowLeafBlock({ kind: 'wait' }, blockIdsOf(definition));
+    const known = new Map<string, boolean>();
+    return list => {
+        const key = JSON.stringify(list);
+        const answer = known.get(key) ?? compareWorkflowRunDefinitionRevisionV1(definition,
+            insertWorkflowBlock(definition, { list, block: probe }), [], started);
+        const takes = typeof answer === 'boolean' ? answer : answer.kind === 'settings' && answer.structure !== undefined;
+        known.set(key, takes);
+        return takes;
+    };
+}
+
+/** What a second person's new Agent step takes from a step of this Run: that step's launch choices, and every engine that goes with them. */
+export function readWorkflowRunHeldLaunch(definition: WorkflowDefinitionV1): Readonly<{ execution: WorkflowStep['execution']; engines: readonly WorkflowRunStepEngine[] }> | null {
+    const split = (step: WorkflowStep) => {
+        const { agentTarget: _agent, modelSelection: _model, roleId: _role, ...rest } = step.execution ?? {};
+        return { rest: withoutUndefined(rest), engine: readWorkflowRunStepEngine(step.execution) };
+    };
+    // A step that goes on with an earlier step's conversation or checkout holds nothing another one could start from.
+    const donors = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).filter((block): block is WorkflowStep => block.kind === 'step')
+        .filter(({ execution }) => execution?.conversation?.kind !== 'from_step' && execution?.workspace?.kind !== 'from_step')
+        .filter(({ execution }) => { const engine = readWorkflowEngineChoiceV1(definition.defaults, execution); return engine === undefined || 'roleId' in engine; });
+    const first = donors.find(({ execution }) => execution === undefined) ?? donors[0];
+    if (first === undefined) return null;
+    const { rest } = split(first);
+    const engines: WorkflowRunStepEngine[] = [];
+    for (const donor of donors) {
+        const held = split(donor);
+        if (sameValue(held.rest, rest) && !engines.some(engine => sameValue(engine, held.engine))) engines.push(held.engine);
+    }
+    return { execution: first.execution, engines };
 }
 
 /** The lists a Workflow may hold empty; every other one keeps at least one step. */

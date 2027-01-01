@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition } from './workflowAuthoring';
-import { projectWorkflowRunStepEdits } from './workflowRunStepEdits';
+import { projectWorkflowRunStepEdits, readWorkflowRunShownSteps } from './workflowRunStepEdits';
 
 const definition = (write: string, check: string, extra: Record<string, unknown> = {}) => WorkflowDefinitionV1Schema.parse({
     version: 1, defaults: {}, blocks: [
@@ -11,6 +11,21 @@ const definition = (write: string, check: string, extra: Record<string, unknown>
     ],
 });
 const texts = (value: ReturnType<typeof definition>) => value.blocks.map(block => block.kind === 'step' ? block.document.text : null);
+
+describe('readWorkflowRunShownSteps', () => {
+    it('puts a step added to the Run in its place, beside a step left out of it since', () => {
+        const started = definition('Write the release notes', 'Check every link');
+        const [write, check] = started.blocks;
+        const added = { kind: 'wait' as const, id: 'ask', document: { text: 'Is it right?' } };
+        const now = WorkflowDefinitionV1Schema.parse({ ...started, blocks: [added, check] });
+        const shown = readWorkflowRunShownSteps({ definition: started, editor: { kind: 'available', revision: 2, definition: now, steps: [] } });
+        expect(shown.blocks.map(({ id }) => id)).toEqual(['ask', write!.id, 'check']);
+        // Once it ended there is no editor any more, and what the Run came to says it.
+        expect(readWorkflowRunShownSteps({ definition: started, editor: { kind: 'unavailable', reason: 'ineligible_state' }, revisedDefinition: now })).toEqual(shown);
+        // A Run nobody added to keeps the very definition it was started with.
+        expect(readWorkflowRunShownSteps({ definition: started, editor: { kind: 'available', revision: 2, definition: definition('Shorter', 'Check every link'), steps: [] } })).toBe(started);
+    });
+});
 
 describe('projectWorkflowRunStepEdits', () => {
     it('finds nothing changed when the editor only opened the Run', () => {

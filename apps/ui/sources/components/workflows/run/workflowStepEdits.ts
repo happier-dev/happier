@@ -1,5 +1,7 @@
 import * as React from 'react';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
@@ -9,29 +11,44 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { useWorkflowSourcePeople } from '../useWorkflowSourcePeople';
 
 export type WorkflowRunRevisionHistory = NonNullable<WorkflowRunGetResultV1['definitionRevisionHistory']>;
-type StepEdit = Readonly<{ attribution: WorkflowRunRevisionHistory[number]['attribution']; leftOut: boolean }>;
+type StepEdit = Readonly<{ attribution: WorkflowRunRevisionHistory[number]['attribution']; leftOut: boolean; added?: true }>;
 export type WorkflowStepEdits = ReadonlyMap<string, StepEdit>;
 
-/** The last change of each step while its Run went on. A step left out takes no later one. */
-export function readWorkflowStepEdits(history: WorkflowRunRevisionHistory | undefined): WorkflowStepEdits {
-    return new Map((history ?? []).flatMap(entry => entry.blockIds.map(blockId => [blockId,
-        { attribution: entry.attribution, leftOut: entry.omittedBlockIds?.includes(blockId) === true }] as const)));
+/** The last change of each step while its Run went on. A step left out takes no later one; one the Run wasn't started with was added first. */
+export function readWorkflowStepEdits(history: WorkflowRunRevisionHistory | undefined, started?: WorkflowDefinitionV1): WorkflowStepEdits {
+    const known = new Set(started === undefined ? [] : walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(started)).map(({ id }) => id));
+    const edits = new Map<string, StepEdit>();
+    for (const { attribution, blockIds, omittedBlockIds } of history ?? []) {
+        for (const blockId of blockIds) {
+            const added = started !== undefined && !known.has(blockId);
+            known.add(blockId);
+            edits.set(blockId, { attribution, leftOut: omittedBlockIds?.includes(blockId) === true, ...(added ? { added: true } : {}) });
+        }
+    }
+    return edits;
 }
 
-/** "Changed by Mia, 14:20" or "Left out by Mia, 14:20" for each changed step, through one read of the people named. */
+const EDIT_WORDS = {
+    changed: ['workflows.run.stepsEdit.changed', 'workflows.run.stepsEdit.changedByYou', 'workflows.run.stepsEdit.changedBy'],
+    leftOut: ['workflows.run.stepsEdit.leftOut', 'workflows.run.stepsEdit.leftOutByYou', 'workflows.run.stepsEdit.leftOutBy'],
+    added: ['workflows.run.stepsEdit.added', 'workflows.run.stepsEdit.addedByYou', 'workflows.run.stepsEdit.addedBy'],
+} as const;
+
+/** "Changed by Mia, 14:20", "Added by Mia, 14:20" or "Left out by Mia, 14:20" for each changed step, through one read of the people named. */
 export function useWorkflowStepEditLabels(edits: WorkflowStepEdits, lifetime?: ServerAccountScopeLifetime | null): ReadonlyMap<string, string> {
     const accountIds = [...new Set([...edits.values()].flatMap(({ attribution }) => attribution === undefined ? [] : [attribution.editorAccountId]))];
     const { profiles, viewerAccountId } = useWorkflowSourcePeople(accountIds.map(accountId => ({ kind: 'person' as const, accountId })), lifetime);
-    const key = JSON.stringify([...edits].map(([blockId, { attribution, leftOut }]) => {
-        const done = t(leftOut ? 'workflows.run.stepsEdit.leftOut' : 'workflows.run.stepsEdit.changed');
+    const key = JSON.stringify([...edits].map(([blockId, { attribution, leftOut, added }]) => {
+        const [what, byYou, by] = EDIT_WORDS[leftOut ? 'leftOut' : added ? 'added' : 'changed'];
+        const done = t(what);
         if (attribution === undefined) return [blockId, done];
         const time = formatAsOfTime(attribution.editedAtMs);
         if (attribution.editorAccountId === viewerAccountId) {
-            return [blockId, t(leftOut ? 'workflows.run.stepsEdit.leftOutByYou' : 'workflows.run.stepsEdit.changedByYou', { time })];
+            return [blockId, t(byYou, { time })];
         }
         const profile = profiles.get(attribution.editorAccountId)?.profile;
         const name = profile ? formatAccountDisplayName(profile) : null;
-        return [blockId, name ? t(leftOut ? 'workflows.run.stepsEdit.leftOutBy' : 'workflows.run.stepsEdit.changedBy', { name, time }) : `${done}, ${time}`];
+        return [blockId, name ? t(by, { name, time }) : `${done}, ${time}`];
     }));
     return React.useMemo(() => new Map(JSON.parse(key) as [string, string][]), [key]);
 }

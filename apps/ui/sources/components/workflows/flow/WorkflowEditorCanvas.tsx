@@ -163,6 +163,8 @@ type Props = Readonly<{
   editable?: boolean;
   /** What the host still offers and says for a step of a map it can't write otherwise (`WorkflowDocumentPresentation.step`). */
   readStepSlots?: WorkflowDocumentPresentation['step'];
+  /** The new steps such a map still takes between its own (`WorkflowDocumentPresentation.add`). */
+  add?: WorkflowDocumentPresentation['add'];
   touchViewport?: boolean;
   /** Keeps the place a phone's Canvas was left at while a step's page is open. */
   keptView?: React.RefObject<ZoomableViewportPlace | null>;
@@ -373,7 +375,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   );
   const renderSlot = React.useCallback(
     // A read-only map, or one showing a Run, has no "+" between its steps.
-    (slot: HappierWorkMapSlot) => !takesSteps ? null : (
+    (slot: HappierWorkMapSlot) => !takesSteps && props.add === undefined ? null : (
       <WorkflowCanvasSlot
         parentNodeId={slot.parentNodeId}
         index={slot.index}
@@ -384,6 +386,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
         draftStore={draftStore}
         projection={projection}
         onChange={onChange}
+        add={takesSteps ? undefined : props.add}
         onSelectBlock={onSelectBlock}
         // A step added here is written in its own editor, the one a card opens.
         requestPromptFocus={handleRequestPromptFocus}
@@ -398,6 +401,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       clearMove,
       draftStore,
       takesSteps,
+      props.add,
       handleRequestPromptFocus,
       onChange,
       onSelectBlock,
@@ -426,9 +430,12 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
           />
         );
       }
+      // A step this person just added to a Run says that here, as its card in the List does.
+      const own = node.nodeId === node.blockId ? readStepSlots?.(node.blockId) : undefined;
+      if (own?.ownNew !== undefined) return own.state ?? null;
       return block === undefined || !isOwnNode(node) ? null : <WorkflowRetryPill block={block} testID={`${testIDPrefix}-node-${node.nodeId}-retry`} />;
     },
-    [isOwnNode, testIDPrefix, theme.colors.state.danger.textForeground, theme.colors.text.secondary],
+    [isOwnNode, readStepSlots, testIDPrefix, theme.colors.state.danger.textForeground, theme.colors.text.secondary],
   );
   // Under an Agent step's name, what runs it (lab `canvas-authoring` "Claude Code · Opus 5.5"), on a read-only map too.
   const authoringFacts = props.authoringFacts;
@@ -919,6 +926,7 @@ const WorkflowCanvasSlot = React.memo(function WorkflowCanvasSlot(
     draftStore: WorkflowEditorDraftStore;
     projection: WorkflowFlowProjection;
     onChange: Props['onChange'];
+    add: Props['add'];
     onSelectBlock: (blockId: string | null) => void;
     requestPromptFocus: (blockId: string) => void;
     composerScope?: AuthoringComposerScope;
@@ -973,7 +981,7 @@ const WorkflowCanvasSlot = React.memo(function WorkflowCanvasSlot(
   const handlePressMoveHere = useEventCallback(() => {
     if (carrying !== null && apply(carrying)) props.onMoveComplete?.();
   });
-  if (place === null) return null;
+  if (place === null || props.add?.takes(place.list, place.index) === false) return null;
   // A place that would leave the step where it is, or inside itself, takes nothing.
   const content =
     carrying !== null ? (
@@ -984,6 +992,7 @@ const WorkflowCanvasSlot = React.memo(function WorkflowCanvasSlot(
       <WorkflowAddBlockMenu
         // An empty list's one place to add says so in words (lab `.wc-slot`); between steps the + is enough.
         variant={count === 0 ? 'place' : 'connection'}
+        offers={props.add?.offers}
         onFailurePath={parentNodeId !== null && projection.nodesById.get(parentNodeId)?.kind === 'stepFailure'}
         testID={testID}
         scopeLabel={t('workflows.editor.addAccessibility')}

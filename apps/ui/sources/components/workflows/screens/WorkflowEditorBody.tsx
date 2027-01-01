@@ -782,11 +782,13 @@ export function readWorkflowCommandFacts(draft: WorkflowEditorDraft, validation:
     // A Run may contain problems outside the fields it accepts. Only the open limits share the authoring Save gate.
     const runLimitIssue = input.runStep === undefined ? undefined : validation.issues.find(issue => {
         if (issue.severity !== 'error') return false;
+        const issueBlockId = resolveWorkflowIssueBlockId(draft, issue);
+        // A new step is this person's own from end to end, so it must be whole before the Run gets it.
+        if (issueBlockId !== null && input.runStep?.(issueBlockId)?.ownNew !== undefined) return true;
         const match = /\/repetition\/(maxIterations|maxElapsedMs)(?:\/|$)|\/(timeoutMs)$/.exec(issue.path);
         if (match === null) return false;
-        const blockId = resolveWorkflowIssueBlockId(draft, issue);
         const field = match[1] === 'maxIterations' ? 'maxIterations' : match[1] === 'maxElapsedMs' ? 'maxElapsedMs' : 'timeLimit';
-        return blockId !== null && input.runStep?.(blockId)?.openFields?.has(field) === true;
+        return issueBlockId !== null && input.runStep?.(issueBlockId)?.openFields?.has(field) === true;
     });
     const saveValidation = input.documentEditable ? validation : runLimitIssue === undefined ? null : {
         ...validation, valid: false, issues: [runLimitIssue],
@@ -1143,7 +1145,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const documentEditable = props.documentPresentation?.editable !== false;
     const needsActionCatalog = useWorkflowEditorSelector(draftStore, hasPluginActionBlocks);
     const actionCatalog = useWorkflowActionCatalog(props.composerScope, 'workflowStep', {
-        enabled: documentEditable && needsActionCatalog,
+        enabled: (documentEditable || props.documentPresentation?.add !== undefined) && needsActionCatalog,
         ...(props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }),
     });
     const readActionInputHints = (actionId: string) => findWorkflowActionSpec(actionId, actionCatalog.specs, { authored: true })?.inputHints;
@@ -1287,6 +1289,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         readDraft, draftId, blockIds, scope: props.composerScope,
         editable: documentEditable, onChange: props.onChange, onSelect: props.onSelectBlock,
         openFields: blockId => props.documentPresentation?.step?.(blockId)?.openFields,
+        ownNew: blockId => props.documentPresentation?.step?.(blockId)?.ownNew,
         focusPrompt: requestPromptFocus,
         ...(props.composerSeeds === undefined ? {} : { seeds: props.composerSeeds }),
     });
@@ -1638,6 +1641,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         // The Step I/O overlay's Settings tab: label-left rows in a pane, the overlay's header naming the step.
         presentation: 'pane',
         openFields: props.documentPresentation?.step?.(blockId)?.openFields,
+        ...(props.documentPresentation?.step?.(blockId)?.ownNew === 'whole' ? { documentEditable: true, withoutErrorBranch: true } : {}),
         testIDPrefix: `${testIDPrefix}-inspector`,
     }), [inspectorBaseProps, props.documentPresentation, testIDPrefix]);
 
@@ -1833,6 +1837,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         history: inspectedRun.history, lifetime: inspectedRun.lifetime, renderAnswer: renderStepAnswer });
     const documentPresentation = testRunSelected ? testRunPresentation : props.documentPresentation;
     const stepIoRunSlots = settingsPopover === null ? null : props.documentPresentation?.step?.(settingsPopover.blockId) ?? null;
+    const stepIoEditable = documentEditable || stepIoRunSlots?.ownNew === 'whole';
     const pinWorkflowId = props.pinWorkflowId ?? props.currentWorkflowRef;
     const stepIoPinScope = React.useMemo(() => pinWorkflowId && navigationScope
         ? { scope: navigationScope, workflowId: pinWorkflowId } : null, [navigationScope, pinWorkflowId]);
@@ -1872,7 +1877,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             onChange={onChange}
             {...(props.onCommitChange === undefined ? {} : { onCommitChange: props.onCommitChange })}
             onInsertPromptValue={composerCustody.insertPromptValue}
-            editable={documentEditable}
+            editable={stepIoEditable}
             {...(stepIoRunSlots?.openFields === undefined ? {} : { stepNote: stepIoRunSlots.state })}
             outputNote={props.documentPresentation?.outputNote}
             stepActions={stepIoRunSlots?.actions}
@@ -1891,9 +1896,10 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 projectTarget: props.projectTarget,
                 machineLabel: props.machineName,
                 ...(props.resolveActionFieldOptions === undefined ? {} : { resolveActionFieldOptions: props.resolveActionFieldOptions }),
-                editable: documentEditable,
+                editable: stepIoEditable,
                 openFields: stepIoRunSlots?.openFields,
                 openEngines: stepIoRunSlots?.openEngines,
+                heldReferencesOnly: stepIoRunSlots?.ownNew === 'openFields',
                 testIDPrefix: `${testIDPrefix}-step-io`,
             })}
             settings={({ onShowResult }) => (
@@ -1927,7 +1933,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             {...(documentEditable && props.accountLifetime ? { recordFromHere: { hasProject: recordingProject !== null, onRecord: setRecordingFrom } } : {})}
             onClose={closeSettingsPopover}
             onOpenBlock={openStepIoBlock}
-            blockEdits={{ readDraft, onChange, onSelect: props.onSelectBlock,
+            blockEdits={!documentEditable ? undefined : { readDraft, onChange, onSelect: props.onSelectBlock,
                 ...(props.onBlockRemoved === undefined ? {} : { onBlockRemoved: props.onBlockRemoved }) }}
             onCopyBlockYaml={copyBlockYaml}
             topInsetPx={stepLayerTopInsetPx}
@@ -1955,7 +1961,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             onBlockRemoved: props.onBlockRemoved,
             onCustomize: openInspector,
             onCommitChange: props.onCommitChange,
-            onUseExample: useExample,
+            onUseExample: documentEditable ? useExample : undefined,
             registerPromptRef,
             requestPromptFocus,
             editingBlockId,
@@ -1994,6 +2000,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         sessionDrop,
         stepPlace,
         testIDPrefix,
+        documentEditable,
         useExample,
     ]);
     const blockList = <WorkflowEditorBlockList {...blockListProps} rootFoot={resultFoot} rootAddRow
@@ -2059,6 +2066,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 onOpenSettings: openSettingsDrawer,
                 editable: documentEditable,
                 ...(props.documentPresentation?.step === undefined ? {} : { readStepSlots: props.documentPresentation.step }),
+                ...(props.documentPresentation?.add === undefined ? {} : { add: props.documentPresentation.add }),
                 touchViewport: phoneNavigation,
                 keptView: canvasViewRef,
                 ...(props.onBlockRemoved === undefined ? {} : { onBlockRemoved: props.onBlockRemoved }),

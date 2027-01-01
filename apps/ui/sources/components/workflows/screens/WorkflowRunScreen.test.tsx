@@ -2349,6 +2349,21 @@ describe('WorkflowRunScreen', () => {
         expect([...readContentProps()!.leftOutSteps!]).toEqual(['analyze']);
     });
 
+    it('shows a step added while the Run went on in its place, and says it was added', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'running', origin: { kind: 'direct' } });
+        await renderRunScreen({ run });
+        const key = workflowRunStoreKey(run.id);
+        await vi.waitFor(() => expect(readContentProps()?.definition).toBeDefined());
+        const opened = getStorage().getState().workflowRunDetailsById[key]!;
+        const started = opened.definition.blocks.map(({ id }) => id);
+        const definition = { ...opened.definition, blocks: [...opened.definition.blocks, { kind: 'wait' as const, id: 'ask-nora', document: { text: 'Is it right?', references: [], attachments: [] } }] };
+        await act(async () => getStorage().getState().upsertWorkflowRuns([{ ...workflowRunRowFromSummary(run), detail: { ...opened,
+            editor: { kind: 'available', revision: 2, definition, steps: [] },
+            definitionRevisionHistory: [{ revision: 2, blockIds: ['ask-nora'], attribution: { editorAccountId: 'account-a', editedAtMs: 1_790_000_000_000 } }] } }]));
+        expect(readContentProps()?.definition?.blocks.map(({ id }) => id)).toEqual([...started, 'ask-nora']);
+        expect(readContentProps()?.stepEdits?.get('ask-nora')).toContain('workflows.run.stepsEdit.added');
+    });
+
     it('offers no change of steps, and says nothing of one, when the change history of a Run could not be read', async () => {
         const run = createWorkflowRunSummaryFixture({ state: 'running', origin: { kind: 'direct' } });
         await renderRunScreen({ run });

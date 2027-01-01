@@ -280,6 +280,8 @@ export type SessionAuthoringControlFacts = Readonly<{
     /** Rows for display only: last-known ones, and Agents this work can’t use. Only agentTargets is eligible for selection. */
     retainedAgentTargets?: readonly SessionAuthoringAgentTargetOption[];
     retryAgentCatalog?: () => void;
+    /** The values belong to somebody else's work, whose Agent the reader may not have: that is no fault, so it is named and not called gone. */
+    othersWork?: true;
     agentPickerContext?: Readonly<{
         machineId: string | null; serverId: string | null; directory: string | null;
         /** The work runs on a saved cloud computer and none of that preset is awake, so `machineId` is null. */

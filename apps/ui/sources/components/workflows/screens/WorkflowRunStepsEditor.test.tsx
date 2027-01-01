@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions';
 import { WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunUpdateRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -12,8 +13,10 @@ import {
     serializeWorkflowStoredContentEnvelopeV1,
 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { applyWorkflowInvocationFactV1, WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
+import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
+import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createWorkflowRunStepsFixture } from '@/dev/testkit/fixtures/workflowRunStepsFixture';
@@ -22,6 +25,8 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { MultiTextInput } from '@/components/ui/forms/MultiTextInput';
 import { AgentInputChipPickerPopover } from '@/components/sessions/agentInput/components/AgentInputChipPickerPopover';
+import { AgentInputSelectionListPopover } from '@/components/sessions/agentInput/components/AgentInputSelectionListPopover';
+import { Text } from '@/components/ui/text/Text';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
@@ -66,7 +71,7 @@ const definition = (tries = 2, check = 'Check every link') => WorkflowDefinition
 ] });
 type Answer = Readonly<{ kind: string; revision?: number }> | Readonly<{ ok: false; errorCode: string; error: string; details: unknown }>;
 const announceRunChange = () => act(async () => publishHomeAccountChange('home-1', ['workflow-run:' + RUN]));
-type Opened = Pick<Parameters<typeof createWorkflowRunStepsFixture>[0], 'revision' | 'definition' | 'history' | 'unavailable' | 'ownerAccountId' | 'held' | 'authored' | 'omitted'>;
+type Opened = Pick<Parameters<typeof createWorkflowRunStepsFixture>[0], 'revision' | 'definition' | 'history' | 'unavailable' | 'ownerAccountId' | 'held' | 'authored' | 'omitted' | 'startedBy'>;
 
 function serve(state: { run: Opened; answer?: (input: Record<string, unknown>) => Answer; remaining?: Readonly<Record<string, number | null>> }) {
     boundary.execute.mockImplementation(async (actionId, input) => {
@@ -110,7 +115,6 @@ describe('WorkflowRunStepsEditor', () => {
         expect(reach(screen, 'write')).toBe(t('workflows.run.stepsEdit.reaches', { count: 3 }));
         // No count is known here, so none is claimed.
         expect(reach(screen, 'check')).toBeNull();
-        expect(screen.findByTestId(`${P}-add-root`)).toBeNull();
         expect(screen.findByTestId(`${P}-save`)).toBeNull();
         await screen.pressByTestIdAsync(`${P}-step-collect-customize`);
         expect(screen.findByTestId(`${P}-inspector-retry.increment`)).toBeNull();
@@ -535,8 +539,10 @@ describe('WorkflowRunStepsEditor', () => {
         await save(screen);
         expect(idsOf(sent()[0]!)).toEqual(['collect', 'check', 'approve', 'tell']);
         // The Run has it now: it still stands there, with who and when, and can't come back.
-        await vi.waitFor(() => expect(reach(screen, 'write')).toBe(t('workflows.run.stepsEdit.reaches', { count: 2 })));
-        expect(screen.findByTestId(`${P}-write-edited`)?.props.children).toBe(t('workflows.run.stepsEdit.leftOutByYou', { time: formatAsOfTime(1_790_000_000_000) }));
+        // It reaches nobody any more: who took it out says it all.
+        await vi.waitFor(() => expect(screen.findByTestId(`${P}-write-edited`)?.props.children)
+            .toBe(t('workflows.run.stepsEdit.leftOutByYou', { time: formatAsOfTime(1_790_000_000_000) })));
+        expect(reach(screen, 'write')).toBeNull();
         expect(order().indexOf('Write notes')).toBeLessThan(order().indexOf('Check links'));
         expect(screen.findByTestId(`${P}-write-putBack`)).toBeNull();
         expect(screen.findHostByTestId(`${P}-step-write-actions`)).toBeNull();
@@ -578,6 +584,171 @@ describe('WorkflowRunStepsEditor', () => {
         // Putting it back answers the sentence.
         await screen.pressByTestIdAsync(`${P}-write-putBack`);
         expect(screen.findByTestId(`${P}-check-still-uses`)).toBeNull();
+    });
+
+    const claude = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const pieces = (tail = true) => WorkflowDefinitionV1Schema.parse({ ...definition(), defaults: { agentTarget: claude }, blocks: [...definition().blocks.slice(0, 2),
+        { kind: 'loop', id: 'shops', name: 'Tell every shop', repetition: { kind: 'items', items: { kind: 'literal', value: ['a', 'b', 'c'] }, execution: 'sequential', failurePolicy: 'fail_stop' },
+            body: [{ kind: 'step', id: 'draft', name: 'Draft it', document: { text: 'Draft' } }, { kind: 'step', id: 'send', name: 'Send it', document: { text: 'Send' } }] },
+        ...(tail ? definition().blocks.slice(2) : [])] });
+    const piecesLeft = { collect: 0, write: 1, draft: 1, send: 2, check: 1, approve: 1, tell: 1 };
+    const addAfter = async (screen: Screen, place: string, kind: string) => {
+        await screen.pressByTestIdAsync(`${P}-${place}`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${P}-${place}-menu`) ?? screen.findByTestId(`${P}-${place}-${kind}`)).not.toBeNull());
+        const option = menuOption(screen, `${P}-${place}-${kind}`);
+        await act(async () => { await option!.onSelect!(); });
+    };
+    type MenuOption = Readonly<{ id: string; label: string; disabled?: boolean; subtitle?: string; onSelect?: () => unknown }>;
+    const menuOptions = (screen: Screen): readonly MenuOption[] => {
+        const popover = screen.findAllByType(AgentInputSelectionListPopover).find(node => node.props.open);
+        return (popover?.props.rootStep.sections ?? []).flatMap((section: { options?: readonly MenuOption[] }) => section.options ?? []);
+    };
+    const menuOption = (screen: Screen, id: string) => menuOptions(screen).find(option => option.id === id);
+    /** Somebody writes the words of the step that just came in. */
+    const writeStep = async (screen: Screen, words: string) => {
+        const mark = screen.findAllByType(Text).find(node => [t('workflows.run.stepsEdit.newInRun'), t('workflows.run.stepsEdit.newInRunFor', { count: 1 })].includes(node.props.children))!;
+        const prompt = () => screen.findByTestId(`${P}-step-${String(mark.props.testID).slice(`${P}-`.length, -'-reach'.length)}-prompt`)!;
+        const preview = prompt().findAllByProps({ testID: 'agent-input-document-preview-field' }).find(node => typeof node.props.onPress === 'function');
+        if (preview !== undefined) await act(async () => preview.props.onPress());
+        await act(async () => prompt().findByType(MultiTextInput).props.onChangeText(words));
+    };
+    const newIds = (input: Record<string, unknown>, known: WorkflowDefinitionV1) => {
+        const before = new Set(walkWorkflowBlocks(known.blocks).map(({ id }) => id));
+        return walkWorkflowBlocks((input.definition as WorkflowDefinitionV1).blocks).filter(({ id }) => !before.has(id));
+    };
+
+    it('takes a new step only where the Run still comes by, and offers only the kinds it takes', async () => {
+        serve({ run: { revision: 4, definition: pieces(), ownerAccountId: 'account-1' }, remaining: { ...piecesLeft, write: 0 } });
+        const screen = await open();
+        // Collect and Write began, so nothing comes by a step between them; behind Write it does.
+        expect(screen.findByTestId(`${P}-insert-after-collect`)).toBeNull();
+        expect(screen.findByTestId(`${P}-insert-after-write`)).not.toBeNull();
+        expect(screen.findByTestId(`${P}-insert-after-draft`)).not.toBeNull();
+        expect(screen.findByTestId(`${P}-add-loopBody`)).not.toBeNull();
+        expect(screen.findByTestId(`${P}-add-root-examples`)).toBeNull();
+        await screen.pressByTestIdAsync(`${P}-add-root`);
+        const place = `${P}-add-root-`;
+        const offered = menuOptions(screen).filter(option => !option.disabled).map(option => option.id.replace(place, ''));
+        expect(offered).toEqual(expect.arrayContaining(['step', 'action', 'code', 'wait']));
+        for (const kind of ['workflow', 'if', 'loop', 'parallel', 'group', 'check-first', 'finish']) expect(menuOption(screen, place + kind)).toBeUndefined();
+    });
+
+    it('offers no place for a new step in a Run that takes none there', async () => {
+        serve({ run: { revision: 4, ownerAccountId: 'account-1', definition: WorkflowDefinitionV1Schema.parse({ ...pieces(),
+            alwaysAtEnd: [{ kind: 'step', id: 'tidy', name: 'Tidy up', document: { text: 'Tidy' } }] }) }, remaining: piecesLeft });
+        const screen = await open();
+        expect(screen.findByTestId(`${P}-add-root`)).toBeNull();
+        expect(screen.findByTestId(`${P}-insert-after-write`)).toBeNull();
+        // Inside the repetition it does.
+        expect(screen.findByTestId(`${P}-insert-after-draft`)).not.toBeNull();
+    });
+
+    it('shows a new step in its place with the pieces it still comes for, takes it away again, and sends it whole', async () => {
+        const authored = pieces();
+        const state = { run: { revision: 4, definition: authored, ownerAccountId: 'account-1' } as Opened, remaining: piecesLeft as Record<string, number>, answer: (input: Record<string, unknown>): Answer => {
+            const [block] = newIds(input, authored);
+            state.run = { ...state.run, revision: 5, authored, definition: input.definition as WorkflowDefinitionV1,
+                history: [{ revision: 5, blockIds: [block!.id], attribution: { editorAccountId: 'account-1', editedAtMs: 1_790_000_000_000 } }] };
+            state.remaining = { ...piecesLeft, [block!.id]: 2 };
+            return { kind: 'accepted', revision: 5 };
+        } };
+        serve(state);
+        const screen = await open();
+        await addAfter(screen, 'insert-after-draft', 'wait');
+        const mark = screen.findAllByType(Text).find(node => node.props.children === t('workflows.run.stepsEdit.newInRunFor', { count: 2 }));
+        const id = String(mark?.props.testID).slice(`${P}-`.length, -'-reach'.length);
+        expect(screen.findByTestId(`${P}-save`)).not.toBeNull();
+        await screen.pressByTestIdAsync(`${P}-wait-${id}-actions`);
+        await vi.waitFor(() => expect(screen.findHostByTestId(`${P}-wait-${id}-actions-remove`)).not.toBeNull());
+        expect(screen.getTextContent()).not.toContain(t('workflows.run.stepsEdit.leaveOut'));
+        await screen.pressByTestIdAsync(`${P}-wait-${id}-actions-remove`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${P}-save`)).toBeNull());
+
+        await addAfter(screen, 'insert-after-draft', 'wait');
+        await save(screen);
+        expect(sent()).toEqual([]);
+        // A question without words is no step yet, as in every Workflow.
+        const added = screen.findAllByType(Text).find(node => node.props.children === t('workflows.run.stepsEdit.newInRunFor', { count: 2 }))!;
+        const addedId = String(added.props.testID).slice(`${P}-`.length, -'-reach'.length);
+        await act(async () => screen.findAllByType(MultiTextInput).at(-1)!.props.onChangeText('Is the draft right?'));
+        await save(screen);
+        expect(newIds(sent()[0]!, authored)).toMatchObject([{ kind: 'wait', document: { text: 'Is the draft right?' } }]);
+        const loop = (sent()[0]!.definition as WorkflowDefinitionV1).blocks.find(({ id: blockId }) => blockId === 'shops');
+        expect(loop?.kind === 'loop' && loop.body.map(({ id: blockId }) => blockId)).toEqual(['draft', addedId, 'send']);
+        await vi.waitFor(() => expect(screen.findByTestId(`${P}-${addedId}-edited`)?.props.children)
+            .toBe(t('workflows.run.stepsEdit.addedByYou', { time: formatAsOfTime(1_790_000_000_000) })));
+        expect(reach(screen, addedId)).toBe(t('workflows.run.stepsEdit.reaches', { count: 2 }));
+        expect(screen.findByTestId(`${P}-save`)).toBeNull();
+    });
+
+    it('lets somebody who did not start the Run add a question, or an Agent step with what the Run holds', async () => {
+        const execution = { agentTarget: claude, permissionMode: 'read-only' };
+        const authored = WorkflowDefinitionV1Schema.parse(JSON.parse(JSON.stringify(pieces(), (_key, value) => value?.kind === 'step' ? { ...value, execution } : value)));
+        serve({ run: { revision: 4, definition: authored, ownerAccountId: 'account-nora' }, remaining: piecesLeft, answer: () => ({ kind: 'accepted', revision: 5 }) });
+        const screen = await open();
+        await screen.pressByTestIdAsync(`${P}-add-root`);
+        const place = `${P}-add-root-`;
+        for (const kind of ['action', 'code']) expect(menuOption(screen, place + kind)).toMatchObject({ disabled: true, subtitle: t('workflows.run.stepsEdit.needsNewStart') });
+        expect(menuOption(screen, place + 'wait')?.disabled).not.toBe(true);
+        await act(async () => { menuOption(screen, place + 'step')!.onSelect!(); });
+        await writeStep(screen, 'Count the links');
+        // What the starter's sign-in would have to fetch isn't offered; a file and a chat are, and the inputs beside them.
+        const limited = screen.findAll(node => Array.isArray(node.props.suggestionKinds));
+        expect(limited.length).toBeGreaterThan(0);
+        for (const node of limited) expect([node.props.suggestionKinds, node.props.attachmentsEnabled]).toEqual([['file', 'session'], false]);
+        await save(screen);
+        expect(newIds(sent()[0]!, authored)).toMatchObject([{ kind: 'step', document: { text: 'Count the links' }, execution }]);
+    });
+
+    it.each([1440, 390])('names the Agent of somebody else\'s Run also where the reader has turned that Agent off (%i)', async (width) => {
+        boundary.window = { width, height: 900 };
+        getStorage().setState({ settings: { ...settingsDefaults, backendEnabledByTargetKey: { [resolveBackendTargetKeyV2(claude as never)]: false } } });
+        serve({ run: { revision: 4, definition: pieces(), ownerAccountId: 'account-nora' }, remaining: piecesLeft });
+        const screen = await open();
+        expect(screen.getTextContent()).toContain('Claude');
+        expect(screen.getTextContent()).not.toContain(t('workflows.input.unavailable'));
+    });
+
+    it.each([['account-nora', false], ['account-1', true]] as const)('calls an Agent somebody set up themselves gone only in the reader\'s own Run (%s)', async (ownerAccountId, gone) => {
+        const ownAgent = { kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'letter-agent' };
+        serve({ run: { revision: 4, definition: WorkflowDefinitionV1Schema.parse({ ...pieces(), defaults: { agentTarget: ownAgent } }), ownerAccountId }, remaining: piecesLeft });
+        const screen = await open();
+        expect(screen.getTextContent()).toContain(t('crews.customAgent'));
+        expect(screen.getTextContent().includes(t('workflows.input.unavailable'))).toBe(gone);
+    });
+
+    it('says before anything is written that an Agent\'s Run takes only a question', async () => {
+        serve({ run: { revision: 4, definition: pieces(), ownerAccountId: 'account-1', startedBy: 'agent' }, remaining: piecesLeft });
+        const screen = await open();
+        await screen.pressByTestIdAsync(`${P}-add-root`);
+        for (const kind of ['step', 'action', 'code']) expect(menuOption(screen, `${P}-add-root-${kind}`)).toMatchObject({ disabled: true, subtitle: t('workflows.run.stepsEdit.needsNewStart') });
+        expect(menuOption(screen, `${P}-add-root-wait`)?.disabled).not.toBe(true);
+    });
+
+    it('says at the new step why the Run refused it, and keeps it as written', async () => {
+        const authored = pieces();
+        serve({ run: { revision: 4, definition: authored, ownerAccountId: 'account-1' }, remaining: piecesLeft,
+            answer: input => ({ kind: 'needs_new_start', blockId: newIds(input, authored)[0]!.id }) });
+        const screen = await open();
+        await addAfter(screen, 'insert-after-write', 'wait');
+        await act(async () => screen.findAllByType(MultiTextInput).at(-1)!.props.onChangeText('Is it right?'));
+        await save(screen);
+        const id = newIds(sent()[0]!, authored)[0]!.id;
+        expect(reach(screen, id)).toBe(t('workflows.run.stepsEdit.needsNewStart'));
+        expect(screen.findByTestId(`${P}-${id}-refused`)?.props.children).toBe(t('workflows.run.stepsEdit.newStepRefused'));
+        expect(screen.findByTestId(`${P}-save`)).not.toBeNull();
+    });
+
+    it('gives a new Agent step nothing from a step the Run does without', async () => {
+        const authored = pieces();
+        serve({ run: { revision: 4, definition: authored, ownerAccountId: 'account-1' }, remaining: piecesLeft, answer: () => ({ kind: 'accepted', revision: 5 }) });
+        const screen = await open();
+        await leaveOut(screen, 'write');
+        await addAfter(screen, 'insert-after-write', 'step');
+        await writeStep(screen, 'Write it shorter');
+        await save(screen);
+        expect(newIds(sent()[0]!, authored)).toMatchObject([{ kind: 'step', input: [] }]);
+        expect((sent()[0]!.definition as WorkflowDefinitionV1).blocks.map(({ id }) => id)).not.toContain('write');
     });
 
     it('says at the step that its change needs a new start, and keeps the change', async () => {

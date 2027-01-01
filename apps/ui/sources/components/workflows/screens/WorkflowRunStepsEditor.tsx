@@ -2,9 +2,9 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { WorkflowRunEditorV1, WorkflowRunGetResultV1, WorkflowRunUpdateRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { findWorkflowBlock, findWorkflowBlockListRef, getWorkflowBlockList, removeWorkflowBlock, updateWorkflowBlock, walkWorkflowBlocks, workflowListOwnerId, type WorkflowBlockListRef } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { projectWorkflowRunDefinitionRevisionV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
-import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { useDestinationParams, useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useNavigation } from '@/components/appShell/workspace/destinationRoute';
@@ -18,7 +18,7 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { projectAcceptedWorkflowRunTarget } from '@/sync/domains/workflows/projectAcceptedWorkflowRunTarget';
-import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
+import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition, resolveWorkflowIssueBlockId } from '@/sync/domains/workflows/workflowAuthoring';
 import { workflowProducerReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowActionExecute } from '@/sync/domains/workflows/callWorkflowAction';
@@ -26,7 +26,7 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { createWorkflowRunRoute, readWorkflowRunId } from '@/sync/domains/workflows/workflowRunRoute';
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
-import { canLeaveOutWorkflowRunStep, projectWorkflowRunStepEdits, readWorkflowRunMissedResults, restoreWorkflowRunLeftOutSteps, withoutWorkflowRunSteps } from '@/sync/domains/workflows/workflowRunStepEdits';
+import { canLeaveOutWorkflowRunStep, projectWorkflowRunStepEdits, readWorkflowRunHeldLaunch, readWorkflowRunListsTakingSteps, readWorkflowRunMissedResults, restoreWorkflowRunLeftOutSteps, withoutWorkflowRunSteps } from '@/sync/domains/workflows/workflowRunStepEdits';
 import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 import { t } from '@/text';
@@ -36,6 +36,7 @@ import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 
 import type { WorkflowBlockAction } from '../editor/WorkflowBlockActionsMenu';
 import type { WorkflowDocumentPresentation, WorkflowDocumentStepSlots } from '../editor/workflowDocumentPresentation';
+import { formatWorkflowIssueText } from '../editor/workflowIssueText';
 import { createWorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
 import { useWorkflowEditorHistory } from '../editor/useWorkflowEditorHistory';
 import type { WorkflowSaveConflict, WorkflowSaveStatusState } from '../editor/WorkflowSaveStatus';
@@ -154,9 +155,15 @@ function EditorState(props: Pick<React.ComponentProps<typeof SurfaceStateCard>, 
     return <View style={styles.state}><SurfaceStateCard testID={`${TEST_ID}-state`} {...props} /></View>;
 }
 
-type StepsProblem = Readonly<{ kind: 'needsNewStart'; blockIds: readonly string[]; begunBlockId?: string }> | Readonly<{ kind: 'failed'; reason: string; missedResults?: ReadonlyMap<string, string> }>;
+type StepsProblem = Readonly<{ kind: 'needsNewStart'; blockIds: readonly string[]; begunBlockId?: string }> | Readonly<{ kind: 'failed'; reason: string;
+    missedResults?: ReadonlyMap<string, string>;
+    /** What is wrong with a step, in the words its own editor has for it. */
+    stepIssues?: ReadonlyMap<string, string> }>;
 /** What this person wrote, and the steps they take out of the Run with the next save. Those stay in the draft, in their place. */
 type StepsDraft = Readonly<{ draft: WorkflowEditorDraft; leftOut: readonly string[] }>;
+
+/** What a second person's new Agent step opens with until they change it. */
+const HELD_STEP_FIELDS: NonNullable<WorkflowDocumentStepSlots['openFields']> = new Set(['instructions', 'engine', 'timeLimit', 'retryLimit']);
 
 const stepIdsOf = (definition: WorkflowDefinitionV1) => walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).map(({ id }) => id);
 
@@ -197,6 +204,12 @@ function OpenedStepsEditor(props: Readonly<{
     const leftOutRef = React.useRef(leftOut);
     const moveLeftOut = (next: readonly string[]) => { leftOutRef.current = next; setLeftOut(next); };
     const [changed, setChanged] = React.useState<readonly string[]>([]);
+    /** This person's own new steps, until the Run has them. */
+    const [added, setAdded] = React.useState(NO_STEPS);
+    const follow = (edited: Readonly<{ blockIds: readonly string[]; added: readonly string[] }>) => {
+        setChanged(current => current.join('|') === edited.blockIds.join('|') ? current : edited.blockIds);
+        setAdded(current => current.join('|') === edited.added.join('|') ? current : edited.added);
+    };
     const [saving, setSaving] = React.useState(false);
     const [savedAtMs, setSavedAtMs] = React.useState<number | null>(null);
     const [problem, setProblem] = React.useState<StepsProblem | null>(null);
@@ -209,8 +222,7 @@ function OpenedStepsEditor(props: Readonly<{
     const restore = useEventCallback((next: StepsDraft) => {
         draftStore.set(next.draft);
         if (next.leftOut !== leftOutRef.current) moveLeftOut(next.leftOut);
-        const { blockIds } = edits();
-        setChanged(current => current.join('|') === blockIds.join('|') ? current : blockIds);
+        follow(edits());
         setProblem(null);
         setSavedAtMs(null);
     });
@@ -219,8 +231,27 @@ function OpenedStepsEditor(props: Readonly<{
     const change = (next: StepsDraft, label: string, committed?: boolean) => {
         if (props.unavailable === null && history.record({ draft: draftStore.get(), leftOut: leftOutRef.current }, next, label, committed)) restore(next);
     };
+    // Only the Run's own Account brings its Agents and models; anybody else uses what the Run already holds.
+    const bringsOwnChoices = detail.run.ownerAccountId === lifetime.scope.accountId;
+    const heldLaunch = React.useMemo(() => bringsOwnChoices ? null : readWorkflowRunHeldLaunch(base.definition), [base.definition, bringsOwnChoices]);
+    /** A step that just came in starts from what the Run can give it. */
+    const readyForRun = (draft: WorkflowEditorDraft): WorkflowEditorDraft => {
+        const before = draftStore.get();
+        const out = new Set([...baseRef.current.leftOut, ...leftOutRef.current]);
+        return walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft)).reduce((next, block) =>
+            block.kind !== 'step' || findWorkflowBlock(before, block.id) !== null ? next : updateWorkflowBlock(next, block.id, () => ({ ...block,
+                // The step before it may be one this Run does without, which then returns nothing.
+                input: block.input.filter(value => value.kind !== 'result' || !out.has(value.producer.blockId)),
+                ...(heldLaunch?.execution === undefined ? {} : { execution: heldLaunch.execution }),
+            })), draft);
+    };
     const onChange = useEventCallback((draft: WorkflowEditorDraft, label: string = t('workflows.editor.history.edited'), committed?: boolean) =>
-        change({ draft, leftOut: leftOutRef.current }, label, committed));
+        change({ draft: readyForRun(draft), leftOut: leftOutRef.current }, label, committed));
+    const removeAdded = useEventCallback((blockId: string) => {
+        const draft = draftStore.get();
+        change({ draft: removeWorkflowBlock(draft, blockId).draft, leftOut: leftOutRef.current },
+            t('workflows.editor.removedBlock', { block: workflowProducerReferenceLabel(draft, blockId) ?? blockId }), true);
+    });
     const leaveOut = useEventCallback((blockId: string) => {
         const draft = draftStore.get();
         change({ draft, leftOut: [...leftOutRef.current, blockId] },
@@ -243,7 +274,7 @@ function OpenedStepsEditor(props: Readonly<{
         if (saving || !dirty) return;
         history.commit();
         const written = buildWorkflowDefinitionCandidate(draftStore.get());
-        const { definition, blockIds } = edits();
+        const { definition, blockIds, added: adding } = edits();
         const taken = leftOutRef.current;
         const expectedRevision = baseRef.current.revision;
         // The same change asked again is the same request, so a lost answer never applies it twice.
@@ -263,11 +294,11 @@ function OpenedStepsEditor(props: Readonly<{
                     moveBase({ revision: result.revision, definition, displayDefinition, leftOut: new Set([...baseRef.current.leftOut, ...taken]) });
                     const stillLeavingOut = leftOutRef.current.filter(blockId => !taken.includes(blockId));
                     moveLeftOut(stillLeavingOut);
-                    // A Run never takes a step back in, so Undo ends where one was left out.
-                    if (taken.length > 0) resetHistory();
+                    // A Run never takes a step back in, nor one it got away again, so Undo ends where its steps changed.
+                    if (taken.length > 0 || adding.length > 0) resetHistory();
                     const shownDraft = draftOf(shown.definition);
                     if (JSON.stringify(buildWorkflowDefinitionCandidate(shownDraft)) !== JSON.stringify(buildWorkflowDefinitionCandidate(draftStore.get()))) draftStore.set(shownDraft);
-                    setChanged([...shown.blockIds, ...stillLeavingOut]);
+                    follow({ blockIds: [...shown.blockIds, ...stillLeavingOut], added: shown.added });
                     setSavedAtMs(Date.now());
                     void props.read();
                     break;
@@ -281,15 +312,22 @@ function OpenedStepsEditor(props: Readonly<{
                 }
                 case 'needs_new_start':
                     setProblem(result.blockId === undefined ? { kind: 'needsNewStart', blockIds }
+                        : adding.includes(result.blockId) ? { kind: 'needsNewStart', blockIds: [result.blockId] }
                         : { kind: 'needsNewStart', blockIds: [result.blockId], begunBlockId: result.blockId });
                     break;
                 case 'unsupported_change': setProblem({ kind: 'needsNewStart', blockIds }); break;
                 case 'coordinator_unavailable': setProblem({ kind: 'failed', reason: t('workflows.run.stepsEdit.computerAway') }); break;
                 case 'run_access_denied': setProblem({ kind: 'failed', reason: t('workflows.run.stepsEdit.notAllowed') }); break;
-                case 'invalid_input':
+                case 'invalid_input': {
+                    const sent = draftOf(definition);
                     setProblem({ kind: 'failed', reason: t('workflows.run.stepsEdit.notAccepted'),
-                        missedResults: readWorkflowRunMissedResults(definition, result.issues ?? []) });
+                        missedResults: readWorkflowRunMissedResults(definition, result.issues ?? []),
+                        stepIssues: new Map((result.issues ?? []).flatMap(issue => {
+                            const blockId = resolveWorkflowIssueBlockId(sent, issue);
+                            return blockId === null ? [] : [[blockId, formatWorkflowIssueText(issue, sent)] as const];
+                        })) });
                     break;
+                }
                 default: result satisfies never;
             }
         } catch (error) {
@@ -319,11 +357,39 @@ function OpenedStepsEditor(props: Readonly<{
     const navigation = useNavigation();
     const guard = useUnsavedDraftNavigationGuard({ navigation, isDirty: dirty, onLeave: props.onBackToRun, tag: 'WorkflowRunStepsEditor.beforeRemove' });
 
-    const stepEdits = React.useMemo(() => readWorkflowStepEdits(detail.definitionRevisionHistory), [detail.definitionRevisionHistory]);
+    const stepEdits = React.useMemo(() => readWorkflowStepEdits(detail.definitionRevisionHistory, detail.authoredDefinition),
+        [detail.authoredDefinition, detail.definitionRevisionHistory]);
     const editLabels = useWorkflowStepEditLabels(stepEdits, lifetime);
     const needsNewStart = problem?.kind === 'needsNewStart' && problem.blockIds.length === 1 ? problem.blockIds[0] : null;
     const begunBlockId = problem?.kind === 'needsNewStart' ? problem.begunBlockId : undefined;
     const missedResults = problem?.kind === 'failed' ? problem.missedResults : undefined;
+    const stepIssues = problem?.kind === 'failed' ? problem.stepIssues : undefined;
+    const addNew = React.useMemo((): WorkflowDocumentPresentation['add'] => {
+        const listTakesSteps = readWorkflowRunListsTakingSteps(base.definition, detail.authoredDefinition);
+        const lists = [{ kind: 'root' as const }, ...stepIdsOf(base.definition).flatMap(blockId => findWorkflowBlockListRef(base.definition, blockId) ?? [])];
+        if (props.unavailable !== null || !lists.some(listTakesSteps)) return undefined;
+        const remaining = new Map(editor.steps.map(step => [step.blockId, step.remainingPieces]));
+        // Every piece of the work has passed it, so nothing would come by a step put before it any more.
+        const passed = (block: WorkflowBlock) => {
+            const counts = walkWorkflowBlocks([block]).flatMap(({ id }) => remaining.get(id) ?? []);
+            return counts.length > 0 && counts.every(count => count === 0);
+        };
+        const reached = (list: WorkflowBlockListRef, index: number): boolean => {
+            const draft = draftStore.get();
+            if (getWorkflowBlockList(draft, list)?.slice(index).some(passed) === true) return false;
+            const ownerId = workflowListOwnerId(list);
+            const around = ownerId === undefined ? null : findWorkflowBlockListRef(draft, ownerId);
+            return around === null || reached(around, (getWorkflowBlockList(draft, around)?.findIndex(({ id }) => id === ownerId) ?? -1) + 1);
+        };
+        const needsNewStart = t('workflows.run.stepsEdit.needsNewStart');
+        // An Agent's Run takes no further work of its own, and a second person may only use what the Run holds.
+        const startsWork = detail.run.startedBy === 'agent' ? needsNewStart : null;
+        const ownWork = startsWork ?? (bringsOwnChoices ? null : needsNewStart);
+        return {
+            offers: { step: startsWork ?? (bringsOwnChoices || heldLaunch !== null ? null : needsNewStart), action: ownWork, code: ownWork, wait: null },
+            takes: (list, index) => listTakesSteps(list) && reached(list, index),
+        };
+    }, [base.definition, bringsOwnChoices, detail.authoredDefinition, detail.run.startedBy, draftStore, editor.steps, heldLaunch, props.unavailable]);
     const documentPresentation = React.useMemo((): WorkflowDocumentPresentation => {
         const steps = new Map(editor.steps.map(step => [step.blockId, step]));
         const omitted = new Map(editor.omittedSteps?.map(step => [step.blockId, step.remainingPieces]));
@@ -333,32 +399,66 @@ function OpenedStepsEditor(props: Readonly<{
         const staying = new Set(stepIdsOf(withoutWorkflowRunSteps(displayDefinition, out)));
         const gone = new Set(stepIdsOf(displayDefinition).filter(blockId => !staying.has(blockId)));
         const slots = new Map<string, WorkflowDocumentStepSlots>();
+        const isNew = new Set(added);
+        // For how many pieces a new step still comes: as many as the step behind it. A list that isn't repeated runs once.
+        const newStepCount = (blockId: string): number | null => {
+            const draft = draftStore.get();
+            const list = findWorkflowBlockListRef(draft, blockId);
+            if (list === null) return null;
+            if (list.kind === 'root') return 1;
+            const siblings = getWorkflowBlockList(draft, list) ?? [];
+            const next = siblings.slice(siblings.findIndex(({ id }) => id === blockId) + 1).find(({ id }) => !isNew.has(id) && !gone.has(id));
+            return next === undefined ? null : steps.get(next.id)?.remainingPieces ?? null;
+        };
+        const ownStep = (blockId: string): WorkflowDocumentStepSlots => {
+            const count = newStepCount(blockId);
+            const refused = needsNewStart === blockId;
+            const state = <Text testID={`${TEST_ID}-${blockId}-reach`} style={refused ? styles.warning : styles.fact}>{refused
+                ? t('workflows.run.stepsEdit.needsNewStart')
+                : count === null ? t('workflows.run.stepsEdit.newInRun') : t('workflows.run.stepsEdit.newInRunFor', { count })}</Text>;
+            const problemText = refused ? t('workflows.run.stepsEdit.newStepRefused') : stepIssues?.get(blockId);
+            const footer = problemText === undefined ? undefined : <Text testID={`${TEST_ID}-${blockId}-refused`} style={styles.warning}>{problemText}</Text>;
+            const held = !bringsOwnChoices && findWorkflowBlock(draftStore.get(), blockId)?.kind === 'step';
+            return {
+                ownNew: held ? 'openFields' : 'whole',
+                ...(held ? { openFields: HELD_STEP_FIELDS, openEngines: heldLaunch?.engines ?? [] } : {}),
+                actions: props.unavailable !== null ? [] : [{ id: 'remove', label: t('common.remove'), destructive: true, onSelect: () => removeAdded(blockId) }],
+                state, footer, cardFoot: <>{state}{footer}</>,
+            };
+        };
         return {
             editable: false,
-            note: <Text style={styles.note}>{props.unavailable ?? t('workflows.run.stepsEdit.note')}</Text>,
+            ...(addNew === undefined ? {} : { add: addNew }),
+            note: <Text style={styles.note}>{props.unavailable ?? t(addNew === undefined ? 'workflows.run.stepsEdit.note' : 'workflows.run.stepsEdit.noteAdd')}</Text>,
             outputNote: t('workflows.run.stepsEdit.outputOnRunPage'),
             step: blockId => {
                 const known = slots.get(blockId);
                 if (known !== undefined) return known;
+                if (isNew.has(blockId)) {
+                    const own = ownStep(blockId);
+                    slots.set(blockId, own);
+                    return own;
+                }
                 const step = steps.get(blockId);
                 const isOut = gone.has(blockId);
                 const begun = !base.leftOut.has(blockId) && (step?.remainingPieces === 0 || begunBlockId === blockId);
-                // Only the Run's own Account brings its Agents and models; anybody else picks from the list the Run gives.
-                const engines = step?.heldEngines ?? (detail.run.ownerAccountId === lifetime.scope.accountId ? undefined : []);
+                const engines = step?.heldEngines ?? (bringsOwnChoices ? undefined : []);
                 const open = props.unavailable === null && step !== undefined && !begun && !isOut
                     ? step.fields.filter(field => field !== 'literalInputs' && (field !== 'engine' || engines?.length !== 0)) : [];
                 const count = (omitted.has(blockId) ? omitted.get(blockId) : step?.remainingPieces) ?? null;
                 const reaches = count === null || count === 0 ? null : t('workflows.run.stepsEdit.reaches', { count });
                 const removable = props.unavailable === null && step !== undefined && !begun && !isOut && canLeaveOutWorkflowRunStep(displayDefinition, blockId, out);
+                const edited = editLabels.get(blockId);
                 const words = begun ? t('workflows.run.stepsEdit.tooLate')
                     : needsNewStart === blockId ? t('workflows.run.stepsEdit.needsNewStart')
                     // Who took it out stands below as soon as the Run did.
-                    : isOut ? !leftOut.includes(blockId) ? reaches
-                        : count === null ? t('workflows.run.stepsEdit.leftOut') : t('workflows.run.stepsEdit.leftOutFor', { count })
-                    : props.unavailable !== null ? null
+                    : isOut && !leftOut.includes(blockId) ? edited === undefined ? t('workflows.run.stepsEdit.leftOut') : null
+                    : isOut ?
+                        count === null ? t('workflows.run.stepsEdit.leftOut') : t('workflows.run.stepsEdit.leftOutFor', { count })
+                    // A step the Run only just took is read again in a moment.
+                    : props.unavailable !== null || step === undefined && editor.revision < base.revision ? null
                     : open.length === 0 && !removable ? t('workflows.run.stepsEdit.fixed')
                     : reaches;
-                const edited = editLabels.get(blockId);
                 const missed = missedResults?.get(blockId);
                 const actions: readonly WorkflowBlockAction[] = props.unavailable === null && leftOut.includes(blockId)
                     ? [{ id: 'putBack', label: t('workflows.run.stepsEdit.putBack'), onSelect: () => putBack(blockId) }]
@@ -368,6 +468,7 @@ function OpenedStepsEditor(props: Readonly<{
                 const footer = missed !== undefined
                     ? <Text testID={`${TEST_ID}-${blockId}-still-uses`} style={styles.warning}>{t('workflows.run.stepsEdit.stillUses', {
                         step: workflowProducerReferenceLabel(displayDefinition, missed) ?? missed })}</Text>
+                    : stepIssues?.has(blockId) ? <Text testID={`${TEST_ID}-${blockId}-refused`} style={styles.warning}>{stepIssues.get(blockId)}</Text>
                     : edited === undefined ? undefined : <Text testID={`${TEST_ID}-${blockId}-edited`} style={styles.fact}>{edited}</Text>;
                 const next: WorkflowDocumentStepSlots = {
                     openFields: open.length === 0 ? NO_FIELDS : new Set(open),
@@ -378,7 +479,7 @@ function OpenedStepsEditor(props: Readonly<{
                 return next;
             },
         };
-    }, [base, begunBlockId, detail.run.ownerAccountId, editLabels, editor, leaveOut, leftOut, lifetime, missedResults, needsNewStart, props.unavailable, putBack]);
+    }, [addNew, added, base, begunBlockId, bringsOwnChoices, draftStore, editLabels, editor, heldLaunch, leaveOut, leftOut, missedResults, needsNewStart, props.unavailable, putBack, removeAdded, stepIssues]);
 
     const target = React.useMemo(() => {
         const project = detail.acceptedContext.workspaceTarget?.project;
@@ -388,6 +489,8 @@ function OpenedStepsEditor(props: Readonly<{
     const machineName = useServerScopedMachine(lifetime.scope.serverId, target?.machineId ?? null, selectMachineName)
         ?? (target === null ? null : t('workflows.editor.targetOtherMachine'));
     const host = useWorkflowAuthoringHost({ projectTarget: target, serverId: lifetime.scope.serverId });
+    const authoringFacts = React.useMemo(() => bringsOwnChoices ? host.authoringFacts : { ...host.authoringFacts, othersWork: true as const },
+        [bringsOwnChoices, host.authoringFacts]);
     const [selectedBlockId, setSelectedBlockId] = React.useState<string | null>(null);
     const [view, setView] = React.useState<WorkflowEditorView>('steps');
     const headerMeta = React.useMemo(() => [{ key: 'run', text: t('workflows.run.stepsEdit.action') }], []);
@@ -399,7 +502,7 @@ function OpenedStepsEditor(props: Readonly<{
         documentPresentation={documentPresentation} machineName={machineName} projectTarget={target}
         selectedBlockId={selectedBlockId} onSelectBlock={setSelectedBlockId} onCustomizeBlock={setSelectedBlockId}
         view={view} onChangeView={setView} headerMeta={headerMeta} onBack={guard.requestBack} onBackToRun={guard.requestBack}
-        authoringFacts={host.authoringFacts} composerScope={host.composerScope}
+        authoringFacts={authoringFacts} composerScope={host.composerScope}
         existingSessions={host.existingSessions} sessionOptionsStatus={host.sessionOptionsStatus}
         onSave={props.unavailable === null ? () => { void save(); } : undefined} savePending={saving}
         saveStatus={saveStatus} saveConflict={conflict}

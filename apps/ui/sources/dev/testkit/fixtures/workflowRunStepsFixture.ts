@@ -21,6 +21,8 @@ export function createWorkflowRunStepsFixture(input: Readonly<{
     /** What the Run was started with, where it left steps out since: those, and how many pieces that still counts for. */
     authored?: WorkflowDefinitionV1;
     omitted?: Available['omittedSteps'];
+    /** What began the Run; a person unless the scene says otherwise. */
+    startedBy?: WorkflowRunGetResultV1['run']['startedBy'];
 }>): WorkflowRunGetResultV1 {
     const { definition, revision } = input;
     const blocks = new Map(walkWorkflowBlocks(definition.blocks).map(block => [block.id, block]));
@@ -39,10 +41,11 @@ export function createWorkflowRunStepsFixture(input: Readonly<{
     return WorkflowRunGetResultV1Schema.parse({
         run: createWorkflowRunSummaryFixture({ id: input.runId, revision,
             ...(input.unavailable === 'ineligible_state' ? { state: 'succeeded' as const, finishedAt: '2026-09-08T10:40:00.000Z' } : { state: 'running' as const }),
+            ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
             ...(input.ownerAccountId === undefined ? {} : { ownerAccountId: input.ownerAccountId }) }),
         callerAccess: { canEdit: input.unavailable !== 'run_access_denied' },
         definition: input.authored ?? definition, authoredDefinition: input.authored ?? definition, displayMetadata: { title: input.title },
-        acceptedContext: { startedBy: 'user', source: { kind: 'inline' }, inputs: {}, machineId: 'machine-1', executionTarget: { kind: 'detached_run' },
+        acceptedContext: { startedBy: input.startedBy ?? 'user', source: { kind: 'inline' }, inputs: {}, machineId: 'machine-1', executionTarget: { kind: 'detached_run' },
             materializedLeaves: [], frozenChildren: {}, origin: { kind: 'direct' },
             workspaceTarget: { project: { machineId: 'machine-1', directory: '/Users/nora/website', checkoutRootPath: '/Users/nora/website' } } },
         checkpoint: null,

@@ -49,6 +49,9 @@ export type WorkflowAddBlockRequest =
     /** A test joins its suite under the name it was picked by. */
     | Readonly<{ kind: 'workflow'; workflowRef: string; name: string }>;
 
+/** The kinds an Add takes where the document takes only some: `null` adds one, a text says why it can't be added. */
+export type WorkflowAddBlockOffers = Readonly<Partial<Record<Extract<WorkflowBlockKind, 'step' | 'action' | 'code' | 'wait'>, string | null>>>;
+
 /**
  * One contextual Add control per block-list scope (04 §4.3, 07 S9): the step
  * kinds first — Agent step, Run a workflow ›, Action ›, Wait for you — then
@@ -58,6 +61,8 @@ export type WorkflowAddBlockRequest =
 export function WorkflowAddBlockMenu(props: Readonly<{
     onAdd: (request: WorkflowAddBlockRequest) => void;
     onUseExample?: (example: WorkflowStarterExampleSelection) => void;
+    /** Only these kinds are listed; absent lists every kind a Workflow has. */
+    offers?: WorkflowAddBlockOffers | undefined;
     /** Names the scope the new block joins, for the accessible label. */
     scopeLabel: string;
     composerScope?: AuthoringComposerScope;
@@ -108,6 +113,7 @@ export function WorkflowAddBlockMenu(props: Readonly<{
                         composerScope={props.composerScope}
                         anchorRef={anchorRef}
                         onAdd={props.onAdd}
+                        offers={props.offers}
                         onClose={close}
                         {...(props.purpose === undefined ? {} : { purpose: props.purpose })}
                         {...(props.includedRefs === undefined ? {} : { includedRefs: props.includedRefs })}
@@ -147,6 +153,7 @@ export function WorkflowAddBlockMenu(props: Readonly<{
                         composerScope={props.composerScope}
                         anchorRef={anchorRef}
                         onAdd={props.onAdd}
+                        offers={props.offers}
                         onClose={close}
                         {...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef })}
                         {...(props.testID === undefined ? {} : { testID: props.testID })}
@@ -189,6 +196,7 @@ export function WorkflowAddBlockMenu(props: Readonly<{
                         composerScope={props.composerScope}
                         anchorRef={anchorRef}
                         onAdd={props.onAdd}
+                        offers={props.offers}
                         onClose={close}
                         {...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef })}
                         {...(props.testID === undefined ? {} : { testID: props.testID })}
@@ -228,6 +236,7 @@ export function WorkflowAddBlockMenu(props: Readonly<{
                     composerScope={props.composerScope}
                     anchorRef={anchorRef}
                     onAdd={props.onAdd}
+                        offers={props.offers}
                     onClose={close}
                     {...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef })}
                     {...(props.testID === undefined ? {} : { testID: props.testID })}
@@ -251,6 +260,7 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
     anchorRef: React.RefObject<View | null>;
     onAdd: (request: WorkflowAddBlockRequest) => void;
     onClose: () => void;
+    offers?: WorkflowAddBlockOffers | undefined;
     purpose?: 'add' | 'verb' | 'test';
     includedRefs?: ReadonlySet<string>;
     repository?: WorkflowAddTestRepository;
@@ -496,6 +506,22 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                 ],
             };
         }
+        const { offers } = props;
+        const kindOption = (kind: WorkflowBlockKind | 'check_first', option: SelectionListOption): readonly SelectionListOption[] => {
+            if (offers === undefined) return [option];
+            const reason = kind === 'step' || kind === 'action' || kind === 'code' || kind === 'wait' ? offers[kind] : undefined;
+            if (reason === undefined) return [];
+            if (reason === null) return [option];
+            const { onSelect: _add, openStep: _open, ...named } = option;
+            return [{ ...named, subtitle: reason, disabled: true }];
+        };
+        const codeOption = kindOption('code', { id: optionId('code'), label: t('workflows.page.blocks.codeTitle'), subtitle: t('workflows.page.blocks.codeSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.code), onSelect: add({ kind: 'code' }) });
+        const moreKinds = [
+            ...(offers === undefined ? codeOption : []),
+            ...kindOption('check_first', { id: optionId('check-first'), label: t('workflows.page.blocks.checkFirstTitle'), subtitle: t('workflows.page.blocks.checkFirstSub'), icon: kindIcon('shield-check'), onSelect: add({ kind: 'check_first' }) }),
+            ...(offers === undefined || offers.action === null ? effectPresets : []),
+            ...kindOption('finish', { id: optionId('finish'), label: t('workflows.page.blocks.finishTitle'), subtitle: t('workflows.page.blocks.finishSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.finish), onSelect: add({ kind: 'finish' }) }),
+        ];
         return {
             id: 'add-root',
             title: t('workflows.editor.add'),
@@ -510,41 +536,37 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                     kind: 'static',
                     id: 'kinds',
                     options: namedOptions([
-                        { id: optionId('step'), label: t('workflows.editor.addStep'), subtitle: t('workflows.page.blocks.agentSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.step), onSelect: add({ kind: 'step' }) },
-                        { id: optionId('action'), label: t('workflows.page.blocks.menuAction'), subtitle: t('workflows.page.blocks.menuActionSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.action), openStep: actionsStep },
-                        { id: optionId('workflow'), label: t('workflows.page.blocks.menuRun'), subtitle: t('workflows.page.blocks.menuRunSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.workflow), openStep: workflowsStep },
-                        { id: optionId('if'), label: t('workflows.editor.unnamedIf'), subtitle: t('workflows.page.blocks.ifSub'), exactSearchText: t('workflows.editor.addIf'),
-                            searchText: `${t('workflows.editor.addIf')} ${t('workflows.editor.otherwise')} ${t('workflows.editor.branch')}`, icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.if), onSelect: add({ kind: 'if' }) },
-                        { id: optionId('loop'), label: t('workflows.editor.unnamedLoop'), subtitle: t('workflows.page.blocks.loopSub'), exactSearchText: t('workflows.editor.addLoop'),
-                            searchText: t('workflows.editor.addLoop'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.loop), onSelect: add({ kind: 'loop' }) },
-                        { id: optionId('parallel'), label: t('workflows.editor.addParallel'), subtitle: t('workflows.page.blocks.parallelSub'),
-                            searchText: `${t('workflows.editor.unnamedParallel')} ${t('workflows.editor.branch')}`, icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.parallel), onSelect: add({ kind: 'parallel' }) },
-                        { id: optionId('group'), label: t('workflows.page.blocks.menuGroup'), subtitle: t('workflows.page.blocks.groupSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.group), onSelect: add({ kind: 'group' }) },
-                        { id: optionId('wait'), label: t('workflows.page.blocks.menuWait'), subtitle: t('workflows.page.blocks.menuWaitSub'), exactSearchText: t('workflows.page.blocks.waitTitle'),
-                            searchText: t('workflows.page.blocks.waitTitle'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.wait), onSelect: add({ kind: 'wait' }) },
+                        ...kindOption('step', { id: optionId('step'), label: t('workflows.editor.addStep'), subtitle: t('workflows.page.blocks.agentSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.step), onSelect: add({ kind: 'step' }) }),
+                        ...kindOption('action', { id: optionId('action'), label: t('workflows.page.blocks.menuAction'), subtitle: t('workflows.page.blocks.menuActionSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.action), openStep: actionsStep }),
+                        ...(offers === undefined ? [] : codeOption),
+                        ...kindOption('workflow', { id: optionId('workflow'), label: t('workflows.page.blocks.menuRun'), subtitle: t('workflows.page.blocks.menuRunSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.workflow), openStep: workflowsStep }),
+                        ...kindOption('if', { id: optionId('if'), label: t('workflows.editor.unnamedIf'), subtitle: t('workflows.page.blocks.ifSub'), exactSearchText: t('workflows.editor.addIf'),
+                            searchText: `${t('workflows.editor.addIf')} ${t('workflows.editor.otherwise')} ${t('workflows.editor.branch')}`, icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.if), onSelect: add({ kind: 'if' }) }),
+                        ...kindOption('loop', { id: optionId('loop'), label: t('workflows.editor.unnamedLoop'), subtitle: t('workflows.page.blocks.loopSub'), exactSearchText: t('workflows.editor.addLoop'),
+                            searchText: t('workflows.editor.addLoop'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.loop), onSelect: add({ kind: 'loop' }) }),
+                        ...kindOption('parallel', { id: optionId('parallel'), label: t('workflows.editor.addParallel'), subtitle: t('workflows.page.blocks.parallelSub'),
+                            searchText: `${t('workflows.editor.unnamedParallel')} ${t('workflows.editor.branch')}`, icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.parallel), onSelect: add({ kind: 'parallel' }) }),
+                        ...kindOption('group', { id: optionId('group'), label: t('workflows.page.blocks.menuGroup'), subtitle: t('workflows.page.blocks.groupSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.group), onSelect: add({ kind: 'group' }) }),
+                        ...kindOption('wait', { id: optionId('wait'), label: t('workflows.page.blocks.menuWait'), subtitle: t('workflows.page.blocks.menuWaitSub'), exactSearchText: t('workflows.page.blocks.waitTitle'),
+                            searchText: t('workflows.page.blocks.waitTitle'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.wait), onSelect: add({ kind: 'wait' }) }),
                     ]),
                 },
-                {
-                    kind: 'static',
+                ...(moreKinds.length === 0 ? [] : [{
+                    kind: 'static' as const,
                     id: 'more-kinds',
                     title: t('common.more'),
-                    options: namedOptions([
-                        { id: optionId('code'), label: t('workflows.page.blocks.codeTitle'), subtitle: t('workflows.page.blocks.codeSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.code), onSelect: add({ kind: 'code' }) },
-                        { id: optionId('check-first'), label: t('workflows.page.blocks.checkFirstTitle'), subtitle: t('workflows.page.blocks.checkFirstSub'), icon: kindIcon('shield-check'), onSelect: add({ kind: 'check_first' }) },
-                        ...effectPresets,
-                        { id: optionId('finish'), label: t('workflows.page.blocks.finishTitle'), subtitle: t('workflows.page.blocks.finishSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.finish), onSelect: add({ kind: 'finish' }) },
-                    ]),
-                },
-                ...(searchingRoot ? [{
+                    options: namedOptions(moreKinds),
+                }]),
+                ...(searchingRoot && offers === undefined ? [{
                     // Typing a workflow's name finds it here too, not only behind "Run a workflow ›" (DESIGN-9 N45).
                     kind: 'static' as const, id: 'workflow-search', title: t('workflows.page.blocks.menuRun'),
                     options: [...listBuiltinWorkflowReferenceOptions(), ...libraryOptions].map(workflowOption),
                 }] : []),
-                actionSearch(['webhooks.call', 'machines.command.run']),
+                ...(offers === undefined || offers.action === null ? [actionSearch(['webhooks.call', 'machines.command.run'])] : []),
             ],
         };
     }, [searchingRoot, libraryOptions, library.hasMore, library.loadingMore, library.loadMore, library.loadMoreFailed, library.retry, library.status, library.failure,
-        catalog.specs, catalog.phase, catalog.retry, projectionErrorsById, fileOptions, files.failure, files.loading, files.retry, props.repository?.workflow, onAdd, onClose, props.currentWorkflowRef, props.includedRefs, props.purpose, props.testID, theme.colors.text.secondary, theme.colors.text.tertiary]);
+        catalog.specs, catalog.phase, catalog.retry, projectionErrorsById, fileOptions, files.failure, files.loading, files.retry, props.repository?.workflow, onAdd, onClose, props.offers, props.currentWorkflowRef, props.includedRefs, props.purpose, props.testID, theme.colors.text.secondary, theme.colors.text.tertiary]);
 
     return (
         <AgentInputSelectionListPopover

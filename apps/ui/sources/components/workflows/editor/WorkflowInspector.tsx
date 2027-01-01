@@ -40,6 +40,8 @@ export type WorkflowInspectorProps = Readonly<{
     documentEditable?: boolean;
     /** What a running Run still takes for this step while the rest only reads. */
     openFields?: WorkflowDocumentStepSlots['openFields'];
+    /** A step new in a running Run has no error branch of its own. */
+    withoutErrorBranch?: boolean | undefined;
     /** The page's validation: an issue inside a group keeps that group open. */
     validation?: WorkflowDraftValidation;
     /** The person's own open/closed choices, from the editor view state. */
