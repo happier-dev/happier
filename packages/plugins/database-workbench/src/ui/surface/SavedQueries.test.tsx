@@ -66,6 +66,7 @@ import {
 import { createMemoryDaemonStorageFixture } from '../../daemonStorage.testkit.js';
 import { PLUGIN_MANIFEST as bigQueryManifest } from '../../../../database-bigquery/src/manifest.js';
 import { describeDatabaseConnection } from '../../connection.js';
+import databaseEnglish from '../../i18n/en.json';
 import { databaseConnections } from '../../databaseConnections.js';
 import {
   SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1,
@@ -3079,12 +3080,14 @@ describe('saved queries in the Console', () => {
       });
     });
     let continuationInput: JsonValue | undefined;
+    const databaseUnavailable = databaseEnglish['plugins.database.failure.database_target_unavailable'];
     const page = await createPluginUiTestkit({
       identity: { instanceId: mountInstanceKey, mountNonce: mountInstanceKey },
       authorPlugin: { id: pluginId, version: '0.0.0' },
       surface: onBoard ? readBoard : renderSavedView,
       surfaceContext: createSurfaceContextFixture({
         locale: 'en',
+        translations: { 'happier.plugin-ui.resource.failure.database_target_unavailable': databaseUnavailable },
         mount: { kind: 'destination', destination: { pluginId, localId: ANALYTICS_VIEW_DETAIL_ID }, container: 'appPage' },
         target: { kind: 'app' },
       }),
@@ -3174,7 +3177,7 @@ describe('saved queries in the Console', () => {
     await page.press(await page.getByRole('button', { name: 'Refresh' }));
     const retry = await page.getByRole('button', { name: 'Retry' });
     expect(await page.queryByText('Daily orders')).toBeTruthy();
-    expect(await page.queryByText('This database isn’t available. Check its connection and its Machine, then try again.')).toBeTruthy();
+    expect(await page.queryByText(databaseUnavailable)).toBeTruthy();
     await expectChart(42, '12:05');
 
     vi.setSystemTime(new Date('2026-12-10T12:10:00Z'));
