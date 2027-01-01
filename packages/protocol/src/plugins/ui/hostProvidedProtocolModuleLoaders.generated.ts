@@ -3183,6 +3183,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/sessions/creation/sessionSpawnSourceContextV1': () => require('@happier-dev/protocol/sessions/creation/sessionSpawnSourceContextV1'),
     '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1': () => require('@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1'),
     '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1': () => require('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1'),
+    '@happier-dev/protocol/sessions/creation/sessionStartSignInLabelsV1': () => require('@happier-dev/protocol/sessions/creation/sessionStartSignInLabelsV1'),
     '@happier-dev/protocol/sessions/creation/sessionWorkDepthV1': () => require('@happier-dev/protocol/sessions/creation/sessionWorkDepthV1'),
     '@happier-dev/protocol/sessions/creation/setupNeedsV1': () => require('@happier-dev/protocol/sessions/creation/setupNeedsV1'),
     '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode': () => require('@happier-dev/protocol/sessions/creation/spawnSessionErrorCode'),
