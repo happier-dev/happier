@@ -118,7 +118,7 @@ export function buildWorkflowPullRequestAutomationFixture(input: Readonly<{
   };
 }
 
-export async function createWorkflowPullRequestPublicationTestkit(requester: string, machineId: string) {
+export async function createWorkflowPullRequestPublicationTestkit(requester: string, machineId: string, computerOwner?: string) {
   const provider = createGithubCheckPublicationFixture();
   const github = await createPluginTestkit({ manifest: GITHUB_MANIFEST, module: { activate, activateAccount },
     services: provider.stub.context.services });
@@ -136,6 +136,14 @@ export async function createWorkflowPullRequestPublicationTestkit(requester: str
   control.sourceInstances.seed(toCorpusStoredValue({
     instanceTag: 'b'.repeat(43), sourceQualifiedId: `${selected.instance.source.pluginId}/${selected.instance.source.localId}`,
     lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 0, configured: TriageConfiguredSourceInstanceV1Schema.parse(firstInOrder),
+  }));
+  // The computer's owner has a GitHub connection too. A Run of the requester must never open it.
+  const ownerCorpus = createTestkitCorpusCollections({ accountEncryptionMode: 'plain' });
+  ownerCorpus.control.sourceInstances.seed(toCorpusStoredValue({
+    instanceTag: 'c'.repeat(43), sourceQualifiedId: `${selected.instance.source.pluginId}/${selected.instance.source.localId}`,
+    lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1, configured: TriageConfiguredSourceInstanceV1Schema.parse({
+      ...selected, binding: { ...selected.binding, account: { ...CONFIGURED_ACCOUNT, accountId: 'computer-owner-account' } },
+    }),
   }));
   let triage!: PluginTestkit;
   triage = await createPluginTestkit({
@@ -187,7 +195,8 @@ export async function createWorkflowPullRequestPublicationTestkit(requester: str
       if (!seed.admittedRequesterAccountId) throw new Error('Requester lost before Action dispatch');
       invocations.push({ action: seed.contribution.id, accountId: seed.admittedRequesterAccountId });
       if (seed.plugin.id !== TRIAGE_MANIFEST.id) return provider.stub.context.services;
-      const scoped = seed.admittedRequesterAccountId === requester ? collections : empty;
+      const scoped = seed.admittedRequesterAccountId === requester ? collections
+        : seed.admittedRequesterAccountId === computerOwner ? ownerCorpus.collections : empty;
       const storage = { account: { collection: (definition: { id: string }) => {
         if (definition.id === 'source-instances') return scoped.sourceInstances;
         if (definition.id === 'session-links') return scoped.sessionLinks;

@@ -105,7 +105,7 @@ async function pullRequestPublicationFixture(filmed?: Readonly<{ film: Uint8Arra
   };
   const requester = 'qa-requester';
   const noSourceRequester = 'qa-requester-without-source';
-  const kit = await createWorkflowPullRequestPublicationTestkit(requester, machineId);
+  const kit = await createWorkflowPullRequestPublicationTestkit(requester, machineId, accountId);
   onTestFinished(kit.dispose);
   const refs = { red: randomUUID(), unready: randomUUID(), green: randomUUID(), opens: randomUUID() };
   const test = (blocks: WorkflowDefinitionV1['blocks']): WorkflowDefinitionV1 => ({
@@ -168,7 +168,7 @@ async function pullRequestPublicationFixture(filmed?: Readonly<{ film: Uint8Arra
   const diagnostics: Array<{ runId: string; code: string }> = [];
   let onFinishing: ((publication: Promise<void>) => Promise<void>) | undefined;
 
-  async function run(headSha: string, owner: string, passes: boolean, restart = false, author = owner, triggerAsks = false, fork = false, signed = false, locatorFailure = false,
+  async function run(headSha: string, owner: string, passes: boolean, restart = false, author = owner, triggerAsks = false, fork = false, otherComputer?: 'full' | 'restricted', locatorFailure = false,
     checksOrigin?: ChecksOrigin) {
     const expectedState = passes ? 'succeeded' : 'failed';
     const token = `header.${Buffer.from(JSON.stringify({ sub: owner })).toString('base64url')}.signature`;
@@ -202,7 +202,9 @@ async function pullRequestPublicationFixture(filmed?: Readonly<{ film: Uint8Arra
     const browser = filmed ? await createFilmedBrowser({ bytes: filmed.film, stoppedAtOffsetMs: 3_500 }) : undefined;
     if (browser) onTestFinished(browser.dispose);
     const sessionInput = sessionInputBoundary(passes ? {} : { check: 'failed', readiness: 'failed' }, { validateProtocol: true });
-    const publisher = createWorkflowPullRequestPublisher({
+    const machineAdmission = otherComputer ? SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: owner,
+      custodianAccountId: accountId, machineId, installationId: 'qa-test-installation', role: 'use', encryptionMode: 'plain' }) : undefined;
+    const publisher = createWorkflowPullRequestPublisher({ restricted: otherComputer === 'restricted',
       serverId: 'server-1', webappUrl: 'https://app.example.test', prepare: kit.prepare,
       note: (runId, code) => { diagnostics.push({ runId, code }); },
       buildContext: async publication => projectCliAccountCallerContext({
@@ -211,8 +213,7 @@ async function pullRequestPublicationFixture(filmed?: Readonly<{ film: Uint8Arra
         }),
         serverId: 'server-1', serverIdentityId: 'srv_qa-home',
         executionRunTargetMachineId: machineId,
-        ...(signed ? { admittedHostWorkflowRequester: SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: owner, custodianAccountId: accountId,
-          machineId, installationId: 'qa-test-installation', role: 'use', encryptionMode: 'plain' }) } : {}),
+        ...(machineAdmission ? { admittedHostWorkflowRequester: machineAdmission } : {}),
       }, readAccountIdFromToken(credentials.token)),
     });
     const repairHandoffs: string[][] = [];
@@ -284,7 +285,7 @@ async function pullRequestPublicationFixture(filmed?: Readonly<{ film: Uint8Arra
     });
     let coordinate = createCoordinate();
     const claim = { runId, attempt: 0, expectedRevision: storage.run().revision, workflowDefinitionId: definitionId,
-      ...claimInputs, accountCurrentness: currentness, automationCause: cause,
+      ...claimInputs, accountCurrentness: currentness, automationCause: cause, ...(machineAdmission ? { machineAdmission } : {}),
     };
     const readAccepted = async () => {
       const loaded = await storage.execute({ operation: 'get', runId });
@@ -425,20 +426,55 @@ it('publishes the admitted requester’s QA suite through GitHub and edits its c
   expect(kit.provider.statuses.get(askHead)).toMatchObject({ state: 'failure' });
   expect(kit.provider.writes.slice(6)).toMatchObject([{ operation: 'status' }, { operation: 'edit', id: 'comment-1' }]);
 
-  const signedHead = commit('Foreign enrolled requester');
-  kit.provider.setHead(signedHead);
-  const signed = await run(signedHead, requester, true, false, requester, true, false, true);
-  await expect(signed.readRun()).resolves.toMatchObject({ acceptedContext: {
-    pullRequestPublication: { phase: 'source', code: 'pull_request_approval_replay_unavailable' },
-  } });
-  expect(kit.asks).toHaveLength(2);
-  expect(kit.provider.writes).toHaveLength(8);
-
   const forkHead = commit('Fork checked after admission');
   kit.provider.setHead(forkHead);
   await run(forkHead, requester, true, false, requester, false, true);
   expect(kit.asks.map(ask => ask.qualifiedActionId.split('/actions/')[1])).toEqual([status, status]);
   expect(kit.provider.statuses.get(forkHead)).toMatchObject({ state: 'success' });
+}, 120_000);
+
+it('posts a member’s suite from another person’s computer through the member’s own GitHub connection', async () => {
+  const { commit, diagnostics, kit, noSourceRequester, requester, run } = await pullRequestPublicationFixture();
+  const refused = { acceptedContext: { pullRequestPublication: { phase: 'source', code: 'pull_request_approval_replay_unavailable' } } };
+  const head = commit('Suite on a shared computer');
+  kit.provider.setHead(head);
+  const red = await run(head, requester, false, false, requester, false, false, 'full');
+  expect(kit.provider.writes.map(write => write.operation), JSON.stringify({ diagnostics, invocations: kit.invocations }))
+    .toEqual(['status', 'status', 'create']);
+  expect(kit.provider.statuses.get(head)).toMatchObject({ state: 'failure', target_url: expect.stringContaining(red.runId) });
+  await expect(red.readRun()).resolves.not.toHaveProperty('acceptedContext.pullRequestPublication');
+
+  // The first attempt ends between the settlement and the post; coordinating the settled Run again posts once.
+  const restartHead = commit('Restart before the final post');
+  kit.provider.setHead(restartHead);
+  const restarted = await run(restartHead, requester, true, true, requester, false, false, 'full');
+  expect(kit.provider.writes.slice(3)).toMatchObject([{ operation: 'status' }, { operation: 'status' }, { operation: 'edit', id: 'comment-1' }]);
+  expect(kit.provider.statuses.get(restartHead)).toMatchObject({ state: 'success' });
+  await restarted.replay();
+  expect(kit.provider.writes).toHaveLength(6);
+  expect(kit.provider.comments.size).toBe(1);
+
+  const disconnectedHead = commit('Member without a GitHub connection');
+  kit.provider.setHead(disconnectedHead);
+  const disconnected = await run(disconnectedHead, noSourceRequester, true, false, noSourceRequester, false, false, 'full');
+  await expect(disconnected.readRun()).resolves.toMatchObject({ acceptedContext: {
+    pullRequestPublication: { phase: 'source', code: 'sourceUnavailable' },
+  } });
+
+  const askHead = commit('Trigger configured to ask');
+  kit.provider.setHead(askHead);
+  await expect((await run(askHead, requester, true, false, requester, true, false, 'full')).readRun()).resolves.toMatchObject(refused);
+
+  const invocationsBefore = kit.invocations.length;
+  const restrictedHead = commit('Restricted computer');
+  kit.provider.setHead(restrictedHead);
+  await expect((await run(restrictedHead, requester, true, false, requester, false, false, 'restricted')).readRun()).resolves.toMatchObject(refused);
+  expect(kit.invocations).toHaveLength(invocationsBefore);
+
+  expect(kit.asks).toHaveLength(0);
+  expect(kit.provider.writes).toHaveLength(6);
+  expect(kit.invocations.every(call => call.accountId !== accountId)).toBe(true);
+  expect(new Set(kit.provider.stub.materializations.map(value => value.account?.accountId))).toEqual(new Set([CONFIGURED_ACCOUNT.accountId]));
 }, 120_000);
 
 it.each([undefined, 'none', 'failed', 'all'] as const)('shows pictures of a suite on its pull request as far as it allows them (%s)', async pictures => {
@@ -479,7 +515,7 @@ it.each(['approve', 'reject'] as const)('looks for a repair once when the person
   const { commit, kit, requester, run } = await pullRequestPublicationFixture();
   const head = commit('Missing control while GitHub waits for an answer');
   kit.provider.setHead(head);
-  const red = await run(head, requester, false, false, requester, true, false, false, true);
+  const red = await run(head, requester, false, false, requester, true, false, undefined, true);
   expect(kit.asks).toHaveLength(1);
   expect(kit.provider.writes).toEqual([]);
   await red.replay();
@@ -505,7 +541,7 @@ it.each([
     const { commit, kit, requester, run } = await pullRequestPublicationFixture();
     const head = commit(`Missing control in ${source}`);
     kit.provider.setHead(head);
-    const red = await run(head, requester, false, restart, requester, false, needsReview, false, true, checksOrigin);
+    const red = await run(head, requester, false, restart, requester, false, needsReview, undefined, true, checksOrigin);
     expect(kit.asks).toHaveLength(0);
     expect(red.repairHandoffs).toHaveLength(searches);
   },

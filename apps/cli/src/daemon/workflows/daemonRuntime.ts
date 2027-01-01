@@ -757,7 +757,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         }
       };
       const preparePullRequestPublication = createWorkflowPullRequestPublisher({
-        webappUrl: configuration.webappUrl, serverId, prepare: actionExecutor.prepare,
+        webappUrl: configuration.webappUrl, serverId, prepare: actionExecutor.prepare, restricted: pressed !== undefined,
         note: (runId, code) => logger.warnLocalFile('[WORKFLOW] Pull request publication failed', { runId, code }),
         buildContext: publication => buildActionContext(workflowRunFollowUpActionExecution(publication)),
       });

@@ -504,7 +504,7 @@ it.each(['follow-up', 'renewal', 'kilo', 'acp', 'acp-failure', 'external', 'fore
   await coordinating?.catch(() => undefined);
 }, 120_000);
 
-it.each(['direct', 'held', 'refused', 'full token', 'limited token', 'CI token'] as const)('hands a settled red suite to the real repair start before disposing the claimed requester (%s)', async scenario => {
+it.each(['direct', 'held', 'refused', 'shared', 'full token', 'limited token', 'CI token'] as const)('hands a settled red suite to the real repair start before disposing the claimed requester (%s)', async scenario => {
   const { randomUUID } = await import('node:crypto');
   const { deriveServerIdFromUrl } = await import('@/server/serverId');
   const { logger } = await import('@/ui/logger');
@@ -520,9 +520,9 @@ it.each(['direct', 'held', 'refused', 'full token', 'limited token', 'CI token']
   const { setActionApprovalOverride, normalizeActionsSettingsV1 } = await import('@happier-dev/protocol/actions/actionSettings');
   const { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
   const accountId = 'repair-requester';
-  const fromPullRequest = scenario === 'held' || scenario === 'refused';
+  const fromPullRequest = scenario === 'held' || scenario === 'refused' || scenario === 'shared';
   const byToken = scenario === 'full token' || scenario === 'limited token' || scenario === 'CI token';
-  const custodianAccountId = fromPullRequest || byToken ? accountId : 'repair-custodian';
+  const custodianAccountId = scenario !== 'shared' && (fromPullRequest || byToken) ? accountId : 'repair-custodian';
   const signIn = (id: string) => ({
     token: `e30.${Buffer.from(JSON.stringify({ sub: id,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`,
@@ -564,7 +564,7 @@ it.each(['direct', 'held', 'refused', 'full token', 'limited token', 'CI token']
   const runId = randomUUID();
   const definitionId = randomUUID();
   const searchRunId = workflowLocatorRepairSearchRunIdV1(runId);
-  const github = fromPullRequest ? await createWorkflowPullRequestPublicationTestkit(accountId, machineId) : undefined;
+  const github = fromPullRequest ? await createWorkflowPullRequestPublicationTestkit(accountId, machineId, custodianAccountId) : undefined;
   const terminalResponse = Promise.withResolvers<void>();
   let terminalAttempts = 0;
   let pullRequest: ReturnType<typeof buildWorkflowPullRequestAutomationFixture> | undefined;
@@ -616,7 +616,7 @@ it.each(['direct', 'held', 'refused', 'full token', 'limited token', 'CI token']
     WorkflowDefinitionV1Schema.parse({ version: 1, purpose: 'test', defaults: { permissionMode: 'yolo' }, blocks })] as const));
   const definition = WorkflowDefinitionV1Schema.parse({
     version: 1, purpose: 'suite',
-    ...(pullRequest ? { pullRequests: { status: true, comment: 'off' } } : {}),
+    ...(pullRequest ? { pullRequests: { status: true, ...(scenario === 'shared' ? {} : { comment: 'off' as const }) } } : {}),
     defaults: { permissionMode: 'yolo', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.kilo', localId: 'kilo' } } },
     blocks: [...children.keys()].map((workflowRef, i) => ({
       kind: 'workflow', id: `test-${i}`, workflowRef, input: {}, onFailure: { then: 'continue' },
@@ -839,14 +839,16 @@ it.each(['direct', 'held', 'refused', 'full token', 'limited token', 'CI token']
   expect(readInstallationIdentityIfExistsSync()?.installationId).toBe(h.f.installation.installationId);
   expect(config.configuration.activeServerId).toBe(serverId);
   await worker.resume();
-  const binding = { happyHomeDir: config.configuration.happyHomeDir, scopeId: runId,
+  // A trigger keeps its person's sign-in on somebody else's computer under its own id.
+  const requesterScopeId = scenario === 'shared' && pullRequest ? pullRequest.triggerId : runId;
+  const binding = { happyHomeDir: config.configuration.happyHomeDir, scopeId: requesterScopeId,
     serverId, machineId, installationId: h.f.installation.installationId, homeServerIdentityId };
   await retainWorkflowRequesterCredentials({ ...binding, credentials,
     attribution: { serverId: binding.serverId, accountId, machineId, installationId: binding.installationId }, machineAdmission,
   });
   worker.handleServerUpdate({ id: 'workflow-repair-wake', seq: 1, createdAt: Date.now(), body: {
     t: 'automation-run-updated', runId, automationId: pullRequest?.automationId ?? null, state: 'queued', attempt: 0, scheduledAt: Date.now(), startedAt: null,
-    finishedAt: null, updatedAt: Date.now(), machineId: null, targetMachineId: machineId, requesterScope: { kind: 'workflow_trigger', id: runId },
+    finishedAt: null, updatedAt: Date.now(), machineId: null, targetMachineId: machineId, requesterScope: { kind: 'workflow_trigger', id: requesterScopeId },
   } });
   let result: unknown;
   void coordination.promise.then(outcome => { result = outcome; }, error => { result = error; });
@@ -902,6 +904,14 @@ it.each(['direct', 'held', 'refused', 'full token', 'limited token', 'CI token']
   expect(recovered).toMatchObject({ state: 'failed', reason: 'workflow_tests_failed' });
   if (recovered && 'followUps' in recovered) await recovered.followUps;
   if (github) expect(terminalAttempts).toBe(scenario === 'refused' ? 2 : 1);
+  if (github && scenario === 'shared') {
+    // A Stop waits for the final status, and the computer's owner never lends a connection.
+    expect(red.run().hasCleanup).toBe(true);
+    expect(github.provider.writes.map(write => write.operation)).toEqual(['status', 'status', 'create']);
+    expect(github.asks).toHaveLength(0);
+    expect(new Set(github.invocations.map(call => call.accountId))).toEqual(new Set([accountId]));
+    expect(new Set(github.provider.stub.materializations.map(value => value.account?.accountId))).toEqual(new Set(['configured-account']));
+  }
   finishAdmission.resolve();
   await vi.waitFor(() => {
     expect(search.acceptedEnvelope()).not.toBeNull();

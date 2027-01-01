@@ -75,9 +75,12 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
   buildContext: (publication: WorkflowPullRequestPublication) => Promise<ActionExecutorContext>;
   prepare: ReturnType<typeof createActionExecutor>['prepare'];
   note: (runId: string, code: string) => void;
+  /** This computer holds no sign-in of the Run's requester, only its own. */
+  restricted: boolean;
 }>) {
   return (publication: WorkflowPullRequestPublication, sendPending: boolean): WorkflowPullRequestPublicationHandle => {
-    const { run, accepted, target } = publication;
+    const { run, accepted, target, machineAdmission } = publication;
+    const onOtherComputer = machineAdmission !== undefined && machineAdmission.actorAccountId !== machineAdmission.custodianAccountId;
     let diagnostic: WorkflowPullRequestPublicationDiagnosticV1 | undefined;
     let finishing = false;
     const record = (phase: WorkflowPullRequestPublicationDiagnosticV1['phase'], code: string) => {
@@ -86,18 +89,14 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
       diagnostic = parsed.success ? parsed.data : { phase, code: 'pull_request_publication_unavailable' };
     };
     const prepareSource = async () => {
-      // The Home's signed step effect requires an active Run and cannot spend this publication after settlement.
-      const foreign = (admission: Readonly<{ actorAccountId: string; custodianAccountId: string }> | undefined) =>
-        admission && admission.actorAccountId !== admission.custodianAccountId;
-      if (foreign(publication.machineAdmission)) {
+      if (onOtherComputer && deps.restricted) {
         record('source', 'pull_request_approval_replay_unavailable');
         return;
       }
       const context = await deps.buildContext(publication);
-      const machineAdmission = context.admittedHostWorkflowRequester ?? context.machineAdmission;
       const signedPrincipal = context.externalActionExecutionAuthorization?.binding;
-      if (foreign(machineAdmission)
-        || (signedPrincipal && signedPrincipal.accountId !== signedPrincipal.custodianAccountId)) {
+      // Home accepts a signed step effect only while its Run is active, so it can't carry the final post.
+      if (signedPrincipal && signedPrincipal.accountId !== signedPrincipal.custodianAccountId) {
         record('source', 'pull_request_approval_replay_unavailable');
         return;
       }
@@ -167,11 +166,16 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
       };
       const call = async (localId: string, input: unknown, schema: typeof github.GithubCheckStatusResultV1Schema | typeof github.GithubCheckCommentResultV1Schema) => {
         try {
-          const response = await invoke({ pluginId, localId }, input, !finished
+          const response = await invoke({ pluginId, localId }, input, !finished || onOtherComputer
             ? { ...context, omitWorkflowPendingStatusIfApprovalRequired: true }
             : context);
           if (!response.ok) {
-            if (!finished && response.errorCode === 'workflow_pending_status_requires_approval') return;
+            if (response.errorCode === 'workflow_pending_status_requires_approval') {
+              // Another person's computer can't carry out the answer to an Ask after the Run.
+              if (!onOtherComputer) return;
+              if (finished) return note('pull_request_approval_replay_unavailable');
+              return record('source', 'pull_request_approval_replay_unavailable');
+            }
             return note(response.errorCode);
           }
           // The ordinary Action owner can return an approval receipt while it owns the review.

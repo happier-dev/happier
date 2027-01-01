@@ -4674,7 +4674,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         // A Stop must return here for a final status, just as it does for authored cleanup.
         hasCleanup: hasCleanup || (admittedPullRequest !== undefined
           && params.preparePullRequestPublication !== undefined
-          && (!claim.machineAdmission || claim.machineAdmission.actorAccountId === claim.machineAdmission.custodianAccountId)
+          && (claim.machineAdmission?.actorAccountId === claim.machineAdmission?.custodianAccountId
+            || !params.execution.enrolledRunAdmission?.pressed)
           && canPublishPendingWorkflowPullRequestStatus(created.snapshot)),
         sourceArtifactId,
         ...(repositoryWorkflowLookupKey === undefined ? {} : { repositoryWorkflowLookupKey }),
