@@ -83,6 +83,7 @@ describe('browser locator resolution', () => {
       querySelector(selector: string): FakeEl | null;
     };
     let queryAllCalls = 0;
+    let previousSiblingReads = 0;
     const all: FakeEl[] = [];
     const doc = {
       getElementById(id: string) { return all.find(n => n.id === id) ?? null; },
@@ -107,7 +108,7 @@ describe('browser locator resolution', () => {
         children: [],
         childNodes: [],
         parentElement: parent,
-        previousElementSibling: prev,
+        get previousElementSibling() { previousSiblingReads += 1; return prev; },
         nextElementSibling: null,
         ownerDocument: doc,
         getAttribute(name: string) {
@@ -153,6 +154,7 @@ describe('browser locator resolution', () => {
     expect(safeBrowserElementReference(refs[0]!, () => false)).toBe(`read-only=${refs[0]!.position}`);
     // Only the initial document.querySelectorAll('*') scan should run — zero per-element uniqueness scans.
     expect(queryAllCalls).toBe(1);
+    expect(previousSiblingReads).toBeLessThanOrEqual(refs.length);
   });
 
   it('compiles strict non-DOM structural callers and retains real DOM element subtypes', async () => {

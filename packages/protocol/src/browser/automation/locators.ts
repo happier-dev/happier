@@ -477,24 +477,29 @@ export function resolveBrowserLocatorElements<E extends BrowserLocatorElement>(l
 
 /** Structural CSS positions for page reads, committed picks, and hover descriptions. */
 export const BROWSER_ELEMENT_POSITION_RUNTIME = `
-  function selectorPathFor(node, { maxDepth = Infinity, uniquelyNames } = {}) {
+  function selectorPathFor(node, { maxDepth = Infinity, uniquelyNames, positions } = {}) {
     var parts = [];
     var candidate = '';
     var current = node;
     while (current && current.nodeType === 1 && parts.length < maxDepth) {
       var tagName = String(current.tagName || '').toLowerCase();
       if (!tagName) break;
-      var index = 1;
-      var sibling = current;
-      while ((sibling = sibling.previousElementSibling)) {
-        if (String(sibling.tagName || '').toLowerCase() === tagName) index += 1;
+      var position = positions?.get(current);
+      var index = position?.ordinal ?? 1;
+      if (!position) {
+        var sibling = current;
+        while ((sibling = sibling.previousElementSibling)) {
+          if (String(sibling.tagName || '').toLowerCase() === tagName) index += 1;
+        }
       }
       var indexedTag = tagName + ':nth-of-type(' + index + ')';
       parts.unshift(indexedTag);
       if (uniquelyNames) {
-        var hasSameTagSibling = index > 1;
-        for (var next = current.nextElementSibling; next && !hasSameTagSibling; next = next.nextElementSibling) {
-          hasSameTagSibling = String(next.tagName || '').toLowerCase() === tagName;
+        var hasSameTagSibling = position ? position.group.count > 1 : index > 1;
+        if (!position) {
+          for (var next = current.nextElementSibling; next && !hasSameTagSibling; next = next.nextElementSibling) {
+            hasSameTagSibling = String(next.tagName || '').toLowerCase() === tagName;
+          }
         }
         var part = hasSameTagSibling ? indexedTag : tagName;
         candidate = candidate ? part + ' > ' + candidate : part;
@@ -553,6 +558,9 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
       const out = [];
       const byIdentity = new Map();
       const anchorIndex = arguments.length < 2 ? { idOwner: new Map(), testIdOwner: new Map() } : undefined;
+      // A full document query supplies every sibling in tree order.
+      const positions = anchorIndex ? new Map() : undefined;
+      const siblingGroups = new Map();
       const scopeSelector = 'tr,[role="row"],li,article,[role="listitem"],[role="article"],section,fieldset,[role="region"],[role="group"]';
       const projectedSelector = 'a,button,input,select,textarea,[role],h1,h2,h3,[aria-label]';
       const interactiveRole = /^(?:button|checkbox|combobox|link|listbox|menuitem|menuitemcheckbox|menuitemradio|option|radio|scrollbar|searchbox|slider|spinbutton|summary|switch|tab|textbox|treeitem)$/u;
@@ -569,6 +577,22 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
           if (el.id) anchorIndex.idOwner.set(el.id, anchorIndex.idOwner.has(el.id) ? null : el);
           const tid = el.getAttribute?.('data-testid');
           if (tid) anchorIndex.testIdOwner.set(tid, anchorIndex.testIdOwner.has(tid) ? null : el);
+        }
+        if (positions) {
+          const parent = el.parentElement;
+          let groups = siblingGroups.get(parent);
+          if (!groups) {
+            groups = new Map();
+            siblingGroups.set(parent, groups);
+          }
+          const tag = String(el.tagName || '').toLowerCase();
+          let group = groups.get(tag);
+          if (!group) {
+            group = { count: 0 };
+            groups.set(tag, group);
+          }
+          group.count += 1;
+          positions.set(el, { ordinal: group.count, group });
         }
         const entry = projected.get(el);
         const role = entry?.role ?? readRole(el);
@@ -624,7 +648,7 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
           : '';
         const anchor = own || (!semantic && !context && !entry.placeOnly && interactiveRole.test(role) ? stableScopeIdentity(el, scopeSelector, anchorIndex) : null);
         const selector = semantic || anchor?.selector;
-        const position = selector ? selectorPathFor(el) : selectorPathFor(el, { uniquelyNames });
+        const position = selectorPathFor(el, { positions, uniquelyNames: selector ? undefined : uniquelyNames });
         return { el, role, name, context, selector, position, anchorValue: anchor?.value, repeated };
       });
     }
