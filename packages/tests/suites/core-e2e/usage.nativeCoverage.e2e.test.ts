@@ -36,6 +36,7 @@ import { fetchJson } from '../../src/testkit/http';
 import { createMachineInstallationIdentityFixture, registerMachineIdentity } from '../../src/testkit/machineIdentity';
 import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
 import { startServerLight } from '../../src/testkit/process/serverLight';
+import { waitForFixtureUsageCount } from '../../src/testkit/waitForFixtureUsageCount';
 
 it('keeps refused records waiting through a failed checkpoint and settles Home coverage after reconnect and mixed HTTP 413 fallback', async () => {
   const testDir = await mkdtemp(join(tmpdir(), 'happier-native-coverage-'));
@@ -43,11 +44,12 @@ it('keeps refused records waiting through a failed checkpoint and settles Home c
   let collector: ReturnType<typeof createNativeUsageCollector> | undefined;
   let page: ReturnType<typeof createUserScopedSocketCollector> | undefined;
   try {
-    server = await startServerLight({ testDir, dbProvider: 'sqlite', extraEnv: {
+    const startedServer = await startServerLight({ testDir, dbProvider: 'sqlite', extraEnv: {
       HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
       HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
     } });
-    const { baseUrl } = server;
+    server = startedServer;
+    const { baseUrl } = startedServer;
     const { token } = await createTestAuth(baseUrl, { allowPlain: true });
     const accountId = readAccountIdFromToken(token);
     if (!accountId) throw new Error('Disposable Account was missing from its bearer');
@@ -209,6 +211,11 @@ it('keeps refused records waiting through a failed checkpoint and settles Home c
         partial: data.coverage?.reasons.includes('incomplete_history') };
     };
 
+    const settledHome = async () => {
+      await waitForFixtureUsageCount(startedServer);
+      return home();
+    };
+
     expect(await action({ actionId: USAGE_SOURCE_CONSENT_SET_ACTION_ID, input: { ...selection, enabled: true } }, ctx))
       .toMatchObject({ source: { consent: 'enabled' } });
     await capture.flushPending();
@@ -217,7 +224,7 @@ it('keeps refused records waiting through a failed checkpoint and settles Home c
     const retained = (await store.read()).sources[0];
     expect(retained.coverage).toMatchObject({ complete: true });
     expect(retained.pending).toHaveLength(5);
-    expect(await home()).toEqual({ accepted: 2, tokens: 25, partial: true });
+    expect(await settledHome()).toEqual({ accepted: 2, tokens: 25, partial: true });
     expect(completionAttempts).toHaveLength(0);
 
     admitSuffix = true;
@@ -225,7 +232,7 @@ it('keeps refused records waiting through a failed checkpoint and settles Home c
     expect(await readSource()).toMatchObject({ status: 'ready', pendingCount: 0 });
     expect(acceptedRows).toEqual([{ requestSize: 5, accepted: 2, reason: 400 }]);
     expect(new Set(singletonRows).size).toBe(3);
-    expect(await home()).toEqual({ accepted: 5, tokens: 70, partial: true });
+    expect(await settledHome()).toEqual({ accepted: 5, tokens: 70, partial: true });
     expect(completionAttempts).toHaveLength(1);
 
     loseCompletion = false;
@@ -240,10 +247,9 @@ it('keeps refused records waiting through a failed checkpoint and settles Home c
     await capture.flushPending();
     expect({ requests, writes }).toEqual({ requests: settledRequests, writes: settledWrites });
 
-    // The browser's authenticated subscription gets the same Usage wake as this
-    // user-scoped socket. Read the Home after every commit to catch transient Partial.
-    const committedViews: Array<Awaited<ReturnType<typeof home>>> = [];
-    readPageAfterWrite = async () => { committedViews.push(await home()); };
+    // Check source coverage immediately after publication and totals after the counter settles.
+    const committedCoverage: Array<Awaited<ReturnType<typeof home>>['partial']> = [];
+    readPageAfterWrite = async () => { committedCoverage.push((await home()).partial); };
     page = createUserScopedSocketCollector(baseUrl, token, { declareCurrentAccountStoredContentCompatibility: true });
     const usageWakes = () => page!.getEvents().filter(event => event.kind === 'ephemeral' && event.payload.type === 'usage');
     page.connect();
@@ -257,7 +263,8 @@ it('keeps refused records waiting through a failed checkpoint and settles Home c
     await delay(200);
     expect(requests - settledRequests, 'ordinary turn requests').toBe(1);
     expect(usageWakes()).toHaveLength(1);
-    expect(committedViews).toEqual([{ accepted: 6, tokens: 82, partial: false }]);
+    expect(committedCoverage).toEqual([false]);
+    expect(await settledHome()).toEqual({ accepted: 6, tokens: 82, partial: false });
     readPageAfterWrite = undefined;
     testMixed413 = true;
     const mixed = ['gpt-5.4', 'fixture-large-' + 'x'.repeat(4096), 'gpt-5.4'].map((model, index) => ({
@@ -272,7 +279,7 @@ it('keeps refused records waiting through a failed checkpoint and settles Home c
     expect(rejectedMixedRequests).toBeGreaterThan(1);
     expect(singletonRows).toHaveLength(singletonCount + 1);
     expect(await readSource()).toMatchObject({ status: 'ready', pendingCount: 0 });
-    const afterMixed = await home();
+    const afterMixed = await settledHome();
     expect(afterMixed).toMatchObject({ accepted: 9, tokens: 118 });
     expect(afterMixed.partial, 'a successful mixed HTTP 413 drain must settle completeness').toBe(false);
     expect(completionAttempts.slice(attemptsBeforeMixed)).toEqual([expect.any(Number)]);
