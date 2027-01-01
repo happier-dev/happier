@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { connectedMetadataSourceNeedsCleanupV1, loadConnectedMetadataCatalogV1, type ConnectedMetadataLoadInputV1 } from './connectedMetadataCatalogV1.js';
-import type { ConnectedPresentationRowReadResponseV1Schema } from './connectedAccountPresentationRowsV1.js';
+import { openConnectedPresentationContentV1, sealConnectedPresentationContentV1, type ConnectedPresentationRecordV1,
+    type ConnectedPresentationRowReadResponseV1Schema } from './connectedAccountPresentationRowsV1.js';
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 
 const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
 const subject = { kind: 'account' as const, account: { service, accountId: 'default' } };
@@ -181,6 +183,43 @@ describe('connected metadata catalog destination authority', () => {
         expect(raw).toEqual({ unrelatedPreference: true });
         await load();
         expect(inventoryReads).toBe(1);
+    });
+
+    it.each(['plain', 'e2ee'] as const)('takes the names typed in 0.2 over once in a %s Account whose Settings hold no labels', async mode => {
+        const material = mode === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
+        const typed = { kind: 'account' as const, account: { service, accountId: 'fixture-alpha' } };
+        let row: ReturnType<typeof ConnectedPresentationRowReadResponseV1Schema.parse> = { status: 'absent' };
+        let inventory: 'offline' | 'answers' = 'offline';
+        const written: ConnectedPresentationRecordV1[] = [];
+        const load = () => loadConnectedMetadataCatalogV1({ ...input(), mode, material, readPresentationRow: async () => row, transfer: {
+            readSourceSnapshot: async () => ({ raw: { unrelatedPreference: true }, version: 12 }),
+            readInventory: async () => {
+                if (inventory === 'offline') throw new Error('offline');
+                return { entities: [subject, typed], agents: [] };
+            },
+            initializePresentation: async ({ record }) => {
+                written.push(record);
+                row = { status: 'present', revision: 1, content: sealConnectedPresentationContentV1({ record, mode, material,
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) }) };
+                return { status: 'updated', revision: 1, cursor: 1 };
+            },
+            initializeAcknowledgements: async () => { throw new Error('Deleted authority must not be reseeded'); },
+            replaceSource: async () => { throw new Error('Nothing to remove from Settings'); },
+            normalizeHistory: async () => ({ status: 'complete' }),
+        } });
+        // Without the account list the names are not known yet: an empty row would lose them for good.
+        expect((await load()).presentation).toMatchObject({ status: 'partial', revision: 'absent', diagnostics: [{ reason: 'inventory-unavailable' }] });
+        expect(written).toEqual([]);
+        inventory = 'answers';
+        const names = { v: 1, entries: [{ v: 1, subject: typed, label: 'fixture-alpha' }] };
+        expect((await load()).presentation).toMatchObject({ status: 'ready', revision: 1, entries: names.entries });
+        if (row.status !== 'present') throw new Error('Expected a stored row');
+        expect(openConnectedPresentationContentV1({ mode, material, content: row.content })).toEqual({ status: 'opened', record: names });
+        // A name given or taken away in 0.3 stays as it is at every later start.
+        row = { status: 'present', revision: 2, content: sealConnectedPresentationContentV1({ record: { v: 1, entries: [] }, mode, material,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) }) };
+        expect((await load()).presentation).toMatchObject({ status: 'ready', revision: 2, entries: [] });
+        expect(written).toHaveLength(1);
     });
 
     it('preserves sensitive row denial separately from transient transport failure and independent acknowledgement authority', async () => {

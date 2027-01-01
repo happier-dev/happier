@@ -169,11 +169,30 @@ function buildLegacyConnectedMetadataCandidates(raw: Readonly<Record<string, unk
     }
     return { labelCandidates, acknowledgementCandidates };
 }
+/** 0.3 always makes an account's id itself: a random UUID in the App, one behind `ca_` on a computer. */
+const MADE_ACCOUNT_ID = /^(?:ca_)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+/**
+ * 0.2 asked for a short word when an account was added, stored it as the account's id and showed it as its name.
+ * Only `default` and the ids 0.3 makes were never typed by a person.
+ */
+function readTypedAccountNameFrom02(subject: QualifiedConnectedEntityRef): string | null {
+    if (subject.kind !== 'account' || readStoredBuiltInLegacyConnectedServiceId(subject.account.service) === null) return null;
+    const { accountId } = subject.account;
+    return accountId === 'default' || MADE_ACCOUNT_ID.test(accountId) ? null : accountId;
+}
 export function readLegacyConnectedMetadataV1(raw: unknown, inventory: LegacyConnectedMetadataInventoryV1): LegacyConnectedMetadataResultV1 {
     const diagnostics: ConnectedMetadataDiagnosticV1[] = [];
     if (!objectRecord(raw)) return { status: 'partial', presentation: { v: 1, entries: [] }, acknowledgements: { v: 1, entries: [] }, diagnostics: [{ root: 'accountSettings', reason: 'invalid-stored-content' }] };
     const { labelCandidates, acknowledgementCandidates } = buildLegacyConnectedMetadataCandidates(raw, inventory, diagnostics);
     const labels = readQualifiedLegacyValues<QualifiedConnectedEntityRef, string>({ raw, root: CONNECTED_PRESENTATION_SOURCE_ROOTS_V1[0], candidates: labelCandidates, kind: 'string', diagnostics });
+    const named = new Map(labels.filter(entry => entry.value.trim()).map(entry => [connectedEntitySubjectKeyV1(entry.subject), { subject: entry.subject, label: entry.value }]));
+    for (const entity of inventory.entities) {
+        const parsed = QualifiedConnectedEntityRefSchema.safeParse(entity);
+        const label = parsed.success ? readTypedAccountNameFrom02(parsed.data) : null;
+        if (!parsed.success || !label) continue;
+        const key = connectedEntitySubjectKeyV1(parsed.data);
+        if (!named.has(key)) named.set(key, { subject: parsed.data, label });
+    }
     const acknowledgements: ConnectedAcknowledgementEntryV1[] = readQualifiedLegacyValues<QualifiedAcknowledgementSubject, boolean>({ raw, root: CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1[0], candidates: acknowledgementCandidates, kind: 'boolean', diagnostics })
         .map(entry => ({ v: 1, subject: entry.subject, acknowledged: entry.value }));
     const warningRoot = CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1[1];
@@ -195,7 +214,7 @@ export function readLegacyConnectedMetadataV1(raw: unknown, inventory: LegacyCon
             if (Object.keys(warnings).some(key => key !== 'global' && key !== 'perMachine')) diagnostics.push({ root: warningRoot, reason: 'unknown-stored-fields' });
         }
     }
-    return { status: diagnostics.length ? 'partial' : 'ready', presentation: { v: 1, entries: labels.map(entry => ({ v: 1, subject: entry.subject, label: entry.value })) },
+    return { status: diagnostics.length ? 'partial' : 'ready', presentation: { v: 1, entries: [...named.values()].map(entry => ({ v: 1, ...entry })) },
         acknowledgements: { v: 1, entries: acknowledgements }, diagnostics };
 }
 export function removeLegacyConnectedMetadataSubjectV1(input: Readonly<{ raw: Readonly<Record<string, unknown>>; inventory: LegacyConnectedMetadataInventoryV1; subject: QualifiedConnectedEntityRef }>): Readonly<{ raw: Readonly<Record<string, unknown>>; diagnostics: readonly ConnectedMetadataDiagnosticV1[] }> {

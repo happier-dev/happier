@@ -186,7 +186,7 @@ it.each(['ready', 'first-row'] as const)('sets and clears a monthly subscription
   const previous = storage.getState();
   const accountId = 'subscription-price';
   const http = createHomeHubArtifactHttpBoundary(accountId);
-  const connectedAccount = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'personal' };
+  const connectedAccount = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'default' };
   const bodies: unknown[] = [];
   let record: ConnectedPresentationRecordV1 = { v: 1, entries: [] };
   let revision = initial === 'first-row' ? 0 : 1;

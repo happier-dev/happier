@@ -148,7 +148,8 @@ async function readConnectedMetadataCatalog(input: ConnectedMetadataLoadInputV1,
     let inventory: LegacyConnectedMetadataInventoryV1 = { entities: [], agents: [] };
     let inventoryUnavailable = false;
     const hasRetainedMetadata = [...CONNECTED_PRESENTATION_SOURCE_ROOTS_V1, ...CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1].some(root => Object.hasOwn(source.raw, root));
-    if (hasRetainedMetadata) {
+    // The first presentation row also takes the names 0.2 kept as account ids, with or without stored labels.
+    if (missingPresentation || hasRetainedMetadata) {
         try { inventory = await transfer.readInventory(); } catch { inventoryUnavailable = true; }
     }
     if (input.signal?.aborted) return unavailable('cancelled');
@@ -156,7 +157,7 @@ async function readConnectedMetadataCatalog(input: ConnectedMetadataLoadInputV1,
     const presentationDiagnostics = connectedMetadataDiagnosticsForRootsV1(retained.diagnostics, CONNECTED_PRESENTATION_SOURCE_ROOTS_V1);
     const acknowledgementDiagnostics = connectedMetadataDiagnosticsForRootsV1(retained.diagnostics, CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1);
     if (inventoryUnavailable) {
-        if (Object.hasOwn(source.raw, CONNECTED_PRESENTATION_SOURCE_ROOTS_V1[0])) presentationDiagnostics.push({ root: CONNECTED_PRESENTATION_SOURCE_ROOTS_V1[0], reason: 'inventory-unavailable' });
+        if (missingPresentation || Object.hasOwn(source.raw, CONNECTED_PRESENTATION_SOURCE_ROOTS_V1[0])) presentationDiagnostics.push({ root: CONNECTED_PRESENTATION_SOURCE_ROOTS_V1[0], reason: 'inventory-unavailable' });
         if (Object.hasOwn(source.raw, CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1[0])) acknowledgementDiagnostics.push({ root: CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1[0], reason: 'inventory-unavailable' });
     }
     const withRetainedRows = (projection: ConnectedMetadataCatalogV1, presentationFailure?: string,

@@ -148,6 +148,23 @@ describe('connected Account presentation and acknowledgement authority', () => {
         expect(removeLegacyConnectedMetadataSubjectV1({ raw, inventory: stored, subject: named }).raw.connectedServicesProfileLabelByKey).toEqual({});
     });
 
+    it('names an account by the word typed in 0.2 unless the person gave it a label', () => {
+        const ref = (accountId: string, of = service) => ({ kind: 'account' as const, account: { service: of, accountId } });
+        const github = { pluginId: 'happier.scm.forge.github', localId: 'github-account' };
+        const entities = [ref('fixture-alpha'), ref('renamed'), ref('blank'), ref('first', github), ref('default'),
+            ref('ca_0b8f6a52-3c1d-4e7f-9a20-5d6c7b8a9f01'), ref('0b8f6a52-3c1d-4e7f-9a20-5d6c7b8a9f01'),
+            ref('typed', { pluginId: 'acme.tools', localId: 'acme' }), group];
+        const result = readLegacyConnectedMetadataV1({ connectedServicesProfileLabelByKey: {
+            'openai-codex/renamed': 'My label', 'openai-codex/blank': ' ' } }, { entities, agents: [] });
+        expect(result.status).toBe('ready');
+        expect(projectConnectedPresentationLabelsV1(result.presentation)).toEqual({
+            'happier.agent.codex%2Fopenai-codex/fixture-alpha': 'fixture-alpha',
+            'happier.agent.codex%2Fopenai-codex/renamed': 'My label',
+            'happier.agent.codex%2Fopenai-codex/blank': 'blank',
+            'happier.scm.forge.github%2Fgithub-account/first': 'first',
+        });
+    });
+
     it('refuses an ambiguous legacy address instead of splitting punctuation', () => {
         const collision = { kind: 'account' as const, account: { service, accountId: 'folder%2Faccount' } };
         const other = { kind: 'account' as const, account: { service, accountId: 'folder/account' } };

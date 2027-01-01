@@ -69,4 +69,27 @@ describe('captured Account connected-service Action inventory', () => {
             await home.reset();
         }
     });
+
+    it('names an account from 0.2 by the word typed there, although its Settings hold no label', async () => {
+        const home = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(home);
+        setRuntimeFetch(home.request);
+        const target = await home.addHome({ name: 'Upgraded Home', serverUrl: 'https://inventory-upgraded.test',
+            accountId: 'upgraded-owner', currentAccount: true });
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        home.answer(target, '/v1/account/profile', { body: { ...profileDefaults, id: 'upgraded-owner',
+            connectedAccountsV4: ['default', 'fixture-alpha', 'ca_0b8f6a52-3c1d-4e7f-9a20-5d6c7b8a9f01'].map(accountId => ({
+                ref: { service, accountId }, status: 'connected', authenticationModeId: 'oauth', revisionSemantics: 'legacy_unfenced',
+                credentialRevision: null, configurationReady: false, configurationRevision: null, scopes: [] })),
+            connectedAccountGroupsV4: [] } });
+        const route = '/v1/account/entity-rows/connected-metadata';
+        home.answer(target, `GET ${route}/presentation`, { body: { status: 'absent' } });
+        home.answer(target, `POST ${route}/presentation`, { body: { status: 'updated', revision: 1, cursor: 1 } });
+        home.answer(target, `GET ${route}/acknowledgements`, { body: { status: 'deleted', revision: 1 } });
+        try {
+            const { listSpawnConnectedServicesForActions } = await import('./agentInventoryActionDeps');
+            const result = await listSpawnConnectedServicesForActions({ agentId: 'codex', serverId: target });
+            expect(result).toMatchObject({ items: [{ label: 'ChatGPT account' }, { label: 'fixture-alpha' }, { label: 'ChatGPT account 2' }] });
+        } finally { await home.reset(); }
+    });
 });
