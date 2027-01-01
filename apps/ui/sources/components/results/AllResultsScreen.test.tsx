@@ -624,7 +624,7 @@ describe('/projects/results', () => {
             expect(navigation.push).toHaveBeenLastCalledWith(reviewViewRoute(finished.reviewId, { serverId: serverId(), roundOrdinal: 1 }));
         }
         const page = await openPage({ serverId: serverId(), sessionId }, width);
-        const standing = running ? t('reviewWalkthrough.collection.statePartial') : t('reviewWalkthrough.detail.glancePartialNoFindings');
+        const standing = t('reviewWalkthrough.detail.glancePartialNoFindings');
         await vi.waitFor(() => expect(page.getTextContent()).toContain(standing));
         canOpen = !withdrawn;
         await page.pressByTestIdAsync(row(1));

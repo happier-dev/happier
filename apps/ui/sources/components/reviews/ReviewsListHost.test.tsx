@@ -34,6 +34,7 @@ import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetri
 import { AppShellColumnContext } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { WorkspaceRouteBody } from '@/app/(app)/reviews';
 import { ReviewsListHost } from './ReviewsListHost';
+import { reviewStateLabel } from '@/components/reviews/list/reviewStateLabel';
 import { reviewRowFact, ReviewRowFactText } from './list/reviewRowFact';
 import { workflowRunListWindowStoreKey } from '@/sync/store/domains/workflowRuns';
 import { findHomeHubBuiltinSection } from '@/components/hub/homeHubSections';
@@ -121,6 +122,16 @@ describe('reviewRowFact', () => {
         expect(reviewRowFact(row({}, { waitingForRequiredPerson: true }))).toEqual(
             { label: t('reviewWalkthrough.detail.glanceWaitingForRequired'), tone: 'secondary' });
         expect(reviewRowFact(row({ state: 'running', counts: { total: 0, needsDecision: 0 } }))).toBeNull();
+    });
+    it('says how an earlier round came out while a later one runs, and only its state while something is open', () => {
+        const fact = (total: number, hasOpenFinding: boolean | null, state: 'completed' | 'partial' = 'completed') => reviewRowFact(
+            row({ state: 'running', currentRoundOrdinal: 2, counts: { total, needsDecision: 0 } }), false,
+            { state, facts: { roundOrdinal: 1, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding } })?.label;
+        expect(fact(0, false)).toBe(t('reviewWalkthrough.detail.glanceNoFindings'));
+        expect(fact(0, false, 'partial')).toBe(t('reviewWalkthrough.detail.glancePartialNoFindings'));
+        expect(fact(2, false)).toBe(t('reviewWalkthrough.detail.glanceAllDecided'));
+        expect(fact(2, true)).toBe(reviewStateLabel('completed'));
+        expect(fact(2, null)).toBe(reviewStateLabel('completed'));
     });
     it('marks a failed Review as failed, with its state word and the semantic failure glyph (DESIGN-REVIEWS-OPUS-1128 D)', async () => {
         expect(reviewRowFact(row({ state: 'failed', counts: { total: 1, needsDecision: 1 } },

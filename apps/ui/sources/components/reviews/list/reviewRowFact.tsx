@@ -21,6 +21,16 @@ export type ReviewRowFact = Readonly<{
     saysState?: true;
 }>;
 
+const reviewGlanceWords = () => ({
+    running: '', failed: t('reviewWalkthrough.collection.stateFailed'),
+    noFindings: t('reviewWalkthrough.detail.glanceNoFindings'),
+    partialNoFindings: t('reviewWalkthrough.detail.glancePartialNoFindings'),
+    allDecided: t('reviewWalkthrough.detail.glanceAllDecided'),
+    requestedFromYou: t('reviewWalkthrough.detail.requestedFromYou'),
+    waitingForRequiredPerson: t('reviewWalkthrough.detail.glanceWaitingForRequired'),
+    toDecide: (count: number) => t('reviewWalkthrough.detail.glanceToDecide', { count }),
+});
+
 /**
  * A row's one fact (lab list-home): what needs the person, else how the Review came out. A failed Review says so here,
  * with the failure glyph in the failed tone; a running one says so in its state word, so it adds nothing here, unless
@@ -30,9 +40,14 @@ export type ReviewRowFact = Readonly<{
  */
 export function reviewRowFact(item: ReviewRow, waits = false, round?: AddressedRound): ReviewRowFact | null {
     if (round?.facts.changesRequested) return { label: t('reviewWalkthrough.detail.verdictChangesRequested'), tone: 'attention' };
-    // The list's participation and finding counts describe its current round only.
+    // The list's participation and finding counts describe its current round. An earlier round with nothing open
+    // still says how it came out; anything else says its state alone.
     if (round && round.facts.roundOrdinal !== item.currentRoundOrdinal) {
-        return { label: reviewStateLabel(round.state), tone: 'secondary', saysState: true };
+        const settled = round.facts.hasOpenFinding === false && round.facts.requiredRepliesSettled;
+        const sentence = settled ? projectHappierReviewGlance(undefined,
+            { state: round.state, counts: { total: item.counts.total, needsDecision: 0 } }, reviewGlanceWords())?.sentence : undefined;
+        return sentence ? { label: sentence, tone: 'secondary' }
+            : { label: reviewStateLabel(round.state), tone: 'secondary', saysState: true };
     }
     if (waits) return { label: t('inbox.needsYou'), tone: 'attention', saysState: true };
     const evidence = item.evidence;
@@ -42,15 +57,7 @@ export function reviewRowFact(item: ReviewRow, waits = false, round?: AddressedR
     }
     if (evidence?.kind === 'unknown' || evidence?.kind === 'no_access') return null;
     const state = evidence ? ('outcome' in evidence ? evidence.outcome : 'running') : item.state;
-    const glance = projectHappierReviewGlance(undefined, { ...item, state }, {
-        running: '', failed: t('reviewWalkthrough.collection.stateFailed'),
-        noFindings: t('reviewWalkthrough.detail.glanceNoFindings'),
-        partialNoFindings: t('reviewWalkthrough.detail.glancePartialNoFindings'),
-        allDecided: t('reviewWalkthrough.detail.glanceAllDecided'),
-        requestedFromYou: t('reviewWalkthrough.detail.requestedFromYou'),
-        waitingForRequiredPerson: t('reviewWalkthrough.detail.glanceWaitingForRequired'),
-        toDecide: count => t('reviewWalkthrough.detail.glanceToDecide', { count }),
-    });
+    const glance = projectHappierReviewGlance(undefined, { ...item, state }, reviewGlanceWords());
     if (!glance?.sentence) return null;
     if (glance.tone === 'failed') return { label: glance.sentence, tone: 'danger', saysState: true };
     return { label: glance.sentence, tone: glance.tone === 'attention' ? 'attention' : 'secondary' };
