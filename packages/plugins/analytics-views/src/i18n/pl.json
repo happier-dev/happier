@@ -44,7 +44,6 @@
   "plugins.analyticsViews.page.choose": "Wybierz widok danych z tablicy",
   "plugins.analyticsViews.page.opening": "Otwieranie widoku danych",
   "plugins.analyticsViews.page.openFailed": "Nie udało się otworzyć tego widoku danych",
-  "plugins.analyticsViews.page.sideChatFailed": "Nie udało się otworzyć czatu bocznego",
   "plugins.analyticsViews.page.success": "Sukces",
   "plugins.analyticsViews.page.warning": "Ostrzeżenie",
   "plugins.analyticsViews.page.error": "Błąd"

@@ -44,7 +44,6 @@
   "plugins.analyticsViews.page.choose": "Tria una vista de dades en un tauler",
   "plugins.analyticsViews.page.opening": "S’està obrint la vista de dades",
   "plugins.analyticsViews.page.openFailed": "No s’ha pogut obrir aquesta vista de dades",
-  "plugins.analyticsViews.page.sideChatFailed": "No s’ha pogut obrir el xat lateral",
   "plugins.analyticsViews.page.success": "Correcte",
   "plugins.analyticsViews.page.warning": "Avís",
   "plugins.analyticsViews.page.error": "Error"

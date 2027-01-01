@@ -44,7 +44,6 @@
   "plugins.analyticsViews.page.choose": "從看板選擇資料檢視",
   "plugins.analyticsViews.page.opening": "正在開啟資料檢視",
   "plugins.analyticsViews.page.openFailed": "無法開啟此資料檢視",
-  "plugins.analyticsViews.page.sideChatFailed": "無法開啟側邊聊天",
   "plugins.analyticsViews.page.success": "成功",
   "plugins.analyticsViews.page.warning": "警告",
   "plugins.analyticsViews.page.error": "錯誤"

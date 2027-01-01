@@ -328,7 +328,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   };
 
   // A page has no workspace. An Agent can work from the post's saved project in a Session.
-  const openAgent = async (
+  const requestAgent = async (
     task: string,
     source?: Readonly<{ id: string } | { campaign: SocialCampaign }>,
   ) => {
@@ -358,17 +358,21 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     });
   };
 
-  const [detailLaunchFailure, setDetailLaunchFailure] = useState<Readonly<{
+  const [launchFailure, setLaunchFailure] = useState<Readonly<{
     postId: string | null; execution: ReturnType<typeof projectPluginActionRejectionV1>;
   }> | null>(null);
-  const openDetailAgent = async (...args: Parameters<typeof openAgent>) => {
-    setDetailLaunchFailure(null);
+  const tryLaunch = async (postId: string | null, launch: () => Promise<unknown>) => {
+    setLaunchFailure(null);
     try {
-      await openAgent(...args);
+      await launch();
+      return true;
     } catch (error) {
-      const source = args[1];
-      setDetailLaunchFailure({ postId: source && 'id' in source ? source.id : null, execution: projectPluginActionRejectionV1(error, t) });
+      setLaunchFailure({ postId, execution: projectPluginActionRejectionV1(error, t) });
+      return false;
     }
+  };
+  const openAgent = async (task: string, source?: Parameters<typeof requestAgent>[1]) => {
+    await tryLaunch(source && 'id' in source ? source.id : null, () => requestAgent(task, source));
   };
 
   const [postingRest, setPostingRest] = useState(false);
@@ -383,7 +387,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     const parts = draftInput(remaining);
     if (remaining.some(part => part.media?.some(media => !media.artifactId))) {
       // An app page has no workspace. Resolve relative attachments from the saved project in a Session.
-      await openDetailAgent(`Review and publish the saved post with post-publish, passing scheduledPostId and startIndex ${start}.`, post);
+      await openAgent(`Review and publish the saved post with post-publish, passing scheduledPostId and startIndex ${start}.`, post);
       return;
     }
     setPostingRest(start > 0);
@@ -450,7 +454,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     })) };
     if (!project) {
       // The Session supplies a project to the same one-Automation schedule request.
-      await hostApi.openSideChat({
+      const launched = await tryLaunch(null, () => hostApi.openSideChat({
         kind: 'seed',
         record: null,
         seed: {
@@ -465,8 +469,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
             commands: [],
           },
         },
-      });
-      return { complete: false, settled, handoff: 'session' };
+      }));
+      return launched ? { complete: false, settled, handoff: 'session' } : { complete: false, settled };
     }
     const result = await composerSchedule.execute({ ...scheduleDraft, scheduledAt, project,
       ...(draft.siteId === undefined ? {} : { siteId: draft.siteId }),
@@ -576,6 +580,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     composer={{
       submit: submitDraft,
       beginSubmission: () => {
+        setLaunchFailure(null);
         composerSchedule.reset();
         composerPublish.reset();
         composerPreview.reset();
@@ -635,7 +640,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
           {...(historyFailed ? {} : { onRetry: retryFailedReads })} /> : null}
       {sitesRead?.status === 'rejected'
         ? <ErrorState layout="line" title={t('plugins.social.settings.readFailed', 'Some Social details could not be loaded')} onRetry={reloadSites} /> : null}
-      {detailLaunchFailure && isAboutOpenPost(detailLaunchFailure.postId, openPostId) && <Action.Failure execution={detailLaunchFailure.execution} />}
+      {launchFailure && isAboutOpenPost(launchFailure.postId, openPostId) && <Action.Failure execution={launchFailure.execution} />}
       {!isPluginActionConfirmationDeclined(update.execution) && <Action.Failure execution={update.execution} />}
       {publish.execution.status === 'error' && publish.execution.code === 'scheduled_parts_mismatch'
         ? <Notice tone="warning" value={t('plugins.social.publish.changedMeanwhile',
@@ -660,8 +665,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     </>}
     intents={{
       draftWithAgent: () => openAgent('Draft a social post for my review.'),
-      editWithAgent: post => openDetailAgent('Review and edit this scheduled post.', post),
-      reschedule: post => openDetailAgent('Help me reschedule this missed post.', post),
+      editWithAgent: post => openAgent('Review and edit this scheduled post.', post),
+      reschedule: post => openAgent('Help me reschedule this missed post.', post),
       rescheduleAccounts: post => {
         const row = rowsById.get(post.id);
         if (!row?.automation?.automationId) return [];
@@ -671,7 +676,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
             return account?.displayName ?? accountId;
           });
       },
-      relinkFile: post => openDetailAgent('Help me relink the missing attachment for this post.', post),
+      relinkFile: post => openAgent('Help me relink the missing attachment for this post.', post),
       nextSlot: (post, localTime, notBefore) => {
         const row = rowsById.get(post.id);
         return row ? readNextSlot(rescheduleGroup(row).map(sibling => sibling.account), localTime, notBefore, row.id) : Promise.resolve(null);
@@ -680,7 +685,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         const row = rowsById.get(post.id);
         if (!row) return false;
         if (patch.parts && findUnboundMedia(patch.parts)) {
-          await openDetailAgent(`Prepare the content digest for these exact parts, then update the scheduled post for my approval: ${JSON.stringify(draftInput(patch.parts))}`, post);
+          await openAgent(`Prepare the content digest for these exact parts, then update the scheduled post for my approval: ${JSON.stringify(draftInput(patch.parts))}`, post);
           return false;
         }
         const result = await update.execute(row.id, { ...scheduledRowOperand(row), scheduledPostId: row.id,
@@ -714,7 +719,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       },
       verifyOnProfile: post => post.attention?.kind === 'notConfirmed' && post.attention.profileUrl && hostApi.openExternalLink(post.attention.profileUrl),
       openLink: url => hostApi.openExternalLink(url),
-      replyWithAgent: (reply, post) => openDetailAgent(`Draft a reply to ${reply.id} on post ${reply.postId} for my review.`, { id: post.recordId }),
+      replyWithAgent: (reply, post) => openAgent(`Draft a reply to ${reply.id} on post ${reply.postId} for my review.`, { id: post.recordId }),
       renderPublishedMetrics: (post, narrow) => <PublishedMetrics key={`metrics:${post.account.network}:${post.account.id}:${post.id}`}
         host={hostApi} post={post} clock={clock} narrow={narrow}
         {...(analytics === 'available' ? {} : { onAddAnalytics: () => openAgent('Set up Happier Analytics for my site so Social posts show site clicks and sign-ups.') })} />,
@@ -724,7 +729,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         const project = (await projectForPost(post.recordId)) ?? projects[0];
         if (!project) {
           // No project is known here, so a Session in one schedules it; the page claims nothing until it does.
-          await openDetailAgent(`Schedule a follow-up reply with social-auto-plug-schedule, ${plug.delayMinutes} minutes after the post went out, from this post's project. Reply text: ${JSON.stringify(plug.text)}.`, { id: post.recordId });
+          await openAgent(`Schedule a follow-up reply with social-auto-plug-schedule, ${plug.delayMinutes} minutes after the post went out, from this post's project. Reply text: ${JSON.stringify(plug.text)}.`, { id: post.recordId });
           return false;
         }
         const result = await autoPlug.execute(post.recordId, { scheduledPostId: post.recordId, part: { text: plug.text }, delayMinutes: plug.delayMinutes, project });
@@ -734,7 +739,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         const result = await evergreen.execute(post.recordId, { scheduledPostId: post.recordId });
         if (result.status === 'success' || result.status === 'error') reloadHistory();
       },
-      rewordEvergreen: post => openDetailAgent('Reword this evergreen post so it reads fresh, then repost it with evergreen-queue and parts.', { id: post.recordId }),
+      rewordEvergreen: post => openAgent('Reword this evergreen post so it reads fresh, then repost it with evergreen-queue and parts.', { id: post.recordId }),
       renderPublishedReplies: (post, postId) => <PublishedReplies key={JSON.stringify([post.recordId, postId])} host={hostApi} account={post.account} postId={postId} />,
       openSettings: () => hostApi.openSurface(socialRef(SOCIAL_SETTINGS_PAGE)),
     }}

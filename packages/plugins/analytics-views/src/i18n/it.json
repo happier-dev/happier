@@ -44,7 +44,6 @@
   "plugins.analyticsViews.page.choose": "Scegli una vista dati da una bacheca",
   "plugins.analyticsViews.page.opening": "Apertura della vista dati",
   "plugins.analyticsViews.page.openFailed": "Impossibile aprire questa vista dati",
-  "plugins.analyticsViews.page.sideChatFailed": "Impossibile aprire la chat laterale",
   "plugins.analyticsViews.page.success": "Riuscito",
   "plugins.analyticsViews.page.warning": "Avviso",
   "plugins.analyticsViews.page.error": "Errore"

@@ -44,7 +44,6 @@
   "plugins.analyticsViews.page.choose": "Choose a Data View from a Board",
   "plugins.analyticsViews.page.opening": "Opening Data View",
   "plugins.analyticsViews.page.openFailed": "Couldn’t open this Data View",
-  "plugins.analyticsViews.page.sideChatFailed": "Couldn’t open Side Chat",
   "plugins.analyticsViews.page.success": "Success",
   "plugins.analyticsViews.page.warning": "Warning",
   "plugins.analyticsViews.page.error": "Error"

@@ -64,7 +64,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         [input, result]);
     usePublishCurrentUiContext(hostApi, enrichment);
     const [opening, setOpening] = useState(false);
-    const [sideChatFailed, setSideChatFailed] = useState(false);
+    const [sideChatFailure, setSideChatFailure] = useState<PluginActionExecution>({ status: 'idle' });
     const [unopened, setUnopened] = useState<'schedule' | 'check' | null>(null);
     const [chartOpenFailure, setChartOpenFailure] = useState<PluginActionExecution>({ status: 'idle' });
     const name = result?.page.title;
@@ -111,11 +111,11 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     };
     const askAgent = async () => {
         setOpening(true);
-        setSideChatFailed(false);
+        setSideChatFailure({ status: 'idle' });
         try {
             await hostApi.openSideChat({ kind: 'seed', seed: { prompt: t('plugins.analyticsViews.page.askPrompt', 'Help me understand this Data View.') } });
-        } catch {
-            setSideChatFailed(true);
+        } catch (error) {
+            setSideChatFailure(projectPluginActionRejectionV1(error, t));
         } finally {
             setOpening(false);
         }
@@ -147,7 +147,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
                 {canEditChart ? <Button title={t('plugins.analyticsViews.page.editChart', 'Edit chart')} variant="secondary" onPress={openChartEditor} /> : null}
             </>} />
         <Action.Failure execution={chartOpenFailure} />
-        {!queryFailed && sideChatFailed ? <ErrorState layout="line" title={t('plugins.analyticsViews.page.sideChatFailed', 'Couldn’t open Side Chat')} /> : null}
+        {!queryFailed ? <Action.Failure execution={sideChatFailure} /> : null}
         {!queryFailed && unopened === 'schedule' ? <ErrorState layout="line" title={t('plugins.analyticsViews.page.scheduleFailed',
             'Couldn’t open the schedule here. In Workflows, choose New schedule.')} /> : null}
         {!queryFailed && unopened === 'check' ? <ErrorState layout="line" title={t('plugins.analyticsViews.page.checkFailed',

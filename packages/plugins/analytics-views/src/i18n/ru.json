@@ -44,7 +44,6 @@
   "plugins.analyticsViews.page.choose": "Выберите представление данных на доске",
   "plugins.analyticsViews.page.opening": "Открываем представление данных",
   "plugins.analyticsViews.page.openFailed": "Не удалось открыть это представление данных",
-  "plugins.analyticsViews.page.sideChatFailed": "Не удалось открыть боковой чат",
   "plugins.analyticsViews.page.success": "Успешно",
   "plugins.analyticsViews.page.warning": "Предупреждение",
   "plugins.analyticsViews.page.error": "Ошибка"

@@ -44,7 +44,6 @@
   "plugins.analyticsViews.page.choose": "Escolha uma vista de dados em um quadro",
   "plugins.analyticsViews.page.opening": "Abrindo a vista de dados",
   "plugins.analyticsViews.page.openFailed": "Não foi possível abrir esta vista de dados",
-  "plugins.analyticsViews.page.sideChatFailed": "Não foi possível abrir o chat lateral",
   "plugins.analyticsViews.page.success": "Sucesso",
   "plugins.analyticsViews.page.warning": "Aviso",
   "plugins.analyticsViews.page.error": "Erro"

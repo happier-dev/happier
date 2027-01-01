@@ -2641,6 +2641,29 @@ describe('Growth → Social → New post', () => {
     expect(byTestId('social.posted')?.textContent).toContain('Scheduled 1 post.');
   });
 
+  it('keeps the compose draft and shows a refused scheduling handoff', async () => {
+    const reason = 'Connect this post’s Machine and try again.';
+    const openSideChat = vi.fn()
+      .mockRejectedValueOnce(new PluginError({ code: 'route_claim_unavailable' }))
+      .mockResolvedValueOnce(undefined);
+    const page = await liveComposer(['x'], () => ({ status: 'published' }), {
+      openSideChat,
+      presentActionFailure: () => ({ reason, nextStep: null, technicalDetails: [] }),
+    }, {
+      'projects.list': () => ({ coverage: 'complete', truncated: false, items: [] }),
+    }, undefined, createSurfaceContextFixture({
+      locale: 'en-US', platform: 'web', accountEncryptionMode: 'plain',
+      accountScope: { serverId: 'home', accountId: 'happier-account' },
+    }));
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    await page.press(await buttonNamed(page, 'Schedule 1 post'));
+    await vi.waitFor(() => expect(byTestId('social.compose')?.textContent).toContain(reason));
+    expect(byTestId('social.compose.handoff')).toBeNull();
+    await page.press(await buttonNamed(page, 'Schedule 1 post'));
+    await vi.waitFor(() => expect(byTestId('social.compose.handoff')).not.toBeNull());
+    expect(byTestId('social.compose')?.textContent).not.toContain(reason);
+  });
+
   it('hands scheduling to a Session and stays open without claiming the post is scheduled', async () => {
     const sends: string[] = [];
     const openSideChat = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSideChat']>>();
@@ -2702,6 +2725,32 @@ describe('Growth → Social → New post', () => {
       seed: expect.objectContaining({ prompt: expect.stringContaining('Scheduled post ID: queued.'), skills: ['social-posting'] }),
     })]);
     expect(await page.findByRole('button', { name: 'Edit post…' })).toBeDefined();
+  });
+
+  it('explains why a page draft is refused beside a selected post and clears the reason on retry', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const reason = 'Connect this post’s Machine and try again.';
+    const presentActionFailure = vi.fn(() => ({ reason, nextStep: null, technicalDetails: [] }));
+    const openSideChat = vi.fn()
+      .mockRejectedValueOnce(new PluginError({ code: 'route_claim_unavailable' }))
+      .mockResolvedValueOnce(undefined);
+    const page = await mountNative(surface, {
+      executeAction: ({ action }) => {
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.scheduledList) return queuedFrom(lumenProject)();
+        if (action === 'connectedServices.accounts.list') return nativeAccounts;
+        return null;
+      },
+      openSideChat, presentActionFailure,
+    }, undefined, { detailsPane: { available: true } });
+    await page.press(await buttonNamed(page, 'Queued post'));
+    await page.press(await buttonNamed(page, 'Draft with agent'));
+    await vi.waitFor(() => expect(document.body.textContent).toContain(reason));
+    expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({
+      failure: expect.objectContaining({ errorCode: 'route_claim_unavailable' }),
+    }));
+    await page.press(await buttonNamed(page, 'Draft with agent'));
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain(reason));
+    expect(openSideChat).toHaveBeenCalledTimes(2);
   });
 
   it.each(['Edit with an agent', 'Review with agent'])('keeps the selected scheduled post when %s is refused', async button => {

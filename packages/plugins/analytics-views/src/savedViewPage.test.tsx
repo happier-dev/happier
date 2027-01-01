@@ -48,7 +48,7 @@ async function readFromComputer(resourceId: string, view: unknown, launchInput: 
     } finally { await kit.dispose(); }
 }
 
-async function openPage(content: string, options: { locale?: string; translations?: Record<string, string>; readNext?: (input: JsonValue) => Promise<string>; beforeRead?: () => void; openResource?: PluginUiTestkitHostHandlers['openResource']; waitForRows?: boolean } = {}) {
+async function openPage(content: string, options: { locale?: string; translations?: Record<string, string>; readNext?: (input: JsonValue) => Promise<string>; beforeRead?: () => void; openResource?: PluginUiTestkitHostHandlers['openResource']; openSideChat?: PluginUiTestkitHostHandlers['openSideChat']; presentActionFailure?: PluginUiTestkitHostHandlers['presentActionFailure']; waitForRows?: boolean } = {}) {
     const bytes = new TextEncoder().encode(content);
     const digest = `sha256:${'1'.repeat(64)}`;
     const page = await createPluginUiTestkit({
@@ -73,6 +73,8 @@ async function openPage(content: string, options: { locale?: string; translation
             watchResource: async () => ({ digest }),
             publishCurrentUiContext: () => {},
             ...(options.openResource ? { openResource: options.openResource } : {}),
+            ...(options.openSideChat ? { openSideChat: options.openSideChat } : {}),
+            ...(options.presentActionFailure ? { presentActionFailure: options.presentActionFailure } : {}),
         },
     });
     cleanups.push(() => page.dispose());
@@ -83,6 +85,28 @@ const cells = () => [...document.querySelectorAll('[role="cell"]')].map(cell => 
 const chart = () => document.querySelector('[data-testid="plugin-declarative-chart"]');
 
 describe('the page of a saved Data View', () => {
+    it('shows each host refusal when asking an agent and clears it on a successful retry', async () => {
+        const content = await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, threeDays);
+        const first = 'This Machine does not have your sign-in.';
+        const second = 'Connect the original Machine.';
+        const openSideChat = vi.fn()
+            .mockRejectedValueOnce(new PluginError({ code: 'denied', message: first }))
+            .mockRejectedValueOnce(new PluginError({ code: 'route_claim_unavailable', message: second }))
+            .mockResolvedValueOnce(undefined);
+        const presentActionFailure: NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']> =
+            ({ failure }) => ({ reason: failure.message ?? '', nextStep: null, technicalDetails: [] });
+        const page = await openPage(content, { openSideChat, presentActionFailure });
+        const ask = async () => page.press(await page.getByRole('button', { name: 'Ask agent' }));
+        await ask();
+        await vi.waitFor(() => expect(document.body.textContent).toContain(first));
+        await ask();
+        await vi.waitFor(() => expect(document.body.textContent).toContain(second));
+        expect(document.body.textContent).not.toContain(first);
+        await ask();
+        await vi.waitFor(() => expect(document.body.textContent).not.toContain(second));
+        expect(openSideChat).toHaveBeenCalledTimes(3);
+    });
+
     it.each([
         ['database_connection_refused', databaseEnglish['plugins.database.failure.database_connection_refused']],
         ['deployment_unavailable', databaseEnglish['plugins.database.failure.collection_unavailable']],
