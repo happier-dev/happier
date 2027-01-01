@@ -64,16 +64,18 @@ function previewFailure(error: unknown): PreviewFailure {
     };
 }
 
-async function readNewRoundInventory(execute: Execution['execute'], machineId: string,
+/** A reviewer that runs in a Session is asked about there: a computer that is Restricted for this person answers only for their Session. */
+async function readNewRoundInventory(execute: Execution['execute'], target: Readonly<{ machineId: string; sessionId?: string | null }>,
     reviewers: readonly ReviewReviewerSelectionV1[], includeExecutionRunProfiles = false): Promise<ReviewEngineInventory> {
     if (!reviewers.some(reviewer => reviewer.kind === 'engine')) return { items: [] };
     const profileSelections = reviewers.flatMap(reviewer => reviewer.kind === 'engine' && reviewer.profileId
         ? [{ engineId: reviewer.engineId, profileId: reviewer.profileId,
             ...(reviewer.profileSourceCustody ? { profileSourceCustody: reviewer.profileSourceCustody } : {}) }] : []);
-    const result = await execute('review.engines.list', { sessionId: null, machineId, includeDisabled: false,
+    const { machineId, sessionId } = target;
+    const result = await execute('review.engines.list', { ...(sessionId ? { sessionId } : { sessionId: null, machineId }), includeDisabled: false,
         ...(includeExecutionRunProfiles ? { includeExecutionRunProfiles: true } : {}),
         engineIds: [...new Set(reviewers.flatMap(reviewer => reviewer.kind === 'engine' ? [reviewer.engineId] : []))],
-        ...(profileSelections.length ? { profileSelections } : {}) }, { executionRunTargetMachineId: machineId });
+        ...(profileSelections.length ? { profileSelections } : {}) }, sessionId ? { defaultSessionId: sessionId } : { executionRunTargetMachineId: machineId });
     if (!result.ok) throw createActionExecuteFailureError(result);
     return ReviewEngineInventorySchema.parse(result.result);
 }
@@ -166,7 +168,7 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
                     setPreview({ kind: 'failed', failure: { message: t('common.unavailable') } });
                     return;
                 }
-                const inventory = await readNewRoundInventory(props.execute, machineId, roster.map(row => row.reviewer), true);
+                const inventory = await readNewRoundInventory(props.execute, { machineId }, roster.map(row => row.reviewer), true);
                 if (!controller.signal.aborted) setPreview({ kind: 'ready', runId: opened.run.id, machineId,
                     directory: opened.acceptedContext.workspaceTarget?.project.directory ?? null, ...previewWorkflowReviewers(inventory, roster) });
             }).catch(error => {
@@ -271,7 +273,7 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
         let active = true;
         if (!nativeSelection) { setEngineCheck({ ready: Boolean(run) }); return; }
         setEngineCheck({ ready: false });
-        void readNewRoundInventory(props.execute, props.reference.machineId, [nativeSelection])
+        void readNewRoundInventory(props.execute, { machineId: props.reference.machineId, sessionId: props.reference.sessionId }, [nativeSelection])
             .then(inventory => {
                 const item = nativeSelection.kind === 'engine' ? readReviewInventoryItemForReviewer(inventory, nativeSelection) : undefined;
                 if (!active) return;
@@ -280,7 +282,7 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
             })
             .catch(error => { if (active) setEngineCheck({ ready: false, failure: previewFailure(error) }); });
         return () => { active = false; };
-    }, [nativeSelection, props.execute, props.reference.machineId, refresh, Boolean(run)]);
+    }, [nativeSelection, props.execute, props.reference.machineId, props.reference.sessionId, refresh, Boolean(run)]);
     const continuity = run ? resolveReviewRunContinuityV1(run, { kind: 'new_round' }) : null;
     const engines = useReviewerEngineChanges({ serverId: props.lifetime.scope.serverId, machineId: props.reference.machineId });
     const changed = run ? engines.changed.get(run.runId) : undefined;

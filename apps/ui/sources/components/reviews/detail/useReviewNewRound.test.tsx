@@ -15,6 +15,7 @@ import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/cat
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ScmComparisonSource } from '@happier-dev/protocol/scm/comparison';
 import { act, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -485,6 +486,38 @@ it('shows both scopes again when the observed pull request head moves after a re
     expect(screen.findByTestId('review-new-commits:refusal:no_changes_in_scope')).toBeNull();
     expect(screen.findByTestId('review-new-commits:new-commits')).not.toBeNull();
     expect(screen.findByTestId('review-new-commits:all-changes')).not.toBeNull();
+  } finally { await screen.unmount(); }
+});
+
+it('asks a Restricted computer for the reviewers of the Session a Run belongs to, not of the whole computer', async () => {
+  const custodian = { accountId: 'computer-owner', displayName: 'Owner' };
+  await account.restore({ machines: [{ ...machines[0]!, isShared: true, accessClass: 'restricted',
+    access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } }], currentAccount: true, serverIdentityId: 'srv_new_round',
+    settings: { experiments: true, featureToggles: { 'execution.runs': true } } });
+  const { storage } = await import('@/sync/domains/state/storage');
+  const scope = storage.getState().profileScope;
+  if (!scope) throw new Error('Expected the mounted Account scope');
+  storage.getState().applySessions([createSessionFixture({ id: 'own-session', serverId: scope.serverId, active: true, activeAt: Date.now(),
+    metadata: { machineId: 'selected-machine', path: '/repo', host: 'selected' } })]);
+  modelReads.set(`own-session:${SESSION_RPC_METHODS.EXECUTION_RUN_GET}`, ExecutionRunGetResponseSchema.parse({
+    run: { runId: 'retained-run', callId: 'call', sidechainId: 'sidechain', intent: 'review',
+      backendTarget: { kind: 'builtInAgent', agentId: 'opencode' }, permissionMode: 'read_only', retentionPolicy: 'resumable',
+      runClass: 'bounded', ioMode: 'streaming', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 } }));
+  await answerExternalActionAccountForHome(account.home, scope.serverId, {
+    machineId: 'selected-machine', actionId: 'review.engines.list', tokenEpoch: 0, requesterInvocation: 'none',
+    custodian, accessClass: 'restricted', execute: () => ({ items: [] }) });
+  // Home decides from the target it is asked for: only the guest's own Session is theirs on such a computer.
+  const targets: unknown[] = [];
+  account.home.answer(scope.serverId, `POST ${bindExternalActionExecutionAuthorizationHttpPathV1('review.engines.list')}`, { select: body => {
+    targets.push(ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).envelope.target);
+    return { status: 403, body: { error: 'action_forbidden' } };
+  } });
+  const inSession: ReviewArtifactV1 = { ...review, rounds: [{ ...review.rounds[0]!,
+    runs: [{ kind: 'execution', machineId: 'selected-machine', runId: 'retained-run', sessionId: 'own-session' }] }] };
+  const screen = await renderScreen(<Harness scope={scope} record={inSession} />);
+  try {
+    await screen.pressByTestIdAsync('open-new-round');
+    await vi.waitFor(() => expect(targets, screen.getTextContent()).toEqual([{ kind: 'session', sessionId: 'own-session' }]));
   } finally { await screen.unmount(); }
 });
 

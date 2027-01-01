@@ -2421,6 +2421,51 @@ describe('ExecutionRunManager (review intent)', () => {
     }
   });
 
+  it('ends a new round with its own result after a follow-up on the round before', async () => {
+    let prompts = 0;
+    const createRuntime = () => createPromptRuntime((promptRuntime) => {
+      prompts++;
+      if (prompts === 1) promptRuntime.emitMessage({ type: 'event', name: 'provider_session_id', payload: { sessionId: 'vendor_review_asked' } } as AgentMessage);
+      promptRuntime.emitMessage({ type: 'model-output', fullText: JSON.stringify(prompts === 2
+        ? { answerMarkdown: 'Because of the empty list.', updatedFindings: [], questions: [], assumptions: [] }
+        : { summary: `Round read ${prompts}.`, overviewMarkdown: 'Overview.', findings: [], questions: [], assumptions: [] }) });
+    }, { resumeSupported: true });
+    const reviewRecords = createInMemoryReviewRecordPortV1();
+    const { reviewRound } = await reviewRecords.start({ reviewId: 'asked-review', title: 'Review', subjectKind: 'repository',
+      sourceKind: 'direct', reviewerIds: ['first'], startedAt: 1 });
+    const manager = createExecutionRunManager({
+      ...createReviewManagerAccountFixture(),
+      parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(), createRuntime, sendAcp: async () => {},
+      reviewComments: createReviewRunCommentService({ cwd: defaultExecutionRunManagerTestCwd,
+        scope: { workspace: { machineId: 'manager-fixture-machine', path: defaultExecutionRunManagerTestCwd } },
+        execute: async () => { throw new Error('No findings to save'); }, reviewRecords }),
+    });
+    try {
+      const started = await manager.start({
+        sessionId: 'parent_session_1', intent: 'review',
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        instructions: 'Review.', permissionMode: 'read_only',
+        intentInput: { instructions: 'Review.', scope: 'repository', reviewers: [{ kind: 'engine', engineId: TEST_PRIMARY_BACKEND_ID }],
+          reviewRound, reviewReviewerId: 'first', reviewRoundSettlement: 'execution' },
+        retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
+      });
+      await manager.waitForTerminal(started.runId);
+      const asked = await manager.applyAction(started.runId, { actionId: 'review.follow_up', input: { messageMarkdown: 'Why?' } });
+      if (!asked.ok) throw new Error(JSON.stringify(asked));
+      await manager.waitForTerminal((asked.result as { runId: string }).runId);
+      const next = await runWithScmAccountScope(managerFixtureAccountId, () =>
+        manager.applyAction(started.runId, { actionId: 'review.new_round', input: {} }));
+      if (!next.ok) throw new Error(JSON.stringify(next));
+      const nextRunId = (next.result as { runId: string }).runId;
+      // An open Run takes its first input through its Session, and a computer without that person's sign-in can't send it there.
+      expect(manager.get(nextRunId)?.runClass).toBe('bounded');
+      await manager.waitForTerminal(nextRunId);
+      expect(manager.get(nextRunId), JSON.stringify(manager.get(nextRunId)?.error)).toMatchObject({ status: 'succeeded', summary: 'Round read 3.' });
+    } finally {
+      await manager.dispose();
+    }
+  });
+
   it('gives a new round to another Agent and model without what the first reviewer ran on', async () => {
     const provisioned: Array<Readonly<{ backendId: string; modelId?: string; resume: string | null }>> = [];
     const createRuntime = (created: Readonly<{ backendId: string; modelId?: string }>) => createPromptRuntime((promptRuntime) => {

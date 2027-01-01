@@ -19,6 +19,7 @@ import {
   resolveExecutionRunIntentProfileFromCatalog,
   type ExecutionRunProfileContributionCatalog,
 } from '@/agent/executionRuns/profiles/intentRegistry';
+import { requestsWalkthrough } from '@/agent/executionRuns/profiles/review/ReviewProfile';
 import { VoiceAgentError, type VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
 import { normalizeVoiceAgentTurnError } from '@/agent/voice/agent/voiceAgentTurnError';
 import { resolveExecutionRunRuntimeBackendTarget } from './backendTargets';
@@ -207,7 +208,9 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
           approvalProfileId: run.approvalProfileId ?? null,
           approvalProfileTeamOrGroupDerived: run.approvalProfileTeamOrGroupDerived === true,
           ...(args.causalPermissionAuthority ? { causalPermissionAuthority: args.causalPermissionAuthority } : {}),
-          retentionPolicy: run.retentionPolicy, runClass: run.runClass, ioMode: run.ioMode,
+          // A follow-up keeps the Run it asked open. A round ends with its own result unless its reviewer also writes the walkthrough.
+          retentionPolicy: run.retentionPolicy, runClass: requestsWalkthrough(round.intentInput) ? run.runClass : 'bounded',
+          ioMode: run.ioMode,
           ...(continueRetained ? (run.resumeHandle ? { resumeHandle: run.resumeHandle } : {}) : { resumeHandle: null }),
           parentRunId: run.runId,
         });

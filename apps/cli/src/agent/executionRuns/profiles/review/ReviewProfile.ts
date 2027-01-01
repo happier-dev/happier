@@ -32,7 +32,7 @@ import { bindScmExecutionRunProfileAccountScope } from '@/agent/runtime/bridges/
 import { buildNativeReviewOutputSchema } from '../../../reviews/normalize/nativeReviewOutputSchema';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 
-function requestsWalkthrough(input: unknown) {
+export function requestsWalkthrough(input: unknown) {
   const outputs = readScmDiffSummaryIntent(input).outputs;
   return Array.isArray(outputs) && outputs.includes('walkthrough');
 }
