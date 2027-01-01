@@ -448,7 +448,7 @@ describe('oauth/[provider] return (keyless)', () => {
             expect(readPresentationNotice()).toMatchObject({
                 key: 'oauth-return',
                 severity: 'info',
-                message: t('errors.oauthCancelled'),
+                message: t('settingsAccount.accountServiceOAuth.cancelledOrRefused'),
             });
         });
     });

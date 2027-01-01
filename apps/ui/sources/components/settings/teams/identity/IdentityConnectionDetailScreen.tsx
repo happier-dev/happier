@@ -788,7 +788,10 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
         {readFailure ? <AttentionBanner testID="identity-connection-stale" title={readFailure.title} description={readFailure.unreachable ? t('teams.stale.label') : undefined} accessibilityLiveRegion="polite" action={readFailure.action} /> : null}
         {workosReturnRefreshing ? <ItemGroup><SurfaceStateCard testID="identity-workos-return-checking" kind="loading" size="line" title={t('identityAdministration.workosCheckSetup')} accessibilitySemantics="status" /></ItemGroup> : null}
         {isWorkos ? null : <SettingSection section={TEAM_IDENTITY_CONNECTION_SETTINGS.sectionRefs.configuration} answersFor={[TEAM_CONNECTION_SETTINGS.sectionRefs.groupMappings]}><ItemGroup title={connection.provider.displayName}>
-            <Item testID="identity-connection-status" title={t('teams.authentication.detail.status')} detail={connectionStateLabel(connection.state)} showChevron={false} />
+            <Item testID="identity-connection-status" title={t('teams.authentication.detail.status')} detail={connectionStateLabel(connection.state)}
+                // Validating its configuration switches the provider on; until then the connection can't be enabled.
+                subtitle={connection.state === 'unavailable' && managedProvider?.enabled === false ? t('identityAdministration.oidcValidateNext') : undefined}
+                subtitleLines={0} showChevron={false} />
             <Item testID="identity-connection-mode" title={t('teams.authentication.detail.mode')} detail={mode} showChevron={false} />
             <Item testID="identity-connection-provider" title={t('teams.authentication.detail.provider')} detail={identityProviderKindLabel(connection.provider.kind)} showChevron={false} />
             {isWorkos ? null : <Item

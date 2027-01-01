@@ -173,7 +173,7 @@ describe('Account Directory callback route contraction', () => {
         expect(fixture.state.calls.filter(({ path }) => path.includes('/finalize-keyless'))).toHaveLength(1);
     });
 
-    it('returns from a cancelled provider with a quiet notice and its mark', async () => {
+    it('returns from a provider that cancelled or refused with a quiet notice true for both and its mark', async () => {
         navigation.params.error = 'access_denied';
         screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthReturn /></AuthProvider>);
 
@@ -181,7 +181,7 @@ describe('Account Directory callback route contraction', () => {
         expect(screen.findByTestId('oauth-account-directory-failure')).toBeNull();
         expect(readPresentationNotice()).toMatchObject({
             severity: 'info',
-            message: t('errors.oauthCancelled'),
+            message: t('settingsAccount.accountServiceOAuth.cancelledOrRefused'),
             leading: expect.objectContaining({ props: expect.objectContaining({ name: 'github-logo' }) }),
         });
         expect(fixture.state.calls).toEqual([]);

@@ -727,6 +727,19 @@ describe('IdentityConnectionDetailScreen test return', () => {
         expect(routerPushMock).toHaveBeenCalledWith(`/settings/teams/${serverId}/team-1/authentication/connection-1/edit?providerId=provider-1`);
     });
 
+    it.each([
+        { enabled: false, state: 'unavailable', says: true },
+        { enabled: true, state: 'unavailable', says: false },
+        { enabled: true, state: 'connected', says: false },
+    ] as const)('says the next steps beside Unavailable only while the Team-owned provider was never validated ($enabled, $state)', async ({ enabled, state, says }) => {
+        const provider = (await import('@/dev/testkit/fixtures/homeGovernanceFixtures')).managedIdentityProviderFixture({ owner: { kind: 'team', teamId: 'team-1' }, id: 'provider-1', enabled });
+        answer('identity.providers.list', { items: [provider], unreadableCount: 0 });
+        connection = teamIdentityConnectionFixture({ state });
+        const screen = await renderDetail();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('team-identity-provider-edit')).not.toBeNull());
+        expect(screen.getTextContent().includes(t('identityAdministration.oidcValidateNext'))).toBe(says);
+    });
+
     it('puts the only setup action on the current WorkOS step and keeps later steps inert', async () => {
         connection = {
             ...connection,

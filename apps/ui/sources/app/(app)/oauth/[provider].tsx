@@ -232,11 +232,12 @@ function mapFinalizeErrorToMessage(code: string): string {
 
 const invalidSignIn = { source: 'oauth_callback', code: 'invalid_request' } as const;
 
-function publishCancelledSignIn(iconName: IconName) {
+/** A provider's `access_denied` means the person cancelled there or the provider refused them: it never says which. */
+function publishCancelledSignIn(iconName: IconName, by: 'person' | 'provider') {
     publishPresentationNotice({
         key: 'oauth-return',
         severity: 'info',
-        message: t('errors.oauthCancelled'),
+        message: t(by === 'provider' ? 'settingsAccount.accountServiceOAuth.cancelledOrRefused' : 'errors.oauthCancelled'),
         leading: <Icon name={iconName} size={ICON_SIZE.sm} />,
     });
 }
@@ -1210,7 +1211,7 @@ function OAuthProviderReturnBody() {
                         }
                         const failure = classifyOAuthProviderRejection(error);
                         if (failure === 'cancelled') {
-                            publishCancelledSignIn(providerPresentation.badgeIconName ?? 'sign-in');
+                            publishCancelledSignIn(providerPresentation.badgeIconName ?? 'sign-in', 'provider');
                             safeReplace(pendingDirectoryAuth?.accountEntryReturnTo ?? directoryReturnTo);
                             return;
                         }
@@ -1480,7 +1481,7 @@ function OAuthProviderReturnBody() {
             if (error) {
                 const failure = classifyOAuthProviderRejection(error);
                 if (failure === 'cancelled') {
-                    publishCancelledSignIn(iconName);
+                    publishCancelledSignIn(iconName, 'provider');
                 } else if (flow !== 'auth') {
                     if (error === 'oauth_not_configured') {
                         await Modal.alert(t('common.error'), t('friends.providerGate.notConfigured', { provider: provider.displayName ?? providerId }));
@@ -1948,7 +1949,7 @@ function OAuthProviderReturnBody() {
                     } catch (error) {
                         // The person cancelled and nothing was connected, whether or not the Home could clear its own note of it.
                         if (isHomeIdentityMismatch(error)) await alertConnectFailure(error);
-                        else publishCancelledSignIn(iconName);
+                        else publishCancelledSignIn(iconName, 'person');
                     } finally {
                         await finalizeConnectNavigation();
                     }

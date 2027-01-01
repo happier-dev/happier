@@ -194,6 +194,7 @@ export type OidcEditorWords = Readonly<{
     oidcSecretAgainForRules: string;
     oidcSecretAgainForSettings: string;
     oidcCallbackAfterIssuer: string;
+    oidcValidateNext: string;
     oidcSecretServiceMissing: string;
     oidcSecretServiceMissingHint: string;
     clientAuthenticationMethod: string;
@@ -435,6 +436,7 @@ export const oidcEditorWordsEnglish: Pick<Readonly<Record<IdentityAdministration
         oidcSecretAgainForRules: 'Enter the client secret again to save these rules.',
         oidcSecretAgainForSettings: 'Enter the client secret again if you change sign-in settings. Otherwise leave it blank.',
         oidcCallbackAfterIssuer: 'Enter the issuer URL to see this address.',
+        oidcValidateNext: 'Under “Edit connection”, copy the callback URL, register it with your identity provider and choose “Validate configuration”. Then enable and test this connection here.',
         oidcSecretServiceMissing: 'This app can’t add this connection',
         oidcSecretServiceMissingHint: 'A separate service keeps client secrets for this Home, and this app can’t reach it. Open the Home in the latest Happier app and add the connection there.',
         clientAuthenticationMethod: 'Client authentication', clientSecretPost: 'POST body', clientSecretBasic: 'HTTP Basic', storeRefreshToken: 'Store refresh token', buttonColor: 'Sign-in button color', iconHint: 'Sign-in icon',

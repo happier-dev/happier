@@ -93,15 +93,16 @@ describe('buildNewSessionScreenVariantModel', () => {
             expectedResourceRevision: 7, deliveryMode: 'brokered', teamId: selectedSource.teamId,
         } satisfies NonNullable<SessionAuthoringDraft['teamCredentialBindings']>[number];
         const presentation = { serverId: 'home-a', sources: [otherSource, selectedSource] };
-        for (const draft of [
-            { ...base, teamCredentialBindings: [teamBinding] },
-            { ...base, connectedServices: { v: 2, bindingsByServiceId: {
+        // The Team's key pays for the model; a connected account of the Team is only what the start uses.
+        for (const [draft, says] of [
+            [{ ...base, teamCredentialBindings: [teamBinding] }, 'actionConfirmations.spawnTeamCredentialPaidBy'],
+            [{ ...base, connectedServices: { v: 2, bindingsByServiceId: {
                 [buildQualifiedPluginContributionKey({ pluginId: 'example.accounts', localId: 'service' })]: {
                     source: 'team_resource', resourceId: selectedSource.resourceId, deliveryMode: 'brokered',
                 },
-            } } } satisfies SessionAuthoringDraft,
-        ]) {
-            const expected = t('actionConfirmations.spawnTeamCredentialSource',
+            } } } satisfies SessionAuthoringDraft, 'actionConfirmations.spawnTeamCredentialSource'],
+        ] as const) {
+            const expected = t(says,
                 { team: selectedSource.teamName, account: selectedSource.accountName });
             const props = buildVariant(wizard, undefined, { creationReview: {
                 draft, serverId: 'home-a', teamCredentialPresentation: presentation,
