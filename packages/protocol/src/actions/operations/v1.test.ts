@@ -446,7 +446,9 @@ describe('Action operation v1 contract', () => {
     expect(current.error).toEqual(error);
     expect(projectActionOperationSnapshotForV1Reader(current).error).toEqual({ errorCode: error.errorCode, error: error.error });
     expect(ActionOperationFailureV1Schema.safeParse({ ...error, errorCode: 'action_failed' }).success).toBe(false);
-    expect(ActionOperationFailureV1Schema.safeParse({ ...error, details: { ...details, token: 'PRIVATE_TOKEN' } }).success).toBe(false);
+    // A newer Home may add a field; it is left out, so it never reaches the stored operation or a person.
+    expect(ActionOperationFailureV1Schema.parse({ ...error, details: { ...details, token: 'PRIVATE_TOKEN' } })).toEqual(error);
+    expect(ActionOperationSnapshotV1Schema.parse({ ...current, error: { ...error, details: { ...details, token: 'PRIVATE_TOKEN' } } })).toEqual(current);
     expect(ActionOperationFailureV1Schema.safeParse({ ...error, details: { ...details, remedy: 'select_current_machine' } }).success).toBe(false);
   });
   it('retains only closed Home authority facts for current readers', () => {
