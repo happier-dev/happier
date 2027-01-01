@@ -896,6 +896,68 @@ it('advances the reviewed proposal when its requested adjustment arrives', async
     expect(JSON.parse(secondDelivered.attachments[0]!.context!)).toMatchObject({ parentMessageRef: result.message.messageRef });
 });
 
+it.each(['approve', 'reject'] as const)('settles an Ask after the native send approval is decided: %s', async decision => {
+    const home = await createDesignMixFixture({
+        proposalSessionId: session.sessionId, requireHandoffApproval: 'child',
+        sessionSendReceipt: { status: 'accepted', localId: 'approved-ask' },
+        proposalReplySource: () => ({ sourceSessionId: session.sessionId, sourceInputId: 'approved-ask' }),
+    });
+    onTestFinished(home.dispose);
+    const first = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Opening idea'), target: target() } as Invocation) as { firstMessage: { messageRef: ProposalRef } };
+    const decided = Promise.withResolvers<void>();
+    onTestFinished(() => decided.resolve());
+    const openSideChat = vi.fn(async () => {});
+    const waitForHandoffApproval = vi.fn(async (receipt: { artifactId: string; actionId: string }) => {
+        await decided.promise;
+        return home.readHandoffApproval(receipt.artifactId);
+    });
+    let notify!: (event: MountedAction) => void;
+    const executeAction = homeActions(home);
+    const view = surface();
+    await act(async () => { view.detach = mountDesignEditor({
+        element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
+        executeAction, opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+        initialProposalRef: first.firstMessage.messageRef, refinement: true, waitForHandoffApproval,
+        hostApi: { openSideChat, publishCurrentUiContext: vi.fn(),
+            watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
+    }); });
+    const text = 'Make it shorter.';
+    await view.askAgain(text);
+    expect(view.review()).toContain('Waiting for approval before it is sent.');
+    expect(home.sends).toHaveLength(0);
+    expect(openSideChat).not.toHaveBeenCalled();
+    const field = () => view.element.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask for another change"]');
+    await act(async () => field()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    await view.press('Ask for another change');
+    expect(field()?.value).toBe(text);
+    await view.press('Send');
+    expect(executeAction.mock.calls.filter(([id]) => id === SESSION_INPUT_HANDOFF_ACTION_ID_V1)).toHaveLength(1);
+    expect(waitForHandoffApproval).toHaveBeenCalledWith(
+        expect.objectContaining({ actionId: 'session.message.send' }), expect.anything(),
+    );
+
+    await act(async () => {
+        const result = await home.decideHandoff(decision);
+        expect(result).toMatchObject({ ok: true, result: { status: decision === 'approve' ? 'executed' : 'rejected' } });
+        decided.resolve();
+    });
+    if (decision === 'reject') {
+        expect(view.review()).toContain('Approval was declined.');
+        expect(field()?.value).toBe(text);
+        expect(view.button('Send')?.disabled).toBe(false);
+        expect(home.sends).toHaveLength(0);
+        return;
+    }
+    expect(home.sends).toMatchObject([{ session, input: { text } }]);
+    expect(openSideChat).toHaveBeenCalledOnce();
+    await view.press('Ask for another change');
+    expect(field()?.value).toBe('');
+    const adjustment = { ...change('Shorter'), target: target(), parentMessageRef: first.firstMessage.messageRef };
+    const result = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, adjustment as Invocation) as { message: { messageRef: ProposalRef } };
+    await act(async () => notify({ action: DESIGN_ACTION_IDS.proposalsCreate, input: adjustment as JsonValue, result }));
+    expect(view.review()).toContain('Why Shorter');
+});
+
 it('keeps the next unsent Ask when an earlier request finishes on the same proposal', async () => {
     const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
     onTestFinished(home.dispose);

@@ -324,6 +324,7 @@ export type DesignCanvasEditorProps = Readonly<{
   continuedProposal?: Readonly<{ from: string; to: string }>;
   onReviewProposalChange?: (ref: DesignProposalReviewItem['ref'] | undefined) => void;
   onDecideProposal?: (proposal: DesignProposalReviewItem, decision: 'accept' | 'decline') => void;
+  pendingAsk?: Readonly<{ proposalId: string; handoff: NonNullable<DesignCommentSubmissionResult['handoff']> }>;
   onAskForAnotherChange?: (proposal: DesignProposalReviewItem, text: string) => Promise<DesignCommentSubmissionResult | undefined>;
   onRefineLatest?: (proposal: DesignProposalReviewItem) => Promise<boolean>;
   /** The viewer can edit this work (accepts proposals); viewers comment and ask agents only. */
@@ -2172,6 +2173,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       } } : {})}
       {...(props.onRefineLatest ? { onRefineLatest: () => props.onRefineLatest!(reviewing) } : {})}
       {...(props.onAskForAnotherChange ? {
+        pendingAsk: props.pendingAsk?.proposalId === reviewing.id ? props.pendingAsk.handoff : undefined,
         askDraft: {
           text: askDrafts.current?.[reviewing.id] ?? '',
           change: (text: string, submitted?: string) => changeAskDraft(reviewing.id, text, submitted),

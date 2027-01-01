@@ -1430,6 +1430,7 @@ export function DesignProposalReview(props: DesignPanelPreview & {
     nextProposal?: { label: string; open: () => void };
     /** Takes the person's words back to the agent that drew this; its next proposal comes back here. */
     onAskForAnotherChange?: (text: string) => Promise<DesignCommentSubmissionResult | undefined>;
+    pendingAsk?: DesignHandoff;
     askDraft?: Readonly<{ text: string; change: (text: string, submitted?: string) => boolean }>;
     onRefineLatest?: () => Promise<boolean>;
     /** Unlocks the part that refused the change. */
@@ -1465,6 +1466,7 @@ export function DesignProposalReview(props: DesignPanelPreview & {
         return true;
     };
     const [asked, setAsked] = useState<DesignTellStatus | null>(null);
+    const askStatus = props.pendingAsk ? designTellStatus({ accepted: false, handoff: props.pendingAsk }, true, true) : asked;
     const askField = useRef<HTMLTextAreaElement>(null);
     const askButton = useRef<HTMLButtonElement>(null);
     useGrowingField(askField, asking ? ask : '');
@@ -1478,7 +1480,7 @@ export function DesignProposalReview(props: DesignPanelPreview & {
         (askButton.current ?? pageRef.current)?.focus({ preventScroll: true });
     };
     const sendAsk = async () => {
-        if (!onAskForAnotherChange || !ask.trim() || asked?.tone === 'busy') return;
+        if (!onAskForAnotherChange || !ask.trim() || props.pendingAsk || asked?.tone === 'busy') return;
         setAsked({ tone: 'busy', text: say('plugins.design.ui.sending', 'Sending…') });
         const result = await onAskForAnotherChange(ask).catch(() => undefined);
         const status = designTellStatus(result, true, true);
@@ -1613,17 +1615,17 @@ export function DesignProposalReview(props: DesignPanelPreview & {
                                     event.stopPropagation();
                                     closeAsk();
                                 }} />
-                            {phone ? <button type="button" className="send" aria-label={say('plugins.design.ui.send', 'Send')} disabled={!ask.trim() || sendingAsk} onClick={() => void sendAsk()}><DesignIcon name="arrowUp" size={15} /></button> : null}
+                            {phone ? <button type="button" className="send" aria-label={say('plugins.design.ui.send', 'Send')} disabled={!ask.trim() || sendingAsk || Boolean(props.pendingAsk)} onClick={() => void sendAsk()}><DesignIcon name="arrowUp" size={15} /></button> : null}
                         </div>
-                        {asked && !sendingAsk ? <p role="alert">{asked.text}</p> : null}
+                        {askStatus && (!sendingAsk || props.pendingAsk) ? <p role="alert">{askStatus.text}</p> : null}
                     </div>
                     <button type="button" className="dce-btn ghost" disabled={sendingAsk} onClick={() => { setAsk(''); closeAsk(); }}>{say('plugins.design.ui.cancel', 'Cancel')}</button>
-                    {phone ? null : <button type="button" className="dce-btn primary" disabled={!ask.trim() || sendingAsk} onClick={() => void sendAsk()}>
+                    {phone ? null : <button type="button" className="dce-btn primary" disabled={!ask.trim() || sendingAsk || Boolean(props.pendingAsk)} onClick={() => void sendAsk()}>
                         <DesignIcon name="arrowUp" size={14} />{say('plugins.design.ui.send', 'Send')}</button>}
                 </footer>
             ) : (
                 <footer className="dce-propfoot">
-                    {asked ? <span className="st" role="status"><DesignIcon name={asked.tone === 'waiting' ? 'history' : 'check'} size={14} />{asked.text}</span> : stale
+                    {askStatus ? <span className="st" role="status"><DesignIcon name={askStatus.tone === 'waiting' ? 'history' : 'check'} size={14} />{askStatus.text}</span> : stale
                         ? <span className="st warn"><DesignIcon name="history" size={14} />{say('plugins.design.ui.basedOnRevisionTheWork', 'Based on version {bodyVersion} · the design is now at {bodyVersion2}', { bodyVersion: proposal.target.baseRevision.bodyVersion, bodyVersion2: proposal.currentRevision.bodyVersion })}</span>
                         : props.canDecide && after ? <span className="st"><DesignIcon name="checkCircle" size={14} />{say('plugins.design.ui.acceptingSavesRevision', 'Accepting saves version {value}', { value: proposal.currentRevision.bodyVersion + 1 })}</span> : null}
                     <span className="sp" />

@@ -73,7 +73,7 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
     fontFaces?: readonly DesignPackageFontFaceV1[];
     beforeAction?: (id: string) => Promise<void> | void;
     reviewedHandoffInput?: JsonValue;
-    requireHandoffApproval?: boolean;
+    requireHandoffApproval?: boolean | 'child';
     sessionSendRefusal?: () => ActionExecuteFailure | undefined;
     sessionSendReceipt?: Awaited<ReturnType<NonNullable<ActionExecutorDeps['sessionSendMessage']>>>
         | ((write: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0]) => Awaited<ReturnType<NonNullable<ActionExecutorDeps['sessionSendMessage']>>>);
@@ -168,10 +168,11 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
     const executor = createActionExecutor({
         ...createUnavailableActionTransportDeps(),
         readActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
-            actions: requireHandoffApproval ? { [SESSION_INPUT_HANDOFF_ACTION_ID_V1]: { approvalRequiredSurfaces: ['plugin'] } } : {},
+            actions: requireHandoffApproval === 'child' ? { [SESSION_MESSAGE_SEND_ACTION_ID_V1]: { approvalRequiredSurfaces: ['plugin'] } }
+                : requireHandoffApproval ? { [SESSION_INPUT_HANDOFF_ACTION_ID_V1]: { approvalRequiredSurfaces: ['plugin'] } } : {},
             approvalWaivedSurfaces: reviewedHandoffInput ? {} : {
-                ...(requireHandoffApproval ? {} : { [SESSION_INPUT_HANDOFF_ACTION_ID_V1]: ['plugin'] }),
-                [SESSION_MESSAGE_SEND_ACTION_ID_V1]: ['plugin'],
+                ...(requireHandoffApproval === true ? {} : { [SESSION_INPUT_HANDOFF_ACTION_ID_V1]: ['plugin'] }),
+                ...(requireHandoffApproval === 'child' ? {} : { [SESSION_MESSAGE_SEND_ACTION_ID_V1]: ['plugin'] }),
             },
         }),
         approvalsCreate: async ({ request }) => {
@@ -371,7 +372,10 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
         readHandoffApproval: (artifactId: string) => {
             expect(artifactId).toBe(handoffApprovalId);
             const settled = handoffApproval?.status === 'executed' || handoffApproval?.status === 'rejected';
-            return { settled, result: handoffApproval && buildActionExecuteResultFromRecordedApprovalExecution(handoffApproval) };
+            const result = handoffApproval?.status === 'rejected'
+                ? { ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' }
+                : handoffApproval && buildActionExecuteResultFromRecordedApprovalExecution(handoffApproval);
+            return { settled, result };
         },
         get sends() {
             return messageWrites.map(write => ({
