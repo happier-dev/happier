@@ -34,7 +34,11 @@ describe('issue reviewer selection on an existing New Session draft', () => {
         expect(admittedShape.inputs).toEqual({ request: 'The person edited the request.', participants: [reviewer] });
         if (admittedShape.target.kind !== 'inline') throw new Error('Expected the authored panel definition');
         const steps = walkWorkflowBlocks(admittedShape.target.definition.blocks).filter(block => block.kind === 'step');
-        expect(steps.filter(step => step.document.attachments.length).map(step => step.document.attachments)).toEqual([[ticket], [ticket]]);
+        expect(Object.fromEntries(steps.map(step => [step.id, step.document.attachments]))).toEqual({
+            plan: [ticket],
+            'participant-plan': [ticket],
+            synthesis: [ticket],
+        });
         expect(confirmIssueReviewers(reopened, [ticket], ticket, [])).toEqual([]);
     });
 
