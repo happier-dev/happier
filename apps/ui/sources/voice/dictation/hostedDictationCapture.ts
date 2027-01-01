@@ -58,8 +58,20 @@ export function createHostedDictationCapture(deps: Readonly<{
         const recordingChunks: Uint8Array[] = replay ? [...replay.chunks] : [];
         let settleFinal: (result: { text: string | null } | { error: Error }) => void;
         const final = new Promise<{ text: string | null } | { error: Error }>(resolve => { settleFinal = resolve; });
-        /** What was said is still here and wasn't written down yet. */
-        const recordingKept = () => recordingChunks.length > 0 && (replay !== null || interruptionReason !== null);
+        const reportFailure = (error: unknown) => {
+            const recordingKept = recordingChunks.length > 0;
+            if (recordingKept) {
+                // The controller can stop capture as soon as it hears about the failure.
+                retainedRecording = { sessionId, chunks: recordingChunks, bytes: recordingBytes };
+            }
+            const typed = classifyVoiceMachineError(error);
+            deps.onError({
+                controlSessionId: sessionId,
+                kind: typed.kind,
+                reason: readServerUnreachableFetchCode(error) ?? typed.reason,
+                recordingKept,
+            });
+        };
         const settle = (result: { text: string | null } | { error: Error }) => {
             if (finalSettled) return;
             finalSettled = true;
@@ -68,8 +80,7 @@ export function createHostedDictationCapture(deps: Readonly<{
         const fail = (error: Error) => {
             if (finalSettled || signal.aborted) return;
             settle({ error });
-            const typed = classifyVoiceMachineError(error);
-            deps.onError({ controlSessionId: sessionId, kind: typed.kind, reason: typed.reason, recordingKept: recordingKept() });
+            reportFailure(error);
         };
         const markInterrupted = (reason: string = SERVER_UNREACHABLE_ERROR_CODE): void => {
             if (interruptionReason !== null || signal.aborted) return;
@@ -114,9 +125,6 @@ export function createHostedDictationCapture(deps: Readonly<{
             signal.removeEventListener('abort', onAbort);
             controller.abort();
             if (expires !== null) clearTimeout(expires);
-            if (recordingKept()) {
-                retainedRecording = { sessionId, chunks: recordingChunks, bytes: recordingBytes };
-            }
             settle({ text: null });
             stopped = (async () => {
                 const outcomes = await Promise.allSettled([
@@ -220,15 +228,7 @@ export function createHostedDictationCapture(deps: Readonly<{
                     }).catch(error => { throw classifyHostedVoiceHandshakeError(error); });
                     if (!replay) await pcm.start();
                 } catch (error) {
-                    if (!signal.aborted) {
-                        const typed = classifyVoiceMachineError(error);
-                        deps.onError({
-                            controlSessionId: sessionId,
-                            kind: typed.kind,
-                            reason: readServerUnreachableFetchCode(error) ?? typed.reason,
-                            recordingKept: recordingKept(),
-                        });
-                    }
+                    if (!signal.aborted) reportFailure(error);
                     await stop();
                     throw error;
                 }

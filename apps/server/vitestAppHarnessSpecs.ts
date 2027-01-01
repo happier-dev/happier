@@ -1,5 +1,6 @@
 // These composed specs use the App harness for native and Expo boundaries.
 export const appHarnessSpecs = [
+    'sources/app/api/routes/voice/hostedDictationMove.sqlite.composed.integration.spec.ts',
     'sources/app/plugins/webhooks/brokerWebhookDelivery.sqlite.composed.integration.spec.ts',
     'sources/app/plugins/webhooks/sep3415BrokerEventPermission.sqlite.composed.integration.spec.ts',
     'sources/app/session/cloud/homeCloudSavedCredential.sqlite.composed.integration.spec.ts',

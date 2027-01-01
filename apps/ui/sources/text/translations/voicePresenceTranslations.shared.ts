@@ -129,7 +129,7 @@ export const voicePresenceTranslationsEnglish = { en: {
         unmute: "Unmute",
         end: "End",
         captions: { thinkingInputUnavailable: "Wait for the reply", connecting: "Not listening yet", listening: "Go ahead", listeningSend: "Talk, then press Send", listeningInsert: "Talk, then press Insert", transcribing: "Turning that into text", thinking: "Working out an answer", speaking: "You can interrupt any time", speakingNotHeard: "Not listening while it speaks", interrupted: "Go ahead", muted: "Voice can still speak", reconnecting: "Connection lost · trying again", blocked: "Allow microphone access to talk", failed: "Try again, or check Voice settings", needsYou: "Waiting for your decision" },
-        recovery: { allow: "Allow", setUp: "Set up", moveHere: "Move here", moveHereFailed: "The other call couldn’t be ended and keeps running. Try again." },
+        recovery: { allow: "Allow", setUp: "Set up", moveHere: "Move here", moveHereFailed: "Voice couldn’t be ended on the other device and keeps running there. Try again." },
         readAloud: { preparing: "Getting ready to read", speaking: "Reading aloud", stop: "Stop reading" },
         nativeGuidance: { point: 'Point', viewerFallback: 'On-screen guidance is unavailable. Use the shared viewer.', localMacOnly: 'On-screen guidance needs Happier on the shared Mac. Use the shared viewer.' },
         runWatch: { start: 'Watch Run with Voice', stop: 'Stop watching Run', finished: 'The Run finished.', failed: "The Run failed.", cancelled: "The Run was cancelled.", unavailable: 'Could not watch this Run.' },

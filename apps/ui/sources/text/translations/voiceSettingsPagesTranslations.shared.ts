@@ -371,7 +371,7 @@ export const en: VoiceSettingsPagesCopy = {
       minLeft: ({ duration }) => `${duration} left`,
       perConversation: ({ duration }) => `${duration} per conversation`,
       dailyCapReached: 'You reached the daily Happier Voice limit. Try again tomorrow.',
-      leaseExpired: 'This Voice connection expired. Start a new conversation or dictation.',
+      leaseExpired: 'This Voice connection ended, perhaps because Voice was started on another device.',
       atATime: ({ count }) => count === 1 ? '1 conversation at a time' : `${count} conversations at a time`,
       monthLegend: ({ left, total }) => `${left} of ${total} this month`,
       packLegend: ({ duration }) => `${duration} from a pack, used after`,
