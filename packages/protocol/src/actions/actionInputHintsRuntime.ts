@@ -45,13 +45,31 @@ function isConfidentialInputPathPattern(path: string): boolean {
 }
 
 const EMPTY_SECRET_INPUT_PATHS: readonly string[] = Object.freeze([]);
+const authoredInputHintsBySpec = new WeakMap<object, () => InputHintsDescriptor<unknown> | undefined>();
+
+/** Record a spec's authored inputHints reader so secret admission never triggers lazy schema hint derivation. */
+export function registerAuthoredActionInputHints<TText>(
+  spec: object,
+  readAuthoredHints: () => InputHintsDescriptor<TText> | undefined,
+): void {
+  authoredInputHintsBySpec.set(spec, readAuthoredHints as () => InputHintsDescriptor<unknown> | undefined);
+}
+
+/** Read only authored inputHints when a spec carries lazy derived hints (derived hints never emit widget: 'secret'). */
+export function readAuthoredActionInputHints<TText>(spec: Readonly<{
+  inputHints?: InputHintsDescriptor<TText> | null;
+}>): InputHintsDescriptor<TText> | null | undefined {
+  const reader = authoredInputHintsBySpec.get(spec);
+  return reader ? (reader() as InputHintsDescriptor<TText> | undefined) : spec.inputHints;
+}
 
 /** Required or supplied confidential operands; includeInactive retains every declaration for redaction. */
 export function readActionSecretInputPaths<TText>(spec: Readonly<{
   inputHints?: InputHintsDescriptor<TText> | null;
   secretInputPaths?: readonly string[];
 }>, input: unknown, options?: Readonly<{ includeInactive?: boolean }>): readonly string[] {
-  const hintFields = spec.inputHints?.fields;
+  const authoredHints = readAuthoredActionInputHints(spec);
+  const hintFields = authoredHints?.fields;
   let secretFields: typeof hintFields | undefined;
   if (hintFields && hintFields.length > 0) {
     for (let i = 0; i < hintFields.length; i += 1) {
@@ -67,7 +85,7 @@ export function readActionSecretInputPaths<TText>(spec: Readonly<{
   if (!secretFields) {
     return listed?.length ? [...new Set(listed)] : EMPTY_SECRET_INPUT_PATHS;
   }
-  const declared = [...resolveEffectiveInputFields({ inputHints: { ...spec.inputHints!, fields: secretFields } }, input)
+  const declared = [...resolveEffectiveInputFields({ inputHints: { ...authoredHints!, fields: secretFields } }, input)
     .filter(field => !field.disabled
       && (field.required || readInputPath(input, field.path) !== undefined)).map(field => field.path),
     ...secretFields.filter(field => options?.includeInactive || readInputPath(input, field.path) !== undefined).map(field => field.path),

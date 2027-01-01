@@ -277,4 +277,20 @@ describe('resolveEffectiveActionInputFields', () => {
       label: 'Work account',
     }).value).toEqual(account);
   });
+
+  it('reads secret input admission from authored hints without triggering lazy JSON-Schema hint derivation', async () => {
+    const spec = getActionSpec('session.message.send');
+    expect(Object.getOwnPropertyDescriptor(spec, 'inputHints')?.get).toBeTypeOf('function');
+
+    expect(readActionSecretInputAdmission(spec, { sessionId: 'session-1', message: 'hello' })).toEqual({
+      paths: [],
+      missingPaths: [],
+    });
+    // Reading secret input paths must NOT force the lazy inputHints getter (z.toJSONSchema + deriveActionInputHints).
+    expect(Object.getOwnPropertyDescriptor(spec, 'inputHints')?.get).toBeTypeOf('function');
+
+    const { isBuiltInActionId } = await import('./actionIds.js');
+    expect(isBuiltInActionId('session.message.send')).toBe(true);
+    expect(isBuiltInActionId('not.a.real.action')).toBe(false);
+  });
 });

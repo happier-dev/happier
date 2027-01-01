@@ -6,7 +6,6 @@ import { completeActionResult } from '../resultProjection.js';
 import { PluginSessionInputAttachmentsV1Schema, PluginSessionInputSourceV1Schema, PluginSessionUserTextAuthoredFieldSchemasV1, SessionInputAdmissionRejectionCodeV1Schema, derivePluginSessionInputLocalIdV1, deriveWorkflowSessionInputAskRequestIdV1, deriveWorkflowSessionInputLocalIdV2, stripSessionInputProtectedMeta, SESSION_MESSAGE_PROVENANCE_META_KEY } from '../../../sessions/messages/sessionInputAdmission.js';
 import { resolveSubagentLaunchStructuredSend } from '../../../messages/structured/subagentLaunchV1.js';
 import { resolveSubagentCommandStructuredSend } from '../../../messages/structured/subagentCommandV1.js';
-import { PendingMessageRequestedActionV1Schema } from '../../../sessions/pending/pendingRequestedActionV1.js';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, RawIngressStructuredInputV1Schema } from '../../../runtime/input/structuredInputV1.js';
 import { SCM_WALKTHROUGH_QUESTION_META_KEY_V1, SESSION_TOOL_ANSWER_DELIVERY_KIND, SessionMessageMetaSchema } from '../../../sessions/messages/sessionMessageMeta.js';
 import { SessionSendMessageInputSchema, type AdmittedActionInputById } from '../../actionSpecs.js';
@@ -151,11 +150,11 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
             : data.kind === 'sessionSubagentCommand'
               ? resolveSubagentCommandStructuredSend(data.command)
               : null;
-          const requestedAction = PendingMessageRequestedActionV1Schema.parse(
-            structuredSubagentInput
-              ? { v: 1, kind: 'send_now' }
-              : data.requestedAction ?? { v: 1, kind: 'steer_if_active' },
-          );
+          const requestedAction = structuredSubagentInput
+            ? { v: 1 as const, kind: 'send_now' as const }
+            : ('requestedAction' in input && input.requestedAction !== undefined
+              ? input.requestedAction
+              : { v: 1 as const, kind: 'steer_if_active' as const });
           const toolAnswerDelivery = actionCaller.kind === 'plugin' && parsedToolAnswerDelivery?.success
             ? parsedToolAnswerDelivery.data : undefined;
           const parsedAuthoredMeta = data.messageMeta === undefined ? undefined : SessionMessageMetaSchema.safeParse(data.messageMeta);
@@ -194,9 +193,14 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
             : undefined;
           const callerSurface = readSessionActionInputAuthorSurfaceV1(actionId, ctx);
           const idempotencyKey = typeof data.idempotencyKey === 'string' ? data.idempotencyKey : ctx.reviewCorrectionMessageIdempotencyKey;
+          const authoredInput = (!('kind' in input) || input.kind !== 'notice')
+            && data.sessionId === sessionId
+            && (!idempotencyKey || data.idempotencyKey === idempotencyKey)
+            ? input
+            : SessionSendMessageInputSchema.parse({ ...data, sessionId, ...(idempotencyKey ? { idempotencyKey } : {}) });
           const sendMessageArgs = {
             context: ctx,
-            authoredInput: SessionSendMessageInputSchema.parse({ ...data, sessionId, ...(idempotencyKey ? { idempotencyKey } : {}) }),
+            authoredInput,
             ...(ctx.externalActionCredential?.grant ? { callerInputConstraints: {
               models: ctx.externalActionCredential.grant.models,
               permissionModes: ctx.externalActionCredential.grant.permissionModes,

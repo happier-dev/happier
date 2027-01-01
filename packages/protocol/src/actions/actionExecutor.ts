@@ -521,7 +521,7 @@ import {
   resolveActionSurfaceAvailability,
   type ActionSurfaceAvailability,
 } from './actionSurfaceAvailability.js';
-import { isComputerVoiceShareActionId, isPluginDevLoopActionIdV1, isRuntimeActionIdV1, isSessionAccessActionId, isSessionListActionId, SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1, SUBAGENTS_PLAN_START_ACTION_ID_V1, ActionIdSchema, type ActionId, WorkflowActionIdV1Schema } from './actionIds.js';
+import { isBuiltInActionId, isComputerVoiceShareActionId, isPluginDevLoopActionIdV1, isRuntimeActionIdV1, isSessionAccessActionId, isSessionListActionId, SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1, SUBAGENTS_PLAN_START_ACTION_ID_V1, ActionIdSchema, type ActionId, WorkflowActionIdV1Schema } from './actionIds.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowDefinitionGetResultV1Schema, type WorkflowRunGetResultV1 } from '../workflows/actionsV1.js';
 import { executeWorkflowExperimentV1, isWorkflowVisitorPhaseV1, workflowExperimentCandidateBlocks, WorkflowExperimentInputV1Schema } from '../workflows/workflowExperimentV1.js';
 import { executeWorkflowVisitorPhaseV1 } from '../workflows/workflowVisitorReleaseV1.js';
@@ -1521,10 +1521,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         contributedActionId: qualifiedId, executionPlacement: definition.executionPlacement,
         scopeSideEffectClass: definition.sideEffectClass ?? (definition.safety === 'safe' ? 'read' : 'external') } : undefined;
     }
-    const hostId = ActionIdSchema.safeParse(id);
-    if (!hostId.success) return getContributedActionDefinition(id, ctx)?.sessionTarget;
-    const spec = getActionSpec(hostId.data);
-    if (hostId.data !== WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1) return spec.sessionTarget;
+    if (!isBuiltInActionId(id)) return getContributedActionDefinition(id, ctx)?.sessionTarget;
+    const spec = getActionSpec(id);
+    if (id !== WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1) return spec.sessionTarget;
     return readRecord(input).kind === 'session' && spec.sessionTarget
       ? { ...spec.sessionTarget, scopeSideEffectClass: spec.sideEffectClass } : undefined;
   };
@@ -7447,6 +7446,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         parsed.data = domain.data;
         data = readRecord(domain.data);
       }
+      const dispatchSessionMessagesResult = await dispatchSessionMessages({ actionId, deps, parsed, ctx, sessionMessageSendAdmission, data, dispatchFacts });
+      if (dispatchSessionMessagesResult !== null) return dispatchSessionMessagesResult;
       if (executionPlacement === 'client' && actionId !== 'widgets.item.refresh' && actionId !== 'widgets.area.layout.select'
         && isActionFamilyId(actionId, WidgetInstanceActionIdV1Schema)
         && !deps.widgetSurfaceActions?.companion) return clientActionUnavailable(actionId);
@@ -10827,8 +10828,6 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
         const dispatchAgentsCatalogResult = await dispatchAgentsCatalog({ actionId, deps, data, parsed, ctx });
         if (dispatchAgentsCatalogResult !== null) return dispatchAgentsCatalogResult;
-        const dispatchSessionMessagesResult = await dispatchSessionMessages({ actionId, deps, parsed, ctx, sessionMessageSendAdmission, data, dispatchFacts });
-        if (dispatchSessionMessagesResult !== null) return dispatchSessionMessagesResult;
 
         if (actionId === 'session.coordinator.enable') {
           const request = (parsed.data as z.infer<typeof SessionCoordinatorEnableInputV1Schema>);

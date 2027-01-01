@@ -1826,6 +1826,13 @@ export const RUNTIME_ACTION_IDS_V1 = [
 ] as const;
 
 export type ActionId = typeof ACTION_IDS[number];
+const BUILT_IN_ACTION_ID_SET: ReadonlySet<string> = new Set(ACTION_IDS);
+
+/** Fast membership check for built-in host Action IDs without materializing ActionIdSchema. */
+export function isBuiltInActionId(id: string): id is ActionId {
+  return BUILT_IN_ACTION_ID_SET.has(id);
+}
+
 export const ActionIdSchema: z.ZodMiniEnum<{ [Id in ActionId]: Id }> = lazyZodSchema(() => {
   const schema = z.enum(ACTION_IDS);
   // Declarations carry an id-shaped reference, not a snapshot of host membership.

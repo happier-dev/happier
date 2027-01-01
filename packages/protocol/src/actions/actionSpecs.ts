@@ -180,6 +180,7 @@ import {
   type ActionId,
   type PluginDevLoopActionIdV1,
   type RuntimeActionIdV1,
+  isBuiltInActionId,
   isCurrentUiContextActionId,
   isReviewAgentRunActionIdV1,
   isBackgroundRunRequestV1,
@@ -2312,9 +2313,8 @@ export function getActionSpec(id: ActionId): ActionSpec {
 /** Public dispatch needs the declared runtime before delivery, including input not yet accepted by the guest. */
 export function projectExternalActionMachineRuntimeDemandV1(actionId: string, input: unknown,
   target: ExternalActionTargetV1 | undefined): 'required' | undefined {
-  const parsed = ActionIdSchema.safeParse(actionId);
-  if (!parsed.success) return undefined;
-  const demand = getActionSpec(parsed.data).machineRuntimeDemandForInput?.(input, {
+  if (!isBuiltInActionId(actionId)) return undefined;
+  const demand = getActionSpec(actionId).machineRuntimeDemandForInput?.(input, {
     ...(target ? { externalActionTarget: target } : {}),
     ...(target?.kind === 'session' ? { defaultSessionId: target.sessionId } : {}),
   });
@@ -2325,8 +2325,7 @@ export function projectExternalActionMachineRuntimeDemandV1(actionId: string, in
 export function readExternalActionMachineRuntimeDemandV1(actionId: string,
   envelope: ExternalActionRequestEnvelope): 'required' | undefined {
   if (envelope.v !== 2) return projectExternalActionMachineRuntimeDemandV1(actionId, envelope.input, envelope.target);
-  const parsed = ActionIdSchema.safeParse(actionId);
-  if (!parsed.success || !getActionSpec(parsed.data).machineRuntimeDemandForInput) return undefined;
+  if (!isBuiltInActionId(actionId) || !getActionSpec(actionId).machineRuntimeDemandForInput) return undefined;
   return envelope.machineRuntimeDemand;
 }
 
