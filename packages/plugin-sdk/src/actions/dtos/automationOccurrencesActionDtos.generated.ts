@@ -12,9 +12,16 @@ export type AutomationOccurrencesActionInputById = {
     };
     readonly "automation.run.result.redeliver": ActionDtoShape_10cf81f81588c095;
     readonly "automation.run.move": {
-        expectedRevision: number;
-        machineId: string;
         runId: string;
+        machineId: string;
+        expectedRevision: number;
+    } | {
+        runId: string;
+        presetTarget: {
+            homeId: string;
+            presetId: string;
+        };
+        expectedRevision: number;
     };
     readonly "automation.run.undo_skip": ActionDtoShape_10cf81f81588c095;
 };

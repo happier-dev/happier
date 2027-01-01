@@ -12084,6 +12084,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.createAndAsk'
     | 'plugins.triage.tasks.createAndStart'
     | 'plugins.triage.tasks.description'
+    | 'plugins.triage.tasks.draft.fieldsNotSaved'
     | 'plugins.triage.tasks.draft.fromSession'
     | 'plugins.triage.tasks.draft.leaveOutQuote'
     | 'plugins.triage.tasks.draft.leftOut.few'
@@ -12091,6 +12092,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.draft.leftOut.one'
     | 'plugins.triage.tasks.draft.leftOut.other'
     | 'plugins.triage.tasks.draft.linkSession'
+    | 'plugins.triage.tasks.draft.notesNotSaved'
     | 'plugins.triage.tasks.draft.notesPlaceholder'
     | 'plugins.triage.tasks.draft.putBack'
     | 'plugins.triage.tasks.draft.repository'
@@ -12265,6 +12267,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.moveAfter'
     | 'plugins.triage.tasks.job.moveBefore'
     | 'plugins.triage.tasks.job.moveTitle'
+    | 'plugins.triage.tasks.job.moveWhichIssue'
+    | 'plugins.triage.tasks.job.moveWhichPullRequest'
     | 'plugins.triage.tasks.job.needs'
     | 'plugins.triage.tasks.job.needsNothing'
     | 'plugins.triage.tasks.job.needsYou'
@@ -12293,6 +12297,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.phaseName'
     | 'plugins.triage.tasks.job.phases'
     | 'plugins.triage.tasks.job.placed'
+    | 'plugins.triage.tasks.job.recheck'
     | 'plugins.triage.tasks.job.removeLine'
     | 'plugins.triage.tasks.job.rename'
     | 'plugins.triage.tasks.job.seeAll'
@@ -12331,6 +12336,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.waitsForAnswer'
     | 'plugins.triage.tasks.job.waitsForMore.one'
     | 'plugins.triage.tasks.job.waitsForMore.other'
+    | 'plugins.triage.tasks.job.waitsSourceCheck'
     | 'plugins.triage.tasks.job.waitsUnseen'
     | 'plugins.triage.tasks.job.working'
     | 'plugins.triage.tasks.job.works'
@@ -24912,6 +24918,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.createAndAsk",
   "plugins.triage.tasks.createAndStart",
   "plugins.triage.tasks.description",
+  "plugins.triage.tasks.draft.fieldsNotSaved",
   "plugins.triage.tasks.draft.fromSession",
   "plugins.triage.tasks.draft.leaveOutQuote",
   "plugins.triage.tasks.draft.leftOut.few",
@@ -24919,6 +24926,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.draft.leftOut.one",
   "plugins.triage.tasks.draft.leftOut.other",
   "plugins.triage.tasks.draft.linkSession",
+  "plugins.triage.tasks.draft.notesNotSaved",
   "plugins.triage.tasks.draft.notesPlaceholder",
   "plugins.triage.tasks.draft.putBack",
   "plugins.triage.tasks.draft.repository",
@@ -25093,6 +25101,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.moveAfter",
   "plugins.triage.tasks.job.moveBefore",
   "plugins.triage.tasks.job.moveTitle",
+  "plugins.triage.tasks.job.moveWhichIssue",
+  "plugins.triage.tasks.job.moveWhichPullRequest",
   "plugins.triage.tasks.job.needs",
   "plugins.triage.tasks.job.needsNothing",
   "plugins.triage.tasks.job.needsYou",
@@ -25121,6 +25131,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.phaseName",
   "plugins.triage.tasks.job.phases",
   "plugins.triage.tasks.job.placed",
+  "plugins.triage.tasks.job.recheck",
   "plugins.triage.tasks.job.removeLine",
   "plugins.triage.tasks.job.rename",
   "plugins.triage.tasks.job.seeAll",
@@ -25159,6 +25170,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.waitsForAnswer",
   "plugins.triage.tasks.job.waitsForMore.one",
   "plugins.triage.tasks.job.waitsForMore.other",
+  "plugins.triage.tasks.job.waitsSourceCheck",
   "plugins.triage.tasks.job.waitsUnseen",
   "plugins.triage.tasks.job.working",
   "plugins.triage.tasks.job.works",

@@ -2491,7 +2491,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `runId` (text, required): Occurrence Run ID
 - `expectedRevision` (number, required): Reviewed Run revision
-- `machineId` (text, required): Destination computer ID
+- `machineId` (text): Destination computer ID
+- `presetTarget.homeId` (text): Home of the cloud computer
+- `presetTarget.presetId` (text): Cloud computer
 
 ## `automation.run.reply_handoff.retry`
 
@@ -18586,6 +18588,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `choice` (json): Execution placement
 - `expectedEffectDigest` (text): Reviewed Script effect — Optional freshness precondition for this exact Script effect. Omit unless you have its reviewed Script digest; a setup or projects.prepare digest is a different value. This field does not grant approval.
 - `memoryDemand` (json): Memory demand
+- `scriptInput` (json): Script input
 - `environmentBindings` (json): Environment bindings
 - `successExitCodes` (json): Success exit codes
 - `report` (json): Report
@@ -28372,6 +28375,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `fields` (json, required): Task fields
 - `claim` (json): Claim
 - `sessionStep` (json): Session step
+- `useTask` (json): Use task
 
 ## `tasks.internal.delete`
 
@@ -33434,6 +33438,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `followUp` (json): Reviewed follow-up — Optional canonical Workflow follow-up when accepting a result. Generate mode uses the held invocation instead.
 - `runId` (text, required): Run id
 - `mode` (text): Mode
+- `update` (json): Update
 
 ## `workflow.run.invocations.get`
 
