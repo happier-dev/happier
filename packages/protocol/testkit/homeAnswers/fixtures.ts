@@ -5,10 +5,10 @@ import { projectPublicProfile } from '../../src/account/projectPublicProfile.js'
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '../../src/auth/accountPasswordCredential.js';
 import { RECOVERY_HISTORY_KEY_BYTES, RECOVERY_HISTORY_ROOTS_OFFSET } from '../../src/auth/recoveryHistoryFormatV1.js';
 import { ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES, ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES } from '../../src/crypto/accountScopedCipherEnvelope.js';
-import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../../src/crypto/accountMlDsa65WireSizes.js';
-import { ED25519_SIGNATURE_BYTES } from '../../src/crypto/ed25519.js';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../../src/crypto/accountMlDsa65WireSizes.js';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES, XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../src/crypto/encryptedDataKeyEnvelopeFormatV1.js';
-import { DIRECT_ROUTE_GRANT_AUDIENCE_V1, PEER_ROUTE_EPHEMERAL_ED25519_KIND_V2 } from '../../src/machines/peer/mediation/directRouteGrantV2.js';
+import { RUNNER_MACHINE_CONTENT_KEY_FINGERPRINT_PREFIX } from '../../src/ephemeralRunner/machineContentKeyBindingSchema.js';
+import { DIRECT_ROUTE_GRANT_AUDIENCE_V1, PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2 } from '../../src/machines/peer/mediation/directRouteGrantV2.js';
 import { PROVIDER_BROKER_ROUTE_AUDIENCE_V2 } from '../../src/providers/brokerRouteGrantV1.js';
 import { createProviderErrorV1 } from '../../src/providers/errors.js';
 import { EXTERNAL_SESSION_OPERATION_TIMELINES_V1 } from '../../src/sessions/external/operationV1.js';
@@ -60,8 +60,7 @@ const installation = {
     accountId: 'account-1',
     machineId: 'machine-1',
     installationId: 'installation-1',
-    // RFC 8032 test vector 1 public key. The stored binding schema validates key encoding.
-    installationEd25519Pk: Buffer.from('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a', 'hex').toString('base64url'),
+    installationMlDsa65Pk: bytes(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES),
     installationXWingPk: bytes(XWING_DRAFT11_PUBLIC_KEY_BYTES),
 };
 const accountSignedInstallation = { ...installation, v: 1, accountSignature: bytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES) };
@@ -116,7 +115,7 @@ const preview = {
 const endpointId = 'a'.repeat(64);
 const otherEndpointId = 'b'.repeat(64);
 // Wire framing only. These fixtures never pass through signature verification.
-const signature = { keyId: 'fixture-key', alg: 'Ed25519', valueBase64Url: bytes(64) };
+const signature = { keyId: 'fixture-key', alg: 'ml-dsa-65', valueBase64Url: bytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES) };
 const previewAccess = {
     v: 1, kind: 'iroh_preview', previewId: preview.previewId, machineId: preview.machineId,
     initialPath: { pathname: '/' }, destination: { host: preview.target.host, port: preview.target.port },
@@ -129,7 +128,8 @@ const previewAccess = {
             endpointFingerprint: endpointId,
             iroh: { operationKind: 'tcp_tunnel', initiator: { kind: 'account_client', endpointId: otherEndpointId },
                 target: { machineId: preview.machineId, endpointId } },
-            proofKind: PEER_ROUTE_EPHEMERAL_ED25519_KIND_V2, ephemeralPublicKeyBase64Url: bytes(32),
+            proofKind: PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2,
+            ephemeralPublicKeyBase64Url: bytes(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES),
         },
         signature,
     },
@@ -158,8 +158,19 @@ export const examples: Readonly<Record<string, readonly unknown[]>> = {
     }],
     MachineInstallationStoredBindingSchema: [
         accountSignedInstallation,
-        { ...installation, v: 3, approver: accountSignedInstallation, approverSignature: bytes(ED25519_SIGNATURE_BYTES) },
+        { ...installation, v: 3, approver: accountSignedInstallation, approverSignature: bytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES) },
     ],
+    RunnerMachineContentKeyBindingV1Schema: [{
+        v: 1,
+        purpose: 'happier.ephemeral-runner.machine-content-key',
+        homeServerIdentityId: installation.homeId,
+        activationId: '11111111-2222-4333-8444-555555555555',
+        creatorAccountId: installation.accountId,
+        machineId: installation.machineId,
+        installationId: installation.installationId,
+        machineContentKeyFingerprint: RUNNER_MACHINE_CONTENT_KEY_FINGERPRINT_PREFIX + 'a'.repeat(64),
+        accountSignatureBase64Url: bytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES),
+    }],
     AccountDirectoryHomesResponseV1Schema: [directory],
     AccountDirectoryPreferredHomePatchResponseV1Schema: [directory],
     WorkflowDefinitionExportResultV1Schema: [

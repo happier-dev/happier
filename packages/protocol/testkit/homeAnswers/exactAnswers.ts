@@ -734,7 +734,7 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         reason: 'Admission and grant material for Session secrets.',
     },
     SessionStopOutcomeSchema: {
-        file: 'packages/protocol/src/sessions/control/contract.ts',
+        file: 'packages/protocol/src/sessions/control/commandResults.ts',
         reason: "The Session stop receipt distinguishes request, failure and settled lifecycle outcomes.",
     },
     SessionToolsCallOutputV1Schema: {
