@@ -37,6 +37,7 @@ export async function openHostedVoiceCall(
     environment: Awaited<ReturnType<typeof createOpenAiVoiceRuntimeEnvironment>>,
     exactSpeech = true,
     socketType?: typeof XaiVoiceWebSocket,
+    target?: import('@/sync/domains/session/sessionAddress').SessionAddress,
 ) {
     const speaker = new TestVoiceAudioContext();
     const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => speaker as unknown as AudioContext });
@@ -51,7 +52,7 @@ export async function openHostedVoiceCall(
     const screen = await renderScreen(React.createElement(VoiceSessionRuntime));
     const lifecycle = getVoiceSessionLifecycleController();
     if (!lifecycle) throw new Error('Expected the mounted Voice lifecycle');
-    await act(async () => { await lifecycle.toggle(null); });
+    await act(async () => { await lifecycle.toggle(target ?? null); });
     expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', adapterId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
     let socket = XaiVoiceWebSocket.instances.at(-1)!;
     let eventId = 0;

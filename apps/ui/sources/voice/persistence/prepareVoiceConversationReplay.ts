@@ -7,23 +7,27 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readCanonicalVoiceTranscriptAttemptKey } from '@/voice/transcript/canonicalProjector';
 import { hasVoiceTranscriptNoteMeta } from '@/voice/transcript/voiceTranscriptNoteMeta';
-import { isSameVoiceReplayRecipient, readVoiceReplayStretch, writeVoiceReplayStretch } from './voiceProviderConversationMetadata';
+import { isSameVoiceReplayRecipient, readVoiceReplayStretch, writeVoiceReplayStretch, type VoiceReplayRecipient } from './voiceProviderConversationMetadata';
 
-export function prepareVoiceConversationReplay(input: Readonly<{
-  providerId: string;
-  sessionId: string;
+type VoiceReplayCarrier = Readonly<{
   sequence: number;
-  metadata: Record<string, unknown> | null;
-  scope: ServerAccountScope;
   attemptId: string;
   isNew: boolean;
+  isCurrent(): boolean;
+  writeMetadata(update: (metadata: Metadata) => Metadata): Promise<unknown>;
+}>;
+
+export function prepareVoiceConversationReplay(input: VoiceReplayCarrier & Readonly<{
+  providerId: string;
+  sessionId: string;
+  metadata: Record<string, unknown> | null;
+  scope: ServerAccountScope;
+  readEarlierTurns?: boolean;
   recentMessagesCount: number;
   maxSeedChars: number;
-  isCurrent(): boolean;
   signal: AbortSignal;
   readEpoch(): Promise<number | null>;
   readCredentialIdentity(account?: 'home_hosted' | 'provider_connection'): Promise<string | null>;
-  writeMetadata(update: (metadata: Metadata) => Metadata): Promise<unknown>;
   onResult?: (result: Readonly<{ hadEarlierWords: boolean; replayed: boolean }>) => void;
 }>) {
   let prior = readVoiceReplayStretch(input.metadata);
@@ -42,7 +46,7 @@ export function prepareVoiceConversationReplay(input: Readonly<{
   let recorded = false;
   const report = () => input.onResult?.({ hadEarlierWords, replayed });
   // Run the existing exact-Home read alongside credential and transport preparation.
-  const page = !input.isNew
+  const page = !input.isNew && input.readEarlierTurns !== false
     ? readSessionTranscriptForAction({
       sessionId: input.sessionId, signal: input.signal, roles: ['user', 'assistant'],
       limit: SESSION_TRANSCRIPT_GET_MAX_LIMIT, includeRaw: true,
@@ -75,30 +79,33 @@ export function prepareVoiceConversationReplay(input: Readonly<{
     }) : null;
   const epoch = input.readEpoch().catch(() => null);
 
+  let admitted: Promise<VoiceReplayRecipient | null> | undefined;
+  const recordCarrier = async (carrier: VoiceReplayCarrier, recipient: VoiceReplayRecipient | null) => {
+    // The admitted call owns its recorded boundary even if Stop retires
+    // its transport before the Home finishes the metadata update.
+    if (!carrier.isCurrent() || (!recipient && (carrier.isNew || !prior))) return;
+    await carrier.writeMetadata(metadata => {
+      if (!carrier.isCurrent()) return metadata;
+      const current = readVoiceReplayStretch(metadata);
+      if (!recipient || explicitlyOff(metadata)) return current ? writeVoiceReplayStretch(metadata, null) : metadata;
+      const continuing = !carrier.isNew && isSameVoiceReplayRecipient(current, recipient) ? current : null;
+      // The canonical transcript id carries the publishing attempt of each turn.
+      const attemptIds = [...new Set([...(continuing?.attemptIds ?? []), carrier.attemptId])].slice(-SESSION_TRANSCRIPT_GET_MAX_LIMIT);
+      return writeVoiceReplayStretch(metadata, { ...recipient, afterSeq: continuing?.afterSeq ?? carrier.sequence, attemptIds });
+    });
+  };
+
   const prepare: PrepareVoiceConversationReplay = ({ endpoint, account }) => {
     recorded = true;
     const credential = input.readCredentialIdentity(account).catch(() => null);
-    const admitted = Promise.all([epoch, credential]).then(([transcriptEpoch, credentialIdentity]) =>
+    const admission = Promise.all([epoch, credential]).then(([transcriptEpoch, credentialIdentity]) =>
       !memoryOff && transcriptEpoch !== null && credentialIdentity && endpoint
         ? { providerId: input.providerId, endpoint, credentialIdentity, transcriptEpoch } : null,
     );
-    persistence = admitted.then(async recipient => {
-      // The admitted call owns its recorded boundary even if Stop retires
-      // its transport before the Home finishes the metadata update.
-      if (!input.isCurrent() || (!recipient && !prior)) return;
-      await input.writeMetadata(metadata => {
-        if (!input.isCurrent()) return metadata;
-        const current = readVoiceReplayStretch(metadata);
-        if (!recipient) return current ? writeVoiceReplayStretch(metadata, null) : metadata;
-        const continuing = !input.isNew && isSameVoiceReplayRecipient(current, recipient) ? current : null;
-        // A retired call can still finish persisting a previously accepted turn.
-        // Its canonical transcript id carries its publishing attempt.
-        const attemptIds = [...continuing?.attemptIds ?? [], input.attemptId].slice(-SESSION_TRANSCRIPT_GET_MAX_LIMIT);
-        return writeVoiceReplayStretch(metadata, { ...recipient, afterSeq: continuing?.afterSeq ?? input.sequence, attemptIds });
-      });
-    }).catch(() => undefined);
+    admitted = admission;
+    persistence = admission.then(recipient => recordCarrier(input, recipient)).catch(() => undefined);
 
-    if (page && !memoryOff) void Promise.all([page, admitted]).then(([words, recipient]) => {
+    if (page && !memoryOff) void Promise.all([page, admission]).then(([words, recipient]) => {
       const stretch = prior;
       if (memoryOff || !stretch || !recipient || !isSameVoiceReplayRecipient(stretch, recipient) || !scopeIsCurrent()) return;
       const attemptIds = new Set(stretch.attemptIds);
@@ -129,11 +136,20 @@ export function prepareVoiceConversationReplay(input: Readonly<{
 
   return {
     prepare,
+    rebind(carrier: VoiceReplayCarrier, readEpoch: () => Promise<number | null>) {
+      if (!admitted) return;
+      persistence = Promise.all([persistence, admitted, readEpoch()]).then(([, recipient, transcriptEpoch]) =>
+        recipient && transcriptEpoch !== null ? recordCarrier(carrier, { ...recipient, transcriptEpoch }) : undefined,
+      ).catch(() => undefined);
+      return persistence;
+    },
     canResumeNative(attemptId: string | undefined, reconnectMetadata?: Record<string, unknown> | null) {
       if (attemptId === undefined || memoryOff) return false;
       if (reconnectMetadata !== undefined) {
         if (explicitlyOff(reconnectMetadata)) return false;
         if (attemptId === input.attemptId) return true;
+        const stretch = readVoiceReplayStretch(reconnectMetadata);
+        if (stretch?.providerId === input.providerId && stretch.attemptIds.includes(attemptId)) return true;
       }
       return transcriptReadable && prior?.providerId === input.providerId && prior.attemptIds.includes(attemptId);
     },

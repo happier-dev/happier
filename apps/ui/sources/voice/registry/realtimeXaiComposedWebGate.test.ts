@@ -1054,6 +1054,49 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
     }
   });
 
+  it.each(['original', 'alternate'] as const)('scopes words spoken after Grok reconnect to the hearing account (%s)', async recipient => {
+    await environment.installSettings(false);
+    const composed = await environment.createRuntime();
+    const start = () => composed.runtime.adapter.start({
+      sessionId: '', requestedTargetSessionAddress: null, initialContext: '',
+      conversationSelection: { kind: 'continue', conversationSessionAddress: {
+        serverId: getActiveServerSnapshot().serverId, sessionId: XAI_HISTORY_SESSION_ID,
+      } },
+    });
+    const stop = () => composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
+    const record = async (socket: FakeWebSocket, itemId: string, text: string) => {
+      socket.emit('message', { data: JSON.stringify({
+        type: 'conversation.item.input_audio_transcription.completed', item_id: itemId,
+        event_id: itemId + '-done', transcript: text,
+      }) });
+      await waitForTestEvent(storage.subscribe, () => expect(
+        selectVoiceTranscriptEntriesForConversationSession(storage.getState(), XAI_HISTORY_SESSION_ID)
+          .map(entry => entry.text),
+      ).toContain(text));
+    };
+    try {
+      await start();
+      await record(FakeWebSocket.instances[0]!, 'before-reconnect', 'Words before reconnect');
+      await environment.installSettings(false, 'alternate');
+      FakeWebSocket.instances[0]!.emit('close', { code: 1006, reason: '' });
+      await waitForTestEvent(FakeWebSocket.subscribe, () => expect(FakeWebSocket.instances).toHaveLength(2));
+      await waitForTestEvent(composed.runtime.adapter.subscribe!, () => {
+        expect(composed.runtime.adapter.getSnapshot().status).toBe('connected');
+      });
+      await record(FakeWebSocket.instances[1]!, 'after-reconnect', 'Words after reconnect');
+      await stop();
+
+      await environment.installSettings(false, recipient);
+      await start();
+      const items = FakeWebSocket.instances[2]!.sent.map(frame => JSON.parse(frame))
+        .filter(frame => frame.type === 'conversation.item.create')
+        .flatMap(frame => frame.item.content.map((part: { text?: string }) => part.text));
+      expect(items).toEqual(recipient === 'alternate' ? ['Words after reconnect'] : []);
+    } finally {
+      await composed.dispose();
+    }
+  });
+
   it('keeps the previous Grok call out of the first socket after the credential rotates', async () => {
     await environment.installSettings(true);
     const composed = await environment.createRuntime();

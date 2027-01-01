@@ -146,7 +146,8 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
     const { BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES } = await import('@/voice/registry/generatedBundledVoiceRuntimeEntries');
     await import('@/sync/syncEngine');
     const XAI_HISTORY_SESSION_ID = options.historySessionId ?? XAI_VOICE_HISTORY_SESSION_ID;
-    const XAI_SOURCE_CREDENTIAL = 'xai_source_composed';
+    let alternateRecipient = false;
+    const sourceCredential = () => alternateRecipient ? 'xai_source_alternate' : 'xai_source_composed';
     let historyLookupSessionIds: readonly string[] = [];
     let xaiSessionHttp: ReturnType<typeof createSessionMetadataHttpBoundary>;
     let persistedXaiSettings: ReturnType<typeof applyAccountVoiceCredentialSourceSelection>['accountSettings'];
@@ -194,7 +195,7 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
     let xaiPurposes: ReturnType<typeof createConnectedPurposeCatalogHttpBoundary>;
     const settingsHttp = createAccountSettingsHttpBoundary({ serverUrl: 'https://xai-composed.example.test',
         initialAccounts: [{ accountId: 'xai-composed-account', snapshot: { content: { t: 'plain', v: {} }, version: 1 } }] });
-    async function installXaiSettings(resumptionEnabled: boolean): Promise<void> {
+    async function installXaiSettings(resumptionEnabled: boolean, recipient?: 'original' | 'alternate'): Promise<void> {
         const { voice: _runtimeVoiceProjection, ...accountSettingsDefaults } = settingsDefaults;
         const entry = xaiEntry();
         const recipientContract = createBundledVoiceRecipientContract({
@@ -217,6 +218,7 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
                 },
             },
         });
+        alternateRecipient = recipient === 'alternate';
         const credentialInput = {
             settings: settingsParse({
                 ...accountSettingsDefaults,
@@ -230,8 +232,8 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
             credentialSlotId: recipientContract.credentialSlot.id,
             expectedSettingsVersion: 1,
             currentDeclaration: entry.declaration,
-            value: XAI_SOURCE_CREDENTIAL,
-            generateId: () => 'realtime-xai-composed-secret',
+            value: sourceCredential(),
+            generateId: () => alternateRecipient ? 'realtime-xai-alternate' : 'realtime-xai-composed-secret',
             now: 1,
             expectedSecretId: null,
             expectedSecretUpdatedAt: null,
@@ -262,6 +264,7 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
             localSettings: storage.getState().settings,
         });
         storage.getState().applySettingsLocal(localSettings);
+        if (recipient !== undefined) return;
         storage.setState((current) => ({
             ...current,
             sessions: {
@@ -298,7 +301,7 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
                 throw new Error(`unexpected xAI fetch: ${url}`);
             }
             expect(new Headers(init?.headers).get('authorization'))
-                .toBe(`Bearer ${XAI_SOURCE_CREDENTIAL}`);
+                .toBe(`Bearer ${sourceCredential()}`);
             const body = init?.body instanceof ArrayBuffer
                 ? new TextDecoder().decode(new Uint8Array(init.body))
                 : String(init?.body);

@@ -63,6 +63,7 @@ import {
 } from '@/voice/runtime/voiceRuntimeFailureCode';
 import type { VoiceMachineErrorKind } from '@/voice/runtime/machine/voiceConversationRuntimeTypes';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { resolveVoiceExecutionRoot } from '@/voice/agent/voiceAgentRunState';
 import type { VoiceConversationSelection } from '@/voice/binding/voiceConversationBindingTypes';
 
 function readRequest(value: VoiceRealtimeJsonValue): Readonly<Record<string, VoiceRealtimeJsonValue>> {
@@ -516,6 +517,24 @@ export function createBundledRealtimeProviderRuntime(
         const prepared = await config.protocol.prepare({
           ...input,
           transcriptAttemptId,
+          renewTranscriptAttempt: async () => {
+            const carrier = attempt.directMediaConversation;
+            if (!carrier || !transcript || !transcriptAttemptId) return undefined;
+            await settleAdmittedPersistenceCustody(transcriptAttemptId);
+            await host.settleTranscriptPersistence({
+              conversationSessionId: carrier.conversationSessionId,
+              attemptIdentity: transcriptAttemptId,
+            });
+            input.signal.throwIfAborted();
+            if (activeTranscriptAttempt !== transcript || attempt.directMediaConversation !== carrier
+              || attempt.releasePromise || !isCurrentGeneration()) return undefined;
+            const projection = host.beginTranscriptAttempt({ conversationSessionId: carrier.conversationSessionId });
+            if (!projection) throw new Error('voice_transcript_attempt_epoch_unavailable');
+            transcript.epoch = projection.epoch;
+            transcript.attemptIdentity = projection.attemptIdentity;
+            attempt.directMediaConversation = Object.freeze({ ...carrier, transcriptAttemptIdentity: projection.attemptIdentity });
+            return projection.attemptIdentity;
+          },
           onConversationReplay: (result) => {
             attempt.conversationReplay = result;
             publishReplayNote(attempt, transcript);
@@ -1343,7 +1362,7 @@ export function createBundledRealtimeProviderRuntime(
           && resolvedConversationSessionId !== transcriptAttempt.conversationSessionId
         ) {
           if (normalizedEvent.type !== 'voice.transcript.final') {
-            // Clearing targetless Voice History is delete-wins for the old
+            // Clearing personal Voice History is delete-wins for the old
             // carrier. Interim updates and corrections to deleted rows may
             // continue arriving from the live provider attempt, but only its
             // next final is allowed to acquire the fresh fixed-tag carrier.
@@ -1354,7 +1373,7 @@ export function createBundledRealtimeProviderRuntime(
           if (
             !resourceAttempt
             || !directMediaConversation
-            || directMediaConversation.targetSessionAddress !== null
+            || resolveVoiceExecutionRoot(directMediaConversation.targetSessionAddress) !== null
             || resourceAttempt.releasePromise !== null
           ) {
             // The attempt's carrier is no longer the one this control session
@@ -1400,7 +1419,7 @@ export function createBundledRealtimeProviderRuntime(
                 const acquired = await host.acquireDirectMediaConversation({
                   adapterId: providerId,
                   controlSessionId,
-                  requestedTargetSessionAddress: null,
+                  requestedTargetSessionAddress: directMediaConversation.targetSessionAddress,
                   ...(retiringTranscriptDrain ? { retiringTranscriptDrain } : {}),
                 });
                 if (
@@ -1425,7 +1444,7 @@ export function createBundledRealtimeProviderRuntime(
                   controlSessionId,
                   conversationSessionId: acquired.conversationSessionId,
                   transcriptAttemptIdentity: nextAttempt.attemptIdentity,
-                  targetSessionAddress: null,
+                  targetSessionAddress: directMediaConversation.targetSessionAddress,
                   retiringTranscriptDrain,
                   bindingOwnership: acquired.bindingOwnership ?? null,
                 });
@@ -1447,6 +1466,10 @@ export function createBundledRealtimeProviderRuntime(
                   })),
                   { tag: 'BundledRealtimeProviderRuntime.releaseDeletedTranscriptCarrier' },
                 );
+                await config.protocol.rebindTranscriptReplay?.({
+                  attemptId, conversationSessionId: acquired.conversationSessionId,
+                  transcriptAttemptId: nextAttempt.attemptIdentity,
+                });
               } finally {
                 if (!adoptedRetiringDrain && retiringTranscriptDrain) {
                   if (resourceAttempt.transcriptCarrierRebindDrain === retiringTranscriptDrain) {

@@ -124,11 +124,12 @@ export function createElevenLabsProtocolAdapter(input: Readonly<{
         );
       }
       input.lifecycle.prepared(attemptId, preparation.session);
-      const takeEarlierTurns = reason === 'initial' ? prepareConversationReplay?.(
+      const replay = prepareConversationReplay?.(
         preparation.session.sessionState.billingMode === 'happier'
           ? { endpoint: 'elevenlabs-hosted', account: 'home_hosted' }
           : { endpoint: readOptionalString(readObject(providerConfig).agentId) ?? '' },
-      ) : undefined;
+      );
+      const takeEarlierTurns = reason === 'initial' ? replay : undefined;
       preparedByAttemptId.set(attemptId, {
         controlSessionId,
         session: preparation.session,

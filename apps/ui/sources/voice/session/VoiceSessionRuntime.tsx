@@ -171,6 +171,7 @@ import { useAppShellPluginUiDeclarationSources } from '@/components/appShell/plu
 import { useVoiceConfiguredAgentRecovery } from './useVoiceConfiguredAgentRecovery';
 import { isSessionRetiredForServer } from '@/sync/store/domains/sessions';
 import type { VoiceSessionBinding } from '@/voice/binding/voiceConversationBindingTypes';
+import { resolveVoiceExecutionRoot } from '@/voice/agent/voiceAgentRunState';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
@@ -386,7 +387,7 @@ export const VoiceSessionRuntime = React.memo(function VoiceSessionRuntime(): Re
           // Clear History stops a still running Session and retires transcript storage. An active direct call can
           // publish its next final to a fresh carrier without reopening media,
           // also when it continued a conversation that another provider began.
-          const transcriptOnlyCarrier = nextCarrier.targetSessionAddress === null
+          const transcriptOnlyCarrier = resolveVoiceExecutionRoot(nextCarrier.targetSessionAddress) === null
             && nextCarrier.lifetime === 'runtime_attempt' && nextCarrier.transcriptMode === 'synthetic';
           const retired = isSessionRetiredForServer(state.deletedSessionIds, nextCarrierSessionId, serverId);
           if (retired && !isSessionRetiredForServer(previous.deletedSessionIds, nextCarrierSessionId, serverId)

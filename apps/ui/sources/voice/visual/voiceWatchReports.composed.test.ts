@@ -85,6 +85,53 @@ async function withCall(run: (call: Awaited<ReturnType<typeof openHostedVoiceCal
 
 const SESSION_ID = 'voice-history-openai-composed';
 
+it('starts with the words spoken after clearing the personal transcript', async () => {
+    const call = await openHostedVoiceCall(environment);
+    try {
+        const { executeVoiceConversationAction } = await import('@/sync/ops/actions/voiceConversationAction');
+        const { getVoiceSessionPresentedAttemptId, getVoiceSessionPresentedBinding } = await import('@/voice/session/voiceSessionStore');
+        const serverId = environment.accountConnection.home.id;
+        const newCarrier = 'voice-history-after-clear';
+        environment.historySessionPost = init => Promise.resolve(environment.sessionHttp.createSessionFromPost(newCarrier, init));
+        environment.allowedTranscriptMessageUrls.add(environment.transcriptMessageUrl(newCarrier));
+        environment.sessionHttp.replaceSession(SESSION_ID);
+        await act(async () => {
+            storage.getState().deleteSession(SESSION_ID, serverId);
+            await settled();
+        });
+        expect(getVoiceSessionSnapshot().status).toBe('connected');
+        const words = 'Keep the question I asked after clearing history';
+        call.personSays(words);
+        const { readStoredSessionMessages } = await import('@happier-dev/session-core/messages');
+        await vi.waitFor(() => {
+            expect(readStoredSessionMessages(storage.getState(), newCarrier)).toEqual(expect.arrayContaining([
+                expect.objectContaining({ kind: 'user-text', text: words }),
+            ]));
+        });
+        const features = createRootLayoutFeaturesResponse({ features: { voice: { enabled: true, happierVoice: { enabled: true } } } });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const { isRuntimeFeatureEnabled } = await import('@/sync/domains/features/featureDecisionInputs');
+        expect(await isRuntimeFeatureEnabled({ featureId: 'voice' })).toBe(true);
+        const context = { navigate() {} };
+        await act(async () => {
+            expect(await executeVoiceConversationAction('ui.voice_global.end',
+                { expectedAttempt: getVoiceSessionPresentedAttemptId() }, context)).toMatchObject({ status: 'completed' });
+        });
+        const sentBeforeStart = call.sent().length;
+        await act(async () => {
+            const restarted = await executeVoiceConversationAction('ui.voice_global.start',
+                { expectedAttempt: null, target: { kind: 'default' } }, context);
+            expect(restarted, restarted.status === 'unavailable' ? restarted.code : '').toMatchObject({ status: 'completed' });
+        });
+        expect(getVoiceSessionPresentedBinding()).toMatchObject({ conversationSessionId: newCarrier, targetSessionAddress: null });
+        const replay = call.sent().slice(sentBeforeStart)
+            .filter(event => event.type === 'conversation.item.create' && event.item?.role === 'user');
+        expect(replay).toEqual(expect.arrayContaining([expect.objectContaining({
+            item: expect.objectContaining({ content: [expect.objectContaining({ text: words })] }),
+        })]));
+    } finally { await call.close(); }
+});
+
 async function shareBrowserTabForWatch(signal: AbortSignal) {
     const [{ getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId }, { captureActiveServerAccountScopeLifetime },
         { installImageAnnotationCanvasBoundary }, { applyBrowserControlEvent, createBrowserControlState },
@@ -180,6 +227,41 @@ it.each(['its own history', 'a continued Local conversation'])('keeps the mounte
         ])));
         expect(recreate).toHaveBeenCalledTimes(1);
     });
+});
+
+it('keeps the shared target when the personal transcript is cleared', async () => {
+    const serverId = environment.accountConnection.home.id;
+    const target = { serverId, sessionId: 'shared-notes' };
+    storage.getState().applySessions([createSessionFixture({ id: target.sessionId, serverId, active: true,
+        encryptionMode: 'plain', metadataLayoutVersion: 1, ownerMetadataView: null,
+        metadata: { path: '', host: '' }, accessLevel: 'view', canApprovePermissions: false })]);
+    const call = await openHostedVoiceCall(environment, true, undefined, target);
+    try {
+        const { getVoiceSessionPresentedBinding } = await import('@/voice/session/voiceSessionStore');
+        expect(getVoiceSessionPresentedBinding()).toMatchObject({
+            targetSessionAddress: target, conversationSessionId: SESSION_ID,
+        });
+        const newCarrier = 'voice-history-shared-after-clear';
+        environment.historySessionPost = init => Promise.resolve(environment.sessionHttp.createSessionFromPost(newCarrier, init));
+        environment.allowedTranscriptMessageUrls.add(environment.transcriptMessageUrl(newCarrier));
+        environment.sessionHttp.replaceSession(SESSION_ID);
+        await act(async () => {
+            storage.getState().deleteSession(SESSION_ID, serverId);
+            await settled();
+        });
+        expect(getVoiceSessionSnapshot().status).toBe('connected');
+        call.personSays('Question after clearing history');
+        const { readStoredSessionMessages } = await import('@happier-dev/session-core/messages');
+        await vi.waitFor(() => {
+            expect(readStoredSessionMessages(storage.getState(), newCarrier)).toEqual(expect.arrayContaining([
+                expect.objectContaining({ kind: 'user-text', text: 'Question after clearing history' }),
+            ]));
+            expect(getVoiceSessionPresentedBinding()).toMatchObject({
+                targetSessionAddress: target, conversationSessionId: newCarrier,
+            });
+        });
+        expect(storage.getState().sessions[target.sessionId]).toBeDefined();
+    } finally { await call.close(); }
 });
 
 /** The open Computer viewer of one shared display; its live frames and the canvas are the only test-owned parts. */
@@ -2663,4 +2745,48 @@ describe('host text during a call', () => {
             expect(call.replyRequests()).toBe(before + 3);
         });
     });
+});
+
+it('starts again in the hidden conversation and keeps its working target', async () => {
+    const call = await openHostedVoiceCall(environment);
+    try {
+        const { executeVoiceConversationAction } = await import('@/sync/ops/actions/voiceConversationAction');
+        const { getVoiceSessionPresentedAttemptId, getVoiceSessionPresentedBinding } = await import('@/voice/session/voiceSessionStore');
+        const { writeVoiceConversationScopeMetadata } = await import('@/voice/persistence/voiceConversationScopeMetadata');
+        const serverId = environment.accountConnection.home.id;
+        const target = { serverId, sessionId: 'continued-target' };
+        const carrier = { serverId, sessionId: 'hidden-continuation' };
+        const targetMetadata = { path: '/notes', host: 'test', name: 'Notes' };
+        const carrierMetadata = writeVoiceConversationScopeMetadata({ path: '/notes', host: 'test',
+            ...buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true }),
+        }, { kind: 'session_root', sessionRootId: target.sessionId });
+        for (const [address, metadata] of [[target, targetMetadata], [carrier, carrierMetadata]] as const) {
+            environment.sessionHttp.replaceSession(address.sessionId, createPlainSessionCurrentProjectionRecordFixture({
+                id: address.sessionId, metadata, metadataVersion: 1, active: true,
+            }));
+            storage.getState().applySessions([createSessionFixture({ id: address.sessionId, serverId,
+                encryptionMode: 'plain', metadata, metadataVersion: 1, active: true })]);
+        }
+        environment.allowedTranscriptMessageUrls.add(environment.transcriptMessageUrl(carrier.sessionId));
+        const features = createRootLayoutFeaturesResponse({ features: { voice: { enabled: true, happierVoice: { enabled: true } } } });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const { isRuntimeFeatureEnabled } = await import('@/sync/domains/features/featureDecisionInputs');
+        expect(await isRuntimeFeatureEnabled({ featureId: 'voice' })).toBe(true);
+        const context = { navigate() {} };
+        const end = () => executeVoiceConversationAction('ui.voice_global.end',
+            { expectedAttempt: getVoiceSessionPresentedAttemptId() }, context);
+        await act(async () => {
+            expect(await end()).toMatchObject({ status: 'completed' });
+            const continued = await executeVoiceConversationAction('ui.voice_global.continue_conversation',
+                { expectedAttempt: null, conversationSessionAddress: carrier }, context);
+            expect(continued, continued.status === 'unavailable' ? continued.code : '').toMatchObject({ status: 'completed' });
+        });
+        expect(getVoiceSessionPresentedBinding()).toMatchObject({ conversationSessionAddress: carrier, targetSessionAddress: target });
+        await act(async () => {
+            expect(await end()).toMatchObject({ status: 'completed' });
+            expect(await executeVoiceConversationAction('ui.voice_global.start',
+                { expectedAttempt: null, target: { kind: 'default' } }, context)).toMatchObject({ status: 'completed' });
+        });
+        expect(getVoiceSessionPresentedBinding()).toMatchObject({ conversationSessionAddress: carrier, targetSessionAddress: target });
+    } finally { await call.close(); }
 });

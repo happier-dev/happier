@@ -14,7 +14,7 @@ import { getFocusedSessionAddress } from '@/sync/domains/session/sessionSurfaceV
 import { getFocusedDesktopAppWindowSurface } from '@/desktop/window/appWindowSurface';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
 import { getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { resolveVoiceIdleTarget, useVoiceTargetStore, type VoiceStartIntent, type VoiceIdleTarget } from '@/voice/runtime/voiceTargetStore';
@@ -211,18 +211,22 @@ async function readConversation(ownsVoiceRuntime: boolean, target: VoiceStartInt
     return { voice, ended: visibleEnded, idleTarget, context, recoveryAction, errorReason: snapshot.errorMessage, setupIncomplete, capabilities, navigation, providerId, serviceTitle };
 }
 
-/** The exact hidden Voice Home the direct-media attempt last used, while conversations go on by default. */
-function resolveVoiceHomeRestartSelection(current: Pick<Awaited<ReturnType<typeof readConversation>>, 'ended' | 'providerId' | 'idleTarget'>): VoiceConversationSelection | undefined {
+/** Resume the hidden conversation when Start returns to its working target. */
+function resolveVoiceRestartSelection(current: Pick<Awaited<ReturnType<typeof readConversation>>, 'ended' | 'providerId' | 'idleTarget'>): VoiceConversationSelection | undefined {
     const { ended } = current;
     const address = ended?.conversationSessionAddress;
     // "Start a new conversation each time" and a call that isn't kept both begin afresh.
     if (!shouldRememberVoiceConversation(storage.getState().settings.voice)) return;
-    if (!ended || !address || ended.adapterId !== current.providerId || current.idleTarget.kind !== 'global'
-        || ended.targetSessionAddress !== null || ended.conversationScope?.kind !== 'voice_home'
+    if (!ended || !address || ended.adapterId !== current.providerId
         || ended.lifetime !== 'runtime_attempt' || ended.transcriptMode !== 'synthetic'
         || ended.reason.kind === 'continued_elsewhere'
         || isSessionRetiredForServer(storage.getState().deletedSessionIds, address.sessionId, address.serverId)) return;
-    return { kind: 'continue', conversationSessionAddress: address };
+    const { idleTarget } = current;
+    const matchesTarget = idleTarget.kind === 'global'
+        ? ended.conversationScope?.kind === 'voice_home' && ended.targetSessionAddress === null
+        : idleTarget.sessionAddress !== null && !areSessionAddressesEqual(address, idleTarget.sessionAddress)
+            && areSessionAddressesEqual(ended.targetSessionAddress, idleTarget.sessionAddress);
+    return matchesTarget ? { kind: 'continue', conversationSessionAddress: address } : undefined;
 }
 
 async function resolveHistoryConversation(
@@ -410,7 +414,7 @@ export async function executeVoiceConversationAction(
     let startFailureCode: string | null = null;
     let started: ReturnType<typeof voiceSessionManager.start> | null = null;
     const startConversation = async (startMuted?: boolean, signal?: AbortSignal) => {
-        const selection = conversationSelection ?? resolveVoiceHomeRestartSelection(current);
+        const selection = conversationSelection ?? resolveVoiceRestartSelection(current);
         const admitted = voiceSessionManager.start(current.idleTarget.kind === 'session' ? current.idleTarget.sessionAddress : null,
             selection, startMuted, signal);
         try {

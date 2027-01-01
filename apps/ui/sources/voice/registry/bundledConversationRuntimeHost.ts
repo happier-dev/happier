@@ -1154,7 +1154,10 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         adapterId,
       });
       if (!binding) return null;
-      if (binding.lifetime === 'runtime_attempt' && binding.targetSessionAddress === null
+      if (binding.lifetime === 'runtime_attempt'
+        && (binding.targetSessionAddress === null
+          || (binding.transcriptMode === 'synthetic'
+            && !areSessionAddressesEqual(binding.targetSessionAddress, binding.conversationSessionAddress)))
         && !isAvailableHistoryCarrier(binding.conversationSessionAddress)) return null;
       return binding.conversationSessionId;
     },
