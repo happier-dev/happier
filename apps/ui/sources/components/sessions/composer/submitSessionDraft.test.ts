@@ -57,6 +57,11 @@ let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefi
 let serverId = '';
 let registerReplyMachine: () => void;
 const sessionId = 'capture-destination';
+const installation = installationKeyPairFixture(new Uint8Array(32).fill(7));
+const enrolledInstallation = {
+    installationId: 'capture-installation',
+    installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
+};
 const target = () => ({ serverId, accountId: 'alice', sessionId });
 
 beforeEach(async () => {
@@ -77,9 +82,8 @@ beforeEach(async () => {
     await storage.getState().activateSettingsScope({ serverId, accountId: 'alice' });
     homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
     installSessionActionFixture({ homes, storage, serverId, session: { id: sessionId } });
-    const installation = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const machine = { ...createPlainMachineRowFixture({ id: 'machine_1', accountId: 'alice' }),
-        installationId: 'capture-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
+        ...enrolledInstallation,
         operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 };
     homes.answer(serverId, '/v1/machines', { body: [machine] });
     homes.answer(serverId, '/v1/machines/machine_1', { body: { machine } });
@@ -214,12 +218,14 @@ describe('submitSessionDraft', () => {
         storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
         const row = { ...createPlainMachineRowFixture({ id: machine.id, accountId: 'alice', machine }), active: false, activeAt: 1,
             presenceProtocolVersion: 1, managedMachineRef: ref, managedInputRuntime: runtime };
-        if (startsHere || workChoices) {
-            homes.answer(serverId, '/v1/machines', { body: [row] });
-            homes.answer(serverId, '/v1/machines/machine_1', { body: { machine: row } });
+        const exactRow = route === 'action' ? { ...row, ...enrolledInstallation,
+            operationProtocolCapabilities, operationProtocolCapabilitiesRevision: 1 } : row;
+        if (startsHere || workChoices || route === 'action') {
+            homes.answer(serverId, '/v1/machines', { body: [exactRow] });
+            homes.answer(serverId, '/v1/machines/machine_1', { body: { machine: exactRow } });
         }
-        if (workChoices) homes.answer(serverId, 'POST /v1/machines/read-batch', { body: {
-            results: [{ machineId: row.id, status: 'found', machine: row }],
+        if (workChoices || route === 'action') homes.answer(serverId, 'POST /v1/machines/read-batch', { body: {
+            results: [{ machineId: exactRow.id, status: 'found', machine: exactRow }],
         } });
         const teamId = 'engineering';
         const session = installSessionActionFixture({ homes, storage, serverId, session: {
@@ -282,8 +288,9 @@ describe('submitSessionDraft', () => {
         }
         const result = await send(localId);
         if (route === 'action') {
-            expect(homes.requestsFor('/v1/actions/session.message.send').length).toBeGreaterThan(0);
+            expect(homes.requestsFor('/v1/actions/session.message.send'), JSON.stringify(result)).toHaveLength(1);
             expect(pending.enqueued.size).toBe(0);
+            expect(started).toEqual([]);
             return;
         }
         expect(result, JSON.stringify(result)).toMatchObject({ type: 'success', persistence: 'pending', localId });
@@ -329,11 +336,32 @@ describe('submitSessionDraft', () => {
         }
     });
 
-    it.each(['composer', 'composer-direct', 'composer-held', 'composer-direct-held', 'composer-settings', 'composer-team-asleep', 'composer-team-predecessor', 'sync', 'sync-direct', 'voice', 'draft', 'public'] as const)('keeps %s Send on the Home Action delivery owner', async entry => {
+    it.each(['composer', 'composer-direct', 'composer-held', 'composer-direct-held', 'composer-settings', 'composer-team-asleep', 'composer-team-direct-predecessor', 'sync', 'sync-direct', 'voice', 'draft', 'public'] as const)('preserves %s Send through its Home delivery route', async entry => {
         const direct = entry.includes('-direct');
         const held = entry.endsWith('-held');
         const teamModel = entry.startsWith('composer-team');
-        const predecessor = entry === 'composer-team-predecessor';
+        const predecessor = entry === 'composer-team-direct-predecessor';
+        const waitsAtHome = entry === 'composer' || entry === 'composer-held' || entry === 'composer-settings'
+            || entry === 'composer-team-asleep' || entry === 'sync';
+        const pending = createSessionPendingHttpBoundary(sessionId);
+        if (waitsAtHome) {
+            const features = createRootLayoutFeaturesResponse({ capabilities: {
+                serverIdentity: { serverIdentityId: 'srv_capture_home' },
+            } });
+            features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
+            homes.answer(serverId, '/v1/features', { body: features });
+            homes.answer(serverId, '/v1/features/authenticated', { body: features });
+            const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+            primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+            homes.answer(serverId, `POST /v2/sessions/${sessionId}/pending`, { select: async (body, request) => {
+                expect(body).toMatchObject({ localId: 'ui-asleep-input', resumeWhenAvailable: true });
+                const response = pending.handle(request.url, request.init);
+                if (!response) throw new Error('Expected Account Pending enqueue');
+                // The Home has the message, but this delivery does not get its receipt.
+                if (entry === 'composer-held') throw new TypeError('Failed to fetch');
+                return { status: response.status, body: await response.json() };
+            } });
+        }
         const machine = createHydratedPlainMachineFixture({ id: 'machine_1', accountId: 'alice',
             machine: { active: false, presenceProtocolVersion: 1 } });
         publishMachineActivity(machine, { active: false, activeAt: machine.activeAt }, []);
@@ -368,15 +396,11 @@ describe('submitSessionDraft', () => {
         homes.answer(serverId, '/v1/actions/session.message.send', { select: body => {
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(request.envelope).toMatchObject({ target: { kind: 'machine', machineId: 'machine_1' },
-                input: { sessionId, message: text, requestedAction: { v: 1, kind:
-                    entry === 'composer' || entry === 'composer-held' || entry === 'composer-settings' || teamModel || entry === 'sync' ? 'enqueue' : 'send_now' } } });
+                input: { sessionId, message: text, requestedAction: { v: 1, kind: 'send_now' } } });
             if (entry !== 'draft' && entry !== 'public') expect(request.envelope).toMatchObject({ input: {
                 permissionModeOverride: permissionMode, modelSelection: desiredModel,
                 messageMeta: { displayText: 'Readable composer prompt', appendSystemPrompt: 'Keep my selected context.',
                     providerExtra: { enabled: true }, modelSelectionV1: desiredModel },
-            } });
-            if (entry === 'composer-settings') expect(request.envelope).toMatchObject({ input: {
-                messageMeta: { claudeRemoteMaxThinkingTokens: 8192 },
             } });
             // The older authenticated receiver's strict Send parser refuses new authored fields
             // before enqueuing input (a7a76a82577 and 27141215f5a^).
@@ -401,6 +425,7 @@ describe('submitSessionDraft', () => {
                     : storage.getState().settings } });
             if (predecessor) expect(result).toMatchObject({ persistence: 'none', errorCode: 'invalid_parameters',
                 wake: { attempted: false, state: 'not_needed' } });
+            else if (entry === 'composer-held') expect(result).toMatchObject({ type: 'wake_pending', persistence: 'pending', localId });
             else expect(result).toMatchObject(held
                 ? { type: 'wake_pending', persistence: 'pending', localId, errorCode: 'session_input_target_unavailable',
                     wake: { attempted: false, state: 'not_needed' } }
@@ -423,10 +448,22 @@ describe('submitSessionDraft', () => {
             }, { surface: 'ui', serverId });
             expect(result).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
         }
-        expect(homes.requestsFor('/v1/actions/session.message.send'), JSON.stringify(result)).toHaveLength(1);
+        expect(homes.requestsFor('/v1/actions/session.message.send'), JSON.stringify(result)).toHaveLength(waitsAtHome ? 0 : 1);
         if (teamModel || entry === 'draft') expect(homes.requestsFor('/v1/actions/action.spec.get')).toHaveLength(0);
         if (entry === 'draft') expect(homes.requestsFor('/v1/actions/action.spec.get/execution-authorization')).toHaveLength(0);
-        expect(homes.requestsFor(`/v2/sessions/${sessionId}/pending`)).toHaveLength(0);
+        expect(homes.requestsFor(`/v2/sessions/${sessionId}/pending`)).toHaveLength(waitsAtHome ? 1 : 0);
+        if (waitsAtHome) {
+            expect([...pending.enqueued.keys()]).toEqual([localId]);
+            expect(pending.enqueued.get(localId)).toMatchObject({
+                requestedAction: { v: 1, kind: 'enqueue' },
+                content: { t: 'plain', v: {
+                    content: { text },
+                    meta: { appendSystemPrompt: metaOverrides.appendSystemPrompt, providerExtra: metaOverrides.providerExtra,
+                        permissionMode, modelSelectionV1: desiredModel, displayText: 'Readable composer prompt',
+                        ...(entry === 'composer-settings' ? { claudeRemoteMaxThinkingTokens: 8192 } : {}) },
+                } },
+            });
+        }
     });
 
     it('returns a typed persistence failure before attempting attachment-only Send', async () => {

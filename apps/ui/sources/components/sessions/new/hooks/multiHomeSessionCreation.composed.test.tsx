@@ -6786,6 +6786,10 @@ describe('multi-Home Session creation composition', () => {
         const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         const { resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
         const { SessionSpawnNewInputV2Schema} = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+        const { router } = await import('expo-router');
+        const openDraftRoute = vi.fn<typeof router.push>();
+        const route = vi.spyOn(router, 'push').mockImplementation(openDraftRoute);
+        onTestFinished(() => { route.mockRestore(); });
         socketBoundary.emits.mockClear();
         const opened = await createDefaultActionExecutor().execute('session.authoring.open', {
             seed: { prompt: 'Help me update this review integration.' },
@@ -6794,7 +6798,7 @@ describe('multi-Home Session creation composition', () => {
         if (!opened.ok) throw new Error(opened.errorCode);
         const acknowledgement = SessionAuthoringOpenResultV1Schema.parse(opened.result);
         if (acknowledgement.kind !== 'opened') throw new Error(JSON.stringify(acknowledgement));
-        expect(routeBoundary.push).toHaveBeenCalledWith({ pathname: '/new', params: {
+        expect(openDraftRoute).toHaveBeenCalledExactlyOnceWith({ pathname: '/new', params: {
             draftId: acknowledgement.draftId, draftServerId: homeAScopeId, draftAccountId: 'account-a',
         } });
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };

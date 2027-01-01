@@ -2445,6 +2445,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             expect(uploadSpy).not.toHaveBeenCalled();
             expect(enqueuePendingMessageSpy).not.toHaveBeenCalled();
             expect(sendMessageSpy).not.toHaveBeenCalled();
+            expect(serverPendingRows.size).toBe(0);
             // Stopped, the helper is gone for good; out of reach, it may still take the message later.
             const { t } = await import('@/text');
             expect(refusals()[0]?.props.text).toBe(t(end === 'stopped' ? 'session.participants.recipientEnded' : 'session.participants.recipientUnreachable',
@@ -2457,7 +2458,19 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             expect(refusals()).toHaveLength(0);
             if (!file) {
                 await send();
-                expect(relayedWriterArgs(expectSingleRelayedSend())[1]).toBe('for you only');
+                expect(relayedSends).toHaveLength(0);
+                expect(serverPendingRows.size).toBe(1);
+                const [row] = serverPendingRows.values();
+                expect(row).toMatchObject({
+                    localId: expect.any(String),
+                    requestedAction: { v: 1, kind: 'enqueue' },
+                });
+                expect(row?.recipient).toBeUndefined();
+                expect(messageAckSpy).toHaveBeenCalledExactlyOnceWith({ sid: "s1", localId: row?.localId });
+                expect(SessionStoredMessageContentSchema.parse(row?.content)).toMatchObject({
+                    t: 'plain', v: { content: { type: 'text', text: 'for you only' } },
+                });
+                expect(readComposerText(input())).toBe('');
             }
         } finally {
             act(() => { tree?.unmount(); });
