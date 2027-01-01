@@ -2404,10 +2404,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
    * Read each placed System through the Library Action and refresh it when the host signals a revision change.
    * Keep the observation scoped to the current Work's placements.
    */
-  type OpenedLibrary = DesignLibrarySnapshot & DesignLibraryContents & { revision: ArtifactRevisionV1 };
+  type OpenedLibrary = DesignLibrarySnapshot & DesignLibraryContents & {
+    revision: ArtifactRevisionV1;
+    readDocument(): ReturnType<typeof readDesignSystemDocument>;
+  };
   const libraries = new Map<string, OpenedLibrary>();
   const libraryReads = new Map<string, Promise<OpenedLibrary>>();
-  const libraryWatches = new Map<string, AbortController>();
+  const libraryWatches = new Map<string, { lifetime: AbortController; ready: Promise<void> }>();
   let libraryBasis: DesignWorkV1 | undefined;
   let libraryPlacements: readonly DesignLibraryPlacement[] = [];
   let libraryBehind: readonly DesignLibraryPlacement[] = [];
@@ -2524,6 +2527,19 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   function observeLibraries() {
+    if (!input.readProjectLibrary || !libraryWatches.size) {
+      observeLibraryIds();
+      return;
+    }
+    void input.readProjectLibrary(observationSignal).then(id => {
+      if (!observationSignal.aborted) observeLibraryIds(id && libraryWatches.has(id) ? id : undefined);
+    }, () => {
+      if (!observationSignal.aborted) observeLibraryIds();
+    });
+  }
+
+  function observeLibraryIds(projectLibrary?: string) {
+    if (observationSignal.aborted) return;
     const systemIds = designLibrarySystemIds(work);
     const watch = input.frozenPreview ? undefined : input.watchLibrary;
     if (!watch) {
@@ -2532,7 +2548,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return;
     }
     const active = new Set(systemIds);
-    for (const [id, lifetime] of libraryWatches) {
+    if (projectLibrary) active.add(projectLibrary);
+    for (const [id, { lifetime }] of libraryWatches) {
       if (active.has(id)) continue;
       lifetime.abort();
       libraryWatches.delete(id);
@@ -2543,15 +2560,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (libraryWatches.has(id)) continue;
       const lifetime = new AbortController();
       const signal = AbortSignal.any([observationSignal, lifetime.signal]);
-      libraryWatches.set(id, lifetime);
-      const readIfNeeded = () => {
-        if (!signal.aborted && !libraryReads.has(id)) void readLibraries([id]);
+      const readPlaced = () => {
+        if (!signal.aborted && designLibrarySystemIds(work).includes(id) && !libraryReads.has(id)) void readLibraries([id]);
       };
-      void watch(id, event => {
+      const ready = watch(id, event => {
         if (signal.aborted) return;
         libraryReads.delete(id);
         if (event === 'invalidated') {
-          void readLibraries([id]);
+          if (designLibrarySystemIds(work).includes(id)) readPlaced();
+          else libraries.delete(id);
           return;
         }
         lifetime.abort();
@@ -2561,13 +2578,19 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }, { signal }).then(subscription => {
         const release = () => { void Promise.resolve().then(() => subscription.dispose()).catch(() => undefined); };
         if (signal.aborted) release();
-        else signal.addEventListener('abort', release, { once: true });
-        if (!signal.aborted) {
+        else {
+          signal.addEventListener('abort', release, { once: true });
           libraryReads.delete(id);
-          void readLibraries([id]);
+          libraries.delete(id);
+          readPlaced();
         }
-      }, readIfNeeded);
+      }, () => {
+        if (!signal.aborted) libraryWatches.delete(id);
+        readPlaced();
+      });
+      libraryWatches.set(id, { lifetime, ready });
     }
+    return projectLibrary ? libraryWatches.get(projectLibrary) : undefined;
   }
 
   function readLibraryBlock(value: unknown): DesignLibrarySnapshot['blocks'][number] | undefined {
@@ -2581,15 +2604,26 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return { blocks: result.blocks.map(readLibraryBlock).filter(block => block !== undefined) };
   }
 
-  function openLibrary(artifactId: string, blocks: DesignLibrarySnapshot['blocks'], revision: ArtifactRevisionV1): OpenedLibrary {
-    let document: ReturnType<typeof readDesignSystemDocument> | undefined;
+  function readLibraryDocument(artifactId: string, revision?: ArtifactRevisionV1) {
+    const binary = input.binary?.read && input.binary.releaseRead
+      ? { read: input.binary.read, releaseRead: input.binary.releaseRead }
+      : undefined;
+    return readDesignSystemDocument(input.executeAction, binary, artifactId, {
+      ...(revision ? { revision } : {}), includeAssets: true,
+    }, options);
+  }
+
+  function openLibrary(
+    artifactId: string,
+    blocks: DesignLibrarySnapshot['blocks'],
+    revision: ArtifactRevisionV1,
+    opened?: Awaited<ReturnType<typeof readDesignSystemDocument>>,
+  ): OpenedLibrary {
+    let document = opened ? Promise.resolve(opened) : undefined;
     const previews = new Map<number | '100%', Promise<ReadonlyMap<string, ReactNode>>>();
     function readDocument() {
       if (document) return document;
-      const binary = input.binary?.read && input.binary.releaseRead
-        ? { read: input.binary.read, releaseRead: input.binary.releaseRead }
-        : undefined;
-      document = readDesignSystemDocument(input.executeAction, binary, artifactId, { revision, includeAssets: true }, options).catch(error => {
+      document = readLibraryDocument(artifactId, revision).catch(error => {
         document = undefined;
         throw error;
       });
@@ -2599,6 +2633,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       blocks,
       bodyVersion: revision.bodyVersion,
       revision,
+      readDocument,
       readPreviews(height) {
         const previous = previews.get(height);
         if (previous) return previous;
@@ -2621,13 +2656,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     };
   }
 
-  function readLibrary(artifactId: string): Promise<OpenedLibrary> {
+  function readLibrary(artifactId: string, includeDocument = false): Promise<OpenedLibrary> {
     const pending = libraryReads.get(artifactId);
     if (pending) return pending;
-    const read = input.executeAction(DESIGN_BLOCK_ACTION_IDS.list, {
-      ref: { serverId: input.serverId, artifactId }, includeLayerTrees: false,
-    }, options).then(result => {
-      const snapshot = openLibrary(artifactId, readLibrarySnapshot(result).blocks, readRevision(result));
+    const opening = includeDocument
+      ? readLibraryDocument(artifactId).then(opened =>
+          openLibrary(artifactId, opened.system.blocks ?? [], opened.revision, opened))
+      : input.executeAction(DESIGN_BLOCK_ACTION_IDS.list, {
+          ref: { serverId: input.serverId, artifactId }, includeLayerTrees: false,
+        }, options).then(result => openLibrary(artifactId, readLibrarySnapshot(result).blocks, readRevision(result)));
+    const read = opening.then(snapshot => {
       if (libraryReads.get(artifactId) === read) libraries.set(artifactId, snapshot);
       return libraries.get(artifactId) ?? snapshot;
     }).catch(error => {
@@ -2639,7 +2677,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   async function readLibraries(systemIds: readonly string[]) {
-    const results = await Promise.allSettled(systemIds.map(readLibrary));
+    const results = await Promise.allSettled(systemIds.map(id => readLibrary(id)));
     if (!root || input.signal.aborted) return;
     libraryBasis = undefined;
     if (writes === 0) render();
@@ -2760,6 +2798,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   async function openLibraryDestinations(signal: AbortSignal): Promise<DesignLibraryDestinationPage> {
     const projectSystemId = await input.readProjectLibrary?.(signal);
+    if (projectSystemId && !signal.aborted) await observeLibraryIds(projectSystemId)?.ready;
+    signal.throwIfAborted();
     function destinationPage(rows: readonly DesignCatalogRow[], next?: DesignLibraryDestinationPage['next']): DesignLibraryDestinationPage {
       return {
         destinations: rows.map(row => describeLibrary(row, projectSystemId).destination),
@@ -4072,11 +4112,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     try {
       const artifactId = await input.readProjectLibrary?.(input.signal);
       if (!artifactId) return;
-      const binary = input.binary?.read && input.binary.releaseRead
-        ? { read: input.binary.read, releaseRead: input.binary.releaseRead }
-        : undefined;
-      const { revision, media } = await readDesignSystemDocument(input.executeAction, binary, artifactId, { includeAssets: true }, options);
-      return media ? { source: { artifactId, revision }, faces: readFonts(media) ?? [] } : undefined;
+      const watch = observeLibraryIds(artifactId);
+      await watch?.ready;
+      const currentWatch = libraryWatches.get(artifactId);
+      const opened = currentWatch && !currentWatch.lifetime.signal.aborted
+        ? await (await readLibrary(artifactId, true)).readDocument()
+        : await readLibraryDocument(artifactId);
+      return opened.media ? { source: { artifactId, revision: opened.revision }, faces: readFonts(opened.media) ?? [] } : undefined;
     } catch (error) {
       await presentActionFailure(error, say('plugins.design.ui.theDesignSystemCouldNot', 'The design system could not be opened.'));
     }

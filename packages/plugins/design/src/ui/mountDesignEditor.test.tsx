@@ -6239,6 +6239,93 @@ describe('Studio tools on a brand-new Work', () => {
         expect(sheet.querySelector('[role=alert]')?.textContent).toContain(reason);
     });
 
+    it.each(['lazy', 'after browsing Library images'] as const)('shares Project System font media across picker opens (%s)', async mode => {
+        const pricing = createPricingWork();
+        pricing.frames['pricing-page']!.layerTree = importDesignHtml('<p data-name="Title" style="font-family: system-ui">Pricing</p>');
+        const layerId = layerIdByName(pricing, 'pricing-page', 'Title');
+        const opened = { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 4 },
+            title: 'Untitled design', work: pricing, canEdit: true };
+        const asset = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50, 9));
+        const systemId = 'brand-kit';
+        let family = 'Brand Serif';
+        let bodyVersion = 9;
+        let invalidate: (() => void) | undefined;
+        const packageBytes = () => encodeDesignPackageV1({
+            snapshot: JSON.stringify({ v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '',
+                tokenModes: [], provenance: [], specimens: [], assets: [asset.assetId] }),
+            assets: [asset], fontFaces: [{ assetId: asset.assetId, family }],
+        });
+        const revision = () => ({ headerVersion: 3, bodyVersion });
+        const artifact = () => ({
+            artifactId: systemId, revision: revision(), header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Brand kit' },
+            access: 'view', seq: bodyVersion, createdAt: 1, updatedAt: bodyVersion,
+            body: { blobId: '00000000-0000-4000-8000-000000000001', mime: DESIGN_PACKAGE_MIME_V1,
+                sizeBytes: packageBytes().byteLength, sha256: 'a'.repeat(64) },
+        });
+        const binaryRead = vi.fn(async () => packageBytes());
+        const openDocument = vi.fn(async () => ({ artifact: artifact() }));
+        const boundary = { accountScope: { serverId: 'home', accountId: 'owner' }, signal: new AbortController().signal,
+            services: { actions: { async execute(id: string, _value: unknown, opts: {
+                artifactBinaryTransfer: { opened(id: string, bytes: Uint8Array): void };
+            }) {
+                if (id !== 'artifact.get') throw new Error(id);
+                opts.artifactBinaryTransfer.opened(systemId, packageBytes());
+                return { artifact: artifact() };
+            } } } } as unknown as PluginAccountActionContext;
+        const studio = await mountBlank({
+            opened, reopen: async () => opened,
+            editorOptions: { initialSelection: { frameId: 'pricing-page', layerId } },
+            readProjectLibrary: async () => systemId,
+            watchLibrary: async (_id, listener) => { invalidate = () => listener('invalidated'); return { dispose() {} }; },
+            binary: {
+                withStagedUpload: async () => { throw new Error('Artifact binary upload is owned by the daemon action'); },
+                read: binaryRead, releaseRead: async () => {},
+            },
+            async executeAction(id, value) {
+                if (id === 'discussion.list') return emptyDiscussions;
+                if (id === 'artifact.get') return openDocument();
+                if (id === 'artifact.list') return { items: [artifact()] };
+                if (id === DESIGN_BLOCK_ACTION_IDS.list) return designBlockActions[id].run(value, boundary);
+                throw new Error(id);
+            },
+        });
+        const openFont = async () => {
+            await act(async () => studio.button('Font: system-ui').click());
+            expect(studio.host.querySelector('[role=dialog][aria-label=Font]')).not.toBeNull();
+        };
+        const close = () => act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+        const hasFamily = (name: string) => [...studio.host.querySelectorAll('[role=dialog][aria-label=Font] [role=option] .t')]
+            .some(row => row.textContent === name);
+        expect(binaryRead).not.toHaveBeenCalled();
+        if (mode === 'after browsing Library images') {
+            await act(async () => studio.button('Insert').click());
+            await act(async () => studio.button('Components').click());
+            await act(async () => studio.button('Images').click());
+            expect(binaryRead).toHaveBeenCalledTimes(1);
+            await act(async () => studio.button('Close insert').click());
+            const title = [...studio.host.querySelectorAll<HTMLElement>('[role=treeitem]')]
+                .find(row => row.querySelector('.t')?.textContent === 'Title');
+            expect(title).toBeDefined();
+            await act(async () => title!.click());
+        }
+        await openFont();
+        expect(hasFamily('Brand Serif')).toBe(true);
+        await close();
+        await openFont();
+        expect(hasFamily('Brand Serif')).toBe(true);
+        expect.soft(openDocument).toHaveBeenCalledTimes(1);
+        expect.soft(binaryRead).toHaveBeenCalledTimes(1);
+        await close();
+        family = 'Updated Brand Serif';
+        bodyVersion++;
+        await act(async () => invalidate?.());
+        await openFont();
+        expect(hasFamily('Updated Brand Serif')).toBe(true);
+        expect(hasFamily('Brand Serif')).toBe(false);
+        expect.soft(openDocument).toHaveBeenCalledTimes(2);
+        expect.soft(binaryRead).toHaveBeenCalledTimes(2);
+    });
+
     it.each([
         { family: 'Playfair Display', outcome: 'adopted', style: '"Playfair Display", serif' },
         { family: 'Playfair Display', outcome: 'reopen-failed', style: '"Playfair Display", serif' },
