@@ -73,10 +73,9 @@ export async function recordSubscriberPeriodInTx(
 /** Settle both sides in the month the recipient first observed the transferred term. */
 export async function settleTransferredSubscriberPeriodInTx(
     tx: Tx, accountId: string,
-    purchase: NonNullable<PaidSubscriptionFacts['plan']> & Readonly<{ endedAt: Date | null; refundedAt: Date | null }>,
-    observedAt: Date,
+    purchase: NonNullable<PaidSubscriptionFacts['plan']> & Readonly<{ refundedAt: Date | null }>,
+    endedAt: Date | null, observedAt: Date,
 ): Promise<Date> {
-    const endedAt = purchase.endedAt && purchase.endedAt <= observedAt ? purchase.endedAt : null;
     const transferAt = endedAt ?? observedAt;
     const firstMonth = monthOf(purchase.firstStartedAt ?? purchase.startedAt);
     const lastMonth = monthOf(transferAt)!;

@@ -715,16 +715,21 @@ type TransferredPlanGrantMatch = Readonly<{ kind: 'matched'; history?: RevenueCa
 
 /** The signed transfer and subscriber read identify the endpoints. Middle grants require an exact receipt in the same chain. */
 export async function matchRevenueCatTransferredPlanGrantsInTx(
-    tx: Tx, range: RevenueCatSubscriptionReceiptRange, prior: Date, restored: Date,
+    tx: Tx, range: RevenueCatSubscriptionReceiptRange, retained: Date, other: Date | null,
 ): Promise<TransferredPlanGrantMatch> {
     const first = range.firstPurchaseAt.getTime();
     const latest = range.latestPurchaseAt.getTime();
-    const grants = [prior.getTime(), restored.getTime()];
+    const retainedAt = retained.getTime();
+    const grants = other ? [retainedAt, other.getTime()] : [retainedAt];
     if (grants.some(date => date < first || date > latest)) return { kind: 'unmatched' };
     const middle = grants.filter(date => date !== first && date !== latest);
-    if (!middle.length) return { kind: 'matched' };
+    if (!middle.length && retainedAt === latest) return { kind: 'matched' };
     const [receipt] = await readRevenueCatSubscriptionReceiptScopesInTx(tx, [range]);
-    if (!receipt?.scope) return { kind: receipt?.pending ? 'receipt_pending' : 'unmatched' };
+    // The provider confirms endpoints. An earlier endpoint can be re-dated only with same-chain receipts.
+    if (!receipt?.scope) {
+        if (!middle.length) return { kind: 'matched' };
+        return { kind: other && receipt?.pending ? 'receipt_pending' : 'unmatched' };
+    }
     const { scope } = receipt;
     const periods = await tx.billingRevenueEntry.findMany({
         where: { ...revenueCatPaidReceipt, ...scope, featureKey: range.productId,
@@ -733,7 +738,7 @@ export async function matchRevenueCatTransferredPlanGrantsInTx(
         orderBy: { occurredAt: 'asc' },
     });
     if (!middle.every(date => periods.some(period => period.occurredAt.getTime() === date))) return { kind: 'unmatched' };
-    const history = readPaidPeriodHistory(periods, prior);
+    const history = readPaidPeriodHistory(periods, retained);
     return { kind: 'matched', ...(history.grantRefunded ? { history } : {}) };
 }
 

@@ -695,16 +695,39 @@ it.each([
     }
 }, 120_000);
 
-it("uses the observation month when Restore starts the recipient in the original purchase month", async () => {
+it.each([
+    { order: "with the source still open", refreshSource: false, ownedPolar: false },
+    { order: "after the source's own Polar subscription ends", refreshSource: true, ownedPolar: true },
+])(
+    "settles subscriber periods $order", async ({ refreshSource, ownedPolar }) => {
     const [a, b] = await newTransferAccounts();
     const store = transferFixture(periodDates("2023-08-15", "2023-09-15", "2023-10-15", "2023-11-15"), "PLAY_STORE");
     const readback = () => transferReadback(a.id, b.id, "2023-08-01", "2023-10-01");
+    const polarEnd = day("2023-09-01");
+    const customer = `cus_${randomUUID()}`;
+    const product = { metadata: { happier_kind: "plus" } };
+    const metadata = { reference_id: a.id };
+    const subscription = {
+        id: `sub_${randomUUID()}`, status: "active", recurring_interval: "month", customer_id: customer,
+        current_period_end: polarEnd.toISOString(), started_at: day("2023-08-20").toISOString(),
+        ended_at: null as string | null, metadata, product,
+    };
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
         vi.setSystemTime(day("2023-09-01"));
         const baseline = await readback();
         await store.buy(0, a.id);
         const original = await store.record(a.id);
+        if (ownedPolar) {
+            store.polarSubscriptions.set(a.id, subscription);
+            store.polarOrders.set(a.id, {
+                id: `ord_${randomUUID()}`, status: "paid", customer_id: customer, created_at: subscription.started_at,
+                subscription_id: subscription.id, billing_reason: "subscription_create", paid: true,
+                net_amount: 400, currency: "usd", metadata, product,
+            });
+            vi.setSystemTime(day("2023-08-20"));
+            await store.restore(a.id);
+        }
         vi.setSystemTime(day("2023-08-31"));
         store.snapshots.delete(a.id);
         store.snapshots.set(b.id, store.snapshot(0));
@@ -717,20 +740,129 @@ it("uses the observation month when Restore starts the recipient in the original
             expect.objectContaining({ subjectId: b.id, startedMonth: "2023-08", recordedMonth: "2023-08", endedMonth: null }),
         ]));
         expectSubscriberCounts(before, baseline, [[2, 0, 2], [0, 0, 2]]);
+        if (refreshSource) {
+            if (ownedPolar) Object.assign(subscription, { status: "canceled", ended_at: polarEnd.toISOString() });
+            await store.restore(a.id);
+            expect((await readback()).periods.find(row => row.subjectId === a.id)).toMatchObject({ endedMonth: "2023-09" });
+        }
         await store.transfer(a.id, b.id);
         const settled = await readback();
         expect(await store.cash()).toEqual(cash);
         expect(settled.occupancy).toEqual(before.occupancy.filter(row => row.subjectId === b.id));
-        expect(settled.periods).toEqual(before.periods.map(row => row.subjectId === a.id ? { ...row, endedMonth: "2023-08" } : row));
-        expectSubscriberCounts(settled, baseline, [[2, 1, 1], [0, 0, 1]]);
+        expectSubscriberCounts(settled, baseline, ownedPolar ? [[2, 0, 2], [0, 1, 1]] : [[2, 1, 1], [0, 0, 1]]);
+        expect(settled.periods).toEqual(before.periods.map(row => row.subjectId === a.id
+            ? { ...row, endedMonth: ownedPolar ? "2023-09" : "2023-08" } : row));
         await store.transfer(a.id, b.id);
         await store.restore(b.id);
         expect(await store.cash()).toEqual(cash);
         expect(await readback()).toEqual(settled);
-        expect(await store.record(a.id)).toBeNull();
-        expect(await store.record(b.id)).toMatchObject({ number: original?.number, grantedAt: store.dates[0] });
+        if (ownedPolar) {
+            expect(await store.record(a.id)).toMatchObject({ number: original?.number });
+        } else {
+            expect(await store.record(a.id)).toBeNull();
+            expect(await store.record(b.id)).toMatchObject({ number: original?.number, grantedAt: store.dates[0] });
+        }
     } finally {
         vi.useRealTimers();
+        await store.app.close();
+    }
+}, 120_000);
+
+it("keeps an overlapping owned Polar period when the same plan is restored from the Store", async () => {
+    const [a, b] = await newTransferAccounts();
+    const store = transferFixture(periodDates("2024-01-17", "2024-02-17", "2024-06-17", "2024-07-17"));
+    const readback = () => transferReadback(a.id, b.id, "2024-01-01", "2024-06-01");
+    const polarStart = day("2024-02-29");
+    const polarEnd = day("2024-07-01");
+    const customer = `cus_${randomUUID()}`;
+    const product = { metadata: { happier_kind: "plus" } };
+    const metadata = { reference_id: b.id };
+    const subscription = {
+        id: `sub_${randomUUID()}`, status: "active", recurring_interval: "month", customer_id: customer,
+        current_period_end: polarEnd.toISOString(), started_at: polarStart.toISOString(), ended_at: null,
+        cancel_at_period_end: false, metadata, product,
+    };
+    store.polarSubscriptions.set(b.id, subscription);
+    store.polarOrders.set(b.id, {
+        id: `ord_${randomUUID()}`, status: "paid", customer_id: customer, created_at: polarStart.toISOString(),
+        subscription_id: subscription.id, billing_reason: "subscription_create", paid: true, net_amount: 400, currency: "usd",
+        metadata, product,
+    });
+    vi.stubEnv("HAPPIER_PLANS__CONFIG", env.HAPPIER_PLANS__CONFIG);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+        vi.setSystemTime(day("2024-05-05"));
+        const baseline = await readback();
+        await store.buy(0, a.id);
+        await store.buy(1, a.id);
+        vi.setSystemTime(day("2024-03-01"));
+        await store.restore(b.id);
+        const ownNumber = (await store.record(b.id))?.number;
+        expect(ownNumber).toEqual(expect.any(Number));
+        const ownedPeriod = (await readback()).periods.find(row => row.subjectId === b.id);
+        expect(ownedPeriod).toMatchObject({ startedMonth: "2024-02", recordedMonth: "2024-03", endedMonth: null });
+
+        vi.setSystemTime(day("2024-05-05"));
+        store.snapshots.delete(a.id);
+        store.snapshots.set(b.id, store.snapshot(1));
+        await store.restore(b.id);
+        await store.transfer(a.id, b.id);
+        await store.transfer(a.id, b.id);
+        await store.restore(b.id);
+        const plan = await store.app.inject({ url: "/v1/account/plan", headers: await accountHeaders(b.id) });
+        expect(plan.statusCode, plan.body).toBe(200);
+        expect(plan.json()).toMatchObject({ plan: { source: "polar", endsAt: polarEnd.getTime() },
+            supporter: { active: true, number: ownNumber } });
+        const settled = await readback();
+        expect(settled.occupancy).toEqual([{ subjectKind: "account", subjectId: b.id, planId: "plus", endsAt: polarEnd }]);
+        expectSubscriberCounts(settled, baseline, [[1, 0, 1], [1, 0, 2], [0, 0, 2], [0, 0, 2], [0, 1, 1]]);
+        expect(settled.periods).toEqual(expect.arrayContaining([
+            ownedPeriod,
+            expect.objectContaining({ subjectId: a.id, startedMonth: "2024-01", endedMonth: "2024-05" }),
+        ]));
+    } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+        await store.app.close();
+    }
+}, 120_000);
+
+it("keeps the source counted while a second Store purchase remains there", async () => {
+    const [a, b] = await newTransferAccounts();
+    const [c] = await newTransferAccounts();
+    const store = transferFixture(periodDates("2023-08-15", "2023-09-15", "2023-10-15", "2023-11-15"), "PLAY_STORE");
+    const readback = () => transferReadback(a.id, b.id, "2023-08-01", "2023-10-01");
+    const otherPurchase = subscriber(monthlyProduct, day("2023-08-20"), day("2023-08-20"), day("2023-09-20"));
+    vi.stubEnv("HAPPIER_PLANS__CONFIG", env.HAPPIER_PLANS__CONFIG);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+        await store.buy(0, a.id);
+        vi.setSystemTime(day("2023-08-31"));
+        store.snapshots.set(b.id, store.snapshot(0));
+        await store.restore(b.id);
+        store.snapshots.set(a.id, otherPurchase);
+        await store.restore(a.id);
+        const plan = await store.app.inject({ url: "/v1/account/plan", headers: await accountHeaders(a.id) });
+        expect(plan.statusCode, plan.body).toBe(200);
+        expect(plan.json()).toMatchObject({ plan: { source: "app_store", endsAt: day("2023-09-20").getTime() } });
+
+        vi.setSystemTime(day("2023-09-01"));
+        store.snapshots.delete(a.id);
+        store.snapshots.set(c.id, otherPurchase);
+        await store.restore(c.id);
+        await store.restore(a.id);
+        const before = await readback();
+        expect(before.periods).toEqual(expect.arrayContaining([
+            expect.objectContaining({ subjectId: a.id, planId: "plus", endedMonth: "2023-09", endedByChange: false }),
+            expect.objectContaining({ subjectId: b.id, planId: "plus", recordedMonth: "2023-08" }),
+        ]));
+        await store.transfer(a.id, b.id);
+        expect((await readback()).periods).toEqual(before.periods);
+        await store.transfer(a.id, c.id);
+        expect((await readback()).periods).toEqual(before.periods);
+    } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
         await store.app.close();
     }
 }, 120_000);
@@ -808,6 +940,97 @@ it("preserves an earlier closed Polar period when the Store notice arrives befor
         expect(await store.record(b.id)).toMatchObject({ number: polarNumber, revokedAt: null });
     } finally {
         vi.useRealTimers();
+        await store.app.close();
+    }
+}, 120_000);
+
+it.each(["outbound first", "return first"])("keeps the original number when both transfer notices arrive after the return, %s", async order => {
+    const [a, b] = await newTransferAccounts();
+    const store = transferFixture(periodDates("2024-08-15", "2024-09-15", "2024-10-15", "2024-11-15"));
+    vi.stubEnv("HAPPIER_PLANS__CONFIG", env.HAPPIER_PLANS__CONFIG);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+        await store.buy(0, a.id);
+        const original = await store.record(a.id);
+        expect(original?.number).toEqual(expect.any(Number));
+        store.snapshots.delete(a.id);
+        store.snapshots.set(b.id, store.snapshot(0));
+        await store.restore(b.id);
+        const provisional = await store.record(b.id);
+        expect(provisional?.number).toBeGreaterThan(original!.number!);
+        store.snapshots.delete(b.id);
+        store.snapshots.set(a.id, store.snapshot(0));
+        await store.restore(a.id);
+        const outbound = () => store.transfer(a.id, b.id);
+        const returns = () => store.transfer(b.id, a.id);
+        const notices = order === "outbound first" ? [outbound, returns] : [returns, outbound];
+        for (const deliver of [...notices, ...notices]) await deliver();
+        await store.restore(a.id);
+
+        const plan = await store.app.inject({ url: "/v1/account/plan", headers: await accountHeaders(a.id) });
+        expect(plan.statusCode, plan.body).toBe(200);
+        expect(plan.json()).toMatchObject({ supporter: { active: true, number: original?.number, since: store.dates[0].getTime() } });
+        expect(await store.record(a.id)).toMatchObject({ code: original?.code });
+        expect(await store.record(b.id)).toBeNull();
+        expect(await db.supporterRecord.findUnique({ where: { code: `retired-number:${provisional?.number}` } }))
+            .toMatchObject({ accountId: null, number: provisional?.number, revokedAt: expect.any(Date) });
+        expect((await store.app.inject("/v1/supporters/public")).json().entries)
+            .toContainEqual(expect.objectContaining({ number: original?.number }));
+        expect(await store.cash()).toMatchObject([{ accountId: a.id, grossCents: 400 }]);
+    } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+        await store.app.close();
+    }
+}, 120_000);
+
+it.each(["Restore first", "notice first"])("dates the moved number to the first still-paid receipt with %s", async order => {
+    const [a, b] = await newTransferAccounts();
+    const store = transferFixture(periodDates("2025-06-11", "2025-07-11", "2025-08-11", "2025-09-11"));
+    vi.stubEnv("HAPPIER_PLANS__CONFIG", env.HAPPIER_PLANS__CONFIG);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+        await store.buy(0, a.id);
+        const original = await store.record(a.id);
+        expect(original?.number).toEqual(expect.any(Number));
+        await store.buy(1, a.id);
+        await store.buy(2, a.id);
+        vi.setSystemTime(day("2025-08-12"));
+        store.snapshots.delete(a.id);
+        store.snapshots.set(b.id, store.snapshot(2));
+        if (order === "Restore first") {
+            await store.restore(b.id);
+            const ring = await store.app.inject({ method: "PUT", url: "/v1/account/supporter/ring",
+                headers: await accountHeaders(b.id), payload: { visible: true } });
+            expect(ring.statusCode, ring.body).toBe(200);
+        }
+        await store.notice("CANCELLATION", 0, a.id);
+        const cash = await store.cash();
+        expect(cash.map(row => row.grossCents).sort((a, b) => a - b)).toEqual([-400, 400, 400, 400]);
+        expect(cash.every(row => row.accountId === a.id)).toBe(true);
+        await store.transfer(a.id, b.id);
+        await store.transfer(a.id, b.id);
+        await store.restore(b.id);
+        expect(await store.cash()).toEqual(cash);
+        expect(await store.record(a.id)).toBeNull();
+        const plan = await store.app.inject({ url: "/v1/account/plan", headers: await accountHeaders(b.id) });
+        expect(plan.statusCode, plan.body).toBe(200);
+        expect(plan.json()).toMatchObject({ supporterRing: order === "Restore first",
+            supporter: { active: true, number: original?.number, since: store.dates[1].getTime() } });
+        expect(await store.record(b.id)).toMatchObject({ grantedAt: store.dates[1], revokedAt: null });
+
+        vi.setSystemTime(day("2025-08-13"));
+        await store.notice("CANCELLATION", 1, a.id);
+        store.snapshots.set(b.id, store.snapshot(2, true));
+        await store.notice("CANCELLATION", 2, b.id);
+        expect(await store.record(b.id)).toMatchObject({ number: original?.number, revokedAt: expect.any(Date) });
+        vi.setSystemTime(day("2025-08-14"));
+        store.snapshots.set(b.id, store.snapshot(2));
+        await store.notice("REFUND_REVERSED", 2, b.id);
+        expect(await store.record(b.id)).toMatchObject({ number: original?.number, grantedAt: store.dates[2], revokedAt: null });
+    } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
         await store.app.close();
     }
 }, 120_000);

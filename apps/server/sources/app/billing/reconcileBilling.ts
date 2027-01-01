@@ -624,7 +624,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             let movedFrom: string | null = null;
             let transferReceiptPending: true | undefined;
             let transferredStoreHistory: RevenueCatPaidPeriodHistory | undefined;
-            let periodTransfer: { from: string; at: Date } | null = null;
+            let periodTransfer: { from: string; at: Date; destinationPolarPlan: PaidPlan | null } | null = null;
             const [destination, ...verifiedSources] = freshEntries;
             const refundSource = destination?.id === first && rest.length === 1 ? verifiedSources[0] : undefined;
             const transferRefundDates = refundSource && destination ? [
@@ -641,8 +641,12 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 const from = priorPayer && !otherPriorPayer && purchase
                     && !priorPayer.revenueCat.paid.plans.some(plan => plan.planId === purchase.planId) ? priorPayer.id : null;
                 if (from && purchase && isAccountIdForStorageKey(destination.id)) {
-                    const at = await settleTransferredSubscriberPeriodInTx(tx, destination.id, purchase, now);
-                    periodTransfer = { from, at };
+                    const polarPlan = pickPaidSubscription([destination.polar.paid], table.planOrder).plan;
+                    const destinationPolarPlan = polarPlan?.planId === purchase.planId ? polarPlan : null;
+                    const endedAt = purchase.endedAt && purchase.endedAt <= now ? purchase.endedAt : null;
+                    const at = destinationPolarPlan ? endedAt ?? now
+                        : await settleTransferredSubscriberPeriodInTx(tx, destination.id, purchase, endedAt, now);
+                    periodTransfer = { from, at, destinationPolarPlan };
                 }
                 if (revenueCat.supporter.earned || (from && revenueCat.supporter.revoked)) {
                     const purchasedAt = purchase?.startedAt;
@@ -651,12 +655,12 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                         if (source.facts.supporter.earned) continue;
                         const moved = await transferSupporterRecordInTx(tx, source.id, destination.id, {
                             now,
-                            matches: async (prior, restored) => {
-                                // The signed transfer names the predecessor. Match both grants to its Store purchase
-                                // before replacing a number assigned by an earlier Restore.
+                            matches: async ({ source: prior, target: restored, retained }) => {
+                                // The signed transfer names the predecessor. Match any existing destination grant to the
+                                // same Store purchase, and use settled receipts to date the grant that survives.
                                 if (destination.polarSupporter.earned) return false;
                                 const grantedAt = prior.grantedAt?.getTime();
-                                if (prior.kind === "supporter_once" && restored.kind === "supporter_once") {
+                                if (prior.kind === "supporter_once" && restored?.kind === "supporter_once") {
                                     const standalonePurchase = revenueCat.standaloneSupporterPurchase;
                                     if (rest.length !== 1 || !standalonePurchase
                                         || restored.grantedAt?.getTime() !== standalonePurchase.purchasedAt) return false;
@@ -669,13 +673,14 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                                             productId: standalonePurchase.productId,
                                         });
                                 }
-                                if (source.id !== from || prior.kind !== "plan" || restored.kind !== "plan"
-                                    || !purchase || !prior.grantedAt || !restored.grantedAt
-                                    || !purchasedAt || !firstPurchasedAt) return false;
+                                if (source.id !== from || prior.kind !== "plan" || (restored && restored.kind !== "plan")
+                                    || !purchase || !purchasedAt || !firstPurchasedAt || !retained.grantedAt) return false;
+                                const other = retained === prior ? restored : prior;
+                                if (other && !other.grantedAt) return false;
                                 const match = await matchRevenueCatTransferredPlanGrantsInTx(tx, {
                                     store: purchase.store, productId: purchase.productId, latestTransactionId: purchase.latestTransactionId,
                                     firstPurchaseAt: firstPurchasedAt, latestPurchaseAt: purchasedAt,
-                                }, prior.grantedAt, restored.grantedAt);
+                                }, retained.grantedAt, other?.grantedAt ?? null);
                                 if (match.kind === 'receipt_pending') transferReceiptPending = true;
                                 if (match.kind !== 'matched') return false;
                                 transferredStoreHistory = match.history;
@@ -722,7 +727,8 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 }
                 const paid = subscriberFacts.paid;
                 const transferred = id === first && periodTransfer && paid.plan
-                    ? { ...paid, plan: { ...paid.plan, startedAt: periodTransfer.at, firstStartedAt: periodTransfer.at } }
+                    ? { ...paid, plan: periodTransfer.destinationPolarPlan
+                        ?? { ...paid.plan, startedAt: periodTransfer.at, firstStartedAt: periodTransfer.at } }
                     : periodTransfer && id === periodTransfer.from && !paid.plan ? { ...paid, endedAt: periodTransfer.at } : paid;
                 const subscriptionsChanged = await writeProviderPlanCandidatesInTx(tx, account.id, providerPlans, true, queue,
                     { ...subscriberFacts, paid: transferred });

@@ -79,7 +79,9 @@ type SupporterGrant = Readonly<{ kind: string | null; grantedAt: Date | null }>;
 /** A store restore moves the number while the destination owns the resulting record. */
 export async function transferSupporterRecordInTx(
     tx: Tx, from: string, to: string, replacement?: Readonly<{
-        matches: (source: SupporterGrant, target: SupporterGrant) => boolean | Promise<boolean>;
+        matches: (grants: Readonly<{
+            source: SupporterGrant; target: SupporterGrant | null; retained: SupporterGrant;
+        }>) => boolean | Promise<boolean>;
         now: Date;
     }>,
 ): Promise<boolean> {
@@ -93,18 +95,24 @@ export async function transferSupporterRecordInTx(
     } });
     if (!source || source.number === null || source.kind === "github_sponsor") return false;
     if (!toCode && !target && !await tx.account.findUnique({ where: { id: to }, select: { id: true } })) return false;
-    if (target?.number != null) {
-        if (!replacement || !await replacement.matches(source, target)) return false;
-        // Keep the issued number in the allocator. The reserved value is outside the public code grammar.
+    const numberedTarget = target?.number != null ? target : null;
+    // Once both grants match the purchase, the smaller number is the original issuance.
+    const retained = numberedTarget?.number != null && numberedTarget.number < source.number ? numberedTarget : source;
+    const samePurchase = await replacement?.matches({ source, target: numberedTarget, retained });
+    if (numberedTarget) {
+        if (!replacement || !samePurchase) return false;
+        const retired = retained === source ? numberedTarget : source;
+        // Keep the provisional number in the allocator. The reserved value is outside the public code grammar.
         await tx.supporterRecord.update({
-            where: { id: target.id },
+            where: { id: retired.id },
             data: {
-                accountId: null, code: `retired-number:${target.number}`, revokedAt: replacement.now,
+                accountId: null, code: `retired-number:${retired.number}`, revokedAt: replacement.now,
                 kind: null, grantedAt: null, recurringActive: false, recurringSince: null,
                 publicName: null, publicLink: null, githubLogin: null, discordUserId: null,
             },
             select: { id: true },
         });
+        if (retained !== source) return true;
     } else if (target) {
         await tx.supporterRecord.delete({ where: { id: target.id }, select: { id: true } });
     }

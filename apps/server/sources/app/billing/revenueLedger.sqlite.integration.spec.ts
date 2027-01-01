@@ -8,7 +8,7 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { billingRoutes } from './registerBillingRoutes';
-import { recordRevenueCatEvent, recordVerifiedPolarOrdersInTx, recordVerifiedPolarRefund, recordVerifiedPolarTeamOrders } from './revenueLedger';
+import { matchRevenueCatTransferredPlanGrantsInTx, recordRevenueCatEvent, recordVerifiedPolarOrdersInTx, recordVerifiedPolarRefund, recordVerifiedPolarTeamOrders } from './revenueLedger';
 
 const signingKey = Buffer.from('revenue-ledger-polar-fixture-key');
 
@@ -271,6 +271,45 @@ describe('verified revenue movements on SQLite', () => {
 
         await expect(db.billingRevenueEntry.findUnique({ where: { id: `revenuecat:event:${eventId}` } }))
             .resolves.toMatchObject({ accountId: account.id, grossCents: 299, nativeReferralChain: null });
+    });
+
+    it('uses the exact Store chain to find an endpoint grant refund and its first paid renewal', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const dates = [new Date('2025-06-11'), new Date('2025-07-11'), new Date('2025-08-11')] as const;
+        const [first, renewal, latest] = dates;
+        const transactions = [randomUUID(), randomUUID(), randomUUID()] as const;
+        const product = 'dev.happier.app.plus.monthly';
+        const env = { HAPPIER_PLANS__CONFIG: JSON.stringify({
+            v: 1, graceDays: 90, supporter: null, teams: null,
+            plans: [{
+                id: 'plus', name: 'Plus',
+                limits: { sessionRetentionDays: 365, subagentRetentionDays: 30,
+                    toolOutputRetentionDays: null, pinnedSessions: 4, artifactStorageBytes: null },
+                prices: [{ interval: 'month', amountMinor: 400, currency: 'usd', storeProductId: product }],
+            }],
+        }) };
+        const purchase = async (date: Date, transaction: string, original: string, type = 'RENEWAL') => {
+            await recordRevenueCatEvent({
+                id: randomUUID(), type, app_user_id: account.id, transaction_id: transaction, original_transaction_id: original,
+                environment: 'PRODUCTION', store: 'APP_STORE', is_family_share: false, product_id: product,
+                currency: 'USD', price_in_purchased_currency: type === 'CANCELLATION' ? -4 : 4,
+                ...(type === 'CANCELLATION' ? { cancel_reason: 'CUSTOMER_SUPPORT' } : {}),
+                purchased_at_ms: date.getTime(), event_timestamp_ms: latest.getTime(),
+            }, env);
+        };
+        await purchase(first, transactions[0], transactions[0], 'INITIAL_PURCHASE');
+        await purchase(renewal, transactions[1], transactions[0]);
+        await purchase(latest, transactions[2], transactions[0]);
+        const unrelated = randomUUID();
+        await purchase(first, unrelated, unrelated, 'INITIAL_PURCHASE');
+        await purchase(first, transactions[0], transactions[0], 'CANCELLATION');
+
+        const range = { store: 'APP_STORE', productId: product, latestTransactionId: transactions[2],
+            firstPurchaseAt: first, latestPurchaseAt: latest } as const;
+        await expect(inTx(tx => matchRevenueCatTransferredPlanGrantsInTx(tx, range, first, latest)))
+            .resolves.toEqual({ kind: 'matched', history: { earliestPaidAt: renewal, grantRefunded: true } });
+        await expect(inTx(tx => matchRevenueCatTransferredPlanGrantsInTx(tx, { ...range, latestTransactionId: randomUUID() }, first, latest)))
+            .resolves.toEqual({ kind: 'matched' });
     });
 
     it('keeps charged RevenueCat renewals sharing a transaction distinct and links a refund by purchase time', async () => {
