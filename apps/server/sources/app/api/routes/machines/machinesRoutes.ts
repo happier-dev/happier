@@ -1129,7 +1129,9 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                 if (error instanceof MachineRegistrationReplacementError) {
                     return reply.code(error.statusCode).send({ error: "invalid-params", reason: error.reason });
                 }
-                if ((managedEnrollment || wantsCredentialBinding || staleInstallationBinding) && (isPrismaErrorCode(error, 'P2028') || isPrismaErrorCode(error, 'P1008'))) {
+                if ((managedEnrollment || wantsCredentialBinding || staleInstallationBinding
+                    // Without its first key stored the computer isn't registered: its socket would be refused.
+                    || installationIdentityUpdate.data.installationMlDsa65PublicKey) && (isPrismaErrorCode(error, 'P2028') || isPrismaErrorCode(error, 'P1008'))) {
                     throw error;
                 }
 

@@ -57,7 +57,7 @@ import { createSessionMachineAccessKeyInTx } from "@/app/accessKeys/sessionMachi
 import { hasCurrentSessionScopedMachineAccessInTx } from "@/app/api/socket/sessionScopedBinding";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
 import {
     readCurrentMachinePredecessorInstallationInTx,
     readMachinePredecessorInstallationsInTx,
@@ -176,7 +176,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
                 ...(key ? { installationId, installationPublicKey: new Uint8Array(key) } : {}),
             },
         });
-        return { account, legacyBearer, register, id, installation, proposal, firstProposal, storePredecessor };
+        return { account, issuer, legacyBearer, register, id, installation, proposal, firstProposal, storePredecessor };
     }
 
     it("links an admitted predecessor registration so Remove ends its pairing", async () => {
@@ -1503,6 +1503,37 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             signInId: null, replacedByMachineId: null,
         });
         expect(await inTx(tx => readMachinePredecessorInstallationsInTx(tx, f.account.id))).toEqual([]);
+    });
+
+    it("does not report a 0.2 computer as registered while a busy database keeps its first key out", async () => {
+        const f = await fixture();
+        await f.storePredecessor(f.installation.ed25519PublicKey);
+        // A released sign-in that names no pairing asks for no other write than the key.
+        const bearer = await f.issuer.new({ user: f.account.id });
+        const read = () => db.machine.findUniqueOrThrow({ where: { id: f.id }, select: { installationMlDsa65PublicKey: true } });
+        // Simulate SQLite staying busy until Prisma gives up on the transaction that stores the key.
+        const driver: { $transaction<T>(operation: (tx: Tx) => Promise<T>, options?: { timeout?: number; maxWait?: number }): Promise<T> } = db;
+        const transaction = driver.$transaction;
+        let gaveUp = 0;
+        driver.$transaction = (operation, options) => transaction(async (tx: Tx) => {
+            const result = await operation(tx);
+            const row = await tx.machine.findUniqueOrThrow({ where: { id: f.id }, select: { installationMlDsa65PublicKey: true } });
+            if (!row.installationMlDsa65PublicKey) return result;
+            gaveUp += 1;
+            throw Object.assign(new Error("Operations timed out after 10000ms"), { code: "P1008" });
+        }, options);
+        try {
+            const busy = await f.register(bearer, f.firstProposal());
+            expect(gaveUp).toBeGreaterThan(0);
+            expect(busy.statusCode, busy.body).toBeGreaterThanOrEqual(500);
+        } finally {
+            driver.$transaction = transaction;
+        }
+        expect(await read()).toEqual({ installationMlDsa65PublicKey: null });
+
+        const registered = await f.register(bearer, f.firstProposal());
+        expect(registered.statusCode, registered.body).toBe(200);
+        expect(await read()).toEqual({ installationMlDsa65PublicKey: f.installation.publicKey });
     });
 
     it("binds the actual current sign-in as it installs the first key", async () => {
