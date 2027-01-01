@@ -1,6 +1,7 @@
 import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { describe, expect, it, vi } from 'vitest';
+import { createFetchPluginHttpRuntime } from '../../../../cli-common/src/plugins/http/fetchTransport.js';
 
 import { classifyGithubTransportFailure } from '../triage/errors.js';
 import { withGithubReadCadence } from './githubChannelPollCadence.js';
@@ -485,6 +486,23 @@ describe('GitHub API URL admission', () => {
 });
 
 describe('GitHub listed-account authorization', () => {
+  it('distinguishes a GraphQL query from a mutation when Fetch cannot return a response', async () => {
+    const runtime = createFetchPluginHttpRuntime(async () => { throw new TypeError('Failed to fetch'); });
+    const http = createPluginHttpFixture({
+      request: (input, options) => runtime.request({ ...input, redirect: input.redirect ?? 'error' }, options),
+    });
+    const context = contextWithMaterializer(async () => ({ kind: 'httpHeaders', headers: { authorization: 'Bearer synthetic' } }));
+    const client = await createGithubListedAccountApiClient({
+      ...context, requestId: 'github-transport-request', services: { ...context.services, http },
+    }, ACCOUNT_REF);
+    const input = { url: 'https://api.github.com/graphql', method: 'POST' as const };
+    const encode = (query: string) => new TextEncoder().encode(JSON.stringify({ query }));
+    await expect(client.request({ ...input, readOnlyGraphql: true, body: encode('query { viewer { login } }') }))
+      .rejects.toMatchObject({ code: 'github_request_failed', retryable: true, details: { requestId: 'github-transport-request' } });
+    await expect(client.request({ ...input, body: encode('mutation { addComment(input: {}) { clientMutationId } }') }))
+      .rejects.toMatchObject({ code: 'outcome_unknown', details: { requestId: 'github-transport-request' } });
+  });
+
   it('publishes an admitted response without admitting it again after the HTTP body completes', async () => {
     let revoked = false;
     let admissions = 0;

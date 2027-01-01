@@ -207,22 +207,33 @@ export function describeGithubRateLimitFailure(retryNotBeforeMs: number | undefi
 }
 
 class GithubCorrelatedTransportError extends PluginError {
-  constructor(readonly failure: GithubResponseFailureV1, requestId: string, cause: unknown) {
+  constructor(readonly failure: GithubResponseFailureV1, cause: unknown) {
     const source = isPluginError(cause) ? cause.data : undefined;
     const details = source?.details;
     super({
       ...source,
       code: failure.code,
       retryable: source?.retryable ?? (failure.class === 'transient' || failure.class === 'rateLimit'),
-      details: { ...(details && typeof details === 'object' && !Array.isArray(details) ? details : {}), requestId },
+      ...(failure.requestId === undefined ? {} : {
+        details: { ...(details && typeof details === 'object' && !Array.isArray(details) ? details : {}), requestId: failure.requestId },
+      }),
     }, { cause });
   }
 }
 
-/** Attach invocation correlation after shared transport work settles for this caller. */
-export function correlateGithubTransportError(error: unknown, requestId: string | undefined): unknown {
-  if (requestId === undefined || (isPluginError(error) && readPluginErrorRequestIdV1(error) !== undefined)) return error;
-  return new GithubCorrelatedTransportError(classifyGithubTransportFailure(error, requestId), requestId, error);
+const GITHUB_REQUEST_FAILED: GithubResponseFailureV1 = Object.freeze({ class: 'transient', code: 'github_request_failed' });
+
+/** Project shared transport failure for this caller's admitted operation. */
+export function correlateGithubTransportError(error: unknown, requestId: string | undefined, readOnly: boolean): unknown {
+  const reportedRequestId = isPluginError(error) ? readPluginErrorRequestIdV1(error) : undefined;
+  if (readOnly && isPluginError(error) && error.code === 'outcome_unknown') {
+    // A read with no response can be retried without repeating an effect.
+    requestId = reportedRequestId ?? requestId;
+    const failure = requestId === undefined ? GITHUB_REQUEST_FAILED : Object.freeze({ ...GITHUB_REQUEST_FAILED, requestId });
+    return new GithubCorrelatedTransportError(failure, error);
+  }
+  if (requestId === undefined || reportedRequestId !== undefined) return error;
+  return new GithubCorrelatedTransportError(classifyGithubTransportFailure(error, requestId), error);
 }
 
 /** A thrown transport/cancellation outcome, classified without inspecting a credential. */
@@ -262,5 +273,5 @@ function classifyGithubTransportOutcome(error: unknown): GithubResponseFailureV1
   if (code !== null) {
     return Object.freeze({ class: 'unsupportedContract', code });
   }
-  return Object.freeze({ class: 'transient', code: 'github_request_failed' });
+  return GITHUB_REQUEST_FAILED;
 }

@@ -529,7 +529,7 @@ function createGithubApiClientWithAuthorization(
       });
     } catch (error) {
       context.signal.throwIfAborted();
-      throw correlateGithubTransportError(error, context.requestId);
+      throw correlateGithubTransportError(error, context.requestId, safeRead);
     }
     context.signal.throwIfAborted();
     return Object.freeze({
@@ -599,7 +599,7 @@ function createGithubApiClientWithAuthorization(
       } catch (error) {
         if (stream) await releaseStream(stream);
         signal.throwIfAborted();
-        throw correlateGithubTransportError(error, context.requestId);
+        throw correlateGithubTransportError(error, context.requestId, true);
       }
     },
     request(input): Promise<GithubApiResponseV1> {

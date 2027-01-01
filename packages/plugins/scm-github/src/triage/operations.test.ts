@@ -14,7 +14,8 @@ import {
   type TriageScanResultV1,
 } from '@happier-dev/triage-protocol/v1';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
-import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createFetchPluginHttpRuntime } from '../../../../cli-common/src/plugins/http/fetchTransport.js';
 import { describe, expect, it, vi } from 'vitest';
 import { activate, activateAccount } from '../activate.js';
 import { GITHUB_SCM_HOSTING_PROVIDER_ID } from '../adapter.js';
@@ -1032,6 +1033,36 @@ describe('registered GitHub REST → Triage source contract', () => {
       await plugin.dispose();
       clock.mockRestore();
     }
+  });
+
+  it('lets an exact entry read retry after Fetch fails before receiving a response', async () => {
+    let reachable = false;
+    const runtime = createFetchPluginHttpRuntime(async (url) => {
+      if (!reachable) throw new TypeError('Failed to fetch');
+      if (new URL(url).pathname.endsWith('/pulls/1284')) return Response.json(GITHUB_PULL_REQUEST_RESPONSE);
+      return Response.json({}, { status: 403 });
+    });
+    const http = createPluginHttpFixture({
+      request: (input, options) => runtime.request({ ...input, redirect: input.redirect ?? 'error' }, options),
+    });
+    const { context } = createStubGithubTransport({ respond: () => undefined });
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount },
+      services: { http, connectedAccounts: context.services.connectedAccounts } });
+    const input = {
+      v: 1,
+      instance: configuredInstance({ scope: 'repository' }),
+      localRef: { kindId: 'pull-request', collisionScope: `github:${GITHUB_FIXTURE_REPOSITORY_ID}`, entryId: '1284' },
+      lastKnownLocator: { v: 1, routingToken: REPOSITORY_KEY },
+    };
+    const read = async () => TriageGetResultV1Schema.parse(await plugin.invokeAction(
+      GITHUB_TRIAGE_ACTION_IDS_V1.get, input, { surface: 'ui' }));
+    try {
+      expect(await read()).toMatchObject({
+        kind: 'unresolved', failure: { class: 'transient', code: 'github_request_failed' },
+      });
+      reachable = true;
+      expect(await read()).toMatchObject({ kind: 'present', localRef: input.localRef });
+    } finally { await plugin.dispose(); }
   });
 
   it('projects provider responses through the real registered get Action into the strict target schema', async () => {
