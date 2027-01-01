@@ -11,7 +11,7 @@ import { registerMachinePoolRoutes } from '@/app/api/routes/machines/pools/regis
 import { startSocket } from '@/app/api/socket';
 import { enrollMachineForSocket } from '@/app/api/testkit/machineSocketCredential.testkit';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
-import { getMachineDaemonPresenceInventory, observeMachinePoolPressure } from '@/app/machines/machineDaemonPresence';
+import { classifyMachineDaemonPresence, getMachineDaemonPresenceInventory, observeMachinePoolPressure } from '@/app/machines/machineDaemonPresence';
 import { markSessionProjectionRecipientsChanged } from '@/app/session/changeTracking/markSessionProjectionRecipientsChanged';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -301,9 +301,9 @@ describe('Pool pressure on the current Machine daemon socket', () => {
             await cutWait;
 
             installed.disconnect();
-            await expect.poll(async () => (await getMachineDaemonPresenceInventory({
+            await expect.poll(async () => classifyMachineDaemonPresence(await getMachineDaemonPresenceInventory({
                 io: app.machineDaemonPresence, accountId: owner.id, machineIds: [machineId],
-            })).machineIds.has(machineId)).toBe(false);
+            }), machineId)).toBe('disconnected');
             const reopened = new AbortController();
             const reopenedWait = heldWait(reopened.signal).catch(() => undefined);
             try {

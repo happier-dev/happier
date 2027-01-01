@@ -778,23 +778,26 @@ export async function getMachinePoolCandidateSnapshot(params: Readonly<{
     return { ok: true, value: projectMachinePoolCandidateSnapshot(initial, inventory) };
 }
 
-type MachinePoolResolveRequest = Readonly<{
+type MachinePoolPlacementCaller = Readonly<{
     accountId: string;
     authentication?: MachinePoolActor['authentication'];
-    input: MachinePoolResolveInputV1;
-    existingOnly?: boolean;
     request?: object;
 }> & MachineDaemonPresenceSource;
+type MachinePoolResolveRequest = MachinePoolPlacementCaller & Readonly<{
+    input: MachinePoolResolveInputV1;
+    existingOnly?: boolean;
+}>;
 
 export async function resolveMachinePool(params: MachinePoolResolveRequest): Promise<PoolResult<MachinePoolResolveResultV1>> {
     const result = await resolveMachinePoolComputers({ ...params, requestKeys: [params.input.requestKey] });
     return result.ok ? { ok: true, value: result.value[0]! } : result;
 }
 
-export async function placeWorkflowPoolSessions(params: Omit<MachinePoolResolveRequest, 'input'> & Readonly<{
+export async function placeWorkflowPoolSessions(params: MachinePoolPlacementCaller & Readonly<{
     input: MachinePoolWorkflowPlacementInputV1;
     signal: AbortSignal;
-}>) {
+}>): Promise<PoolResult<{ kind: 'changed' } | { kind: 'server_shutdown' }
+    | { kind: 'selected'; results: MachinePoolResolveResultV1[] }>> {
     const { input, signal } = params;
     while (!signal.aborted) {
         const result = await resolveMachinePoolComputers({
@@ -812,9 +815,9 @@ export async function placeWorkflowPoolSessions(params: Omit<MachinePoolResolveR
             return result;
         }
         return { ok: true, value: input.operation === 'wait'
-            ? { kind: 'changed' } : { kind: 'selected', results: result.value } } as const;
+            ? { kind: 'changed' } : { kind: 'selected', results: result.value } };
     }
-    return { ok: true, value: { kind: 'server_shutdown' } } as const;
+    return { ok: true, value: { kind: 'server_shutdown' } };
 }
 
 async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & Readonly<{
@@ -1022,7 +1025,7 @@ async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & R
         throw error;
     }) : undefined;
     const homeCompute = home && env ? { env, home } : undefined;
-    const { startOrigin } = params.input;
+    const { startOrigin, repository } = params.input;
     const selected = await inReadSnapshot(tx => selectMachinePoolSessionComputersInTx(tx, {
         ...placement, requestKeys: params.requestKeys, repositoryPresentMachineIds: localRepositoryMachineIds,
         startOrigin, fullMachineIds: pressure?.fullMachineIds,
@@ -1031,5 +1034,5 @@ async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & R
     return { ok: true, value: selected.map(choice => choice.kind !== 'resolved' ? choice : { ...choice,
         ...(localRepositoryMachineIds !== undefined
             ? { repositoryLocality: localRepositoryMachineIds.has(choice.machineId) ? 'matched' as const : 'none' as const }
-            : params.input.repository ? { repositoryLocality: 'unavailable' as const } : {}) }) };
+            : repository ? { repositoryLocality: 'unavailable' as const } : {}) }) };
 }
