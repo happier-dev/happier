@@ -379,8 +379,10 @@ export type ApprovalActionReference =
   /** `makesMachine`: approving makes a machine from it, so its row also says where, how big and who pays. */
   | Readonly<{ kind: 'machinePreset'; id: string; homeId?: string; makesMachine?: true }>
   | Readonly<{ kind: 'machinePool'; id: string }>
-  /** A Session preset, saved or built in, read by its name. */
-  | Readonly<{ kind: 'launchProfile'; id: string }>
+  /** A Session preset, saved or built in, read by its name; `displayName` is the name the request recorded. */
+  | Readonly<{ kind: 'launchProfile'; id: string; displayName?: string }>
+  /** A Role, read by its name. */
+  | Readonly<{ kind: 'role'; id: string }>
   | Readonly<{ kind: 'artifact' | 'skill'; id: string; unavailableWithoutName?: true }>
   | Readonly<{ kind: 'mcpServer' | 'project' | 'agent' | 'registrySource' | 'builtinWidget'; id: string }>
   /** A usage source, named live by its Machine. Its folder path never travels in the request. */
@@ -970,7 +972,8 @@ type ApprovalStructuredReferences = Readonly<{
 }>;
 
 const LEADING_ITEM_MEMBERS = [['teamGroupId', 'approvals.teamFields.group'], ['teamMembershipId', 'teams.credentials.limits.subject.member'],
-  ['accountId', 'shareSheet.person'], ['sessionId', 'widgetAdd.inputLabels.session']] as const;
+  ['accountId', 'shareSheet.person'], ['sessionId', 'widgetAdd.inputLabels.session'],
+  ['profileId', 'Preset'], ['roleId', 'Role'], ['agentTarget', 'Agent']] as const;
 
 function appendApprovalStructuredEntries(
   key: string | undefined,
@@ -998,7 +1001,9 @@ function appendApprovalStructuredEntries(
   const declaredReference = references?.referenceForField?.(references.path, value, references.input, references.parent)
     ?? (field ? readApprovalSavedSecretReference('', undefined, value, field.inputType) : undefined);
   if (declaredReference) {
-    output.push({ label, value: formatApprovalEntryValue(key, value), depth, reference: declaredReference });
+    // An address of several parts has no literal of its own: its exact value is the id it names.
+    output.push({ label, value: isRecord(value) && 'id' in declaredReference && declaredReference.id ? declaredReference.id
+      : formatApprovalEntryValue(key, value), depth, reference: declaredReference });
     return;
   }
   // The placement uses its ordinary name and keeps the address of the Home it belongs to.
@@ -1017,13 +1022,14 @@ function appendApprovalStructuredEntries(
     return;
   }
   // An item of a list that names whom or what it is about leads with that name, not with its place in the list.
-  const lead = key === undefined && isRecord(value) ? LEADING_ITEM_MEMBERS.find(([member]) => typeof value[member] === 'string') : undefined;
+  const lead = key === undefined && isRecord(value) ? LEADING_ITEM_MEMBERS.find(([member]) => typeof value[member] === 'string'
+    || member === 'agentTarget' && isRecord(value[member])) : undefined;
   if (lead && isRecord(value)) {
     const [member, leadLabel] = lead;
     const { [member]: id, ...members } = value;
     const reference = references?.referenceForField?.(`${references.path}.${member}`, id, references.input, value);
     if (reference) {
-      output.push({ label: leadLabel, value: reference.kind === 'group' ? null : String(id), depth, reference });
+      output.push({ label: leadLabel, value: reference.kind === 'group' ? null : isRecord(id) && 'id' in reference ? reference.id : String(id), depth, reference });
       appendApprovalStructuredMembers(members, depth + 1, output, widgetStructure, references);
       return;
     }

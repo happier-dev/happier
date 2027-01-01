@@ -48,8 +48,6 @@ import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { credentialShareApprovalLabel } from '@/sync/domains/teams/teamCredentialSharerPresentation';
 import { t } from '@/text';
 import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
-import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
-import { SecondOpinionApprovalReviewers } from './SecondOpinionApprovalReviewers';
 
 export const ApprovalPreviewCard = React.memo(function ApprovalPreviewCard(props: Readonly<{ preview: unknown; request?: ApprovalSummaryInput; serverId?: string | null }>) {
     return <>
@@ -108,9 +106,6 @@ export const ApprovalPreviewFacts = React.memo(function ApprovalPreviewFacts(pro
         {props.request?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && <SpawnTeamCredentialSources preview={props.preview} />}
         <MachineAdminAccessPreview request={props.request} serverId={props.serverId ?? null} />
         <MachineSetupRecipePreview request={props.request} preview={props.preview} serverId={props.serverId ?? null} />
-        {props.request?.actionId === DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1
-            && props.serverId
-            ? <SecondOpinionApprovalReviewers actionArgs={props.request.actionArgs} serverId={props.serverId} /> : null}
     </>;
 });
 

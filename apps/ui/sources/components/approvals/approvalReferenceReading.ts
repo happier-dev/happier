@@ -96,6 +96,8 @@ import { readConnectedAccountTargetName } from '@/components/settings/connectedS
 import { useProjectedQualifiedConnectedAccountTargetPresentations, type ProjectedQualifiedConnectedAccountTarget } from '@/hooks/server/connectedServices/useProjectedQualifiedConnectedAccountTargetPresentations';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readApprovalPrincipalName, useApprovalPrincipalName } from './approvalPrincipalReading';
+import { useRoleDisplayName } from '@/components/roles/catalog/useRoleCatalog';
+import { findRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { useDiscussionTitleReadings } from '@/components/discussions/useDiscussionTitles';
 import { readDiscussionTitle } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
 import { useHomeHubLayoutReading } from '@/components/hub/layout/useHomeHubLayout';
@@ -252,6 +254,7 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
         providerCatalogLoading: getProviderCatalogSnapshot(scope)?.status === 'loading',
         savedSecret: reference.kind === 'savedSecret'
             ? readSavedSecretCatalogName(scope, reference.id) : undefined,
+        roleName: reference.kind === 'role' ? findRoleDisplayName(reference.id) : null,
         launchProfileName: reference.kind === 'launchProfile' ? readSessionPresetName(getProfileCatalogSnapshot(scope), reference.id) : null,
         connectedAccount: reference.kind === 'connectedAccount' ? readConnectedAccountTargetName(scope, reference) ?? undefined : undefined,
         workspace: reference.kind === 'workspace' ? readConfirmationWorkspace(reference.id, projects, scope, state) : null,
@@ -901,6 +904,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const launchProfileName = useProfileCatalogSelection(launchProfileId !== null && ownHome ? viewer : null,
         React.useCallback((snapshot: ProfileCatalogSnapshot | null) => launchProfileId === null ? null
             : readSessionPresetName(snapshot, launchProfileId) ?? (snapshot?.data ? null : undefined), [launchProfileId]));
+    const roleName = useRoleDisplayName(reference?.kind === 'role' ? reference.id : null, undefined, approvalServerId);
     const credentialAudience = reference?.kind === 'teamCredentialAudience' ? reference : null;
     const credentialKey = reference?.kind === 'teamCredentialExternalKey' ? reference : null;
     const credentialResourceId = credentialAudience?.resourceId ?? credentialKey?.resourceId
@@ -954,7 +958,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const homeLayoutItemName = reference?.kind === 'homeLayoutItem' ? homeLayout.readName(reference.id) : null;
     if (reference?.kind === 'task') return readTaskReferenceText(lookup.value, lookup.resolving);
     return signInReading ?? resolveApprovalReferenceReading(reference, literal, approvalServerId, { sessionTagName, serverId, sessionReading, viewer, ownHome, artifact, artifactResolving: artifactRefs.length > 0 && artifactTitles[0] === undefined, machineName, connectedAccount, savedSecret,
-        launchProfileName, launchProfileResolving: launchProfileId !== null && ownHome && launchProfileName === undefined,
+        roleName, launchProfileName, launchProfileResolving: launchProfileId !== null && ownHome && launchProfileName === undefined,
         managedMachine, managedEnrolledMachineName, managedMachineLoading, sessionMachineName, mcp, registries, project, projectBaseline, projectCensusComplete, agents,
         providerConnection, providerModelName, providerCatalogLoading, declarations, localizePluginText,
         syncLink, workspace, discussionTitle: discussion.title, discussionTitleResolving: discussion.resolving,
@@ -1165,6 +1169,7 @@ type ApprovalReferenceSources = {
     machineCatalogResolving?: boolean;
     connectedAccount?: { accessibilityLabel: string; targetMissing?: true };
     savedSecret?: Readonly<{ name: string | null; resolving: boolean }>;
+    roleName?: string | null;
     launchProfileName?: string | null;
     launchProfileResolving?: boolean;
     sessionReading: Pick<ReturnType<typeof useApprovalSessionReading>, 'name' | 'machineId' | 'status'>;
@@ -1400,10 +1405,12 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
             : { text: t('connectedServices.fallbackName'), named: false, ...(label ? { label } : {}) };
     }
     if (reference?.kind === 'launchProfile') {
-        if (sources.launchProfileName) return { text: sources.launchProfileName, named: true };
+        const name = sources.launchProfileName ?? reference.displayName;
+        if (name) return { text: name, named: true };
         return sources.launchProfileResolving ? { text: t('common.loading'), named: false, resolving: true }
             : { text: reference.id, named: false };
     }
+    if (reference?.kind === 'role') return { text: sources.roleName ?? t('common.unavailable'), named: Boolean(sources.roleName) };
     if (reference?.kind === 'savedSecret') {
         // Its name only, never its value; a secret the catalog no longer lists reads as unavailable, not as its id.
         const saved = sources.savedSecret;

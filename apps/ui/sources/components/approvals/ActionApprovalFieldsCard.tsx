@@ -90,6 +90,8 @@ import { DeploymentEnvironmentApprovalFields, DeploymentNewEnvironmentApprovalFi
     readDeploymentRequestNewEnvironment } from './DeploymentEnvironmentApprovalFields';
 import { DiscussionReplyApprovalFields } from './DiscussionReplyApprovalFields';
 import { SessionStartApprovalFields } from './SessionStartApprovalFields';
+import { SecondOpinionApprovalFields } from './SecondOpinionApprovalFields';
+import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewApplyApprovalFields } from './ReviewApplyApprovalFields';
 import { isDiscussionReplyActionIdV1 } from '@happier-dev/protocol/discussions';
@@ -264,6 +266,12 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
         <SessionStartApprovalFields request={props.request} presentation={presentation} serverId={props.serverId ?? null}>
             {presentation => <ApprovalFieldsReading {...reading} presentation={presentation} />}
         </SessionStartApprovalFields>
+    );
+    if (props.request?.actionId === DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1) return (
+        <SecondOpinionApprovalFields request={props.request} presentation={presentation}
+            serverId={props.anatomy === 'page' || detailsOpen ? props.serverId ?? null : null}>
+            {presentation => <ApprovalFieldsReading {...reading} presentation={presentation} />}
+        </SecondOpinionApprovalFields>
     );
     if (props.request?.actionId === 'machines.guard.sessionCeiling.set' && (props.anatomy === 'page' || detailsOpen)) return (
         <MachineGuardCeilingApprovalFields request={props.request} serverId={props.serverId ?? null}>
@@ -718,13 +726,15 @@ function collectApprovalTechnicalLines(rows: readonly ApprovalFieldRow[]): reado
         const trail: string[] = [];
         row.entries.forEach((entry, index) => {
             trail.length = entry.depth;
-            if (entry.value === null) { trail.push(readApprovalFieldLabel(localizeBuiltinInputFieldTitle(entry.label))); return; }
+            // A group and an item that leads with its name both hold the entries beneath them.
+            trail.push(readApprovalFieldLabel(localizeBuiltinInputFieldTitle(entry.label)));
+            if (entry.value === null) return;
             // Versions and empty values do not identify the effect. Exact ids behind resolved
             // names do, so the disclosure retains only those references.
             // A member the request leaves out has no value to show. A row kept aside whole keeps its members here too.
             if (entry.reference && entry.value !== '' || (entry.technical || row.technical) && entry.label !== 'V'
                 && !['', '{}', '[]', 'null'].includes(entry.value)) {
-                lines.push({ key: `${row.path}:${index}`, label: [title, ...trail, readApprovalFieldLabel(localizeBuiltinInputFieldTitle(entry.label))].join(' › '), value: entry.value });
+                lines.push({ key: `${row.path}:${index}`, label: [title, ...trail].join(' › '), value: entry.value });
             }
         });
     }

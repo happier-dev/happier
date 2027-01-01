@@ -432,6 +432,7 @@ const ACTION_FIELD_LABEL_KEYS: Readonly<Record<string, TranslationKeyNoParams>> 
   "Plugin name": "settingsPlugins.developmentCreateNameTitle",
   "Pool name": "connectedServices.detail.groupDetail.nameTitle",
   "Preset": "newSession.wizardSection.profile",
+  "Role": "artifacts.teamReferences.kinds.role",
   "Primary service": "projects.deployments.editors.definitionPrimaryService",
   "Priority": "bundledPlugins.shared.priority",
   "Processes": "machineAttention.limits.processes",

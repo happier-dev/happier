@@ -5,6 +5,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { defineActionSpecs } from './definition.js';
 import type { ApprovalPresentationContext, PreNormalizedActionSpec } from './definition.js';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, type DiscussionActionInputSchemasV1, type DiscussionActionOutputSchemasV1 } from '../../discussions/actions.js';
+import { readApprovalAgentReference } from '../actionApprovalValueReferences.js';
 import type { DiscussionActionIdV1 } from '../../discussions/actionIds.js';
 import { DISCUSSION_HTTP_PATHS_V1 } from '../../discussions/api.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
@@ -55,10 +56,17 @@ function presentSecondOpinion(input: unknown, context?: ApprovalPresentationCont
   if (context?.settlement) return { question };
   const sessions = reviewers.flatMap(({ selection }) => selection.kind === 'session' ? [selection.session.sessionId] : []);
   const started = reviewers.flatMap<unknown>(({ selection }) => {
-    if (selection.kind === 'model') return [selection.launch];
-    if (selection.kind !== 'agent') return [];
-    const { executionTarget, directory } = selection.placement;
-    return [{ ...selection.choice, executionTarget, ...(directory.kind === 'path' ? { folderPath: directory.path } : {}) }];
+    if (selection.kind === 'session') return [];
+    const { executionTarget, directory } = selection.kind === 'model' ? selection.launch : selection.placement;
+    const place = { executionTarget, ...(directory.kind === 'path' ? { folderPath: directory.path } : { directory }) };
+    if (selection.kind === 'agent') {
+      const { choice } = selection;
+      return [{ ...(choice.kind === 'preset' ? { profileId: choice.presetId, startName: choice.presetName } : { roleId: choice.roleId }), ...place }];
+    }
+    const { executionTarget: _executionTarget, directory: _directory, title, ...launch } = selection.launch;
+    // A start from a saved Preset or Role carries that name as its title, so the title says something only without one.
+    const named = launch.profileId !== undefined || launch.roleId !== undefined;
+    return [{ ...launch, ...(title === undefined ? {} : named ? { startName: title } : { title }), ...place }];
   });
   const addedPeople = confirmedPreview?.additionalDiscussionAccountIds ?? [];
   const newReaders = confirmedPreview ? [...new Set([...confirmedPreview.missingDiscussionSourceAccountIds,
@@ -163,6 +171,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
       { path: 'confirmedPreview', title: 'Confirmed access preview', widget: 'json' },
     ] },
     approvalPresentation: { projectInput: presentSecondOpinion, retainInputOnSettlement: true,
+      technicalInputPaths: ['reviewers.[].startName'],
       inputSchema: lazyZodSchema(() => {
         const { question, title, participants } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.second_opinion.start'].shape;
         return z.strictObject({
@@ -179,12 +188,18 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
           newReaders: participants,
         });
       }),
-      referenceForField: (path, value) => {
+      referenceForField: (path, value, _input, reviewer) => {
+        if (path === 'reviewers.[].agentTarget') return readApprovalAgentReference(value);
         if (path === 'reviewers.[].executionTarget') {
           const target = SessionExecutionTargetV1Schema.safeParse(value);
           if (target.success) return { kind: 'machine', id: target.data.machineId, serverId: target.data.serverId, unavailableWithoutName: true };
         }
         if (typeof value !== 'string') return undefined;
+        if (path === 'reviewers.[].profileId') {
+          const { startName } = readRecord(reviewer);
+          return { kind: 'launchProfile', id: value, ...(typeof startName === 'string' && startName ? { displayName: startName } : {}) };
+        }
+        if (path === 'reviewers.[].roleId') return { kind: 'role', id: value };
         if (path === 'sourceSession' || path === 'askingSession' || path.startsWith('reviewerSessions')) return { kind: 'session', id: value };
         return path === 'sourceDoc' ? { kind: 'artifact', id: value } : undefined;
       },
@@ -197,7 +212,11 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
         { path: 'reviewerSessions', title: 'Asks', widget: 'json' },
         { path: 'reviewers', title: 'Starts and asks', widget: 'json' },
         { path: 'reviewers.[].executionTarget', title: 'Computer', widget: 'text' },
-        { path: 'reviewers.[].folderPath', title: 'Folder path', widget: 'text' },
+        { path: 'reviewers.[].folderPath', title: 'Folder', widget: 'text' },
+        { path: 'reviewers.[].startName', title: 'Name', widget: 'text' },
+        { path: 'reviewers.[].profileId', title: 'Preset', widget: 'text' },
+        { path: 'reviewers.[].roleId', title: 'Role', widget: 'text' },
+        { path: 'reviewers.[].agentTarget', title: 'Agent', widget: 'json' },
         { path: 'participants', title: 'People asked', widget: 'json' },
         { path: 'addedPeople', title: 'Added to the Discussion', widget: 'json' },
         { path: 'newReaders', title: 'Can read the source from now on', widget: 'json' },
