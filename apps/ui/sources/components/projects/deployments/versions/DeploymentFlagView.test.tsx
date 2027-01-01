@@ -234,6 +234,28 @@ it('offers what is left to do: everybody, the same in Production, the old code, 
     expect(text('visitor-flag.sentence')).not.toContain(t('visitorVersions.testDecides', { environment: 'Production' }));
 });
 
+it.each(['people', 'groups'] as const)('offers a copy when the audience differs by %s IDs at the same share', async (kind) => {
+    const audience = {
+        us: false, share: 10,
+        people: [{ id: 'alice', name: 'Alice' }, { id: 'carol', name: 'Carol' }],
+        groups: [{ id: 'buyers', name: 'Buyers' }, { id: 'readers', name: 'Readers' }],
+    };
+    const test = createVisitorVersion({ environmentId: 'env-test', environmentName: 'Test', production: false, audience });
+    const page = (productionAudience: DeploymentVersionAudienceView) => <DeploymentFlagView
+        change={createVisitorChange({ environments: [test, createVisitorVersion({ audience: productionAudience })] })}
+        environmentId={test.environmentId} nowMs={VISITOR_VERSIONS_NOW} actions={createVisitorVersionActions()}
+        onBack={() => {}} onSelectEnvironment={() => {}} onOpenTest={() => {}} onOpenApproval={() => {}} />;
+    const screen = await renderScreen(page({
+        ...audience,
+        people: [{ id: 'carol', name: 'Carol' }, { id: 'alice', name: 'Renamed' }],
+        groups: [...audience.groups].reverse(),
+    }));
+    expect(screen.findByTestId('visitor-flag.copy')).toBeNull();
+
+    await screen.update(page({ ...audience, [kind]: [{ ...audience[kind][0]!, id: 'different' }, audience[kind][1]!] }));
+    expect(screen.findByTestId('visitor-flag.copy')).not.toBeNull();
+});
+
 it('changes a number only here with − and +, and gives it out only with Save', async () => {
     const saved: unknown[] = [];
     const version = (number: number) => createVisitorVersion({ choices: [

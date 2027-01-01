@@ -23,7 +23,7 @@ import { formatMoment } from '@/utils/datetime/formatMoment';
 import { Crowd } from './Crowd';
 import { CrowdFaces, type FlagUs } from './CrowdFaces';
 import type { DeploymentChangeView, DeploymentClosedEnvironmentView, DeploymentVersionActions, DeploymentVersionAudienceView, DeploymentVersionHistoryView, DeploymentVersionView } from './deploymentVersionViews';
-import { planDeploymentVersionAudienceMove, readDeploymentVersionStepControls } from './deploymentVersionAudienceRules';
+import { planDeploymentVersionAudienceMove, readDeploymentVersionStepControls, sameDeploymentVersionAudience } from './deploymentVersionAudienceRules';
 import { audienceAt, FLAG_PLACES, flagPlaceEffect, flagPlaceName, flagPlaceShare, flagPosition, hasChosen, hasNames, type FlagPlace } from './flagPlaces';
 import { FlagAbout, type FlagCodeLine, type FlagPageChange } from './FlagAbout';
 import { FlagFaces } from './FlagFaces';
@@ -219,7 +219,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     };
     const menu: PageHeaderMenuAction[] = [];
     const tidy = flagTidy(change, nowMs, complete);
-    const copyTo = production?.mayChange && !version.production && !testRuns && !draft && !versionTestHolds(production) && audienceWords(production) !== audienceWords(version) ? production : null;
+    const copyTo = production?.mayChange && !version.production && !testRuns && !draft && !versionTestHolds(production) && !sameDeploymentVersionAudience(production, version) ? production : null;
     // Everybody has it for good: what is left to do is the old code.
     const removes = onRemoveFromCode && tidy === 'removable' && !pageChange && !draft && !copyTo && !version.off && audience.share >= 100 ? onRemoveFromCode : null;
     if (onTryWithVisitors && !testRuns && !startsHere) menu.push({ id: 'try', testID: 'visitor-flag.try', title: `${t('visitorVersions.tryWithVisitors')}…`, subtitle: t('visitorVersions.tryHint'), onSelect: onTryWithVisitors });

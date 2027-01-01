@@ -9,6 +9,19 @@ import { TEST_DAY_MS } from './testPlan';
 
 const audienceLinePercents = FLAG_PLACES.map(flagPlaceShare).filter(percent => percent > 0);
 
+function sameAudienceIds(left: readonly { id: string }[], right: readonly { id: string }[]): boolean {
+    const leftIds = new Set(left.map(({ id }) => id));
+    const rightIds = new Set(right.map(({ id }) => id));
+    return leftIds.size === rightIds.size && [...leftIds].every(id => rightIds.has(id));
+}
+
+type AudienceOperands = Pick<DeploymentVersionView, 'off' | 'audience'>;
+
+export function sameDeploymentVersionAudience(left: AudienceOperands, right: AudienceOperands): boolean {
+    return left.off === right.off && left.audience.us === right.audience.us && left.audience.share === right.audience.share
+        && sameAudienceIds(left.audience.people, right.audience.people) && sameAudienceIds(left.audience.groups, right.audience.groups);
+}
+
 export function planDeploymentVersionAudienceMove(
     version: Pick<DeploymentVersionView, 'serving' | 'steps'>,
     audience: DeploymentVersionAudienceView,
