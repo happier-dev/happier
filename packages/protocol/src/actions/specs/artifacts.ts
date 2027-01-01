@@ -92,7 +92,7 @@ export const ARTIFACT_ACTION_COPY = {
   'artifact.revisions.trim': ['Clear old document versions', 'Delete old versions of a document, keeping the current version, the files it uses, and any versions pinned by a Project.'],
   [STORAGE_INVENTORY_READ_ACTION_ID_V1]: ['Read storage inventory', 'See scoped storage totals and one page of the largest stored items.', { titleKey: 'workflows.actionTitles.artifactUsage' }],
   'artifact.public_link.create': ['Create document link', 'Create an anonymous or signed-in link to a document.', { titleKey: 'workflows.actionTitles.artifactShare' }],
-  'artifact.public_link.update': ['Update document link', 'Change the comment settings on an existing public link.'],
+  'artifact.public_link.update': ['Update document link', 'Change who may comment, the expiry or the number of openings of an existing public link, or renew its copy.'],
   'artifact.public_link.comments.list': ['Read link comments', 'See guest comments on a public document link, with their owner-only email.'],
   'artifact.public_link.comments.set_hidden': ['Change comment visibility', 'Hide or show a comment on a public document link.'],
   'artifact.public_link.comments.delete': ['Delete link comment', 'Remove a comment from a public document link.'],
