@@ -2,7 +2,6 @@ import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/pr
 import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import type { RunnerEndpointFactsRecipientV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
-import type { ResourceCurrentAccountRecipientV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { AccountRecipientKeyUnavailableError, requireOwnAccountSealRecipientV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { isLegacyAuthCredentials, isRotatedContentAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
@@ -14,7 +13,6 @@ type E2eeRunnerRecipient = Extract<RunnerEndpointFactsRecipientV1, { mode: 'e2ee
 /** The activation supplies scope and the locator. Local current custody must also match the signed X-Wing key. */
 export async function withRunnerCurrentAccountRecipient<T>(input: Readonly<{
     envelopeRecipient: E2eeRunnerRecipient;
-    accountRecipient?: ResourceCurrentAccountRecipientV1;
     homeId: string;
     accountId: string;
     credentials: AuthCredentials;
@@ -23,9 +21,9 @@ export async function withRunnerCurrentAccountRecipient<T>(input: Readonly<{
     admitted: VerifiedOtherResourceRecipientV1;
     local: Awaited<ReturnType<typeof createXWingDraft11Recipient>>;
 }>) => Promise<T> | T): Promise<T | null> {
-    const current = input.accountRecipient ?? input.envelopeRecipient.accountRecipient;
+    const current = input.envelopeRecipient.accountRecipient;
     const locator = input.envelopeRecipient.accountSigningPublicKey;
-    if (!current || current.recipientEd25519Pk !== locator || current.signedXWingRecipient.binding.ed25519Pk !== locator) return null;
+    if (current.recipientEd25519Pk !== locator || current.signedXWingRecipient.binding.ed25519Pk !== locator) return null;
 
     let seed: Uint8Array | undefined;
     if (current.signedXWingRecipient.binding.v === 2) {

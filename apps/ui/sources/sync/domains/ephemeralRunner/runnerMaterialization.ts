@@ -52,7 +52,6 @@ import { signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { sealRunnerPacketV1 } from '@happier-dev/protocol/ephemeralRunner/sealedPacketV1';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
-import { decryptBox } from '@/encryption/libsodium';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
 import {
@@ -201,20 +200,13 @@ async function openEndpointFacts(input: Readonly<{
     let opened: Uint8Array | null = null;
     try {
         const envelope = decodeBase64(content.c, 'base64url');
-        if (recipient.accountRecipient) {
-            opened = await withRunnerCurrentAccountRecipient({
-                envelopeRecipient: recipient, homeId: binding.homeServerIdentityId, accountId: binding.creatorAccountId,
-                credentials: input.credentials, encryption: input.encryption,
-            }, ({ local }) => openContextualXWingBox({
-                envelope, recipient: local, purpose: 'runner-endpoint-facts',
-                context: createRunnerEndpointFactsBoxContextV1(binding),
-            }));
-        } else {
-            if (encodeBase64(input.encryption.contentDataKey, 'base64url') !== recipient.contentPublicKey) {
-                throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
-            }
-            opened = decryptBox(envelope, input.encryption.getContentPrivateKey());
-        }
+        opened = await withRunnerCurrentAccountRecipient({
+            envelopeRecipient: recipient, homeId: binding.homeServerIdentityId, accountId: binding.creatorAccountId,
+            credentials: input.credentials, encryption: input.encryption,
+        }, ({ local }) => openContextualXWingBox({
+            envelope, recipient: local, purpose: 'runner-endpoint-facts',
+            context: createRunnerEndpointFactsBoxContextV1(binding),
+        }));
         if (!opened) throw new RunnerMaterializationPreparationError('runner_endpoint_facts_unavailable');
         return createStoredReadSchema(RunnerEndpointFactsContentV1Schema).parse(JSON.parse(new TextDecoder().decode(opened)));
     } catch (error) {
@@ -453,7 +445,7 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
         }
         sessionKey = getRandomBytes(32);
         const recipient = await withRunnerCurrentAccountRecipient({
-            envelopeRecipient: binding.endpointFactsRecipient, accountRecipient: projection.accountRecipient,
+            envelopeRecipient: binding.endpointFactsRecipient,
             accountId: binding.creatorAccountId, homeId: binding.homeServerIdentityId,
             credentials: input.credentials, encryption: input.encryption,
         }, ({ admitted }) => admitted).catch(() => null);

@@ -187,35 +187,30 @@ describe('Runner claim verification', () => {
     }
   });
 
-  it('binds E2EE endpoint facts to the creator-authenticated Account content key', () => {
+  it('names only the signed current Account key as the E2EE endpoint-facts recipient', () => {
     const { binding, payload, sign } = claimFixture();
-    const accountKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(4));
-    const contentKey = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(5));
-    const recipient = {
-      mode: 'e2ee',
-      creatorAccountId: binding.creatorAccountId,
-      accountSigningPublicKey: encodeBase64(accountKey.publicKey, 'base64url'),
-      contentPublicKey: encodeBase64(contentKey.publicKey, 'base64url'),
+    const signature = encodeBase64(new Uint8Array(64).fill(1), 'base64url');
+    const accountKey = encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(4)).publicKey, 'base64url');
+    const classicalKey = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(5)).publicKey;
+    const recipient = { mode: 'e2ee', creatorAccountId: binding.creatorAccountId, accountSigningPublicKey: accountKey };
+    const accountRecipient = { recipientEd25519Pk: accountKey, signedXWingRecipient: {
+      binding: { v: 1, homeId: binding.homeServerIdentityId, accountId: binding.creatorAccountId, ed25519Pk: accountKey,
+        predecessorInstallations: [], mlDsa65Pk: encodeBase64(new Uint8Array(1952).fill(2), 'base64url'), xWingDraft11Pk: runnerXWingPublicKey },
+      incumbentSignature: signature, possessionSignature: encodeBase64(new Uint8Array(3309).fill(3), 'base64url'),
+    } };
+    const classical = { contentPublicKey: encodeBase64(classicalKey, 'base64url'),
       contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
-        accountSigningSecretKey: accountKey.secretKey, contentPublicKey: contentKey.publicKey,
+        accountSigningSecretKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(4)).secretKey, contentPublicKey: classicalKey,
       }), 'base64url'),
-      contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentKey.publicKey),
+      contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(classicalKey) };
+    const verify = (endpointFactsRecipient: unknown) => {
+      const expectedBinding = { ...binding, endpointFactsRecipient };
+      const signedPayload = { ...payload, binding: expectedBinding };
+      return verifyRunnerClaimV1({ claim: { payload: signedPayload, signature: sign(signedPayload) }, expectedBinding });
     };
-    const expectedBinding = { ...binding, endpointFactsRecipient: recipient };
-    const signedPayload = { ...payload, binding: expectedBinding };
-    const claim = { payload: signedPayload, signature: sign(signedPayload) };
-    expect(verifyRunnerClaimV1({ claim, expectedBinding })).toEqual(claim);
-    for (const patch of [
-      { contentPublicKeyFingerprint: `content-public-key-sha256:${'0'.repeat(64)}` },
-      { contentPublicKeySignature: encodeBase64(new Uint8Array(64), 'base64url') },
-      { contentPublicKey: encodeBase64(tweetnacl.box.keyPair().publicKey, 'base64url') },
-    ]) {
-      const changedBinding = { ...expectedBinding, endpointFactsRecipient: { ...recipient, ...patch } };
-      const changedPayload = { ...payload, binding: changedBinding };
-      expect(verifyRunnerClaimV1({
-        claim: { payload: changedPayload, signature: sign(changedPayload) }, expectedBinding: changedBinding,
-      })).toBeNull();
-    }
+    expect(verify({ ...recipient, accountRecipient })).not.toBeNull();
+    expect(verify({ ...recipient, ...classical })).toBeNull();
+    expect(verify({ ...recipient, ...classical, accountRecipient })).toBeNull();
   });
 
   it('rejects an identity-point activation key even when its forged signature verifies', () => {

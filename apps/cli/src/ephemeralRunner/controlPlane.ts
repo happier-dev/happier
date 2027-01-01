@@ -9,7 +9,6 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { sealXWingBoxV1, type XWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { RunnerActivationBindingV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
 import { createRunnerEndpointFactsBoxContextV1, signRunnerClaimV1, signRunnerEndpointFactsV1, verifyRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
@@ -677,25 +676,18 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
             const plaintext = new TextEncoder().encode(JSON.stringify(factsContent));
             try {
               const random = (length: number) => new Uint8Array(randomBytes(length));
-              let envelope: Uint8Array;
-              if (recipient.accountRecipient) {
-                const admitted = await resolveVerifiedResourceRecipientV1({
-                  signedXWingRecipient: recipient.accountRecipient.signedXWingRecipient,
-                  recipientEd25519Pk: recipient.accountSigningPublicKey,
-                  accountId: binding.creatorAccountId, homeId: binding.homeServerIdentityId,
-                });
-                if (!admitted || recipient.accountRecipient.recipientEd25519Pk !== recipient.accountSigningPublicKey) {
-                  throw new Error('runner_creator_recipient_mismatch');
-                }
-                envelope = sealXWingBoxV1({
-                  plaintext, recipientPublicKey: admitted.publicKey, randomBytes: random, purpose: 'runner-endpoint-facts',
-                  context: createRunnerEndpointFactsBoxContextV1(binding), kem: await loadXWingDraft11(),
-                });
-              } else {
-                envelope = sealBoxBundle({
-                  plaintext, recipientPublicKey: decodeBase64(recipient.contentPublicKey, 'base64url'), randomBytes: random,
-                });
+              const admitted = await resolveVerifiedResourceRecipientV1({
+                signedXWingRecipient: recipient.accountRecipient.signedXWingRecipient,
+                recipientEd25519Pk: recipient.accountSigningPublicKey,
+                accountId: binding.creatorAccountId, homeId: binding.homeServerIdentityId,
+              });
+              if (!admitted || recipient.accountRecipient.recipientEd25519Pk !== recipient.accountSigningPublicKey) {
+                throw new Error('runner_creator_recipient_mismatch');
               }
+              const envelope = sealXWingBoxV1({
+                plaintext, recipientPublicKey: admitted.publicKey, randomBytes: random, purpose: 'runner-endpoint-facts',
+                context: createRunnerEndpointFactsBoxContextV1(binding), kem: await loadXWingDraft11(),
+              });
               content = { t: 'encrypted', c: encodeBase64(envelope, 'base64url') };
             } finally {
               plaintext.fill(0);

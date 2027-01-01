@@ -350,10 +350,10 @@ export async function materializeEphemeralRunner(params: Readonly<{
                     || readEncryptedDataKeyEnvelopeV1Base64Tag(machineDataKey) !== ENCRYPTED_DATA_KEY_OTHER_TAG) {
                     return { status: 'conflict', reason: 'encryption_mismatch' };
                 }
-                const currentProof = current.endpointFactsRecipient.accountRecipient?.signedXWingRecipient;
+                const currentProof = current.endpointFactsRecipient.accountRecipient.signedXWingRecipient;
                 const key = decodeCanonicalBase64UrlFixedLength(row.activationSigningPublicKey, 32);
                 const signature = decodeCanonicalBase64UrlFixedLength(admission.activationSignature, 64);
-                if (currentProof?.binding.homeId !== row.homeServerIdentityId
+                if (currentProof.binding.homeId !== row.homeServerIdentityId
                     || projectVerifiedOtherResourceRecipientV1(currentProof.binding).bindingFingerprint !== admission.bindingFingerprint
                     || !key || !signature || !verifyEd25519Signature(createRunnerAccountRecipientBirthSigningInputV1({
                         activationId: row.id, homeId: row.homeServerIdentityId, accountId: row.creatorAccountId,

@@ -2544,10 +2544,12 @@ without an installation key requires re-pairing.
   another one. The box context is the whole claim payload and the step, so neither packet
   opens for another activation, installation or step. There is no classical form.
 - Runner endpoint facts are sealed to the creating Account's signed current X-Wing
-  recipient when available. The immutable activation binding selects the tagged
-  X-Wing box or the retained classical bundle. The X-Wing context is the exact
-  activation binding. Home admits the recipient from the same Account census used
-  for resource envelopes. A rotated Account cannot create a classical activation.
+  recipient, which the immutable activation binding names. There is no classical
+  form. The X-Wing context is the exact activation binding. Home admits the
+  recipient from the same Account census used for resource envelopes. For an
+  Account without a signed current key, `GET /v1/ephemeral-runners/creator-recipient`
+  answers `encryption_setup_required`, and the App says so before it creates an
+  activation. A waiting activation closes when the Account's recipient changes.
 - The protected Runner birth writes both the Session owner envelope and the Machine
   envelope to that Account's current signed recipient. The creator signs the two
   exact envelopes and reserved identities with the activation key. Home verifies

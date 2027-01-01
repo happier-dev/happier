@@ -23,6 +23,7 @@ export const RunnerServerErrorCodeV1Schema = z.enum([
   'runner_unavailable',
   'runner_activation_unavailable',
   'runner_creator_currentness_unavailable',
+  'encryption_setup_required',
   'runner_artifact_publication_unavailable',
   'runner_artifact_publication_invalid',
   'runner_artifact_not_published',

@@ -2,16 +2,17 @@ import { describe, expect, it, vi } from 'vitest';
 import sodium from '@/encryption/libsodium.lib';
 import { Encryption } from '@/sync/encryption/encryption';
 import { encodeBase64 } from '@/encryption/base64';
-import {
-    computeContentPublicKeyFingerprint} from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
+import { describeTemporaryComputerLaunchFailure } from '@/components/sessions/new/hooks/temporaryComputerCopy';
+import { createRunnerActivationClient } from '@/sync/api/ephemeralRunner/runnerActivationClient';
+import { t } from '@/text';
 import {
     normalizeActionsSettingsV1} from '@happier-dev/protocol/actions/actionSettings';
 import {
     SessionAuthoringValueV1Schema,
     type SessionAuthoringValueV1,
 } from '@happier-dev/protocol/sessions/authoring/index';
-import {
-    signAccountContentKeyBindingV1} from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import {
     type ComposerSnapshotV1} from '@happier-dev/protocol/plugins/ui/composer';
 import type { RunnerEndpointFactsRecipientV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
@@ -43,7 +44,7 @@ const preparedAuthoring: RunnerPreparedAuthoringV1 = {
         targetType: 'new_session',
         executionTarget: {
             kind: 'temporary_computer',
-            serverId: 'home-a',
+            serverId: 'srv_home_a',
             artifactTarget: 'linux-x64',
             workspace: { kind: 'choose_on_endpoint' },
         },
@@ -126,71 +127,38 @@ const blockedAutomationSelection: NonNullable<SessionAuthoringValueV1['automatio
     triggers: [],
 };
 
-async function recipientForSeed(seedByte: number): Promise<Readonly<{
-    recipient: RunnerEndpointFactsRecipientV1;
-    encryption: Encryption;
-    credentials: Readonly<{ token: string; secret: string }>;
-}>> {
+async function currentRecipient(recoverySecret: Uint8Array): Promise<RunnerEndpointFactsRecipientV1> {
+    const { projection } = await makeSignedAccountResourceRecipient({ homeId: 'srv_home_a', accountId: 'creator-a', recoverySecret });
+    return { mode: 'e2ee', creatorAccountId: 'creator-a',
+        accountSigningPublicKey: projection.recipientEd25519Pk, accountRecipient: projection };
+}
+
+async function recipientForSeed(seedByte: number) {
     const seed = new Uint8Array(32).fill(seedByte);
-    const encryption = await Encryption.create(seed);
-    const signing = sodium.crypto_sign_seed_keypair(seed);
-    const signature = signAccountContentKeyBindingV1({
-        accountSigningSecretKey: signing.privateKey,
-        contentPublicKey: encryption.contentDataKey,
-    });
     return {
         credentials: { token: 'creator-token', secret: encodeBase64(seed, 'base64url') },
-        encryption,
-        recipient: {
-            mode: 'e2ee',
-            creatorAccountId: 'creator-a',
-            accountSigningPublicKey: encodeBase64(signing.publicKey, 'base64url'),
-            contentPublicKey: encodeBase64(encryption.contentDataKey, 'base64url'),
-            contentPublicKeySignature: encodeBase64(signature, 'base64url'),
-            contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey),
-        },
+        encryption: await Encryption.create(seed),
+        recipient: await currentRecipient(seed),
     };
 }
 
-/**
- * A modern data-key creator: the device holds the Account content key pair but
- * no Account signing key, so it cannot re-sign its own content-key binding. The
- * binding is public material the Account already published and the Home carries
- * it, exactly as `runnerMaterialization` consumes it for every other recipient.
- */
-async function dataKeyCreator(seedByte: number): Promise<Readonly<{
-    recipient: RunnerEndpointFactsRecipientV1;
-    encryption: Encryption;
-    credentials: Readonly<{ token: string; encryption: Readonly<{ publicKey: string; machineKey: string }> }>;
-}>> {
-    const contentKeyPair = sodium.crypto_box_seed_keypair(new Uint8Array(32).fill(seedByte));
-    const encryption = await Encryption.createFromContentKeyPair({
-        publicKey: contentKeyPair.publicKey,
-        machineKey: contentKeyPair.privateKey,
-    });
-    // The Account signing identity lives with the Account, never on this device.
-    const signing = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(seedByte ^ 0x5a));
-    const signature = signAccountContentKeyBindingV1({
-        accountSigningSecretKey: signing.privateKey,
-        contentPublicKey: contentKeyPair.publicKey,
-    });
+/** A device that was linked with the Account's keys and holds no Account signing key. */
+async function dataKeyCreator(seedByte: number) {
+    const seed = new Uint8Array(32).fill(seedByte);
+    const contentKeyPair = sodium.crypto_box_seed_keypair(seed);
     return {
-        encryption,
+        encryption: await Encryption.createFromContentKeyPair({
+            publicKey: contentKeyPair.publicKey, machineKey: contentKeyPair.privateKey,
+        }),
         credentials: {
             token: 'creator-token',
             encryption: {
                 publicKey: encodeBase64(contentKeyPair.publicKey),
                 machineKey: encodeBase64(contentKeyPair.privateKey),
+                contentRoot: encodeBase64(deriveAccountContentRootV2(seed)),
             },
         },
-        recipient: {
-            mode: 'e2ee',
-            creatorAccountId: 'creator-a',
-            accountSigningPublicKey: encodeBase64(signing.publicKey, 'base64url'),
-            contentPublicKey: encodeBase64(contentKeyPair.publicKey, 'base64url'),
-            contentPublicKeySignature: encodeBase64(signature, 'base64url'),
-            contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentKeyPair.publicKey),
-        },
+        recipient: await currentRecipient(seed),
     };
 }
 
@@ -215,11 +183,11 @@ describe('prepareTemporaryComputerActivation creator recipient authority', () =>
         await expect(prepareTemporaryComputerActivation({
             client: { readCreatorRecipient } as never,
             custody,
-            scope: { serverId: 'home-a', accountId: 'creator-a' },
+            scope: { serverId: 'srv_home_a', accountId: 'creator-a' },
             credentials: { token: 'creator-token' },
             encryption: null,
             draftId: 'draft-a',
-            homeServerIdentityId: 'home-a',
+            homeServerIdentityId: 'srv_home_a',
             artifact: {
                 identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'a'.repeat(64) },
                 channel: 'dev',
@@ -249,11 +217,11 @@ describe('prepareTemporaryComputerActivation creator recipient authority', () =>
         const prepared = await prepareTemporaryComputerActivation({
             client: { readCreatorRecipient } as never,
             custody,
-            scope: { serverId: 'home-a', accountId: 'creator-a' },
+            scope: { serverId: 'srv_home_a', accountId: 'creator-a' },
             credentials: { token: 'creator-token' },
             encryption: null,
             draftId: 'draft-a',
-            homeServerIdentityId: 'home-a',
+            homeServerIdentityId: 'srv_home_a',
             artifact: {
                 identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'a'.repeat(64) },
                 channel: 'dev',
@@ -332,11 +300,11 @@ describe('prepareTemporaryComputerActivation creator recipient authority', () =>
                 readCreatorRecipient: vi.fn(async () => substituted.recipient),
             } as never,
             custody,
-            scope: { serverId: 'home-a', accountId: 'creator-a' },
+            scope: { serverId: 'srv_home_a', accountId: 'creator-a' },
             credentials: local.credentials,
             encryption: local.encryption,
             draftId: 'draft-a',
-            homeServerIdentityId: 'home-a',
+            homeServerIdentityId: 'srv_home_a',
             artifact: {
                 identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'a'.repeat(64) },
                 channel: 'dev',
@@ -356,17 +324,55 @@ describe('prepareTemporaryComputerActivation creator recipient authority', () =>
 
     });
 
-    it('publishes the exact locally derived legacy recipient after Home confirmation', async () => {
+    it('refuses before the start, with a sentence, while the Account has no current key', async () => {
+        const local = await recipientForSeed(7);
+        const paths: string[] = [];
+        const refusal: unknown = await prepareTemporaryComputerActivation({
+            client: createRunnerActivationClient(async (path) => {
+                paths.push(path);
+                return Response.json({ error: 'encryption_setup_required' }, { status: 409 });
+            }),
+            custody,
+            scope: { serverId: 'srv_home_a', accountId: 'creator-a' },
+            credentials: local.credentials,
+            encryption: local.encryption,
+            draftId: 'draft-a',
+            homeServerIdentityId: 'srv_home_a',
+            artifact: {
+                identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'a'.repeat(64) },
+                channel: 'dev',
+                url: 'https://example.test/runner.zip',
+                checksumsUrl: 'https://example.test/checksums.txt',
+                checksumsSignatureUrl: 'https://example.test/checksums.txt.minisig',
+                sizeBytes: 123, entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 100, mode: 0o755 }],
+            },
+            authoring: activationAuthoring,
+            composer: composerSnapshot,
+            files: preparedAuthoring.files,
+            attachmentDestination: preparedAuthoring.attachmentDestination,
+            actionsSettings: preparedAuthoring.actionsSettings,
+            mcpMaterial: null,
+            selectedAgentProviderOwnedEnvironmentKeys: ['HAPPIER_CODEX_PROVIDER_API_KEY'],
+        }).catch((error: unknown) => error);
+
+        // Not retryable: the launch goes back to the draft and shows this sentence.
+        expect(refusal).toMatchObject({ serverCode: 'encryption_setup_required', retryable: false });
+        expect(describeTemporaryComputerLaunchFailure(refusal, 'fallback'))
+            .toBe(`${t('errors.clientRequired')} ${t('navigation.restoreWithSecretKey')}.`);
+        expect(paths).toEqual(['/v1/ephemeral-runners/creator-recipient']);
+    });
+
+    it('publishes the Account’s own signed current key', async () => {
         const local = await recipientForSeed(7);
 
         const prepared = await prepareTemporaryComputerActivation({
             client: { readCreatorRecipient: vi.fn(async () => local.recipient) } as never,
             custody,
-            scope: { serverId: 'home-a', accountId: 'creator-a' },
+            scope: { serverId: 'srv_home_a', accountId: 'creator-a' },
             credentials: local.credentials,
             encryption: local.encryption,
             draftId: 'draft-a',
-            homeServerIdentityId: 'home-a',
+            homeServerIdentityId: 'srv_home_a',
             artifact: {
                 identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'a'.repeat(64) },
                 channel: 'dev',
@@ -401,11 +407,11 @@ describe('prepareTemporaryComputerActivation creator recipient authority', () =>
         const prepared = await prepareTemporaryComputerActivation({
             client: { readCreatorRecipient: vi.fn(async () => local.recipient) } as never,
             custody,
-            scope: { serverId: 'home-a', accountId: 'creator-a' },
+            scope: { serverId: 'srv_home_a', accountId: 'creator-a' },
             credentials: local.credentials,
             encryption: local.encryption,
             draftId: 'draft-a',
-            homeServerIdentityId: 'home-a',
+            homeServerIdentityId: 'srv_home_a',
             artifact: {
                 identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'a'.repeat(64) },
                 channel: 'dev',
@@ -419,7 +425,7 @@ describe('prepareTemporaryComputerActivation creator recipient authority', () =>
                 ...activationAuthoring,
                 executionTarget: {
                     kind: 'temporary_computer',
-                    serverId: 'home-a',
+                    serverId: 'srv_home_a',
                     artifactTarget: 'linux-x64',
                     workspace: { kind: workspaceKind },
                     ...(packageExpiresAt !== undefined ? { packageExpiresAt } : {}),
@@ -453,11 +459,11 @@ describe('prepareTemporaryComputerActivation creator recipient authority', () =>
         await expect(prepareTemporaryComputerActivation({
             client: { readCreatorRecipient } as never,
             custody,
-            scope: { serverId: 'home-a', accountId: 'creator-a' },
+            scope: { serverId: 'srv_home_a', accountId: 'creator-a' },
             credentials: local.credentials,
             encryption: local.encryption,
             draftId: 'draft-a',
-            homeServerIdentityId: 'home-a',
+            homeServerIdentityId: 'srv_home_a',
             artifact: {
                 identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'a'.repeat(64) },
                 channel: 'dev',
@@ -479,18 +485,18 @@ describe('prepareTemporaryComputerActivation creator recipient authority', () =>
         expect(readCreatorRecipient).toHaveBeenCalledWith(controller.signal);
     });
 
-    it('publishes the Account’s own signed binding for a data-key creator that holds no Account signing key', async () => {
+    it('publishes the Account’s own signed current key for a data-key creator that holds no Account signing key', async () => {
         const creator = await dataKeyCreator(4);
         const readCreatorRecipient = vi.fn(async () => creator.recipient);
 
         const prepared = await prepareTemporaryComputerActivation({
             client: { readCreatorRecipient } as never,
             custody,
-            scope: { serverId: 'home-a', accountId: 'creator-a' },
+            scope: { serverId: 'srv_home_a', accountId: 'creator-a' },
             credentials: creator.credentials,
             encryption: creator.encryption,
             draftId: 'draft-a',
-            homeServerIdentityId: 'home-a',
+            homeServerIdentityId: 'srv_home_a',
             artifact: {
                 identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'a'.repeat(64) },
                 channel: 'dev',
@@ -511,18 +517,18 @@ describe('prepareTemporaryComputerActivation creator recipient authority', () =>
         expect(prepared.request.endpointFactsRecipient).toEqual(creator.recipient);
     });
 
-    it('refuses a data-key recipient bound to a content key this device does not hold', async () => {
+    it('refuses a data-key recipient bound to a key this device does not hold', async () => {
         const creator = await dataKeyCreator(4);
         const substituted = await dataKeyCreator(9);
 
         await expect(prepareTemporaryComputerActivation({
             client: { readCreatorRecipient: vi.fn(async () => substituted.recipient) } as never,
             custody,
-            scope: { serverId: 'home-a', accountId: 'creator-a' },
+            scope: { serverId: 'srv_home_a', accountId: 'creator-a' },
             credentials: creator.credentials,
             encryption: creator.encryption,
             draftId: 'draft-a',
-            homeServerIdentityId: 'home-a',
+            homeServerIdentityId: 'srv_home_a',
             artifact: {
                 identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'a'.repeat(64) },
                 channel: 'dev',
@@ -538,7 +544,7 @@ describe('prepareTemporaryComputerActivation creator recipient authority', () =>
             actionsSettings: preparedAuthoring.actionsSettings,
             mcpMaterial: null,
             selectedAgentProviderOwnedEnvironmentKeys: ['HAPPIER_CODEX_PROVIDER_API_KEY'],
-        })).rejects.toMatchObject({ code: 'runner_account_encryption_mismatch' });
+        })).rejects.toMatchObject({ code: 'runner_creator_recipient_mismatch' });
     });
 });
 
@@ -568,11 +574,11 @@ describe('prepareTemporaryComputerActivation reviewed external Agent plugin', ()
         return {
             client: { readCreatorRecipient: vi.fn(async () => ({ mode: 'plain', creatorAccountId: 'creator-a' } as const)) } as never,
             custody,
-            scope: { serverId: 'home-a', accountId: 'creator-a' },
+            scope: { serverId: 'srv_home_a', accountId: 'creator-a' },
             credentials: { token: 'creator-token' },
             encryption: null,
             draftId: 'draft-a',
-            homeServerIdentityId: 'home-a',
+            homeServerIdentityId: 'srv_home_a',
             artifact: {
                 identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'a'.repeat(64) },
                 channel: 'dev',
