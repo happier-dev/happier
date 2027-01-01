@@ -59,6 +59,9 @@ type HomeCheckOwnWorkflow = Readonly<{ ownWorkflow?: CheckOwnWorkflow; savedResp
 
 /** The Workflow that looks into what a check of the Home told, as it was saved. */
 export type HomeCheckLook = Readonly<{ saved: SavedWorkflow; step: CheckLookStep | null; machineId: string; set: WorkflowTriggerSetV1; improve?: HomeCheckImprove }> & HomeCheckOwnWorkflow;
+/** Whether something runs after a crossing, or only the message to further places goes out. Known once the Workflow was read. */
+export const readHomeCheckHolds = (look: HomeCheckLook) => look.step || look.improve || look.ownWorkflow || look.savedResponse ? 'response' as const : 'message' as const;
+
 /** What a save makes of it, including any channels that need the companion. */
 export type HomeCheckLookEdit = Readonly<{
     stored: HomeCheckLook | null;
@@ -227,7 +230,7 @@ export async function saveHomeCheckLook(check: HomeCheckIdentity, edit: HomeChec
     const definition = { ...(prepared?.definition ?? existing), homeViewCheck: binding,
         blocks: notice ? [notice, ...otherBlocks] : otherBlocks };
     const fixed = improve && prepared ? { project: improve.project, inputs: prepared.inputs } : undefined;
-    const metadata = stored?.saved.metadata ?? { title: `${edit.name}: ${t('viewChecks.lookInto')}` };
+    const metadata = stored?.saved.metadata ?? { title: followup || prepared ? `${edit.name}: ${t('viewChecks.lookInto')}` : edit.name };
     if (!stored) {
         await createHomeCheckLook(check, { definition, metadata, source, machineId: edit.machineId, enabled: true, improve: fixed }, accountLifetime);
         return;

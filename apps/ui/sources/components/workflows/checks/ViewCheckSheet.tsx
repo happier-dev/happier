@@ -20,6 +20,7 @@ import { resolveWorkflowProblemPresentation } from '@/components/workflows/prese
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { ScheduledQueryEstimateRows } from '@/components/workflows/triggers/ScheduledQueryEstimateRows';
 import { resolveTriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
+import type { NotificationSendTo } from '@/components/workflows/triggers/sessionTriggerForm';
 import { formatNotificationSendTo } from '@/components/workflows/triggers/useNotificationSendToChoice';
 import { useNotifyMeChannelOptions } from '@/components/workflows/triggers/useTriggerThenOptions';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
@@ -254,10 +255,10 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
     const channels = useNotifyMeChannelOptions(true, accountLifetime);
     const sendsFurther = edit.canSendFurther;
     const everyPlace = channels.result?.kind === 'ready' ? channels.result.options : [];
-    const channelOptions = withHomeChannel(sendsFurther ? everyPlace : everyPlace.filter(({ value }) => value === HOME_CHANNEL && read.homeCanLook), sendTo);
+    const channelOptions = withHomeChannel(sendsFurther ? everyPlace : everyPlace.filter(({ value }) => (value === HOME_CHANNEL && read.homeCanLook) || edit.computerSendTo.some(({ channelId }) => channelId === value)), sendTo);
     // Every check tells the phone and the Inbox; the chosen places come on top.
-    const further = sendTo.filter(({ channelId }) => channelId !== BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID).map(({ channelId, destination }) =>
-        formatNotificationSendTo(channelOptions.find(option => option.value === channelId)?.label ?? channelId, destination));
+    const placeName = ({ channelId, destination }: NotificationSendTo) => formatNotificationSendTo(channelOptions.find(option => option.value === channelId)?.label ?? channelId, destination);
+    const further = sendTo.filter(({ channelId }) => channelId !== BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID).map(placeName);
     const where = further.length === 0 ? t('viewChecks.where') : [t('viewChecks.phone'), t('viewChecks.inbox'), ...further].join(', ');
     const lastRunAt = useAutomation(accountLifetime ? '' : record?.set.automationId ?? '')?.lastRunAt ?? null;
     // An addressed set's Run status need not be in the active Home's Automation projection.
@@ -367,7 +368,8 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
                                     options={channelOptions}
                                     failure={sendsFurther && channels.result?.kind === 'failed'
                                         ? { message: resolveWorkflowProblemPresentation(channels.result.error).message, retry: channels.retry } : null} />
-                                {!record && !home && read.homeCanLook && machineId !== null && further.length > 0 ? <CheckComputerSends computer={machineName} /> : null}
+                                {!record && !home && read.homeCanLook && machineId !== null && further.length > 0 ? <CheckComputerSends computer={machineName} />
+                                    : home && sendsFurther && edit.computerSendTo.length > 0 ? <CheckComputerSends computer={machineName} places={edit.computerSendTo.map(placeName).join(', ')} /> : null}
                                 <Text variant="meta" style={styles.quiet}>{t('viewChecks.noAi')}</Text>
                             </FieldCardRowsContext.Provider>}</View>
                         </View>}

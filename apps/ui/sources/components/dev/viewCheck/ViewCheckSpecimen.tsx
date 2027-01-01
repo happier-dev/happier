@@ -89,18 +89,20 @@ const ownLook = (state: MetricCheckLook['state']): MetricCheckLook => ({ state, 
 /** A script or a saved prompt that the check runs instead, one of them gone meanwhile. */
 const OWN_PROMPT = '018f768d-7a8a-7aa0-8d11-333333333333';
 const ALL_HANDED = { value: 'value', limit: 'limit', period: 'period', view: 'view' } as const;
-const ownResponse = (scene: string, name: string): CheckSavedResponse => scene.includes('-script')
+const ownResponse = (scene: string, name: string): CheckSavedResponse => scene.includes('-automation')
+    ? { kind: 'automation', automationId: 'specimen-weekly', crossingInputs: { currentOrders: 'value', day: 'period' } } : scene.includes('-script')
     ? { kind: 'script', workspace: { serverId: 'specimen', workspaceId: 'shop', machineId: 'specimen', rootPath: '~/projects/shop' }, scriptName: 'orders:report', crossingInputs: ALL_HANDED }
     : { kind: 'prompt', promptArtifactId: OWN_PROMPT, crossingInputs: ALL_HANDED, step: { ...createCheckLookStep(name, true), document: { text: '', references: [], attachments: [] },
         ...(scene.endsWith('-no-agent') ? {} : { execution: { permissionMode: 'read-only' as const, agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } }) } };
-const isResponse = (scene: string) => scene.includes('-script') || scene.includes('-prompt');
+const isResponse = (scene: string) => scene.includes('-script') || scene.includes('-prompt') || scene.includes('-automation');
 
 const ownReads = (gone: boolean): CheckOwnReads => ({
     prompts: { status: 'ready', retry: () => {}, items: [...(gone ? [] : [{ id: OWN_PROMPT, title: 'Why did it drop?' }]), { id: '018f768d-7a8a-7aa0-8d11-444444444444', title: 'Write to the team' }] },
     scripts: { unavailable: false, choices: [...(gone ? [] : ['orders:report']), 'stock:check'].map(script => ({ id: `script:${script}`, title: script, selection: { kind: 'named' as const, name: script } })) },
     title: gone ? null : 'Marketing report', status: gone ? 'failed' : 'ready', retry: () => {},
     options: [...(gone ? [] : [{ ref: OWN_REF, title: 'Marketing report' }]), { ref: '018f768d-7a8a-7aa0-8d11-222222222222', title: 'Stock list' }],
-    automations: [{ id: 'specimen-digest', title: 'Morning digest', subtitle: 'Every day at 8:00' }, { id: 'specimen-weekly', title: 'Marketing report', subtitle: 'Mondays at 9:00' }],
+    automations: [{ id: 'specimen-digest', title: 'Morning digest', subtitle: 'Every day at 8:00', inputs: [], values: {} },
+        { id: 'specimen-weekly', title: 'Marketing report', subtitle: 'Mondays at 9:00', workflowRef: OWN_REF, values: { limit: 55, heading: 'This week' } }],
     definition: gone ? null : { version: 1, defaults: {}, blocks: [], inputs: [
         { name: 'currentOrders', valueType: 'number', required: true, presentation: { title: 'Orders now' } },
         { name: 'limit', valueType: 'number', required: true, presentation: { title: 'Limit' } },
@@ -151,6 +153,7 @@ function pageRow(scene: string, name: string, nowMs: number, asked: readonly Met
     const metric: MetricCheckRow = { key: 'specimen', automationId: 'specimen', triggerId: 'specimen', name, projectId: null, sourceKind: 'data_view', looker: scene.startsWith('page-now') && !scene.startsWith('page-now-home') ? 'computer' : 'home', nextLookAt: scene.startsWith('page-stopped') ? null : nowMs + DAY, lastValue: { kind: 'unavailable' }, unit: { kind: 'unavailable' },
         limits: sealed ? { kind: 'unavailable' } : { kind: 'available', value: [{ value: 50, direction: 'below' }] }, lastReadingAt: null, canChange: true, setUpBy: null,
         ...(OWN_LOOKS[scene] ? { looksInto: { blockId: 'investigate', agentId: null, own: true as const, workflowRef: OWN_REF } } : {}),
+        ...(onlySends(scene) ? { looksInto: { blockId: 'investigate', agentId: null, holds: 'message' as const } } : {}),
         ...(LOOKS_INTO[scene] || IMPROVES[scene] ? { looksInto: { blockId: 'investigate', agentId: 'claude', ...(IMPROVES[scene] ? { improves: true as const } : {}) } } : {}),
         state: scene.endsWith('-paused') ? { kind: 'paused', until: nowMs + 7 * DAY } : scene.startsWith('page-stopped') ? { kind: 'stopped' } : last ? { kind: last.state } : { kind: 'unavailable' },
         trigger: { kind: 'schedule', schedule: CHECK_SCHEDULE }, destination: { kind: 'data_view', artifactId: 'specimen' } };
@@ -253,15 +256,18 @@ function InboxOwnSpecimen({ name }: Readonly<{ name: string }>) {
 
 const PLACES = [{ value: 'builtin:expo_push', label: 'Phone' }, { value: 'email', label: 'Email' }, { value: 'telegram', label: 'Telegram' }];
 
+const FURTHER_CHOSEN = [{ channelId: 'email' }];
 const TELEGRAM_CHOSEN = [{ channelId: HOME_CHANNEL, destination: HOME_TELEGRAM.destination }];
 
-/** The places a message goes to: with only the Home telling, with a computer that can send further, and with a Telegram chat the Home writes to. */
+/** The places a message goes to: with only the Home telling, with a further place beside it, with a computer that can send further, and with a Telegram chat the Home writes to. */
 function SendToSpecimen() {
     const [selected, setSelected] = React.useState<React.ComponentProps<typeof CheckSendTo>['selected']>([]);
     const lifetime = useActiveServerAccountScopeLifetime();
     const [secret, setSecret] = React.useState<HostedWorkerSecretPinV1 | null>(null);
     return <ItemList testID="send-to.page"><ItemGroup surface="none" title={t('viewChecks.then')}><View style={{ gap: 12, paddingHorizontal: PAGE_LIST_METRICS.headingOpticalInsetPx }}>
         <CheckSendTo testID="send-to.home" options={PLACES} selected={selected} onChange={setSelected} machineId={null} homeTells failure={null} />
+        <CheckSendTo testID="send-to.further" options={PLACES} selected={FURTHER_CHOSEN} onChange={null} machineId={null} homeTells failure={null} />
+        <CheckComputerSends computer="Studio Mac" places="Email" />
         <CheckSendTo testID="send-to.computer" options={PLACES} selected={[{ channelId: 'builtin:expo_push' }, { channelId: 'email' }]} onChange={null} machineId={null} homeTells={false} failure={null} />
         <CheckSendTo testID="send-to.telegram" options={[PLACES[1]!, { value: HOME_CHANNEL, label: 'Telegram' }]} selected={TELEGRAM_CHOSEN} onChange={null} machineId={null} homeTells failure={null} />
         {lifetime ? <HostedDeliveryCredential testID="send-to.secret" lifetime={lifetime} value={secret} onChange={setSecret} /> : null}
@@ -272,6 +278,9 @@ function SendToSpecimen() {
 
 /** What the computer answers when somebody asks it to look now; every other scene looks and reads a new number. */
 const NO_LOOK: Readonly<Record<string, string>> = { 'page-now-offline': 'machine_offline', 'page-now-paused': 'check_now_paused', 'page-now-unsupported': 'check_now_unsupported' };
+/** A computer sends the message on to a further place, and nothing else follows. */
+const onlySends = (scene: string) => scene.startsWith('page') && scene.includes('-message');
+const FURTHER = { sendTo: [{ channelId: 'email' }], computer: 'Studio Mac' } as const;
 const isSealed = (scene: string) => scene === 'page-sealed' || scene === 'page-crossing-sealed';
 /** Opened at the first of two crossings; at the newest one; or at one that is still looked for, or couldn't be read. */
 const CROSSING_LOOKS: Readonly<Record<string, Partial<typeof LOOKS>>> = { 'page-crossing-loading': { reached: false, reading: true }, 'page-crossing-failed': { reached: false, failed: true } };
@@ -304,7 +313,7 @@ function NumberCheckSpecimen({ scene, name }: Readonly<{ scene: string; name: st
     const record = scene === 'page-stopped-rearm' ? RETIRED_HOME_CHECK : scene === 'page-elsewhere' || isSealed(scene) ? null : HOME_CHECK;
     return <MetricCheckActionsContext.Provider value={React.useMemo(() => ({ openDetails: nothing, open: nothing, pause: nothing, resume: nothing, stop: async () => ({ kind: 'stopped' as const }), checkNow: { accountLifetime: NEVER_RETIRES,
         canAsk: (check: MetricCheckRow) => check.looker === 'computer' || scene === 'page-now-home-signer', look } }), [scene])}>
-        <NumberCheckDetail row={row} record={record} looks={{ ...LOOKS, ...CROSSING_LOOKS[scene] }} crossing={crossing} crossingLook={scene === 'page-crossing-own' ? ownLook('looked') : undefined} {...notStarted(scene)} onOpenCrossing={setPressed} sealed={isSealed(scene)} viewTitle={name} looker={scene.startsWith('page-now') ? 'Studio Mac' : null} channelOptions={null} nowMs={nowMs}
+        <NumberCheckDetail row={row} record={record} looks={{ ...LOOKS, ...CROSSING_LOOKS[scene] }} crossing={crossing} crossingLook={scene === 'page-crossing-own' ? ownLook('looked') : undefined} {...notStarted(scene)} onOpenCrossing={setPressed} sealed={isSealed(scene)} viewTitle={name} looker={scene.startsWith('page-now') ? 'Studio Mac' : null} channelOptions={onlySends(scene) ? PLACES : null} further={onlySends(scene) ? FURTHER : undefined} nowMs={nowMs}
             lifetime={lifetime ?? NEVER_RETIRES} change={{ artifactId: 'specimen', lifetime, canApprove: scene !== 'page-browser' }} onOpenView={() => {}} onOpenLook={() => {}} onOpenWorkflow={() => {}} />
     </MetricCheckActionsContext.Provider>;
 }

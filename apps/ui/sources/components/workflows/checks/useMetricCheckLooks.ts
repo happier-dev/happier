@@ -64,8 +64,9 @@ function useCrossingLooks(crossings: readonly MetricCheckCrossing[], lifetime: S
             const own = looksInto !== undefined && !looksInto.improves
                 && (looksInto.own === true || newest?.progress.blockKind === 'workflow' || newest?.progress.blockKind === 'action');
             const workflow = (looksInto?.workflowRef === undefined ? null : workflowTitle(looksInto.workflowRef)) ?? t('viewChecks.ownThing');
-            // The computer never got as far as the Agent, and the Run says why.
-            if (looksInto && !index && failed) return [[key, { state: 'failed' as const, words: own ? t(OWN_WORDS.failed, { workflow }) : t('viewChecks.lookFailed', { agent: t('viewChecks.anAgent') }),
+            // The computer never got as far as the Agent, and the Run says why. What the Home started is named only once its Workflow was read.
+            if (looksInto && !index && failed) return [[key, { state: 'failed' as const, words: looksInto.holds === 'message' ? t('viewChecks.notSent')
+                : looksInto.homeOccurrence && !looksInto.holds ? t('viewChecks.followFailed') : own ? t(OWN_WORDS.failed, { workflow }) : t('viewChecks.lookFailed', { agent: t('viewChecks.anAgent') }),
                 route: createWorkflowRunRoute(run, lifetime.scope.serverId) }] as const];
             // The step is passed over where the crossing was told before.
             if (!looksInto || !index || index.lifecycle === 'skipped' || index.lifecycle === 'superseded') return [];

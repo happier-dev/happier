@@ -68,6 +68,8 @@ export type ViewCheckCopy = Readonly<{
     fromDay: string;
     fromChart: string;
     fixedValue: string;
+    /** A field of a saved Automation that keeps the value it was saved with. */
+    savedValue: string;
     /** Names every field that still needs a value. */
     needsFields: (params: Readonly<{ fields: string }>) => string;
     ownGone: string;
@@ -176,6 +178,15 @@ export type ViewCheckCopy = Readonly<{
     letComputerLook: (params: Readonly<{ computer: string }>) => string;
     /** The chosen places are ones the Home doesn't reach. */
     computerSends: (params: Readonly<{ computer: string }>) => string;
+    /** The Home looks and tells; a computer only sends to the further `places`. */
+    computerAlsoSends: (params: Readonly<{ computer: string; places: string }>) => string;
+    needsSender: string;
+    /** The Home told; the message to the places a computer sends to didn't go out. */
+    notSent: string;
+    sendOnceOn: (params: Readonly<{ computer: string }>) => string;
+    sendGone: string;
+    /** What a check of the Home starts failed, before anything says what it was. */
+    followFailed: string;
     /** A check the Home makes is one the person approved; `limit` is the one that counts until then. */
     approveLimit: (params: Pick<Limit, 'limit'>) => string;
     approveRule: string;

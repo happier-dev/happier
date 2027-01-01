@@ -36,6 +36,8 @@ import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/
 import { formatTriggerDispositionTitle } from '@/components/workflows/triggers/WorkflowTriggerRunHistory';
 import { AutomationApiError } from '@/sync/api/automations/automationApiError';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import type { NotificationSendTo } from '@/components/workflows/triggers/sessionTriggerForm';
+import { formatNotificationSendTo } from '@/components/workflows/triggers/useNotificationSendToChoice';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { resolveTriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
 import { useNotifyMeChannelOptions } from '@/components/workflows/triggers/useTriggerThenOptions';
@@ -55,6 +57,7 @@ import { AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automa
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { CheckAskWhy } from './CheckAskWhy';
+import { CheckComputerSends } from './CheckHomeSecret';
 import { CheckImproveOffer } from './CheckImproveOffer';
 import { CheckMessageCurve } from './CheckLimitChart';
 import { CheckSendTo } from './CheckSendTo';
@@ -70,7 +73,7 @@ import { buildNumberCheckHref, readNumberCheckCrossing } from './numberCheckRout
 import { checkMessageOf, readHomeSendTo, withHomeChannel } from './useCheckEdit';
 import { useCheckResponseComputer, useNumberCheckInvestigation, type StartMetricCheckResponse } from './useMetricCheckLooks';
 import { useOpenedHomeCheck } from './useHomeCheck';
-import { useHomeCheckLook } from './homeCheckLook';
+import { readHomeCheckHolds, useHomeCheckLook } from './homeCheckLook';
 import { NUMBER_CHECK_LOOKS, useNumberCheckLooks } from './useNumberCheckLooks';
 import { readCheckedViewId, readHomeCheckImproveSetup, readViewChecks, type CheckUnit, type ViewCheckRecord } from './viewCheck';
 import { CheckMessagePreview } from './ViewCheckSheet';
@@ -129,10 +132,11 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
     // What a check of the Home starts stands in a Workflow of its own, which says whether that is something of the person's.
     const started = useHomeCheckLook(metric.looksInto?.homeOccurrence ? checkRef : null, lifetime);
     const startedLook = started.kind === 'ready' ? started.look : null;
+    const holds = startedLook ? readHomeCheckHolds(startedLook) : undefined;
     const ownRef = startedLook?.ownWorkflow?.workflowRef;
     const ownRuns = ownRef !== undefined || (startedLook?.savedResponse !== undefined && startedLook.savedResponse.kind !== 'prompt');
-    const named = React.useMemo(() => ({ ...metric, name, ...(metric.looksInto && ownRuns
-        ? { looksInto: { ...metric.looksInto, own: true as const, ...(ownRef === undefined ? {} : { workflowRef: ownRef }) } } : {}) }), [metric, name, ownRuns, ownRef]);
+    const named = React.useMemo(() => ({ ...metric, name, ...(metric.looksInto && holds
+        ? { looksInto: { ...metric.looksInto, holds, ...(ownRuns ? { own: true as const } : {}), ...(ownRef === undefined ? {} : { workflowRef: ownRef }) } } : {}) }), [metric, name, holds, ownRuns, ownRef]);
     const read = React.useMemo(() => new Map([[metric.key, looks.readings]]), [metric.key, looks.readings]);
     const investigation = useNumberCheckInvestigation(named, looks, props.crossing, lifetime, presented);
     const currentLook = props.crossing === null ? investigation.look : undefined;
@@ -141,7 +145,9 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
         currentLook ? new Map([[metric.key, currentLook]]) : undefined)[0]!, [lifetime, named, read, metric.key, currentLook]);
     const byComputer = record?.kind === 'window' && record.looker === 'computer' ? record : null;
     const machine = useServerScopedMachineLabel(serverId, byComputer?.machineId ?? null);
-    const channels = useNotifyMeChannelOptions(byComputer !== null && byComputer.value.sendTo.length > 0, lifetime);
+    const furtherComputer = useServerScopedMachineLabel(serverId, startedLook?.machineId ?? null);
+    const further = React.useMemo(() => startedLook?.sendTo?.length ? { sendTo: startedLook.sendTo, computer: furtherComputer ?? t('viewChecks.thisComputer') } : undefined, [startedLook, furtherComputer]);
+    const channels = useNotifyMeChannelOptions((byComputer !== null && byComputer.value.sendTo.length > 0) || further !== undefined, lifetime);
     const sealed = useAccountEncryptionMode({ binding: lifetime }) === 'e2ee' && metric.looker === 'home';
     const actions = React.useMemo(() => {
         const checks = monitoringMetricCheckActions(lifetime, hostedSigner);
@@ -156,7 +162,7 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
             crossingLook={props.crossing === null ? undefined : investigation.look} crossingRefusal={investigation.refusal}
             startResponse={investigation.startResponse} responseRun={investigation.responseRun} responseComputer={responseComputer}
             onOpenCrossing={crossing => router.push(buildNumberCheckHref({ automationId, triggerId, serverId, crossing }))}
-            record={record} sealed={sealed} viewTitle={viewId ? viewTitle ?? metricCheckTitle(named) : null} looker={machine}
+            record={record} further={further} sealed={sealed} viewTitle={viewId ? viewTitle ?? metricCheckTitle(named) : null} looker={machine}
             channelOptions={channels.result?.kind === 'ready' ? channels.result.options : []}
             lifetime={lifetime} change={viewId ? { artifactId: viewId, lifetime, canApprove: readInstalledBrokerClient() !== null } : null}
             others={viewId ? <><CheckTellsOthers checkRef={checkRef} scope={lifetime.scope} />
@@ -185,6 +191,8 @@ export function NumberCheckDetail(props: Readonly<{
     /** The computer that looks; null when the Home does. */
     looker: string | null;
     channelOptions: React.ComponentProps<typeof CheckSendTo>['options'];
+    /** The places a computer sends to for a check of the Home. */
+    further?: Readonly<{ sendTo: readonly NotificationSendTo[]; computer: string }>;
     /** Who else is told, and what other people keep on the same chart. */
     others?: React.ReactNode;
     onOpenView: (() => void) | null;
@@ -202,7 +210,10 @@ export function NumberCheckDetail(props: Readonly<{
 }>) {
     const { row, looks, crossingLook } = props;
     const { metric, readings, look } = row;
-    const ownRef = metric.looksInto?.workflowRef;
+    // Only the message goes on to further places: nobody looks into it and nothing else runs.
+    const onlySends = metric.looksInto?.holds === 'message';
+    const follows = onlySends ? undefined : metric.looksInto;
+    const ownRef = follows?.workflowRef;
     const ownRefs = React.useMemo(() => ownRef === undefined ? [] : [ownRef], [ownRef]);
     const ownTitle = useWorkflowReferenceTitles(ownRefs, ownRef !== undefined, props.lifetime)(ownRef ?? '') ?? t('viewChecks.ownThing');
     const styles = stylesheet;
@@ -226,13 +237,13 @@ export function NumberCheckDetail(props: Readonly<{
         say(null);
         try {
             const result = await begin();
-            if (result.kind !== 'run') { say(describeStartRefusal(refusal, result, responseComputer?.name ?? null)); return; }
+            if (result.kind !== 'run') { say(describeStartRefusal(refusal, result, responseComputer?.name ?? null, onlySends)); return; }
             setStart(null);
             // Somebody who went on meanwhile stays where they are.
             if (shownCrossing.current === startedAt) props.onOpenLook(result.route);
         } catch (error) {
             // The Home keeps no reading for it any more, for example since the Account's encryption was changed.
-            say(error instanceof AutomationApiError && error.status === 404 ? { title: t('viewChecks.startGone'), gone: true }
+            say(error instanceof AutomationApiError && error.status === 404 ? { title: t(onlySends ? 'viewChecks.sendGone' : 'viewChecks.startGone'), gone: true }
                 : { title: resolveWorkflowProblemPresentation(error).message });
         }
     };
@@ -270,6 +281,12 @@ export function NumberCheckDetail(props: Readonly<{
     const improveLimit = metricCheckCrossedLimit(metric, metric.limits);
     const waiting = looks.loaded && last === undefined && kind === 'unavailable';
     const kept = readRule(props.record, facts.unit);
+    const sendTo = [...(kept?.sendTo ?? []), ...(props.further?.sendTo ?? [])];
+    const places = withHomeChannel(props.channelOptions?.filter(option => sendTo.some(({ channelId }) => channelId === option.value)) ?? [], sendTo);
+    const furtherNames = (props.further?.sendTo ?? []).flatMap(({ channelId, destination }) => {
+        const label = places.find(({ value }) => value === channelId)?.label;
+        return label === undefined ? [] : [formatNotificationSendTo(label, destination)];
+    });
     const sent = facts.lastTold;
     const opened = props.crossing === null ? null : readings.filter(reading => readCrossingEnd(reading) === props.crossing).at(-1) ?? null;
     const openedNotice = typeof opened?.told === 'object' ? opened.told : null;
@@ -320,7 +337,7 @@ export function NumberCheckDetail(props: Readonly<{
         setup={readHomeCheckImproveSetup({ name: title, side: improveLimit?.direction ?? 'either', limit: improveLimit?.value ?? null, unit: unitText ?? undefined })}
         reading={last?.value.kind === 'available' ? last.value.value : undefined} /> : null;
     // Nobody looks into it by itself, so the person can ask.
-    const askWhy = past && last && !look && !metric.looksInto && lifetime ? <CheckAskWhy testID="number-check.ask" lifetime={lifetime} id={`${metric.key}:${last.at}`} name={title}
+    const askWhy = past && last && !look && !follows && lifetime ? <CheckAskWhy testID="number-check.ask" lifetime={lifetime} id={`${metric.key}:${last.at}`} name={title}
         sentence={[title, word(metric, last), last.value.kind === 'available' ? numberText(last.value.value) : null, metricCheckByline(row)].filter(Boolean).join('. ')}
         curve={(typeof last.told === 'object' ? last.told.curve : undefined) ?? facts.curve}
         route={buildNumberCheckHref({ automationId: metric.automationId, triggerId: metric.triggerId, serverId: row.scope.serverId, crossing: readCrossingEnd(last) ?? undefined })} /> : null;
@@ -344,14 +361,16 @@ export function NumberCheckDetail(props: Readonly<{
             title={crossingLook.words} description={crossingLook.own?.returned ?? undefined} action={{ testID: 'number-check.look',
                 label: metricCheckLookAction(crossingLook),
                 onPress: () => props.onOpenLook(crossingLook.route) }} /> : null}
-        {!crossingLook && props.crossing !== null && props.responseRun ? <PageNotice testID="number-check.response" tone="neutral" iconName="play"
+        {!crossingLook && !onlySends && props.crossing !== null && props.responseRun ? <PageNotice testID="number-check.response" tone="neutral" iconName="play"
             title={t('automations.detail.runMeta.dispatchState.started')}
             action={{ testID: 'number-check.open-response', label: t('common.open'), onPress: () => props.onOpenLook(props.responseRun!) }} /> : null}
         {crossingRefusal ? <PageNotice testID="number-check.crossing-refusal" tone="warning" iconName="warning-circle"
-            title={(responseComputer?.on === false ? null : refusedStart?.failed?.title) ?? formatTriggerDispositionTitle(crossingRefusal)}
+            title={(responseComputer?.on === false ? null : refusedStart?.failed?.title) ?? (onlySends && startResponse ? t('viewChecks.notSent') : formatTriggerDispositionTitle(crossingRefusal))}
             announce={refusedStart?.failed ? 'alert' : undefined}
-            description={startResponse && responseComputer?.on === false ? sayStartOnceOn(responseComputer.name) : refusedStart?.failed?.description}
-            action={startResponse && responseComputer?.on && !refusedStart?.failed?.gone ? { testID: 'number-check.start-response', label: t('common.start'),
+            description={startResponse && responseComputer?.on === false ? sayStartOnceOn(responseComputer.name, onlySends) : refusedStart?.failed?.description
+                // Its title says what is missing, so the line says why.
+                ?? (onlySends && startResponse && !refusedStart?.failed ? formatTriggerDispositionTitle(crossingRefusal) : undefined)}
+            action={startResponse && responseComputer?.on && !refusedStart?.failed?.gone ? { testID: 'number-check.start-response', label: t(onlySends ? 'common.send' : 'common.start'),
                 loading: refusedStart?.failed === null, onPress: () => void startNow(crossingRefusal, startResponse) } : null} /> : null}
         {noLook ? <ItemGroup surface="none"><View style={styles.aligned}><SurfaceStateCard testID="number-check.no-look" kind="error" size="line" title={noLook} /></View></ItemGroup> : null}
         {paused || (stopped && !readyToSaveAgain) ? <PageNotice testID={`number-check.${kind}`} tone="neutral" iconName={paused ? 'pause-circle' : 'stop-circle'}
@@ -427,9 +446,10 @@ export function NumberCheckDetail(props: Readonly<{
                         title={kept?.title ?? t('viewChecks.defaultTitle', { name: title, ...sided })}
                         text={kept?.message ? checkMessageOf(kept.message, sided, '…') : t('viewChecks.messageWords', sided)} /> : null}
                 <View style={phone ? styles.stackedFields : styles.fields}>
-                    <CheckSendTo testID="number-check.to" options={withHomeChannel(props.channelOptions?.filter(option => kept?.sendTo.some(({ channelId }) => channelId === option.value)) ?? [], kept?.sendTo ?? [])}
-                        selected={kept?.sendTo ?? []} onChange={null} machineId={null} homeTells={metric.looker === 'home'} failure={null} />
-                    {meta(metric.looksInto?.own ? props.sealed ? t('viewChecks.ownApart', { workflow: ownTitle }) : t('viewChecks.ownOrder', { workflow: ownTitle }) : t(!metric.looksInto ? 'viewChecks.noAi' : metric.looksInto.improves ? props.sealed ? 'viewChecks.improveOrderApart' : 'viewChecks.improveOrder'
+                    <CheckSendTo testID="number-check.to" options={places}
+                        selected={sendTo} onChange={null} machineId={null} homeTells={metric.looker === 'home'} failure={null} />
+                    {props.further && furtherNames.length > 0 ? <CheckComputerSends computer={props.further.computer} places={furtherNames.join(', ')} /> : null}
+                    {follows?.homeOccurrence && !follows.holds ? null : meta(follows?.own ? props.sealed ? t('viewChecks.ownApart', { workflow: ownTitle }) : t('viewChecks.ownOrder', { workflow: ownTitle }) : t(!follows ? 'viewChecks.noAi' : follows.improves ? props.sealed ? 'viewChecks.improveOrderApart' : 'viewChecks.improveOrder'
                         : props.sealed ? 'viewChecks.lookOrderApart' : 'viewChecks.lookOrder'), 'number-check.follows')}
                 </View>
             </View>
@@ -463,15 +483,15 @@ function sayPast(value: string, { at, period }: MetricCheckReading, unit: CheckU
         ? formatWithCachedDateTimeFormatter(period.from, undefined, { weekday: 'long', timeZone: 'UTC' }) : formatWithCachedDateTimeFormatter(at, undefined, { weekday: 'long', ...(unit === 'hour' ? { hour: 'numeric', minute: '2-digit' } : {}) }) });
 }
 
-const sayStartOnceOn = (name: string | null) => sayWithComputer(name ?? t('viewChecks.thisComputer'), computer => t('viewChecks.startOnceOn', { computer }));
+const sayStartOnceOn = (name: string | null, sends: boolean) => sayWithComputer(name ?? t('viewChecks.thisComputer'), computer => t(sends ? 'viewChecks.sendOnceOn' : 'viewChecks.startOnceOn', { computer }));
 
 /** What a notice says instead once its button was refused: another reason is its title, the same one only says when it can start. */
 type StartRefusal = Readonly<{ title?: string; description?: string; gone?: true }>;
 
 /** Why the Home still couldn't start it. */
-function describeStartRefusal(refusal: AutomationTriggerDispositionEntryV1, result: Exclude<Awaited<ReturnType<StartMetricCheckResponse>>, { kind: 'run' }>, computer: string | null): StartRefusal {
+function describeStartRefusal(refusal: AutomationTriggerDispositionEntryV1, result: Exclude<Awaited<ReturnType<StartMetricCheckResponse>>, { kind: 'run' }>, computer: string | null, sends: boolean): StartRefusal {
     const reason = result.kind === 'blocked' ? result.reason : 'admission_unavailable';
-    if (reason === refusal.reasonCode) return { description: sayStartOnceOn(computer) };
+    if (reason === refusal.reasonCode) return { description: sayStartOnceOn(computer, sends) };
     return { title: reason === 'concurrentRunLimitReached' ? formatTriggerDispositionTitle({ ...refusal, reasonCode: reason })
         : reason === 'hostedEventLimitReached' ? t(`${m}.homeCheck.alertMonthUsed`)
             : resolveWorkflowProblemPresentation(new WorkflowActionError({ message: reason, rawCode: reason })).message };

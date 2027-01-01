@@ -39,7 +39,7 @@ function readHomeChannelDestination(sendTo: readonly NotificationSendTo[]) {
 
 export type WindowCheckRecord = Extract<ViewCheckRecord, { kind: 'window' }>;
 
-const MISSING = { agent: 'viewChecks.needsAgent', experiment: 'viewChecks.needsExperiment', limit: 'viewChecks.needsLimit', machine: 'viewChecks.needsMachine', schedule: 'viewChecks.needsSchedule', second_limit: 'viewChecks.secondLimitCloser' } as const satisfies Record<Exclude<ViewCheckMissing, 'too_often'> | 'agent' | 'experiment', string>;
+const MISSING = { agent: 'viewChecks.needsAgent', experiment: 'viewChecks.needsExperiment', limit: 'viewChecks.needsLimit', machine: 'viewChecks.needsMachine', sender: 'viewChecks.needsSender', schedule: 'viewChecks.needsSchedule', second_limit: 'viewChecks.secondLimitCloser' } as const satisfies Record<Exclude<ViewCheckMissing, 'too_often'> | 'agent' | 'experiment' | 'sender', string>;
 
 export function defaultCheckTexts(name: string, side: CheckSide, limit: number | null) {
     const shown = limit === null ? '…' : formatCheckNumber(limit);
@@ -220,7 +220,7 @@ export function useCheckEdit(props: Readonly<{
     const ready = home ? byHome : byComputer;
     const needsExperiment = then === 'improve' && !selectedImprove;
     const needsChannelComputer = home && computerSendTo.length > 0 && !canSendFurther;
-    const incomplete = needsAgent ? 'agent' : needsExperiment ? 'experiment' : needsChannelComputer ? 'machine' : null;
+    const incomplete = needsAgent ? 'agent' : needsExperiment ? 'experiment' : needsChannelComputer ? 'sender' : null;
     const built = ready?.ready && incomplete ? { ready: false, missing: incomplete } as const : ready;
     const { add: addHome, change: changeHome } = useHomeCheckSave(artifactId, lifetime);
     const look = React.useMemo((): HomeCheckLookEdit | undefined => {

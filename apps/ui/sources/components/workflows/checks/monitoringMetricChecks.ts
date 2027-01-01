@@ -69,6 +69,8 @@ export type MetricCheckRow = Readonly<MetricCheckIdentity & {
         /** Something of the person's own runs then; a Workflow is named by its reference. */
         own?: true;
         workflowRef?: string;
+        /** A check of the Home names only the Workflow: whether that runs something or only sends the message on is known once it was read. */
+        holds?: 'response' | 'message';
         homeOccurrence?: Omit<Parameters<typeof buildHomeViewCheckReachedOccurrenceV1>[0], 'at' | 'triggerId'> & Readonly<{ triggerId: AutomationTriggerId }>;
     }>;
     lastValue: MetricCheckValue<number>;

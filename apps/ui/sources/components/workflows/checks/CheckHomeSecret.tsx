@@ -32,9 +32,9 @@ export function CheckComputerCanSend({ computer, onChoose }: Readonly<{ computer
     </View>;
 }
 
-/** Said where the places are chosen: with these, a computer looks and sends instead of the Home. */
-export function CheckComputerSends({ computer }: Readonly<{ computer: string }>) {
-    return <Text testID="view-check.computer-sends" variant="meta" accessibilityLiveRegion="polite" style={stylesheet.quiet}>{sayWithComputer(computer, name => t('viewChecks.computerSends', { computer: name }))}</Text>;
+/** Said where the places are chosen: with these, a computer looks and sends instead of the Home, or only sends to `places` while the Home goes on looking. */
+export function CheckComputerSends({ computer, places }: Readonly<{ computer: string; places?: string }>) {
+    return <Text testID="view-check.computer-sends" variant="meta" accessibilityLiveRegion="polite" style={stylesheet.quiet}>{sayWithComputer(computer, name => places === undefined ? t('viewChecks.computerSends', { computer: name }) : t('viewChecks.computerAlsoSends', { computer: name, places }))}</Text>;
 }
 
 const stylesheet = StyleSheet.create(theme => ({

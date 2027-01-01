@@ -152,6 +152,16 @@ it('says what the Agent makes of a crossing, and leads to its work', async () =>
     expect(looked.text('number-check.follows')).toContain('what it found');
 });
 
+it('offers to send, not to start, where only the message to a further place waits for its computer', async () => {
+    const page = await openPage('page-crossing-not-started-message');
+    expect(page.text('number-check.crossing-refusal')).toContain('The message to your other places wasn\u2019t sent');
+    expect(page.text('number-check.start-response')).toBe('Send');
+    await close?.();
+    const off = await openPage('page-crossing-not-started-message-off');
+    expect(off.text('number-check.crossing-refusal')).toContain('You can send it when Studio Mac is on.');
+    expect(off.find('number-check.start-response')).toBeNull();
+});
+
 it.each([
     ['page-told-improving', 'An Agent is trying to improve it'], ['page-told-improve-asks', 'needs your answer'],
     ['page-told-improved', 'An Agent tried to improve it'], ['page-told-improve-stopped', 'An Agent stopped before'],
