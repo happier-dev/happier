@@ -9856,6 +9856,8 @@ localTailscale: {
         `${workspace} でサインインして作業します。このエージェントは ${machine} から実行できません`,
       theWorkspace: "ワークスペース",
       workspaceFallbackName: "ワークスペース",
+      sharedComputerCannotCopy: ({ source }: { source: string }) =>
+        `このコンピュータでセッションを開始できますが、${source} からこのプロジェクトをコピーすることはできません。自分のコンピュータを選ぶか、コピーなしで開始してください。`,
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `${machine} 上のエージェント · ${workspace} で作業中`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `${workspace} の ${path} を ${machine} のコピーへ複製します。戻す変更は確認できます`,

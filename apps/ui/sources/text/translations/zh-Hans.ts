@@ -9259,6 +9259,8 @@ export const zhHans: TranslationStructure = {
         `在 ${workspace} 中登录并工作；此代理无法从 ${machine} 运行`,
       theWorkspace: "工作区",
       workspaceFallbackName: "工作区",
+      sharedComputerCannotCopy: ({ source }: { source: string }) =>
+        `这台电脑可以启动你的会话，但无法从 ${source} 复制此项目。请选择你自己的电脑，或不带副本启动。`,
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `代理在 ${machine} · 在 ${workspace} 中工作`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `将 ${workspace} 中的 ${path} 复制到 ${machine} 的副本；由你审核回传的更改`,

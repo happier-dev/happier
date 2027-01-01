@@ -9640,6 +9640,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         `Inicia sessão e trabalha em ${workspace}; este agente não pode ser executado a partir de ${machine}`,
       theWorkspace: "o workspace",
       workspaceFallbackName: "Espaço de trabalho",
+      sharedComputerCannotCopy: ({ source }: { source: string }) =>
+        `Este computador pode iniciar sua sessão, mas não pode copiar este projeto de ${source}. Escolha seu próprio computador ou inicie sem cópia.`,
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agente em ${machine} · trabalhando em ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `Copia ${path} de ${workspace} para uma cópia em ${machine}; você revisa o que volta`,

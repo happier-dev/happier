@@ -1186,7 +1186,9 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
-    it.each([false, true])('copies an attached SSH Project from Where with a shared destination selected: %s', async (sharedDestination) => {
+    it.each(['its own computer', 'another own computer', 'a shared computer'] as const)('chooses an SSH Project copy on %s in Where', async (place) => {
+        const sharedDestination = place === 'a shared computer';
+        const otherDestination = place !== 'its own computer';
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
         sessionHttpBoundary = url => coreHttp(new URL(url).pathname);
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('managed-project-controller-copy'));
@@ -1197,13 +1199,14 @@ describe('multi-Home Session creation composition', () => {
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
         const controller = createMachineFixture({ id: 'controller', activeAt: Date.now() });
         const target = { serverId: homeAScopeId, machineId: controller.id };
-        const sharedMachine = createMachineFixture({
-            id: 'shared-copy-destination', activeAt: Date.now(), isShared: true,
-            access: { custodian: { accountId: 'owner-account', displayName: 'Owner' },
-                role: 'use', resourceMode: 'plain', accessState: 'ready' },
+        const otherMachine = createMachineFixture({
+            id: 'other-copy-destination', activeAt: Date.now(), isShared: sharedDestination,
+            access: { custodian: sharedDestination ? { accountId: 'owner-account', displayName: 'Owner' }
+                : { accountId: scope.accountId, displayName: 'Me' },
+                role: sharedDestination ? 'use' : 'manage', resourceMode: 'plain', accessState: 'ready' },
         });
-        const machines = [controller, sharedMachine];
-        const destination = sharedDestination ? { ...target, machineId: sharedMachine.id } : target;
+        const machines = [controller, otherMachine];
+        const destination = otherDestination ? { ...target, machineId: otherMachine.id } : target;
         const workspace = {
             v: 2 as const, kind: 'managed' as const, serverId: homeAScopeId,
             workspaceId: 'ssh-project-checkout', managedId: 'ssh-guest', rootPath: '/guest/project',
@@ -1228,9 +1231,9 @@ describe('multi-Home Session creation composition', () => {
                 {renderPicker({ requestClose, maxHeight: 420 })}
             </InjectedAuthProvider>);
             try {
-                if (sharedDestination) {
+                if (otherDestination) {
                     await screen.pressByTestIdAsync('new-session-remote-where-copy-other-machine');
-                    const option = `new-session-machine-option:${sharedMachine.id}`;
+                    const option = `new-session-machine-option:${otherMachine.id}`;
                     await vi.waitFor(() => expect(screen.findHostByTestId(option)).not.toBeNull());
                     await screen.pressByTestIdAsync(option);
                 } else {
@@ -1241,10 +1244,18 @@ describe('multi-Home Session creation composition', () => {
                     kind: 'machine', target: destination, projectFilesSource: { kind: 'managed', workspace },
                     projectFiles: { kind: 'copy_once' },
                 }));
+                const current = hook.getCurrent();
+                if (current.variant !== 'simple') throw new Error('Expected the simple composer');
+                if (otherDestination) expect(current.simpleProps).toMatchObject({ selectedMachineId: otherMachine.id, selectedPath: '' });
+                // Somebody else's computer can't read this person's folder, so the start says so instead of failing.
+                const refusal = expect.stringContaining('sharedComputerCannotCopy');
                 if (sharedDestination) {
-                    const current = hook.getCurrent();
-                    if (current.variant !== 'simple') throw new Error('Expected the simple composer');
-                    expect(current.simpleProps).toMatchObject({ selectedMachineId: sharedMachine.id, selectedPath: '' });
+                    expect(current.simpleProps.connectionStatus).toMatchObject({ text: refusal, wrapText: true });
+                    expect(current.simpleProps.canCreate).toBe(false);
+                    expect(current.simpleProps.sessionIsolation?.remoteWorkspace).toBeNull();
+                } else {
+                    expect(current.simpleProps.connectionStatus?.text).not.toEqual(refusal);
+                    expect(current.simpleProps.sessionIsolation?.remoteWorkspace).toMatchObject({ placement: 'copy' });
                 }
             } finally {
                 await screen.unmount();

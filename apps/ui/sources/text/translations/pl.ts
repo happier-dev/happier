@@ -9391,6 +9391,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         `Loguje się i pracuje w ${workspace}; ten agent nie może działać z ${machine}`,
       theWorkspace: "przestrzeni roboczej",
       workspaceFallbackName: "Przestrzeń robocza",
+      sharedComputerCannotCopy: ({ source }: { source: string }) =>
+        `Ten komputer może rozpocząć Twoją sesję, ale nie może skopiować tego projektu z ${source}. Wybierz własny komputer albo rozpocznij bez kopii.`,
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent na ${machine} · pracuje w ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `Kopiuje ${path} z ${workspace} do kopii na ${machine}; Ty sprawdzasz, co wraca`,

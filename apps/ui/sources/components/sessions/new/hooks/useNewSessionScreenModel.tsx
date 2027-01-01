@@ -74,7 +74,7 @@ import {
     useSetting,
     useSettingMutable,
 } from '@/sync/domains/state/storage';
-import { useAccountSettingsScope, useActiveServerAccountScope, useServerScopedMachineLabel, useSettingsSelector } from '@/sync/store/hooks';
+import { useAccountSettingsScope, useActiveServerAccountScope, useServerScopedMachine, useServerScopedMachineLabel, useSettingsSelector } from '@/sync/store/hooks';
 import { OrganizationPolicyMachineNotice } from '@/components/organizationPolicy/OrganizationPolicyMachineNotice';
 import { useServerCredentialAccountScopeBinding, useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -290,7 +290,7 @@ import type { AgentPluginSettingsSnapshot } from '@/agents/registry/registryUiBe
 import { useAgentScopedPluginSettingsSnapshot } from '@/agents/registry/useAgentScopedPluginSettingsSnapshot';
 import { resolveNewSessionOperationalBackendTarget } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
 import { buildNewSessionLaunchStatus, describeNewSessionStart } from '@/components/sessions/new/hooks/screenModel/newSessionLaunchStatusBadges';
-import { resolveNewSessionAgentSettingsRequirement, resolveNewSessionAttachmentsRequirement, resolveNewSessionCreateAdmission, resolveNewSessionCredentialDefaultsRequirement, resolveNewSessionInitialAccessRequirement, resolveNewSessionTargetRequirement } from '@/components/sessions/new/hooks/screenModel/newSessionCreateAdmission';
+import { resolveNewSessionAgentSettingsRequirement, resolveNewSessionAttachmentsRequirement, resolveNewSessionCreateAdmission, resolveNewSessionCredentialDefaultsRequirement, resolveNewSessionInitialAccessRequirement, resolveNewSessionProjectFilesRequirement, resolveNewSessionTargetRequirement } from '@/components/sessions/new/hooks/screenModel/newSessionCreateAdmission';
 import { useMachineMissing } from '@/sync/store/machineListing';
 import { resolveAgentLaunchBlockedReasonForNewSession } from '@/components/sessions/new/modules/newSessionAgentSelection';
 import { describeTemporaryComputerLaunchBlock, describeTemporaryComputerUnavailability } from '@/components/sessions/new/hooks/temporaryComputerCopy';
@@ -3992,6 +3992,18 @@ export function useNewSessionScreenModel(input?: Readonly<{
         copyOnAnotherMachine ? managedProjectSourceName : selectedMachineSentenceName,
         copyOnAnotherMachine ? selectedMachineSentenceName : null,
     );
+    const filesSource = sessionPlacement?.kind === 'machine' ? sessionPlacement.projectFilesSource : undefined;
+    const filesSourceTarget = filesSource && ('workspace' in filesSource
+        ? { serverId: filesSource.workspace.serverId, machineId: filesSource.workspace.controller.machineId } : filesSource.target);
+    const filesSourceMachine = useServerScopedMachine(filesSourceTarget?.serverId, filesSourceTarget?.machineId);
+    const filesSourceLabel = useServerScopedMachineLabel(filesSourceTarget?.serverId, filesSourceTarget?.machineId);
+    // The name the "Copies … from …" line gives a server's folder, else the computer's own.
+    const filesSourceName = (filesSource && 'workspace' in filesSource ? remoteWorkspacePlacement.outcome?.workspaceName : null) ?? filesSourceLabel;
+    const projectFilesRequirement = resolveNewSessionProjectFilesRequirement({
+        placement: sessionPlacement, target: selectedMachine, source: filesSourceMachine,
+        accountId: targetAccountScopeResolution.kind === 'bound' ? targetAccountScopeResolution.scope.accountId : undefined,
+        reason: filesSourceName ? t('newSession.remoteWorkspaceWhere.sharedComputerCannotCopy', { source: filesSourceName }) : null,
+    });
     const onManagedProjectCopyMachine = useEventCallback((machine: Machine, serverId: string | null) => {
         if (!managedProjectPlacement || !targetServerId
             || !areServerProfileIdentifiersEquivalent(serverId, targetServerId)) return;
@@ -5735,6 +5747,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         { ready: !cloudSelected || cloudAuthoring.ready, reason: cloudAuthoring.reason },
         { ready: !cloudHomeSelected || homeCloudStorageAllowed, reason: t('newSession.cloudWhere.controllerRequired') },
         { ready: !cloudAccountMissing, reason: t('projects.sources.chooseAccount') },
+        projectFilesRequirement,
         { ready: cloudSelected || inheritsPresetDirectory || directoryPreflight.ready,
             reason: directoryPreflight.reason
                 ?? (directoryPreflight.code ? t('newSession.requesterFoldersFailed') : t('common.loading')) },
@@ -6155,6 +6168,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             stopping: managedCreationStopping,
             disabledReason: createAdmission.disabledReason
                 ?? (launchPreparationFailure === 'target_changed' ? t('newSession.startTargetChanged') : null),
+            disabledReasonWraps: createAdmission.wrapText,
             startingText,
             agentStartBlock: agentLaunchRefusal && selectedMachineId
                 ? { text: describeInlineMachineAgentStartRefusal({
@@ -6167,7 +6181,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 }), wrapText: true }
                 : startFailureLine ?? teamModelBlockLine ?? credentialDefaultsBlockLine ?? (teamCredentialModelRequirement.ready && !awaitsDefaultAgent ? agentStartBlock : null),
             requesterDisclosure }),
-        [isCreating, heldSubmission, awaitsDefaultAgent, temporaryComputerLaunchActive, launchPresentation, startingText, managedCreationStopping, createAdmission.disabledReason, launchPreparationFailure,
+        [isCreating, heldSubmission, awaitsDefaultAgent, temporaryComputerLaunchActive, launchPresentation, startingText, managedCreationStopping, createAdmission.disabledReason, createAdmission.wrapText, launchPreparationFailure,
             agentLaunchRefusal, startFailureLine, selectedMachineId, composerMachineName, agentStartBlock, credentialDefaultsBlockLine,
             teamCredentialModelRequirement.ready, teamCredentialModelRequirement.providerErrorCode, agentLabel, requestComposerPicker, requesterDisclosure],
     );
@@ -6880,7 +6894,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             onProjectFilesChange: projectFilesPlacement.onProjectFilesChange,
             placementPreset: managedMachineSelection?.selection.kind === 'preset' ? { presetId: managedMachineSelection.selection.id,
                 name: readManagedMachineSelectionName(managedMachineSelection) } : null,
-            remoteWorkspace: remoteWorkspacePlacement.outcome,
+            // A copy that can't be made isn't promised below the reason for it.
+            remoteWorkspace: projectFilesRequirement.ready ? remoteWorkspacePlacement.outcome : null,
             ...(!hostSpawnExecutor && selectedMachine && canManageMachine(selectedMachine) ? { onOverrideChange: changeIsolationOverride } : {}) },
         requesterIsolation: ownIsolation,
         instructionsCreation,

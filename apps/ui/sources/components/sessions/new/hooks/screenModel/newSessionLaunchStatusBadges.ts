@@ -13,6 +13,7 @@ type NewSessionLaunchStatusParams = Readonly<{
     /** The person stops the creation, and its own card says so. */
     stopping?: boolean;
     disabledReason?: string | null;
+    disabledReasonWraps?: boolean;
     /** The chosen agent cannot start on the chosen machine: that cause leads the line, with its own actions. */
     agentStartBlock?: (AgentSessionStartBlockLine & { wrapText?: boolean }) | null;
     requesterDisclosure?: RequesterDisclosureModel;
@@ -53,5 +54,6 @@ export function buildNewSessionLaunchStatus(params: NewSessionLaunchStatusParams
     }
     // One cause, one line: the agent's own start block (with its actions) says why the launch is disabled.
     if (params.agentStartBlock) return { line: { kind: 'blocked', ...params.agentStartBlock }, badges };
-    return { line: params.disabledReason ? { kind: 'blocked', text: params.disabledReason } : null, badges };
+    return { line: params.disabledReason ? { kind: 'blocked', text: params.disabledReason,
+        ...(params.disabledReasonWraps ? { wrapText: true } : {}) } : null, badges };
 }

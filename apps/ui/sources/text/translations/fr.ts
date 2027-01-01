@@ -9359,6 +9359,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         `Se connecte et travaille dans ${workspace} ; cet agent ne peut pas s’exécuter depuis ${machine}`,
       theWorkspace: "l’espace de travail",
       workspaceFallbackName: "Espace de travail",
+      sharedComputerCannotCopy: ({ source }: { source: string }) =>
+        `Cet ordinateur peut démarrer votre session, mais il ne peut pas copier ce projet depuis ${source}. Choisissez votre propre ordinateur ou démarrez sans copie.`,
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent sur ${machine} · travaille dans ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `Copie ${path} depuis ${workspace} vers une copie sur ${machine} ; vous vérifiez ce qui revient`,

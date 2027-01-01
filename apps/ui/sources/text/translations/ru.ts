@@ -9278,6 +9278,8 @@ export const ru: TranslationStructure = {
         `Входит и работает в ${workspace}; этот агент не может работать с ${machine}`,
       theWorkspace: "рабочей среде",
       workspaceFallbackName: "Рабочая среда",
+      sharedComputerCannotCopy: ({ source }: { source: string }) =>
+        `Этот компьютер может запустить вашу сессию, но не может скопировать этот проект с ${source}. Выберите свой компьютер или начните без копии.`,
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Агент на ${machine} · работает в ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `Копирует ${path} из ${workspace} в копию на ${machine}; вы проверяете, что вернуть`,

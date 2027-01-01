@@ -9773,6 +9773,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         `Accede e lavora in ${workspace}; questo agente non può essere eseguito da ${machine}`,
       theWorkspace: "l’area di lavoro",
       workspaceFallbackName: "Area di lavoro",
+      sharedComputerCannotCopy: ({ source }: { source: string }) =>
+        `Questo computer può avviare la tua sessione, ma non può copiare questo progetto da ${source}. Scegli il tuo computer o avvia senza copia.`,
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agente su ${machine} · lavora in ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `Copia ${path} da ${workspace} in una copia su ${machine}; tu rivedi cosa torna`,

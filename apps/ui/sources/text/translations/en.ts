@@ -9880,6 +9880,8 @@ const enNewSession = {
       `Signs in and works in ${workspace}; this agent can’t run from ${machine}`,
     theWorkspace: "the workspace",
     workspaceFallbackName: "Workspace",
+    sharedComputerCannotCopy: ({ source }: { source: string }) =>
+      `This computer can start your session, but it can’t copy this Project from ${source}. Choose your own computer or start without a copy.`,
     sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent on ${machine} · working in ${workspace}`,
     outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
       `Copies ${path} from ${workspace} to a copy on ${machine}; you review what comes back`,
