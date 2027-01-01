@@ -67,6 +67,8 @@ export function registerDemoSettings(backend: DemoBackend, scope: ServerAccountS
         if (method.toUpperCase() !== 'GET') throw demoUnavailableError(url.pathname);
         return Response.json(profile);
     });
+    // The address an assistant would connect to; the Demo Home exists only in this page.
+    backend.registerHttp('/.well-known/oauth-protected-resource/mcp', () => Response.json({ resource: 'https://home.northstar.example/mcp' }));
     const host = resolveSettingsHost();
     const invokeSetting = createSettingsDeclarationAction({
         host, serverId: scope.serverId,
