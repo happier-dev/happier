@@ -199,7 +199,7 @@ function DownloadMenu({ files, download, tone = 'primary' }: {
  * Code: one format menu over every `designExport.ts` output, Selection or Frame scope, and the exact file, scope, mode,
  * size and revision it was read at. A failed read leaves the Work as it is and offers Try again in place.
  */
-export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewportId, viewportSize, nodeId, scopeName, revision,
+export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewportId, viewportSize, nodeId, scopeName, revision, filledWork,
   readCode, presentFailure, download, implement, scope, sourceNote, layout }: {
   frameId: string;
   frameTitle?: string;
@@ -210,6 +210,7 @@ export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewp
   nodeId?: string;
   scopeName?: string;
   revision?: DesignCanvasEditorProps['exportRevision'];
+  filledWork?: DesignWorkV1;
   readCode: DesignCanvasEditorProps['readCode'];
   presentFailure?: DesignCanvasEditorProps['presentExportFailure'];
   download?(file: CodeFile): Promise<void>;
@@ -223,8 +224,8 @@ export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewp
 }) {
   const [format, setFormat] = useState<DesignEditorExportFormat>('react-tailwind');
   const [attempt, setAttempt] = useState(0);
-  const [state, setState] = useState<{ key: string; revision: typeof revision; code: string | null; failure: string | null }>(
-    { key: '', revision, code: null, failure: null },
+  const [state, setState] = useState<{ key: string; revision: typeof revision; filledWork: typeof filledWork; code: string | null; failure: string | null }>(
+    { key: '', revision, filledWork, code: null, failure: null },
   );
   const [copyFailed, setCopyFailed] = useState(false);
   const facts = designExportFormatFacts(format);
@@ -232,18 +233,18 @@ export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewp
   useEffect(() => {
     let live = true;
     readCode(frameId, format, modeId, viewportId, nodeId).then(
-      (code) => live && setState({ key, revision, code, failure: null }),
+      (code) => live && setState({ key, revision, filledWork, code, failure: null }),
       async (error: unknown) => {
         const failure = await presentFailure?.(error)
           ?? (error instanceof Error && error.message ? error.message : say('plugins.design.ui.yourDesignIsUnchanged', 'Your design is unchanged.'));
-        if (live) setState({ key, revision, code: null, failure });
+        if (live) setState({ key, revision, filledWork, code: null, failure });
       },
     );
     return () => {
       live = false;
     };
-  }, [frameId, format, modeId, viewportId, nodeId, key, readCode, revision, presentFailure]);
-  const current = state.key === key && state.revision === revision;
+  }, [frameId, format, modeId, viewportId, nodeId, key, readCode, revision, filledWork, presentFailure]);
+  const current = state.key === key && state.revision === revision && state.filledWork === filledWork;
   const code = current ? state.code : null;
   const failure = current ? state.failure : null;
   // Values stand out from the markup around them.
@@ -654,7 +655,7 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
 
   if (pane === 'Code') {
     return shell(
-      <DesignCodeSection frameId={frameId} frameTitle={placement.title} revision={revision} viewportId={viewport.id}
+      <DesignCodeSection frameId={frameId} frameTitle={placement.title} revision={revision} filledWork={filledPreview ? work : undefined} viewportId={viewport.id}
         viewportSize={`${viewport.width} × ${viewport.height}`} modeId={modeId} modeName={modeName}
         nodeId={exportNodeId} scopeName={nodeName} readCode={readCode} presentFailure={presentFailure} download={downloadCode} implement={implement} sourceNote={sourceNote}
         scope={<Segmented name={say('plugins.design.ui.codeScope', 'Code scope')} value={nodeId ? codeScope : 'frame'} disabled={!nodeId}

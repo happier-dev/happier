@@ -1254,7 +1254,7 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
   'reconnect to a confirmed edit', 'reconnect to an externally changed frame', 'a mounted agent edit after Refresh', 'a mounted agent edit observed before its receipt', 'a late agent receipt after another frame changes', 'the first read after a mounted agent edit fails', 'a pending frame edit in the agent context', 'parameter undo after Refresh', 'parameter undo after return', 'parameter redo after Refresh', 'an ordinary save and Refresh', 'conflicting layer order', 'refresh after replacing a photo', 'return after replacing a photo', 'a paragraph put in front of a hand-written one',
   'checkout reorders CSS', 'draft reorders CSS', 'refresh after replacing a photo beside a changed frame', 'two conflicts in a row', 'an edit beside a frame somebody else changed',
   'save text over a replaced photo', 'edit text over a replaced photo', 'save text over a photo replaced at the same path',
-  'edit text over a photo replaced at the same path', 'fill with a replacement photo', 'confirm only the reviewed checkout markup', 'type during Add viewport', 'type during Add Page', 'a peer binds an indexed photo before Add Page', 'the picture read fails after Add Page', 'Refresh fails while Add Page is waiting to reopen', 'type beside a changed frame during Add viewport', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
+  'edit text over a photo replaced at the same path', 'fill with a replacement photo', 'reselect an indexed Fill picture', 'refuse changed bytes of an indexed Fill picture', 'confirm only the reviewed checkout markup', 'type during Add viewport', 'type during Add Page', 'a peer binds an indexed photo before Add Page', 'the picture read fails after Add Page', 'Refresh fails while Add Page is waiting to reopen', 'type beside a changed frame during Add viewport', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
   'FC1 and FC2: edits a checkout Work opened from its exact manifest (%s)', async recovery => {
   const sharedParameter = recovery.startsWith('parameter ');
   const checkChrome = recovery === 'opens the exact manifest in Files and shows the acknowledged checkout revision';
@@ -1284,7 +1284,9 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
   } };
   const conflictingOrder = recovery === 'conflicting layer order';
   const extraLayer = conflictingOrder ? '<span data-node-id="extra" data-name="Extra">Extra</span>' : '';
-  const fillPhoto = recovery === 'fill with a replacement photo';
+  const reselectFillPhoto = recovery === 'reselect an indexed Fill picture';
+  const changedFillPhoto = recovery === 'refuse changed bytes of an indexed Fill picture';
+  const fillPhoto = recovery === 'fill with a replacement photo' || reselectFillPhoto || changedFillPhoto;
   const samePathPhotoRecovery = recovery === 'save text over a photo replaced at the same path' || recovery === 'edit text over a photo replaced at the same path';
   const savePhotoDraft = recovery === 'save text over a replaced photo' || recovery === 'save text over a photo replaced at the same path';
   const photoRecovery = samePathPhotoRecovery || savePhotoDraft || recovery === 'edit text over a replaced photo';
@@ -1795,18 +1797,25 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
     return;
   }
   if (fillPhoto) {
-    await act(async () => button(studio.root, 'Fill').click());
-    const picker = studio.root.querySelector<HTMLInputElement>('input[aria-label="Replace Photo"]')!;
-    const file = new File([Uint8Array.from(decodeBase64(replacementPhoto))], 'replacement.png', { type: 'image/png' });
-    Object.defineProperty(file, 'arrayBuffer', { value: async () => Uint8Array.from(decodeBase64(replacementPhoto)).buffer });
-    await act(async () => {
-      Object.defineProperty(picker, 'files', { value: [file] });
-      picker.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-    const create = button(studio.root, 'Create design');
-    expect(create.disabled, studio.root.querySelector('#work')?.textContent ?? '').toBe(false);
-    await act(async () => create.click());
-    await expect(written).resolves.toMatchObject({ repoSaveBasis: expect.anything() });
+    holdReceipt = false;
+    const fillPicture = async (data: string) => {
+      await act(async () => button(studio.root, 'Fill').click());
+      const picker = studio.root.querySelector<HTMLInputElement>('input[aria-label="Replace Photo"]')!;
+      const bytes = Uint8Array.from(decodeBase64(data));
+      const file = new File([bytes], 'replacement.png', { type: 'image/png' });
+      Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes.buffer });
+      await act(async () => {
+        Object.defineProperty(picker, 'files', { value: [file] });
+        picker.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      const create = button(studio.root, 'Create design');
+      expect(create.disabled, studio.root.querySelector('#work')?.textContent ?? '').toBe(false);
+      const previous = written;
+      await act(async () => create.click());
+      await vi.waitFor(() => expect(written).not.toBe(previous));
+      return { result: written! };
+    };
+    await expect((await fillPicture(replacementPhoto)).result).resolves.toMatchObject({ repoSaveBasis: expect.anything() });
     const reopened = await readCheckout();
     const sceneMedia = decodeDesignRepoActionMedia(DesignRepoActionMediaSchema.parse(reopened.media));
     const replacement = createDesignPackageAssetV1('image/png', decodeBase64(replacementPhoto));
@@ -1822,6 +1831,37 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
     await studio.unmount();
     studio = await openStudio();
     expect(canvasPhoto()?.getAttribute('src')).toBe('data:image/png;base64,' + replacementPhoto);
+    if (reselectFillPhoto || changedFillPhoto) {
+      expect(sceneMedia.assets.has(originalAsset.assetId)).toBe(false);
+      const manifestOnDisk = await readFile(manifestPath, 'utf8');
+      const currentManifest = decodeDesignRepoManifest(Buffer.from(manifestOnDisk)).value;
+      const indexedPhotoPath = join(dirname(manifestPath), currentManifest.assets[originalAsset.assetId]!.file);
+      if (changedFillPhoto) await writeFile(indexedPhotoPath, replacement.bytes);
+      const { result } = await fillPicture(originalPhoto);
+      if (changedFillPhoto) {
+        await expect(result).rejects.toMatchObject({ code: 'version_mismatch' });
+        expect(await readFile(manifestPath, 'utf8')).toBe(manifestOnDisk);
+        expect(await readFile(indexedPhotoPath)).toEqual(Buffer.from(replacement.bytes));
+      } else {
+        await expect(result).resolves.toMatchObject({ repoSaveBasis: expect.anything() });
+        const reread = await readCheckout();
+        expect(reread.work.parameters).toContainEqual(expect.objectContaining({ defaultAssetId: originalAsset.assetId }));
+        await act(async () => button(studio.root, 'Design').click());
+        await vi.waitFor(() => expect(canvasPhoto()?.getAttribute('src')).toBe('data:image/png;base64,' + originalPhoto));
+        const undone = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+        observeLayerWrite = undone.resolve;
+        await act(async () => {
+          expect(button(studio.root, 'Undo').disabled).toBe(false);
+          button(studio.root, 'Undo').click();
+          await expect((await undone.promise).result).resolves.toMatchObject({ repoSaveBasis: expect.anything() });
+        });
+        observeLayerWrite = undefined;
+        await vi.waitFor(() => expect(canvasPhoto()?.getAttribute('src')).toBe('data:image/png;base64,' + replacementPhoto));
+        await studio.unmount();
+        studio = await openStudio();
+        expect(canvasPhoto()?.getAttribute('src')).toBe('data:image/png;base64,' + replacementPhoto);
+      }
+    }
     return;
   }
   if (photoRecovery) {

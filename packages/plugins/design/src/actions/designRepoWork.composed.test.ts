@@ -2300,7 +2300,7 @@ it('passes the public repository Work read target directly to Screenshot and Che
     }
 });
 
-it('can reset a placed picture after saving a checkout draft copy', async () => {
+it.each(['can reset a placed picture after saving a checkout draft copy', 'refuses a checkout draft copy missing its Reset picture'] as const)('%s', async scenario => {
     const { port } = await checkout();
     const original = createDesignPackageAssetV1('image/png', new Uint8Array([19, 20, 21]));
     const placed = placeDesignBlock({
@@ -2320,6 +2320,25 @@ it('can reset a placed picture after saving a checkout draft copy', async () => 
             nodes: { [placedId]: { ...node, assetId: image.assetId } },
         } } },
     };
+    if (scenario === 'refuses a checkout draft copy missing its Reset picture') {
+        const create = vi.fn(async () => ({ artifactId: 'draft-copy' }));
+        const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+            actions: { async execute(id) {
+                if (id !== 'artifact.create') throw new Error(`Unexpected Home Action ${JSON.stringify(id)}`);
+                return create();
+            } } as ActionsService,
+        } });
+        try {
+            await expect(account.invokeAction(DESIGN_ACTION_IDS.copyToAccount, {
+                ref, title: 'Recovered', draft: template, media: encodeDesignRepoActionMedia({ assets: [image] }),
+            }, { surface: 'ui', accountScope: { serverId: 'home', accountId: 'designer' } }))
+                .rejects.toMatchObject({ code: 'design_invalid_snapshot' });
+            expect(create).not.toHaveBeenCalled();
+        } finally {
+            await account.dispose();
+        }
+        return;
+    }
     await copyDesignWorkToRepo(port, { ref, title: 'Source', work: template, media: { assets: [original, image] } });
 
     const opened = await openDesignRepoWork(port, ref, { includeAssets: 'scene' });

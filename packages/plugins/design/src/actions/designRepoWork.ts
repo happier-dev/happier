@@ -626,10 +626,12 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
     for (const assetId of Object.keys(previous.assets)) {
         if (!Object.hasOwn(assets, assetId)) guardExistingAsset(assetId);
     }
-    for (const assetId of changedManifestAssetBindings(previous, work, fontFaces)) guardExistingAsset(assetId);
     const mediaAssetsById = media?.assets.length
         ? new Map(media.assets.map(asset => [asset.assetId, asset] as const))
         : undefined;
+    for (const assetId of changedManifestAssetBindings(previous, work, fontFaces)) {
+        guardExistingAsset(assetId, mediaAssetsById?.get(assetId)?.bytes);
+    }
     const change = Object.values(work.frames).map(next => {
         const entry = previous.frames[next.frameId];
         const old = before.frames[next.frameId];

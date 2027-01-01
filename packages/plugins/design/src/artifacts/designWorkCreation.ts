@@ -1,6 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
+import { designPlacementResetAssetIds } from './designBlocks.js';
 import { createDesignMediaLayers, type DesignMediaSourceIntakeItem } from './designMediaImport.js';
 import type { DesignParameterMedia } from './designParameters.js';
 import { collectDesignSceneAssetIds, restoreDesignWork, type DesignWorkV1 } from './designWorkV1.js';
@@ -42,7 +43,11 @@ export function prepareDesignRepoDraftCopy(input: Readonly<{
     title: string; draft: DesignWorkV1; media?: DesignParameterMedia; repoTokenModes?: readonly DesignTokenModeV1[];
 }>) {
     const { title, draft, media, repoTokenModes } = input;
-    for (const id of collectDesignSceneAssetIds(draft, media?.fontFaces)) {
+    const requiredAssets = collectDesignSceneAssetIds(draft, media?.fontFaces);
+    for (const { layerTree } of Object.values(draft.frames)) {
+        for (const id of designPlacementResetAssetIds(layerTree)) requiredAssets.add(id);
+    }
+    for (const id of requiredAssets) {
         if (!media?.assets.has(id)) throw new PluginError({ code: 'design_invalid_snapshot', message: 'The Design draft is missing its image or font data.' });
     }
     const assets = draft.assets.filter(id => media?.assets.has(id));

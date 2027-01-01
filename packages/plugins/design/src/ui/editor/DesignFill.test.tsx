@@ -1754,6 +1754,86 @@ describe('Design Fill', () => {
     })] })]);
   });
 
+  it('updates Copy and Download together after a peer edits the Fill source', async () => {
+    const next = { ...revision, bodyVersion: revision.bodyVersion + 1 };
+    const source = createFillTemplate();
+    source.assets = [];
+    source.parameters = source.parameters?.filter(parameter => parameter.kind !== 'image');
+    const markup = (footer: string) => importDesignHtml(`<h1 data-design-param="headline">Before</h1><p>${footer}</p>`);
+    source.frames.og!.layerTree = markup('Before the peer edit');
+    const latest = { ...source, frames: { ...source.frames, og: {
+      ...source.frames.og!, frameRevision: next.bodyVersion, layerTree: markup('After the peer edit'),
+    } } };
+    let notify: ((value: typeof revision) => void) | undefined;
+    const updatedRead = Promise.withResolvers<void>();
+    onTestFinished(updatedRead.resolve);
+    const context = {
+      signal: new AbortController().signal,
+      accountScope: { serverId: 'home', accountId: 'designer' },
+      services: { storage: { account: { kv: { async get() { return null; } } } }, actions: {
+        async execute(id: string, value: { revision: typeof revision }) {
+          if (id !== 'artifact.get') throw new Error(id);
+          const fresh = value.revision.bodyVersion === next.bodyVersion;
+          if (fresh) await updatedRead.promise;
+          return { artifact: { artifactId: 'kit', revision: value.revision, body: JSON.stringify(fresh ? latest : source),
+            header: { kind: source.kind, title: 'Launch kit' } } };
+        },
+      } },
+    } as unknown as PluginAccountActionContext;
+    const copied = vi.fn(async (_text: string) => {});
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator) as Navigator, { clipboard: { writeText: copied } }));
+    const savedFile = vi.fn<(blob: Blob) => string>(() => 'blob:design');
+    const { createObjectURL, revokeObjectURL } = URL;
+    URL.createObjectURL = savedFile;
+    URL.revokeObjectURL = () => undefined;
+    const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    onTestFinished(() => {
+      Object.assign(URL, { createObjectURL, revokeObjectURL });
+      download.mockRestore();
+    });
+    const kit = await mountKit('studio', work => Object.assign(work, source), {
+      refresh: {
+        watchRevision: async (_id, listener) => { notify = listener; return { dispose() {} }; },
+        reopen: async () => ({ artifactId: 'kit', revision: next, title: 'Launch kit', work: latest, canEdit: true }),
+      },
+      dispatch: (id, value) => {
+        if (id !== DESIGN_ACTION_IDS.exportCode) throw new Error(id);
+        return Promise.resolve(designExportActions[id].run(value, context));
+      },
+    });
+    await kit.press('Fill');
+    await kit.type(kit.host.querySelector<HTMLInputElement>('[aria-label="Headline"]')!, 'Filled headline');
+    await kit.press('Export / Code');
+    await kit.press('Export format');
+    const html = document.querySelector<HTMLButtonElement>('[role="menuitemradio"][data-format="html-css"]')!;
+    await act(async () => html.click());
+    const code = () => kit.host.querySelector('pre.dce-code')?.textContent ?? '';
+    await vi.waitFor(() => expect(code()).toContain('Before the peer edit'));
+    await kit.press('Copy');
+    expect(copied.mock.lastCall?.[0]).toContain('Before the peer edit');
+    await act(async () => notify!(next));
+    expect(kit.drawn().join()).toContain('After the peer edit');
+    const copy = [...kit.host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Copy');
+    expect(copy?.disabled).toBe(true);
+    await act(async () => updatedRead.resolve());
+    await vi.waitFor(() => expect(code()).toContain('After the peer edit'));
+    expect(code()).toContain('Filled headline');
+    await kit.press('Copy');
+    expect(copied.mock.lastCall?.[0]).toBe(code());
+    await kit.press('Download');
+    const standalone = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+      .find(button => button.textContent?.includes('Standalone page'))!;
+    await act(async () => standalone.click());
+    await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
+    const downloaded = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = reject;
+      reader.readAsText(savedFile.mock.lastCall![0]);
+    });
+    expect(downloaded).toBe(code());
+  });
+
   it('keeps Fill usable when a peer snapshot retires a typed key and drops a pending picture', async () => {
     const next = { ...revision, bodyVersion: revision.bodyVersion + 1 };
     let notify: ((value: typeof revision) => void) | undefined;
