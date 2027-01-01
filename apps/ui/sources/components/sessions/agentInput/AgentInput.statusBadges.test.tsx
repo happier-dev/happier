@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 
 import { renderScreen as renderTestScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { installSessionActionFixture, installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
@@ -30,6 +30,7 @@ installSessionActionRpcBoundary(() => { throw new Error('Unexpected composer RPC
 const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
 await loadSyncSingletonForTests();
 const { AgentInput } = await import('./AgentInput');
+const { SessionInstrumentStrip } = await import('./instrumentStrip/SessionInstrumentStrip');
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { ModalProvider } = await import('@/modal');
@@ -75,7 +76,7 @@ beforeEach(async () => {
     getStorage().setState({ settingsScope: scope, profileScope: scope });
     const state = getStorage().getState();
     state.applySettingsForScope(scope, { ...state.settings, agentInputEnterToSend: true,
-        agentInputActionBarLayout: 'wrap', agentInputChipDensity: 'labels' }, (state.settingsVersion ?? 0) + 1);
+        agentInputActionBarLayout: 'wrap', agentInputChipDensity: 'labels', contextGaugeStyle: 'gauge' }, (state.settingsVersion ?? 0) + 1);
 });
 afterEach(async () => {
     standardCleanup();
@@ -184,6 +185,65 @@ describe('AgentInput status badges', () => {
             recoveryCreditAction?.props.onPress?.({} as never);
         });
         expect(onProviderUsageRecoveryCreditPress).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        { layout: 'inline', width: 420 },
+        { layout: 'collapsed', width: 280 },
+    ])('shows one usage detail at a time in the $layout instrument strip', async ({ layout, width }) => {
+        if (!connection) throw new Error('Composer Account is not restored');
+        const session = installSessionActionFixture({
+            homes,
+            storage: getStorage(),
+            serverId: connection.serverId,
+            session: {
+                id: 's-usage-popovers',
+                latestUsage: {
+                    inputTokens: 50_000,
+                    outputTokens: 0,
+                    cacheCreation: 0,
+                    cacheRead: 0,
+                    contextSize: 50_000,
+                    contextWindowTokens: 200_000,
+                    timestamp: 1,
+                },
+            },
+        });
+        const screen = await renderScreen(
+            <AgentInput
+                sessionId={session.id}
+                value=""
+                placeholder="Type"
+                onChangeText={() => {}}
+                onSend={() => {}}
+                autocompleteKinds={[]}
+                autocompleteSuggestions={async () => []}
+                agentType="codex"
+                instrumentQuota={{ readFailed: true }}
+            />,
+        );
+        const strip = screen.findAllByType(SessionInstrumentStrip)[0];
+        const layoutHost = strip?.findAll((node) => typeof node.type === 'string' && typeof node.props.onLayout === 'function')[0];
+        if (!layoutHost) throw new Error('The instrument strip did not mount its layout host');
+        act(() => layoutHost.props.onLayout({ nativeEvent: { layout: { width, height: 28 } } }));
+
+        const collapsed = layout === 'collapsed';
+        const overflow = 'session-instrument-overflow-chip';
+        expect(Boolean(screen.findByTestId(overflow))).toBe(collapsed);
+        if (collapsed) await screen.pressByTestIdAsync(overflow);
+        const context = 'session-instrument-context-popover';
+        const quota = 'session-instrument-quota-popover';
+        await screen.pressByTestIdAsync('session-instrument-context-gauge');
+        expect(screen.findHostByTestId(context)).toBeTruthy();
+
+        await screen.pressByTestIdAsync('session-instrument-quota-ring');
+        expect(screen.findHostByTestId(quota)).toBeTruthy();
+        await vi.waitFor(() => expect(Boolean(screen.findHostByTestId(context))).toBe(false));
+
+        await screen.pressByTestIdAsync('session-instrument-context-gauge');
+        expect(screen.findHostByTestId(context)).toBeTruthy();
+        await vi.waitFor(() => expect(Boolean(screen.findHostByTestId(quota))).toBe(false));
+        if (collapsed) expect(screen.findHostByTestId('session-instrument-overflow-popover')).toBeTruthy();
     });
 
     it('renders status badges and keeps their popovers click-persistent', async () => {

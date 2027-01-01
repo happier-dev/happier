@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { ContextGauge } from '@/components/instrument';
 import { usageSeriesColor } from '@/components/settings/usage/usageAccent';
+import { useHoverPreviewPopover, type HoverPreviewScope } from '@/components/ui/popover/useHoverPreviewPopover';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { formatPercent, formatTokenCount, formatTokenCountLong } from '@/utils/format/usageNumbers';
@@ -22,6 +23,7 @@ export type ContextGaugeInstrumentProps = Readonly<{
     isStreaming: boolean;
     /** On-demand provider refresh (Claude `getContextUsage`); no-op otherwise. */
     onRefresh: () => void;
+    popoverScope?: HoverPreviewScope;
     testID?: string;
 }>;
 
@@ -34,18 +36,13 @@ export const ContextGaugeInstrument = React.memo(function ContextGaugeInstrument
 ) {
     const anchorRef = React.useRef(null);
     const hitReach = useInstrumentStripHitReach();
-    const [open, setOpen] = React.useState(false);
+    const { model, onRefresh, popoverScope } = props;
+    const { mode, toggle, close } = useHoverPreviewPopover({ enabled: false, scope: popoverScope });
     const handlePress = React.useCallback(() => {
-        setOpen((previous) => {
-            const next = !previous;
-            if (next) {
-                props.onRefresh();
-            }
-            return next;
-        });
-    }, [props]);
+        toggle();
+        if (mode === 'closed') onRefresh();
+    }, [mode, onRefresh, toggle]);
 
-    const { model } = props;
     // Before the session has used any context the empty ring says so; a bare "0%" beside the quota
     // ring's "0% left" read as a second, contradicting number (FIN-DESIGN-REVIEW M8).
     const percentLabel = model.stale || model.usedTokens <= 0 ? null : formatPercent(model.usedPct);
@@ -74,9 +71,9 @@ export const ContextGaugeInstrument = React.memo(function ContextGaugeInstrument
                 ) : null}
             </View>
             <AgentInputContentPopover
-                open={open}
+                open={mode !== 'closed'}
                 anchorRef={anchorRef}
-                onRequestClose={() => setOpen(false)}
+                onRequestClose={close}
                 maxWidthCap={340}
                 scrollEnabled={false}
                 testID="session-instrument-context-popover"

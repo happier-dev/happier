@@ -35,6 +35,7 @@ import { GitDeltaInstrument } from './GitDeltaInstrument';
 import { QuotaRingInstrument } from './QuotaRingInstrument';
 import { GuardCountdown } from '@/components/machines/guard/GuardCountdown';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { createHoverPreviewScope } from '@/components/ui/popover/useHoverPreviewPopover';
 
 import { instrumentStripStyles } from './instrumentStripStyles';
 import { useInstrumentStripModel } from './useInstrumentStripModel';
@@ -211,6 +212,9 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
         sessionActive: props.sessionActive,
         currentRunnerProcessIdentity: props.currentRunnerProcessIdentity,
     });
+
+    const [usagePopoverScope] = React.useState(() => createHoverPreviewScope(motionTokens.overlay.popover.hoverOpenDelayMs));
+    React.useEffect(() => () => usagePopoverScope.dispose(), [usagePopoverScope]);
 
     // Measured available width drives the overflow modes (never guessed).
     const [availableWidth, setAvailableWidth] = React.useState<number | null>(null);
@@ -391,6 +395,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                         showLabel={showUsageLabels}
                         isStreaming={isStreaming}
                         onRefresh={model.refreshContextUsage}
+                        popoverScope={usagePopoverScope}
                     />
                 ),
             });
@@ -423,6 +428,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                         agentId={props.agentId}
                         showProviderGlyph={!compact}
                         showLabels={showUsageLabels}
+                        popoverScope={usagePopoverScope}
                     />
                 ),
             });

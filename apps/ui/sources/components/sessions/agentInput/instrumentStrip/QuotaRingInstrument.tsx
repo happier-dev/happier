@@ -7,7 +7,7 @@ import { GaugeRing } from '@/components/instrument/gauge/GaugeRing';
 import { SessionUsagePopoverContent } from '@/components/navigation/shell/sidebarFooter/SessionUsagePopoverContent';
 import { RAIL_POPOVER_WIDE_WIDTH_PX } from '@/components/navigation/shell/sidebarFooter/sidebarFooterLayout';
 import { TokenUsageRing, type TokenUsageTone } from '@/components/sessions/usage';
-import { useHoverPreviewPopover } from '@/components/ui/popover/useHoverPreviewPopover';
+import { useHoverPreviewPopover, type HoverPreviewScope } from '@/components/ui/popover/useHoverPreviewPopover';
 import { Text } from '@/components/ui/text/Text';
 import type { ConnectedServiceQuotaGaugeViewModel } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
 import type { Metadata } from '@happier-dev/session-core/state';
@@ -37,6 +37,7 @@ export type QuotaRingInstrumentProps = Readonly<{
     showProviderGlyph: boolean;
     /** Also name a lone ring; multiple rings always show their usage windows. */
     showLabels?: boolean;
+    popoverScope?: HoverPreviewScope;
     testID?: string;
 }>;
 
@@ -51,7 +52,10 @@ export const QuotaRingInstrument = React.memo(function QuotaRingInstrument(props
     const anchorRef = React.useRef(null);
     const hitReach = useInstrumentStripHitReach();
     // Resting the pointer on the ring previews the popover (web); a press pins it (the shared hover owner).
-    const { mode, toggle, close, hoverProps, popoverLayer } = useHoverPreviewPopover({ enabled: Platform.OS === 'web' });
+    const { mode, toggle, close, hoverProps, popoverLayer } = useHoverPreviewPopover({
+        enabled: Platform.OS === 'web',
+        scope: props.popoverScope,
+    });
 
     const { viewModel } = props;
     // Keep the drawn windows independent of the chosen headline number: a lone ring may carry the number chosen for
