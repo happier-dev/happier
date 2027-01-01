@@ -321,12 +321,18 @@ export function readTryItDuration(recording: TryItTimeline): number {
   return recording.durationMs ?? Math.max(0, ...recording.chapters.map(chapter => chapter.endOffsetMs));
 }
 
-/** The finding a step proves: the one that names it, else one that names another step of the same try of its expectation. */
+/**
+ * The finding a step proves: the one that names it, else one that names another step of the same try of its expectation.
+ * A finding that names another repeat of this very step is about that repeat.
+ */
 export function findTryItFinding(findings: readonly TryItFinding[], selection: TryItSelection): TryItFinding | null {
   const { reviewerId, address } = selection;
   const exact = findings.find(finding => finding.steps.some(ref => ref.reviewerId === reviewerId && sameTryItStep(ref, address)));
-  return exact ?? findings.find(finding => finding.steps.some(ref => ref.reviewerId === reviewerId && ref.scenarioId === address.scenarioId
-    && ref.targetId === address.targetId && ref.row === address.row && ref.attempt === address.attempt)) ?? null;
+  return exact ?? findings.find(finding => {
+    const sameTry = finding.steps.filter(ref => ref.reviewerId === reviewerId && ref.scenarioId === address.scenarioId
+      && ref.targetId === address.targetId && ref.row === address.row && ref.attempt === address.attempt);
+    return sameTry.length > 0 && sameTry.every(ref => ref.stepId !== address.stepId);
+  }) ?? null;
 }
 
 /** The address a recorded Action opened: in its payload, its target, or alone where the rest was kept back. */

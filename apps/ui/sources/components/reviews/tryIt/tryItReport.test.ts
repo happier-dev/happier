@@ -28,3 +28,13 @@ it('keeps two repeats of one step in a try apart when each has its own finding',
   expect(findingAt(findings, { occurrence: 1 })).toBe('repeat 1');
   expect(findingAt(findings, { occurrence: 2 })).toBe('repeat 2');
 });
+
+it('never opens the finding of one repeat for another repeat of that step, and still offers it at the steps around them', () => {
+  const alone = finding('repeat 1', { occurrence: 1 });
+  const wider = { ...alone, steps: [...alone.steps, { ...step, stepId: 'open' }] };
+  for (const findings of [[alone], [wider]]) {
+    expect(findingAt(findings, { occurrence: 1 })).toBe('repeat 1');
+    expect(findingAt(findings, { occurrence: 2 })).toBeNull();
+    expect(findingAt(findings, { stepId: 'press' })).toBe('repeat 1');
+  }
+});
