@@ -10,6 +10,7 @@ import { Text } from '@/components/ui/text/Text';
 import { t, usePreferredLanguage } from '@/text';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import {
+    workflowLifecycleAwaitsDecision,
     type WorkflowInvocationLifecycleContext,
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { useUnistyles } from 'react-native-unistyles';
@@ -64,6 +65,8 @@ export type WorkflowFlowCanvasEdit = Readonly<{
     renderSubtitle?: (node: WorkflowFlowNode, block: WorkflowBlock | undefined) => React.ReactNode;
     /** Why a card's block can't run yet, under the card. */
     renderIssue?: (node: WorkflowFlowNode) => React.ReactNode;
+    /** How a step that waits for a person is answered, inside its card (lab `edge-waiting`). `several`: others of its items ran too. */
+    renderAnswer?: (node: WorkflowFlowNode, waiting: WorkflowFlowNodeRunState, several: boolean) => React.ReactNode;
     /** The card's ⋯ (Open, Rename, Duplicate, Delete), shown on the cards this draft owns. */
     renderMenu?: (node: WorkflowFlowNode, block: WorkflowBlock | undefined) => React.ReactNode;
     /** The node's mark as the editor holds it (the step's grip), around the map's own mark. */
@@ -201,6 +204,7 @@ export function WorkflowFlowView(props: Readonly<{
     const canvasRenderFact = canvasEdit?.renderFact;
     const canvasRenderSubtitle = canvasEdit?.renderSubtitle;
     const canvasRenderIssue = canvasEdit?.renderIssue;
+    const canvasRenderAnswer = canvasEdit?.renderAnswer;
     const canvasRenderMenu = canvasEdit?.renderMenu;
 
     const slotInputs = React.useMemo(() => projection.nodes.map(node => {
@@ -237,6 +241,7 @@ export function WorkflowFlowView(props: Readonly<{
             renderFact: canvasRenderFact,
             renderSubtitle: canvasRenderSubtitle,
             renderIssue: canvasRenderIssue,
+            renderAnswer: occurrences.some(state => workflowLifecycleAwaitsDecision(state.lifecycle)) ? canvasRenderAnswer : undefined,
             renderMenu: canvasRenderMenu,
         };
     }), [
@@ -267,6 +272,7 @@ export function WorkflowFlowView(props: Readonly<{
         canvasRenderFact,
         canvasRenderSubtitle,
         canvasRenderIssue,
+        canvasRenderAnswer,
         canvasRenderMenu,
     ]);
     const nodeSlots = useWorkflowFlowNodeSlots(slotInputs);
@@ -299,6 +305,10 @@ export function WorkflowFlowView(props: Readonly<{
         (node: WorkflowFlowNode) => nodeSlots.get(node.nodeId)!.renderDetail,
         [nodeSlots],
     );
+    const renderCardBody = React.useCallback(
+        (node: WorkflowFlowNode) => nodeSlots.get(node.nodeId)!.renderCardBody,
+        [nodeSlots],
+    );
     const isNodeDisabled = React.useCallback(
         (node: WorkflowFlowNode) => selectsOccurrence && (runStates?.get(node.nodeId)?.length ?? 0) !== 1,
         [runStates, selectsOccurrence],
@@ -328,7 +338,7 @@ export function WorkflowFlowView(props: Readonly<{
             {...(props.density === undefined ? {} : { density: props.density })}
             {...(canvasEdit === undefined ? {} : {
                 renderSlot: canvasEdit.renderSlot, renderLabel: canvasEdit.renderLabel, onNodeKeyDown: canvasEdit.onNodeKeyDown,
-                renderControls,
+                renderControls, renderCardBody,
                 ...(canvasEdit.renderRowDecoration === undefined ? {} : { renderRowDecoration: canvasEdit.renderRowDecoration }),
             })}
             header={canvasEdit !== undefined ? canvasEdit.header : projection.relationships === 'unknown' && !compact ? (

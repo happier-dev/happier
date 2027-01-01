@@ -164,6 +164,11 @@ export type HappierWorkMapViewProps<TNode extends HappierWorkMapNode> = Readonly
   renderEnd?: (node: TNode) => ReactNode;
   /** In a graph drawn whole: what an open card holds under its name, as tall as its `insideHeight`. */
   renderInside?: (node: TNode) => ReactNode;
+  /**
+   * What a card holds under its row, inside its own edge: the question a step asks, with its answers. It stands beside
+   * the card's press and never inside it. `null` leaves the card its row alone.
+   */
+  renderCardBody?: (node: TNode) => ReactNode;
   /** Content a node owns below its row and above its children. */
   renderDetail?: (node: TNode) => ReactNode;
   /**
@@ -276,6 +281,13 @@ const DEFAULT_PRESENTATION: HappierWorkMapNodePresentation = Object.freeze({});
 function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDensity, g: WorkMapGeometry = GEOMETRY[density]) {
   const compact = density === 'compact';
   const { stroke: hairline, line: connector, elbow, elbowRadius } = resolveHappierTreeConnector(theme.colors.border, g.connectorGap);
+  const cardEdge = {
+    borderRadius: compact ? theme.radii.control : theme.radii.card,
+    borderWidth: CARD_BORDER_WIDTH,
+    borderColor: theme.colors.border,
+    // The app's card ground, so on dark a card stands off the map it lies on (lab `--wc-node`).
+    backgroundColor: theme.palette.sheet,
+  };
   return StyleSheet.create({
     container: { gap: g.stepGap },
     item: { gap: g.itemGap, minWidth: 0 },
@@ -287,11 +299,15 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
       paddingVertical: g.cardPaddingVertical ?? theme.spacing.small,
       paddingLeft: g.markX - g.mark / 2,
       paddingRight: g.cardPaddingRight,
-      borderRadius: compact ? theme.radii.control : theme.radii.card,
-      borderWidth: CARD_BORDER_WIDTH,
-      borderColor: theme.colors.border,
-      // The app's card ground, so on dark a card stands off the map it lies on (lab `--wc-node`).
-      backgroundColor: theme.palette.sheet,
+      ...cardEdge,
+    },
+    cardFrame: cardEdge,
+    // The frame draws the edge and the ground, so the row keeps the height it has alone.
+    cardRowInFrame: { minHeight: g.cardMinHeight - 2 * CARD_BORDER_WIDTH, borderWidth: 0, backgroundColor: 'transparent' },
+    // Under the name, past the mark, parted from the row by a hairline (lab `.wc-node .ask`).
+    cardBody: {
+      marginLeft: g.markX + g.mark / 2 + g.cardGap, marginRight: g.cardPaddingRight, marginBottom: theme.spacing.small,
+      paddingTop: theme.spacing.small, borderTopWidth: hairline, borderTopColor: theme.colors.border,
     },
     // A header's glyph centres on the same line as a card's mark, so the rail leaves from under it.
     headerRow: {
@@ -621,6 +637,7 @@ function StructuredWorkMapView<TNode extends HappierWorkMapNode>(props: HappierW
           </Text>
         )}
         detail={props.renderDetail?.(node)}
+        cardBody={props.renderCardBody?.(node) ?? null}
         children={placement.children ?? null}
         joinCaption={placement.joinCaption}
       />

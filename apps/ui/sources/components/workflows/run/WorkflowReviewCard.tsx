@@ -120,6 +120,11 @@ export type WorkflowReviewCardProps = Readonly<{
     /** The step's other facts, scrolled with the value above the pinned decision. */
     belowResult?: React.ReactNode;
     testIDPrefix?: string;
+    /**
+     * `card`: a Wait's question with its answers inside a step's own card (lab workflow-canvas-v2 `edge-waiting`). The
+     * card already says the step's name and that it waits; a plain choice is a button and pressing it answers.
+     */
+    presentation?: 'card';
 }>;
 
 const styles = StyleSheet.create((theme) => ({
@@ -155,17 +160,23 @@ const styles = StyleSheet.create((theme) => ({
     preview: { minHeight: 0, overflow: 'hidden' },
     // A presentation viewport, not a value cutoff: about twelve body lines keeps the decision nearby.
     previewScroll: { maxHeight: 240 },
+    card: { gap: theme.space.s8, minWidth: 0 },
+    cardPrompt: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
+    cardActions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s6 },
+    cardNewer: { gap: theme.space.s8 },
+    /** The start of a long value; its expand button reads the rest. */
+    cardValue: { maxHeight: 120, overflow: 'hidden' },
 }));
 
-function WorkflowWaitPresentation({ serverId, ...props }: Omit<React.ComponentProps<typeof WorkflowWaitCard>, 'theme' | 'noteLabel' | 'choiceList'>
-    & Pick<WorkflowReviewCardProps, 'serverId'>): React.ReactElement {
+function WorkflowWaitPresentation({ serverId, choiceButtons, ...props }: Omit<React.ComponentProps<typeof WorkflowWaitCard>, 'theme' | 'noteLabel' | 'choiceList'>
+    & Pick<WorkflowReviewCardProps, 'serverId'> & Readonly<{ choiceButtons?: React.ReactElement }>): React.ReactElement {
     const { theme } = useUnistyles();
     const { choices, settlement } = props.wait;
     const selected = choices.findIndex(({ id }) => id === props.selectedId);
     // Choices with pictures are compared as in a question; an answer shows them again, a withdrawn one has none to show.
     const pictured = choices.some(({ picture }) => picture) && (!settlement || selected >= 0);
     return <WorkflowWaitCard {...props} theme={usePluginUiTheme(theme)} noteLabel={t('workflows.review.requiredWaitNote')}
-        choiceList={pictured ? <AskUserQuestionChoices questionIndex={0} questionLabel={props.wait.title} multiSelect={false} prominent
+        choiceList={choiceButtons ?? (pictured ? <AskUserQuestionChoices questionIndex={0} questionLabel={props.wait.title} multiSelect={false} prominent
             choices={choices.map(({ label, description, picture }) => ({ label, description: description ?? '', picture }))}
             selected={new Set(selected < 0 ? [] : [selected])} recommendedIndex={null} recorded={settlement !== undefined}
             canInteract={!settlement && !props.disabled && props.onSelect !== undefined}
@@ -174,7 +185,7 @@ function WorkflowWaitPresentation({ serverId, ...props }: Omit<React.ComponentPr
                 return picture ? <QuestionKeptPicture serverId={serverId} picture={picture} role="choice" testID={`ask-user-question.picture:0:${index}`} /> : null;
             }}
             onToggle={(index) => { const choice = choices[index]; if (choice) props.onSelect?.(choice.id); }}
-            onSubmitKey={() => false} /> : undefined} />;
+            onSubmitKey={() => false} /> : undefined)} />;
 }
 
 /** The touch key of a value edited as one field (the whole result, or a decision). */
@@ -426,6 +437,12 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
                 : emptyClosedAnswer ? { value: {} }
                 : supplied && shown !== undefined && !noValueNeeded ? { value: shown } : {}) });
     };
+    /** A pressed choice is the answer. One that wants a note first is only chosen, which opens its note. */
+    const answerWith = async (value: string, requireNote?: boolean) => {
+        if (blocked || !held) return;
+        if (value !== shown) { touch(VALUE_FIELD); updateText(serializeWorkflowReviewValue(value, props.contract)); }
+        if (!requireNote) await props.onComplete({ mode: 'use_result', expectedContentRevision: revision, value });
+    };
     const withdraw = async () => {
         if (blocked || !held || !props.waitForYou) return;
         await props.onComplete({ mode: 'withdraw', expectedContentRevision: revision });
@@ -499,6 +516,10 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
             showChevron={false} accessoryLayout="adaptive" rightElement={<RoundButton testID={`${prefix}-generate`} size="small" display="secondary"
                 title={t('workflows.review.generateShort')} accessibilityLabel={t('workflows.review.generate')}
                 disabled={blocked} onPress={generate} />} /> : null;
+    const useTitle = generatePrimary ? t('workflows.review.generate') : hasChoices ? t('tools.askUserQuestion.submit') : props.waitForYou ? props.waitIdentity?.primaryLabel
+        ?? (noValueNeeded ? t('workflows.review.continue') : t(singleField ? 'workflows.review.useValue' : 'workflows.review.useValues'))
+        : plan ? t('workflows.review.usePlan') : t('workflows.review.useResult');
+    const stopWait = async () => { if (!stopDisabled) await props.waitIdentity?.onStop?.(); };
     const primaryAction = props.generation && !props.readOnly ? <View testID={`${prefix}-primary`} style={styles.decision}>
         {props.generation.onStop ? <RoundButton testID={`${prefix}-stop-generation`} size="normal" display="secondary"
             title={t('common.stop')} disabled={stopDisabled} loading={props.pending}
@@ -509,13 +530,11 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
             <RoundButton testID={`${prefix}-${generatePrimary ? 'generate' : 'use'}`} size="normal"
                 // Pending is busy, not unavailable: the primary keeps its look with the spinner in it.
                 disabled={props.pending !== true && (blocked || (!generatePrimary && !canUse))} loading={props.pending} titleNumberOfLines="complete"
-                title={generatePrimary ? t('workflows.review.generate') : hasChoices ? t('tools.askUserQuestion.submit') : props.waitForYou ? props.waitIdentity?.primaryLabel
-                    ?? (noValueNeeded ? t('workflows.review.continue') : t(singleField ? 'workflows.review.useValue' : 'workflows.review.useValues'))
-                    : plan ? t('workflows.review.usePlan') : t('workflows.review.useResult')}
+                title={useTitle}
                 onPress={generatePrimary ? generate : use}
                 {...(waitStop ? { style: styles.decisionPairPrimary } : {})} />
             {waitStop ? <RoundButton testID={`${prefix}-stop-wait`} size="normal" display="secondary" title={props.waitIdentity?.stopLabel ?? t('common.stop')}
-                disabled={stopDisabled} onPress={async () => { if (!stopDisabled) await props.waitIdentity?.onStop?.(); }} /> : null}
+                disabled={stopDisabled} onPress={stopWait} /> : null}
         </View>
             {validationReadout ? <Text testID={`${prefix}-validation`} style={[hasFieldError ? styles.error : styles.secondary, styles.footnote]}
                 accessibilityRole={hasFieldError ? 'alert' : undefined}>{validationReadout}</Text> : null}
@@ -555,58 +574,7 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
             {headerActions}
         </View>
     </SectionContentRow> : null;
-    // Contained: the sheet shares its edges with the state line and the decision above and below it.
-    const body = <ListPresentationProvider value="page" pageInsets="contained">{stateLine}<ItemGroup constrainToContentWidth={false} {...(title === undefined ? { header: 'none' as const } : { title })}
-            {...(sourceHeadsValue ? {} : { action: headerActions })} description={props.waitForYou
-            ? props.waitIdentity ? props.waitIdentity.title === undefined ? undefined
-                : props.waitIdentity.waitingLabel ?? [props.waitIdentity.subtitle, t('workflows.review.waitTitle')].filter(Boolean).join(' · ') : waitBody
-            : editing ? t('workflows.review.editsBody') : undefined}>
-            {valueHead}
-            {props.waitForYou && props.waitIdentity ? <SectionContentRow>
-                {/* The card's head, as the lab's hold header reads: what is asked first, then what waiting means. */}
-                <View style={styles.head}>
-                    {props.waitIdentity.prompt ? <MarkdownView testID={`${prefix}-wait-prompt`} markdown={props.waitIdentity.prompt} textStyle={styles.prompt} /> : null}
-                    {!wait?.settlement && (waitEndsAt !== undefined || !props.waitIdentity.waitingLabel || props.waitIdentity.title === undefined)
-                        ? <Text style={styles.secondary}>{waitBody}</Text> : null}
-                </View>
-            </SectionContentRow> : null}
-            {props.waitForYou && props.waitIdentity?.previousResult
-                ? <WorkflowReviewValue {...props.waitIdentity.previousResult} testIDPrefix={`${prefix}-previous-result`} /> : null}
-            {wait && (wait.waitKind || wait.links.length > 0 || hasChoices || wait.settlement) ? <SectionContentRow>
-                <WorkflowWaitPresentation wait={wait} serverId={props.serverId} testIDPrefix={`${prefix}-wait`} note={note} disabled={blocked}
-                    selectedId={selectedChoice?.id} onOpenResource={props.onOpenWaitResource}
-                    onSelect={held && !props.readOnly ? (id) => {
-                        if (!blocked && id !== selectedChoice?.id) updateText(serializeWorkflowReviewValue(id, props.contract));
-                    } : undefined}
-                    onNoteChange={(value) => {
-                        if (!blocked && props.draft) props.onChangeDraft({ ...props.draft, note: value, editedAt: Date.now() });
-                    }}
-                    settlementLabel={wait.settlement ? [wait.settlement.kind === 'withdrawn' ? t('workflows.review.withdrawnWait')
-                        : props.resultSourceLabel ?? t('tools.askUserQuestion.answered'), wait.settlement.finishedAt
-                            ? formatAsOfTime(Date.parse(wait.settlement.finishedAt)) : null].filter(Boolean).join(' · ') : undefined} />
-            </SectionContentRow> : null}
-            {changed ? <SectionContentRow testID={`${prefix}-newer`}>
-                <Text accessibilityLiveRegion="polite" style={styles.primary}>{t('workflows.review.newer')}</Text>
-                <View style={styles.actions}>{supplied ? <>
-                    <RoundButton testID={`${prefix}-keep-edits`} title={t('workflows.review.keepMyEdits')} size="small"
-                        display="secondary" disabled={props.pending === true} onPress={() => {
-                            // Keep explicitly acknowledges this publication without replacing the person's bytes.
-                            if (props.pending !== true && props.draft) props.onChangeDraft({ ...props.draft, contentRevision: props.contentRevision });
-                        }} />
-                    <RoundButton testID={`${prefix}-use-newer`} title={t('workflows.review.useNewer')} size="small"
-                        display="inverted" disabled={props.pending === true} onPress={showNewer} />
-                </> : <RoundButton testID={`${prefix}-show-newer`} title={t('workflows.review.showNewer')} size="small"
-                    display="secondary" disabled={props.pending === true} onPress={showNewer} />}</View>
-            </SectionContentRow> : null}
-            {props.generation ? <SectionContentRow testID={`${prefix}-generation-running`}>
-                <Text accessibilityLiveRegion="polite" style={styles.primary}>{t('workflows.review.generatingAttempt', { attempt: props.generation.attempt })}</Text>
-            </SectionContentRow> : readiness === 'generate' ? <SectionContentRow testID={`${prefix}-generation-requested`}>
-                <Text accessibilityLiveRegion="polite" style={styles.primary}>{t('workflows.review.generationRequested')}</Text>
-                <Text style={styles.secondary}>{props.parentPaused ? t('workflows.review.startsResume')
-                    : props.machineReachable === false ? t('workflows.review.waitingMachine', { machine: props.machineName ?? t('workflows.run.technical.machine') })
-                        : t('workflows.review.generateBody')}</Text>
-            </SectionContentRow> : null}
-            {hasChoices ? null : editing && !noValueNeeded ? decisionEditor ?? (fields && fieldForm ? projected.map((field) => {
+    const fieldEditors = editing && !noValueNeeded && fields && fieldForm ? projected.map((field) => {
                 const schema = fields[field.definition.name]!;
                 const label = schema.title || workflowInputTitle(field.definition);
                 const id = `${prefix}-field-${field.definition.name}`;
@@ -664,10 +632,109 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
                             const parsed = parseWorkflowInputTextDraft(field.definition, text);
                             changeField(field.definition.name, parsed.invalid ? text : field.definition.valueType === 'string' ? text : parsed.value, text);
                         }} />} />;
-            }) : <Item title={t('workflows.input.result')} showChevron={false} accessoryLayout="stacked"
-                rightElement={<FieldTextInput testID={`${prefix}-editor`} value={props.draft?.text ?? serializeWorkflowReviewValue(reading.value, props.contract)}
+            }) : null;
+    const valueEditor = <FieldTextInput testID={`${prefix}-editor`} value={props.draft?.text ?? serializeWorkflowReviewValue(reading.value, props.contract)}
                     onChangeText={(text) => { if (!blocked) { touch(VALUE_FIELD); updateText(text); } }} accessibilityLabel={t('workflows.input.result')}
-                    error={valueError} editable={!blocked} multiline growWithText monospace={props.contract !== undefined && props.contract.kind !== 'text'} />} />)
+                    error={valueError} editable={!blocked} multiline growWithText monospace={props.contract !== undefined && props.contract.kind !== 'text'} />;
+    const waitCard = (shownWait: NonNullable<typeof wait>, choiceButtons?: React.ReactElement) => (
+        <WorkflowWaitPresentation wait={shownWait} choiceButtons={choiceButtons} serverId={props.serverId} testIDPrefix={`${prefix}-wait`} note={note} disabled={blocked}
+                    selectedId={selectedChoice?.id} onOpenResource={props.onOpenWaitResource}
+                    onSelect={held && !props.readOnly ? (id) => {
+                        if (!blocked && id !== selectedChoice?.id) updateText(serializeWorkflowReviewValue(id, props.contract));
+                    } : undefined}
+                    onNoteChange={(value) => {
+                        if (!blocked && props.draft) props.onChangeDraft({ ...props.draft, note: value, editedAt: Date.now() });
+                    }}
+                    settlementLabel={shownWait.settlement ? [shownWait.settlement.kind === 'withdrawn' ? t('workflows.review.withdrawnWait')
+                        : props.resultSourceLabel ?? t('tools.askUserQuestion.answered'), shownWait.settlement.finishedAt
+                            ? formatAsOfTime(Date.parse(shownWait.settlement.finishedAt)) : null].filter(Boolean).join(' · ') : undefined} />
+    );
+    const newerNotice = <>
+                <Text accessibilityLiveRegion="polite" style={styles.primary}>{t('workflows.review.newer')}</Text>
+                <View style={styles.actions}>{supplied ? <>
+                    <RoundButton testID={`${prefix}-keep-edits`} title={t('workflows.review.keepMyEdits')} size="small"
+                        display="secondary" disabled={props.pending === true} onPress={() => {
+                            // Keep explicitly acknowledges this publication without replacing the person's bytes.
+                            if (props.pending !== true && props.draft) props.onChangeDraft({ ...props.draft, contentRevision: props.contentRevision });
+                        }} />
+                    <RoundButton testID={`${prefix}-use-newer`} title={t('workflows.review.useNewer')} size="small"
+                        display="inverted" disabled={props.pending === true} onPress={showNewer} />
+                </> : <RoundButton testID={`${prefix}-show-newer`} title={t('workflows.review.showNewer')} size="small"
+                    display="secondary" disabled={props.pending === true} onPress={showNewer} />}</View>
+    </>;
+    const problemText = props.problem ? <Text testID={`${prefix}-action-error`} style={styles.error}
+        {...resolveHappierStateAnnouncement(props.problem.accessibilitySemantics)}>{props.problem.message}</Text> : null;
+    if (props.presentation === 'card') {
+        const offered = wait?.choices ?? [];
+        // Choices that explain themselves or carry pictures are compared in their list; plain ones are the buttons.
+        const compared = offered.some(({ description, picture }) => description || picture);
+        const answers = hasChoices ? compared ? [] : offered : (decisionChoices ?? []).map((value) => ({ id: value, label: value, requireNote: undefined }));
+        const notedChoice = !compared && !props.readOnly && selectedChoice?.requireNote ? selectedChoice : undefined;
+        const answerButtons = answers.length === 0 || notedChoice ? <></> : <View testID={`${prefix}-answers`} role="group"
+            accessibilityLabel={props.waitIdentity?.prompt} style={styles.cardActions}>
+            {answers.map(({ id, label, requireNote }, index) => <RoundButton key={id} testID={`${prefix}-wait-choice-${id}`} size="small"
+                display={index === 0 && !props.readOnly ? 'default' : 'secondary'} title={label} titleNumberOfLines="complete"
+                loading={props.pending === true && shown === id} disabled={blocked && !(props.pending === true && shown === id)}
+                onPress={() => answerWith(id, requireNote)} />)}
+        </View>;
+        const readsValue = !hasChoices && !editing && shown !== undefined;
+        return <View testID={prefix} style={styles.card}>
+            {props.waitIdentity?.prompt ? <MarkdownView testID={`${prefix}-wait-prompt`} markdown={props.waitIdentity.prompt} textStyle={styles.cardPrompt} /> : null}
+            {waitEndsAt === undefined ? null : <Text style={styles.cardPrompt}>{waitBody}</Text>}
+            {readsValue ? <View>
+                <View testID={`${prefix}-preview`} style={styles.cardValue}><ListPresentationProvider value="page" pageInsets="contained"><ItemGroup header="none" constrainToContentWidth={false}>
+                    <WorkflowReviewValue value={readableValue!} blockKind={props.progress.blockKind} contract={readingContract} testIDPrefix={prefix} />
+                </ItemGroup></ListPresentationProvider></View>
+                {headerActions}
+            </View> : null}
+            {wait && (wait.waitKind || wait.links.length > 0 || hasChoices) ? waitCard(wait, compared ? undefined : answerButtons) : hasChoices ? null : answerButtons}
+            {changed ? <View testID={`${prefix}-newer`} style={styles.cardNewer}>{newerNotice}</View> : null}
+            {hasChoices || decisionChoices || !editing || noValueNeeded ? null : fieldEditors
+                ? <ListPresentationProvider value="page" pageInsets="contained"><ItemGroup header="none" constrainToContentWidth={false}>{fieldEditors}</ItemGroup></ListPresentationProvider>
+                : valueEditor}
+            {problemText}
+            {props.readOnly || !held || (answers.length > 0 && !notedChoice) ? null : <View testID={`${prefix}-primary`} style={styles.cardActions}>
+                <RoundButton testID={`${prefix}-use`} size="small" title={notedChoice?.label ?? useTitle} titleNumberOfLines="complete"
+                    disabled={props.pending !== true && (blocked || !canUse)} loading={props.pending} onPress={use} />
+                {notedChoice ? <RoundButton testID={`${prefix}-cancel`} size="small" display="secondary" title={t('common.cancel')}
+                    disabled={blocked} onPress={() => { if (!blocked) props.onChangeDraft(undefined); }} />
+                    : waitStop && !hasChoices ? <RoundButton testID={`${prefix}-stop-wait`} size="small" display="secondary"
+                        title={props.waitIdentity?.stopLabel ?? t('common.stop')} disabled={stopDisabled} onPress={stopWait} /> : null}
+            </View>}
+        </View>;
+    }
+    // Contained: the sheet shares its edges with the state line and the decision above and below it.
+    const body = <ListPresentationProvider value="page" pageInsets="contained">{stateLine}<ItemGroup constrainToContentWidth={false} {...(title === undefined ? { header: 'none' as const } : { title })}
+            {...(sourceHeadsValue ? {} : { action: headerActions })} description={props.waitForYou
+            ? props.waitIdentity ? props.waitIdentity.title === undefined ? undefined
+                : props.waitIdentity.waitingLabel ?? [props.waitIdentity.subtitle, t('workflows.review.waitTitle')].filter(Boolean).join(' · ') : waitBody
+            : editing ? t('workflows.review.editsBody') : undefined}>
+            {valueHead}
+            {props.waitForYou && props.waitIdentity ? <SectionContentRow>
+                {/* The card's head, as the lab's hold header reads: what is asked first, then what waiting means. */}
+                <View style={styles.head}>
+                    {props.waitIdentity.prompt ? <MarkdownView testID={`${prefix}-wait-prompt`} markdown={props.waitIdentity.prompt} textStyle={styles.prompt} /> : null}
+                    {!wait?.settlement && (waitEndsAt !== undefined || !props.waitIdentity.waitingLabel || props.waitIdentity.title === undefined)
+                        ? <Text style={styles.secondary}>{waitBody}</Text> : null}
+                </View>
+            </SectionContentRow> : null}
+            {props.waitForYou && props.waitIdentity?.previousResult
+                ? <WorkflowReviewValue {...props.waitIdentity.previousResult} testIDPrefix={`${prefix}-previous-result`} /> : null}
+            {wait && (wait.waitKind || wait.links.length > 0 || hasChoices || wait.settlement) ? <SectionContentRow>
+                {waitCard(wait)}
+            </SectionContentRow> : null}
+            {changed ? <SectionContentRow testID={`${prefix}-newer`}>
+                {newerNotice}
+            </SectionContentRow> : null}
+            {props.generation ? <SectionContentRow testID={`${prefix}-generation-running`}>
+                <Text accessibilityLiveRegion="polite" style={styles.primary}>{t('workflows.review.generatingAttempt', { attempt: props.generation.attempt })}</Text>
+            </SectionContentRow> : readiness === 'generate' ? <SectionContentRow testID={`${prefix}-generation-requested`}>
+                <Text accessibilityLiveRegion="polite" style={styles.primary}>{t('workflows.review.generationRequested')}</Text>
+                <Text style={styles.secondary}>{props.parentPaused ? t('workflows.review.startsResume')
+                    : props.machineReachable === false ? t('workflows.review.waitingMachine', { machine: props.machineName ?? t('workflows.run.technical.machine') })
+                        : t('workflows.review.generateBody')}</Text>
+            </SectionContentRow> : null}
+            {hasChoices ? null : editing && !noValueNeeded ? decisionEditor ?? (fieldEditors ?? <Item title={t('workflows.input.result')} showChevron={false} accessoryLayout="stacked" rightElement={valueEditor} />)
                 : shown !== undefined ? <>
                     <View testID={`${prefix}-preview`} style={styles.preview}>
                         <WorkflowReviewValue value={readableValue!} blockKind={props.progress.blockKind} contract={readingContract} testIDPrefix={prefix}
@@ -713,9 +780,8 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
                     testID={`${prefix}-open-plan-run`} size="small" display="secondary" titleNumberOfLines="complete"
                     title={t('workflows.review.openEarlierPlanRun')}
                     onPress={() => { if (props.earlierPlanRunId) props.onOpenPlanRun?.(props.earlierPlanRunId); }} /> : undefined} /> : null}
-            {props.problem ? <SectionContentRow>
-                <Text testID={`${prefix}-action-error`} style={styles.error}
-                    {...resolveHappierStateAnnouncement(props.problem.accessibilitySemantics)}>{props.problem.message}</Text>
+            {problemText ? <SectionContentRow>
+                {problemText}
             </SectionContentRow> : null}
             {props.primaryActionPlacement !== 'footer' && primaryAction !== null ? <SectionContentRow showDivider={false}>{primaryAction}</SectionContentRow> : null}
             {!props.readOnly && planValue !== undefined && props.onRunPlan && props.planProposalValid === true && !props.startedPlanRunId ? <Item

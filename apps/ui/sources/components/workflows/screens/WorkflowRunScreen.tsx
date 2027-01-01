@@ -55,6 +55,7 @@ import { resolveTriggerEditorHref } from '../triggers/triggerEditorDestination';
 import { useDiscussionTaskSources } from '@/components/discussions/useDiscussionTaskSources';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ExperimentRunPage } from '@/components/experiments/ExperimentRunPage';
+import { isExperimentQuestion } from '@/components/experiments/experimentStarter';
 import { ExperimentQuestionStep } from '@/components/experiments/ExperimentQuestionStep';
 import { buildProjectRouteHref } from '@/components/projects/detail/projectRouteState';
 import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
@@ -2864,11 +2865,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     );
     const dateOnlySelectedWait = selectedInvocation?.waitDateOnly === true;
     const canAnswerSelectedReview = canStop && selectedInvocation?.lifecycle === 'waiting_for_review' && !dateOnlySelectedWait;
-    // An experiment asks in its own words, on its page and here: as a bare result its questions would ask for an ID or a code.
-    const experimentQuestionBlockId = visibleDefinition?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN
-        && selectedInvocation?.lifecycle === 'waiting_for_review' ? selectedReviewProgress?.invocationPath.blockId : undefined;
-    const asksAfterTry = experimentQuestionBlockId === 'ask-me';
-    const asksExperimentQuestion = asksAfterTry || experimentQuestionBlockId === 'visitor-answer' || experimentQuestionBlockId === 'visitor-answer-next';
+    // An experiment asks in its own words, on its page and here.
+    const waitingBlockId = selectedInvocation?.lifecycle === 'waiting_for_review' ? selectedReviewProgress?.invocationPath.blockId : undefined;
+    const asksExperimentQuestion = isExperimentQuestion(visibleDefinition, waitingBlockId);
+    const asksAfterTry = asksExperimentQuestion && waitingBlockId === 'ask-me';
     const stopFromSelectedWait = canAnswerSelectedReview && selectedReviewProgress?.blockKind === 'wait' && selectedEvidenceConfirmed
         && summary?.availability.cancel && selectedInvocation
         && !isWorkflowActionApprovalInvocationV1(selectedInvocation)

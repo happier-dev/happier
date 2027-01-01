@@ -7,10 +7,11 @@ import { StyleSheet } from 'react-native-unistyles';
 import { useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { WorkflowLifecycleStatus } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
+import { workflowLifecycleAwaitsDecision } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { WorkflowAgentDetail } from '@/components/workflows/presentation/WorkflowAgentDetail';
 import { workflowRunStyles } from '@/components/workflows/run/workflowRunStyles';
 import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
-import { formatWorkflowOccurrenceLabel, projectWorkflowInvocationStructure } from '@/components/workflows/run/workflowInvocationStructure';
+import { formatWorkflowOccurrenceLabel, projectWorkflowHeldActions, projectWorkflowInvocationStructure } from '@/components/workflows/run/workflowInvocationStructure';
 import { resolveWorkflowFlowScopedNodeId } from '@/components/workflows/flow/workflowFlowProjection';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WorkflowResultContractSchema, type WorkflowDefinitionV1, type WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
@@ -27,6 +28,7 @@ import { createWorkflowInvocationRoute } from '@/sync/domains/workflows/workflow
 import { describeWorkflowActionInputFailure, describeWorkflowStepEnding, describeWorkflowResultContractFailure, formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import type { WorkflowRunInvocationFact, WorkflowRunInvocations } from '@/sync/store/domains/workflowRuns';
 import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
+import { findLast } from '@/utils/findLast';
 import { t } from '@/text';
 
 import type { WorkflowDocumentPresentation } from './workflowDocumentPresentation';
@@ -60,7 +62,7 @@ function selectWorkflowTestStepProjection(invocations: WorkflowRunInvocations | 
     let projection = definitions.get(definition);
     if (!projection) {
         const rawByBlock = new Map<string, StepOccurrence[]>();
-        const facts = Object.values(invocations.factsById);
+        const facts = projectWorkflowHeldActions(Object.values(invocations.factsById));
         const progressByInvocationId = new Map<string, NonNullable<WorkflowRunInvocationFact['opened']>['progress']>();
         for (const fact of facts) {
             if (fact.opened?.index.contentRevision === fact.contentRevision) {
@@ -106,6 +108,19 @@ function selectWorkflowTestStepOccurrences(invocations: WorkflowRunInvocations |
 
 export function selectWorkflowTestStep(invocations: WorkflowRunInvocations | undefined, definition: WorkflowDefinitionV1, blockId: string): WorkflowRunInvocationFact | null {
     return selectWorkflowTestStepOccurrences(invocations, definition, blockId)[0]?.fact ?? null;
+}
+
+/** The steps of a Run that wait for a person, each with the occurrence that asks, as one comparable text. */
+function selectWaitingWorkflowSteps(invocations: WorkflowRunInvocations | undefined, definition: WorkflowDefinitionV1): string {
+    if (!invocations) return '';
+    // Any block's read builds the whole Run's projection.
+    selectWorkflowTestStepProjection(invocations, definition, '');
+    const waiting: Array<readonly [string, string, string | null]> = [];
+    for (const [blockId, { occurrences }] of projections.get(invocations.factsById)?.get(definition) ?? []) {
+        const asking = findLast(occurrences, ({ fact }) => workflowLifecycleAwaitsDecision(fact.lifecycle));
+        if (asking) waiting.push([blockId, asking.fact.id, occurrences.length > 1 ? asking.label ?? null : null]);
+    }
+    return waiting.length === 0 ? '' : JSON.stringify(waiting);
 }
 
 export function useWorkflowStepOccurrences(input: Readonly<{
@@ -174,9 +189,9 @@ function WorkflowTestStepState(props: StepProps): React.ReactElement | null {
 
 /**
  * A step's latest occurrence in one Run, opened while its host is viewed: the exact on-demand content read for
- * that occurrence alone. The in-place test results and the Step I/O Output pane both read through here.
+ * that occurrence alone. The in-place test results, the Step I/O Output pane and a waiting step's answer read through here.
  */
-function useWorkflowStepOccurrenceRead(props: Readonly<{
+export function useWorkflowStepOccurrenceRead(props: Readonly<{
     runId: string | null;
     definition: WorkflowDefinitionV1 | null;
     blockId: string;
@@ -432,8 +447,16 @@ export function useWorkflowInputProducerReads(input: WorkflowInputProducerRead):
 export function useWorkflowTestRunPresentation(input: Readonly<{
     runId: string | null; definition: WorkflowDefinitionV1 | null; editable: boolean;
     history: WorkflowRunInvocationHistoryRead; lifetime: ServerAccountScopeLifetime | null;
+    /** How a step that waits for a person is answered under its phone card (lab `edge-waiting` on a phone). */
+    renderAnswer?: ((invocationId: string, itemLabel: string | undefined) => React.ReactNode) | undefined;
 }>): WorkflowDocumentPresentation {
-    const { lifetime } = input;
+    const { lifetime, runId, definition, renderAnswer } = input;
+    const key = runId === null || definition === null || renderAnswer === undefined ? null : workflowRunStoreKey(runId, lifetime?.scope);
+    const subscriptionScope = React.useMemo(() => key === null ? undefined : ({ workflowRunInvocationsByRunId: [key] as const }), [key]);
+    const waitingSteps = useStorage(state => key === null || definition === null ? ''
+        : selectWaitingWorkflowSteps(state.workflowRunInvocationsByRunId[key], definition), subscriptionScope);
+    const waiting = React.useMemo(() => new Map((waitingSteps === '' ? [] : JSON.parse(waitingSteps) as Array<[string, string, string | null]>)
+        .map(([blockId, invocationId, item]) => [blockId, { invocationId, item: item ?? undefined }] as const)), [waitingSteps]);
     const { attempt: refresh, pending, failure, retry, reportFailure: setFailure } = input.history;
 
     return React.useMemo(() => ({
@@ -445,13 +468,18 @@ export function useWorkflowTestRunPresentation(input: Readonly<{
                     action={{ label: t('common.retry'), onPress: retry }} />
                     : pending ? <SurfaceStateCard kind="loading" size="line" title={t('workflows.testRun.loading')} /> : null}
             </View>,
-            step: (blockId: string) => ({
-                state: <WorkflowTestStepState runId={input.runId!} definition={input.definition!} blockId={blockId} lifetime={lifetime} />,
+            step: (blockId: string) => {
+                const state = <WorkflowTestStepState runId={input.runId!} definition={input.definition!} blockId={blockId} lifetime={lifetime} />;
+                const asks = waiting.get(blockId);
+                return {
+                state,
+                ...(asks === undefined || renderAnswer === undefined ? {} : { cardFoot: <>{state}{renderAnswer(asks.invocationId, asks.item)}</> }),
                 footer: <WorkflowTestStepOutput runId={input.runId!} definition={input.definition!} blockId={blockId} serverId={lifetime?.scope.serverId ?? null}
                     readAttempt={refresh} onReadFailure={setFailure} lifetime={lifetime} />,
-            }),
+                };
+            },
         }),
-    }), [failure, input.editable, input.runId, input.definition, lifetime, pending, refresh, retry, setFailure]);
+    }), [failure, input.editable, input.runId, input.definition, lifetime, pending, refresh, renderAnswer, retry, setFailure, waiting]);
 }
 
 const styles = StyleSheet.create((theme) => ({

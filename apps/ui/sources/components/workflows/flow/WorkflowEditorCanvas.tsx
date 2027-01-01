@@ -99,6 +99,7 @@ import {
   resolveWorkflowFlowEditTarget,
   type WorkflowFlowEditTarget,
   type WorkflowFlowNode,
+  type WorkflowFlowNodeRunState,
   type WorkflowFlowProjection,
 } from './workflowFlowProjection';
 
@@ -152,6 +153,8 @@ type Props = Readonly<{
   runScope?: Parameters<typeof useWorkflowCanvasRunStates>[0]['scope'];
   runAccountLifetime?: Parameters<typeof useWorkflowCanvasRunStates>[0]['accountLifetime'];
   runHistory?: Pick<Parameters<typeof useWorkflowCanvasRunStates>[0], 'retryAttempt' | 'reportFailure'>;
+  /** How a step that waits for a person is answered on its own card. Absent, a card only says it waits. */
+  renderStepAnswer?: ((invocationId: string, itemLabel: string | undefined) => React.ReactNode) | undefined;
   /** The editor's Account for entity carries; without it a step moves only through Move. */
   dragScope?: EntityDragScopeV1 | null;
   onCopyBlockYaml?: (block: WorkflowBlock) => void;
@@ -455,6 +458,12 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     },
     [issueTexts, testIDPrefix],
   );
+  const { renderStepAnswer } = props;
+  const renderAnswer = React.useCallback(
+    (_node: WorkflowFlowNode, waiting: WorkflowFlowNodeRunState, several: boolean) =>
+      renderStepAnswer?.(waiting.invocationId, several ? waiting.repetitions?.at(-1)?.label : undefined) ?? null,
+    [renderStepAnswer],
+  );
   const bindLeading = React.useCallback(
     (node: WorkflowFlowNode, leading: React.ReactNode, block: WorkflowBlock | undefined) => {
       return carry === null || block === undefined || !isOwnNode(node) ? leading : (
@@ -509,6 +518,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       renderFact,
       renderSubtitle,
       renderIssue,
+      renderAnswer,
       renderMenu,
       bindLeading,
       header: canvasHeader,
@@ -522,6 +532,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       highlightedIds,
       props.result,
       onNodeKeyDown,
+      renderAnswer,
       renderFact,
       renderIssue,
       renderLabel,
@@ -824,7 +835,7 @@ function WorkflowCanvasZoomControls({
 }
 
 /** Interactive canvas content keeps its own press and drag; the bare ground pans. */
-const CANVAS_PAN_EXCLUDED = 'button, a, input, textarea, select, [role="button"], [role="link"], [draggable="true"], [contenteditable="true"]';
+const CANVAS_PAN_EXCLUDED = 'button, a, input, textarea, select, [role="button"], [role="link"], [role="radio"], [role="switch"], [role="tab"], [role="combobox"], [role="menuitem"], [draggable="true"], [contenteditable="true"]';
 
 /**
  * Pressing and dragging the bare canvas ground moves the view (web): the scroll position follows the pointer,

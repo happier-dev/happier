@@ -77,6 +77,7 @@ import type { WorkflowDebugOccurrence } from '@/sync/domains/workflows/workflowD
 import type { WorkflowDebugRerun } from '../editor/stepIo/WorkflowDebugRunBar';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { createWorkflowRunsRoute } from '../workflowsRoutes';
+import { WorkflowStepAnswer } from '../run/WorkflowStepAnswer';
 import { WorkflowTestRunBar } from '../editor/stepIo/WorkflowTestRunBar';
 import { workflowUnreachedStepLabel } from '../presentation/workflowUnreachedStepLabel';
 import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
@@ -1809,6 +1810,12 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         : { ...(unreachedLabel === undefined ? {} : { unreachedLabel }), ...(onlyRun ? { onlyRun: true as const } : {}) },
     [shownRun === undefined, onlyRun, unreachedLabel]);
     const inspectedLifetime = inspectedRun.lifetime;
+    const { attempt: runReadAttempt, retry: rereadRun, reportFailure: reportRunReadFailure } = inspectedRun.history;
+    // A step that waits for a person is answered where it is drawn: on its Canvas card and under its phone card.
+    const renderStepAnswer = React.useMemo(() => inspectedLifetime === null || stepIoRunId === null ? undefined
+        : (invocationId: string, itemLabel: string | undefined) => <WorkflowStepAnswer key={invocationId} runId={stepIoRunId} invocationId={invocationId}
+            lifetime={inspectedLifetime} history={{ attempt: runReadAttempt, retry: rereadRun, reportFailure: reportRunReadFailure }} itemLabel={itemLabel} />,
+    [stepIoRunId, inspectedLifetime, reportRunReadFailure, rereadRun, runReadAttempt]);
     const testRunBar = !testRunSelected || shownRun === undefined || inspectedLifetime === null ? null : (
         <WorkflowTestRunBar key={shownRun.id} testID={`${testIDPrefix}-test-run-bar`} run={shownRun}
             canEdit={inspectedRun.detail?.callerAccess.canEdit === true} accountLifetime={inspectedLifetime}
@@ -1823,7 +1830,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const runDefinition = inspectedRun.detail?.definition ?? (testRunSelected ? props.testRunDefinition ?? null : null);
     const testRunPresentation = useWorkflowTestRunPresentation({ runId: testRunSelected && !stepsHidden ? stepIoRunId : null,
         definition: runDefinition, editable: documentEditable,
-        history: inspectedRun.history, lifetime: inspectedRun.lifetime });
+        history: inspectedRun.history, lifetime: inspectedRun.lifetime, renderAnswer: renderStepAnswer });
     const documentPresentation = testRunSelected ? testRunPresentation : props.documentPresentation;
     const stepIoRunSlots = settingsPopover === null ? null : props.documentPresentation?.step?.(settingsPopover.blockId) ?? null;
     const pinWorkflowId = props.pinWorkflowId ?? props.currentWorkflowRef;
@@ -2063,6 +2070,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 runFrozenChildren: inspectedRun.detail?.acceptedContext?.frozenChildren,
                 runAccountLifetime: inspectedRun.lifetime ?? undefined,
                 runHistory: { retryAttempt: inspectedRun.history.attempt, reportFailure: inspectedRun.history.reportFailure },
+                renderStepAnswer,
                 dragScope: props.sessionBindingScope ?? null,
             }} />
     ) : null;

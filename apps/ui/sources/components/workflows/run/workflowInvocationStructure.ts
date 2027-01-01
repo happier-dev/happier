@@ -5,6 +5,7 @@ import type {
 import { projectWorkflowWaitMetadataV1, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isWorkflowActionApprovalInvocationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { readWorkflowValuePathV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { projectWorkflowLoopItemDisplayLabelV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -619,6 +620,21 @@ export function* walkWorkflowInvocationAncestry(
         yield ancestor;
         ancestor = ancestor.parentRecordId === null ? undefined : invocationById.get(ancestor.parentRecordId);
     }
+}
+
+/**
+ * A Run's rows as its steps draw them: an Action held for approval asks in a row of its own that no step draws, so the
+ * Action's own row is the one that waits.
+ */
+export function projectWorkflowHeldActions<T extends WorkflowRunInvocationIndexV1>(invocations: readonly T[]): readonly T[] {
+    const held = new Set<string>();
+    const stepRows = invocations.filter((invocation) => {
+        if (!isWorkflowActionApprovalInvocationV1(invocation)) return true;
+        if (invocation.lifecycle === 'waiting_for_review' && invocation.parentRecordId !== null) held.add(invocation.parentRecordId);
+        return false;
+    });
+    return held.size === 0 ? stepRows
+        : stepRows.map((invocation) => held.has(invocation.id) ? { ...invocation, lifecycle: 'waiting_for_approval' as const } : invocation);
 }
 
 export type WorkflowInvocationOpenedEvidence = Readonly<{ index: WorkflowRunInvocationIndexV1; progress: WorkflowProgressEnvelopeV1 }>;

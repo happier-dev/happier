@@ -214,6 +214,8 @@ type FlowNodeInputs = Readonly<{
     renderSubtitle?: (node: WorkflowFlowNode, block: WorkflowBlock | undefined) => React.ReactNode;
     /** What stops this node's block from running, under its card on the editable Canvas. */
     renderIssue?: (node: WorkflowFlowNode) => React.ReactNode;
+    /** How a step that waits for a person is answered, inside its card; given only to a node that waits. */
+    renderAnswer?: (node: WorkflowFlowNode, waiting: WorkflowFlowNodeRunState, several: boolean) => React.ReactNode;
     /** The card's own ⋯ on the editable Canvas, beside the card's press. */
     renderMenu?: (node: WorkflowFlowNode, block: WorkflowBlock | undefined) => React.ReactNode;
 }>;
@@ -378,6 +380,11 @@ function createNodeSlots(props: FlowNodeInputs) {
                 ? status : <View style={styles.statusRow}>{fact}{status}</View>;
         })(),
         renderControls: props.renderMenu?.(node, props.block) ?? null,
+        renderCardBody: (() => {
+            const waiting = props.renderAnswer === undefined ? undefined
+                : [...(runState === undefined ? [] : [runState]), ...occurrences].find(state => workflowLifecycleAwaitsDecision(state.lifecycle));
+            return waiting === undefined ? null : props.renderAnswer?.(node, waiting, occurrences.length > 1) ?? null;
+        })(),
         renderDetail: (() => {
             const issue = props.renderIssue?.(node) ?? null;
             if (issue !== null) return issue;
@@ -497,6 +504,7 @@ const FLOW_NODE_INPUT_KEYS: readonly (keyof FlowNodeInputs)[] = [
     'renderFact',
     'renderSubtitle',
     'renderIssue',
+    'renderAnswer',
     'renderMenu',
 ];
 

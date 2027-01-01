@@ -60,6 +60,36 @@ describe('Work map edit mode', () => {
     }
   });
 
+  it('holds what a step asks inside its card, where a press or a key answers it and never the card', async () => {
+    const selected = vi.fn();
+    const answered = vi.fn();
+    const nodeKey = vi.fn();
+    const mounted = mountThroughReactNativeWeb(inSurface(
+      <HappierWorkMapView map={map} mode="edit" rootLayout="sequence" selectedNodeId={null} testIDPrefix="map"
+        accessibilityLabelForNode={(node) => node.label} onOpen={selected} onNodeKeyDown={nodeKey}
+        presentNode={() => ({ appearance: 'card' })}
+        renderCardBody={(node) => node.nodeId === 'fetch'
+          ? <View><Pressable accessibilityRole="button" testID="answer" onPress={answered} /><TextInput testID="words" /></View> : null} />,
+    ));
+    try {
+      const find = (id: string) => mounted.container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+      const row = find('map-node-fetch')!;
+      const answer = find('answer')!;
+      expect(row.contains(answer)).toBe(false);
+      expect(find('map-node-fetch-body')!.contains(answer)).toBe(true);
+      expect(find('map-node-empty-body')).toBeNull();
+      await act(async () => { answer.click(); });
+      await act(async () => { find('words')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true })); });
+      expect(answered).toHaveBeenCalledTimes(1);
+      expect(selected).not.toHaveBeenCalled();
+      expect(nodeKey).not.toHaveBeenCalled();
+      await act(async () => { row.click(); });
+      expect(selected).toHaveBeenCalledTimes(1);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it('puts the producer slot on every connection of an editable list, in reading order', () => {
     const mounted = mountThroughReactNativeWeb(
       inSurface(

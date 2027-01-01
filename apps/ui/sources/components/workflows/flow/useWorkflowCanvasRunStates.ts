@@ -5,6 +5,7 @@ import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workf
 import {
   createWorkflowInvocationStructureProjector,
   projectWorkflowFlowRunStates,
+  projectWorkflowHeldActions,
   readCurrentWorkflowInvocationProgress,
 } from '@/components/workflows/run/workflowInvocationStructure';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -64,7 +65,7 @@ export function useWorkflowCanvasRunStates(
       previousRef.current = undefined;
       return { runStates: undefined, unopened };
     }
-    const invocations = Object.values(facts);
+    const invocations = projectWorkflowHeldActions(Object.values(facts));
     const progressByInvocationId = new Map<string, WorkflowProgressEnvelopeV1>();
     for (const invocation of invocations) {
       const progress = readCurrentWorkflowInvocationProgress(invocation, invocation.opened);
