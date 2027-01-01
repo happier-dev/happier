@@ -161,7 +161,7 @@ import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResul
 import { createCliProjectSourceActionDeps } from './projectSourceActionDeps';
 import type { ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { createCliDeploymentActionDeps } from '@/deployments/createCliDeploymentActionDeps';
-import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+import { hasDeploymentArtifactContentV1, readDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readDeploymentHealthCurrentPlacementFailure } from '@/deployments/healthChecks/currentHealthPlacement';
 import { canRecordDeploymentStopWithoutControllerV1, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1, resolveDeploymentEnvironmentExecutionPlacementV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { requesterDeploymentHomeStop, type RequesterDeploymentPlacementContext } from '@/deployments/resolveRequesterDeploymentMachine';
@@ -1997,12 +1997,30 @@ export function createCliActionDeps(params: CliActionDepsParams,
         const scope = DeploymentApprovalEnvironmentResultV1Schema.safeParse(response.data);
         if (!scope.success) return executionRunActionFailure('deployment_access_denied');
         if (!scope.data.ok) return executionRunActionFailure(scope.data.error);
-        const { draft, ...operands } = input;
-        if (!draft) return { input: operands };
-        const attributed = draft.pageEditor && (context.actionCaller?.kind === 'session' || context.surface === 'agent')
-          ? await attributeAgentPageEditorDraft(draft, context) : draft;
-        const prepared = DeploymentVersionDraftV1Schema.safeParse(attributed);
-        if (!prepared.success) return executionRunActionFailure('deployment_content_unavailable');
+        const { draft: authoredDraft, ...operands } = input;
+        let draft;
+        if (authoredDraft) {
+          const attributed = authoredDraft.pageEditor && (context.actionCaller?.kind === 'session' || context.surface === 'agent')
+            ? await attributeAgentPageEditorDraft(authoredDraft, context) : authoredDraft;
+          const prepared = DeploymentVersionDraftV1Schema.safeParse(attributed);
+          if (!prepared.success) return executionRunActionFailure('deployment_content_unavailable');
+          draft = prepared.data;
+        } else {
+          const visitor = await context.readWorkflowVisitorVersionChoices?.(input);
+          if (!visitor) return { input: operands };
+          const ref = visitor.content;
+          const opened = await withProjectHome(() => store.read(ref.artifactId, {
+            signal: context.signal, prepareRecipients: false, includeSharedAudience: false,
+          }));
+          const current = readDeploymentArtifactContentV1({
+            contentArtifactId: ref.artifactId, contentHeaderVersion: ref.headerVersion, contentBodyVersion: ref.bodyVersion,
+          }, opened, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DeploymentVersionDraftV1Schema);
+          if (!current.ok) return { input: operands };
+          const existingIds = new Set(current.content.choices.map(({ id }) => id));
+          const missing = visitor.choices.filter(({ id }) => !existingIds.has(id));
+          if (missing.length === 0) return { input: operands };
+          draft = { ...current.content, choices: [...current.content.choices, ...missing] };
+        }
         const { environment } = scope.data;
         if (environment.id !== input.environmentId || !environment.projectOwner) return executionRunActionFailure('deployment_access_denied');
         const header = nameArtifactProjectSourceV1(
@@ -2014,11 +2032,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
             ...authorization.binding, environmentId: input.environmentId,
           }) } : {}),
           header,
-          body: JSON.stringify(prepared.data), signal: context.signal, authorizationHeaders: headers,
+          body: JSON.stringify(draft), signal: context.signal, authorizationHeaders: headers,
           versionEnvironmentId: input.environmentId,
         }, forApproval));
         return { input: written ? { ...operands, content: { artifactId: written.artifactId, ...written.revision } }
-          : { ...operands, draft: prepared.data } };
+          : { ...operands, draft } };
       } catch (error) {
         return readActionFailureEnvelope(error) ?? executionRunActionFailure('deployment_content_unavailable');
       }

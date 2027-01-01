@@ -1,3 +1,7 @@
+import { visitorExperimentRoundsV1 } from '@happier-dev/protocol/workflows/builtins/visitorExperimentRound';
+import { literal } from '@happier-dev/protocol/workflows/builtins/definitionParts';
+import { buildWorkflowActionContext } from '../../../../cli/src/daemon/workflows/workflowActionContext';
+import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '../../../../cli/src/daemon/workflows/workflowCoordinator.testkit';
 import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createPageEditorRecordTransport } from '../../../../ui/sources/sync/domains/browser/pageEdits/recordTransport';
 import { deploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
@@ -83,6 +87,155 @@ describe('Prepare deployment wording', () => {
             env: { HAPPIER_SERVER_IDENTITY_ID: serverId, HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', AUTH_REQUIRED_LOGIN_PROVIDERS: '' } });
     }, 180_000);
     afterAll(async () => { if (sqlite) await sqlite.close(); });
+
+    it.each([
+        { mode: 'e2ee', unreadable: false },
+        { mode: 'plain', unreadable: false },
+        { mode: 'e2ee', unreadable: true },
+    ] as const)('registers confirmed visitor versions with $mode and unreadable=$unreadable', async ({ mode, unreadable }) => {
+        const secret = tweetnacl.randomBytes(32);
+        const { secretKey: machineKey, publicKey } = tweetnacl.box.keyPair();
+        const account = await db.account.create({ data: { encryptionMode: mode,
+            ...(mode === 'e2ee' ? createSignedAccountContentBinding(publicKey, tweetnacl.sign.keyPair.fromSeed(secret)) : {}),
+        } });
+        if (mode === 'e2ee') await enrollE2eeFixtureAccount(account.id, secret);
+        const owner = { kind: 'account', accountId: account.id } as const;
+        const source = await inTx(tx => createProjectSourceInTx(tx, account.id, {
+            serverId, owner, requestKey: randomUUID(), name: 'Visitor project', audience: [], repository,
+        }));
+        if (!source.ok) throw new Error('Expected a Project Source');
+        const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' });
+        const encryption = mode === 'e2ee'
+            ? { type: 'dataKey' as const, machineKey, publicKey, contentRoot: deriveAccountContentRootV2(secret) } : null;
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        let unavailableArtifactId: string | undefined;
+        const publications: unknown[] = [];
+        app.addHook('preHandler', async (request, reply) => {
+            if (request.method === 'GET' && request.url.split('?')[0] === `/v1/artifacts/${unavailableArtifactId}`) {
+                return reply.code(404).send({ error: 'not_found' });
+            }
+            if (request.method === 'POST' && request.url.includes('/versions/save')) publications.push(request.body);
+        });
+        registerAccountEncryptionRoutes(app);
+        artifactsRoutes(app);
+        registerDeploymentRoutes(app);
+        featuresRoutes(app);
+        const serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+        try {
+            await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+                const credentials = { token, encryption };
+                const cli = createCliActionExecutorFromCredentials({
+                    credentials, serverId, serverIdentityId: serverId, serverApiUrl: serverHttpBaseUrl,
+                    pluginActionExecutionOwner: 'current_process',
+                });
+                const artifacts = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: serverId });
+                const content = await artifacts.create({
+                    owner, header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Visitor environment' }, body: '{}',
+                });
+                const environment = await db.deploymentEnvironment.create({ data: {
+                    projectSourceId: source.source.id, createdByAccountId: account.id, protection: 'nonProduction',
+                    purpose: 'standard', deployerMode: 'managers', contentArtifactId: content.artifactId,
+                    contentHeaderVersion: content.revision.headerVersion, contentBodyVersion: content.revision.bodyVersion,
+                } });
+                const scope = { serverId, environmentId: environment.id, key };
+                const context = { surface: 'cli', authority: 'present_user', bypassApprovals: true, runtimeAccountId: account.id } as const;
+                const original = 'original';
+                const startingDraft = DeploymentVersionDraftV1Schema.parse({
+                    ...draft('Private flag'),
+                    links: { session: { id: 'existing-session', title: 'Existing session' } },
+                    choices: [{ id: 'owned', name: 'Person’s name', sentence: 'Person’s sentence' }],
+                    pageEditor: { pageAddress: 'https://example.test/welcome', where: 'thisPage', versions: [{ id: 'a', entries: [{
+                        id: 'existing-entry', by: { kind: 'person' }, hidden: false, device: 'both',
+                        partKind: null, partName: null, payload: { kind: 'css', text: 'h1 { color: rebeccapurple; }' },
+                    }] }] },
+                });
+                const initial = await cli.execute(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, {
+                    ...scope, expectedRevision: null, draft: startingDraft,
+                    serving: { versions: [{ id: original, value: { kind: 'text', text: 'Welcome' } }],
+                        originalVersionId: original, rules: [{ id: original, versionId: original, kind: 'everyone', off: false }],
+                        allowedOrigins: [] },
+                }, context);
+                expect(initial, JSON.stringify(initial)).toMatchObject({ ok: true, result: { revision: 1 } });
+                const read = async () => {
+                    const listed = await cli.execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
+                        { serverId, projectSourceId: source.source.id }, context);
+                    if (!listed.ok) throw new Error(JSON.stringify(listed));
+                    const row = DeploymentVersionListResultV1Schema.parse(listed.result).items.find(item =>
+                        item.environmentId === scope.environmentId && item.mayChange && item.key === scope.key);
+                    if (!row?.mayChange || !row.content) throw new Error('Expected the saved draft');
+                    return { ...row, content: row.content };
+                };
+                const before = await read();
+                if (unreadable) unavailableArtifactId = before.content.artifactId;
+                const loop = visitorExperimentRoundsV1()[1];
+                const group = loop?.kind === 'loop' ? loop.body[0] : undefined;
+                if (group?.kind !== 'group') throw new Error('Expected the visitor round');
+                const action = (id: string) => {
+                    const block = group.body.find(leaf => leaf.id === id);
+                    if (block?.kind !== 'action') throw new Error(`Missing Action ${id}`);
+                    const { onlyWhen: _onlyWhen, ...leaf } = block;
+                    return leaf;
+                };
+                const register = group.body.find(leaf => leaf.kind === 'action' && leaf.actionId === DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1);
+                if (register?.kind !== 'action') throw new Error('Missing registration Action');
+                const list = action('visitor-list');
+                const save = action('visitor-save');
+                const previews = action('visitor-site-previews');
+                const address = { kind: 'visitors', ...scope };
+                const { previous: _previous, expectedRevision: _expectedRevision, ...saveInput } = save.input;
+                const registrationInput = { ...register.input,
+                    serverId: literal(serverId), environmentId: literal(environment.id), key: literal(key) };
+                const registration = { ...register, input: registrationInput };
+                const choices = [
+                    { versionId: 'owned', name: 'Generated replacement' },
+                    { versionId: 'new', name: 'A generated name' },
+                    { versionId: 'broken', name: 'Broken preview' },
+                ];
+                const store = createInMemoryWorkflowCoordinatorStore();
+                const coordinator = createTestWorkflowCoordinator({
+                    store,
+                    resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } }),
+                    executeStep: async () => { throw new Error('No external Agent step in this test'); },
+                    action: {
+                        executor: cli,
+                        buildContext: async args => ({ ...buildWorkflowActionContext(args), ...context }),
+                        observeRun: async () => { throw new Error('No external Run in this test'); },
+                    },
+                });
+                await coordinator.run({
+                    runId: randomUUID(), inputs: {}, executionTarget: { kind: 'session' }, hasApprovedOperation: false,
+                    authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+                    definition: { version: 1, inputs: [], defaults: {}, blocks: [
+                        { ...list, input: { ...list.input, serverId: literal(serverId), projectSourceId: literal(source.source.id) } },
+                        { ...previews, input: { ...previews.input,
+                            planned: literal(choices.map(({ versionId }) => ({ id: versionId, branch: `variant-${versionId}`, share: 10 }))),
+                            previews: literal(choices.map(({ versionId }) => ({ versionId, available: versionId !== 'broken' }))),
+                            priorIdeas: literal(choices), baselineShare: literal(70), fallback: literal(true),
+                        } },
+                        { ...save, input: { ...saveInput, address: literal(address) } },
+                        registration,
+                    ] },
+                });
+                const registered = store.list().find(row => row.blockId === registration.id);
+                expect(registered?.result, JSON.stringify(store.list().map(row => [row.blockId, row.lifecycle, row.reason, row.result])))
+                    .toMatchObject({ revision: 2 });
+                unavailableArtifactId = undefined;
+                const saved = await read();
+                expect(saved.revision).toBe(2);
+                expect(saved.serving?.versions.map(v => v.id)).toEqual([original, 'owned', 'new']);
+                expect(JSON.stringify(saved.serving)).not.toContain('A generated name');
+                expect(publications).toHaveLength(2);
+                if (mode === 'e2ee') expect(JSON.stringify(publications[1])).not.toContain('A generated name');
+                if (unreadable) expect(saved.content).toEqual(before.content);
+                const opened = await artifacts.read(saved.content.artifactId, { expectedOwner: owner, prepareRecipients: false });
+                expect(opened?.body && JSON.parse(opened.body)).toEqual(unreadable ? startingDraft : {
+                    ...startingDraft, choices: [...startingDraft.choices, { id: 'new', name: 'A generated name', sentence: null }],
+                });
+            });
+        } finally {
+            await app.close();
+        }
+    }, 60_000);
 
     it.each([
         { mode: 'e2ee', guest: false, teamScope: false }, { mode: 'e2ee', guest: true, teamScope: false },

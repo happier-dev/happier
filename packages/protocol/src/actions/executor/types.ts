@@ -1476,6 +1476,10 @@ export type ActionExecutorContext = Readonly<{
   /** Host-private accepted scope paired with the current Workflow Action invocation. */
   executionRunWorkflowScope?: NonNullable<ReviewCommentPrincipalHeaderV1['workflowScope']>;
   reviewVerification?: ReviewVerificationScopeV1;
+  /** Reads private results in the accepted visitor round. This callback stays on the Machine. */
+  readWorkflowVisitorVersionChoices?: (
+    input: Parameters<typeof import('../../workflows/workflowVisitorReleaseV1.js').readWorkflowVisitorVersionChoicesV1>[0],
+  ) => Promise<ReturnType<typeof import('../../workflows/workflowVisitorReleaseV1.js').readWorkflowVisitorVersionChoicesV1>>;
   /** Accepted host-private work observation; never Action input or execution authority. */
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
   /** Host-stamped exact input/turn cause, distinct from process ownership and never authority. */

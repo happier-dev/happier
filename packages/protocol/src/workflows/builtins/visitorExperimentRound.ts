@@ -35,6 +35,8 @@ const builderDirectory = { kind: 'workspace', producer: build, field: 'directory
 const builderSession = { kind: 'session', producer: build, field: 'sessionId' } as const;
 const roundLoop = 'visitor-rounds';
 export const WORKFLOW_VISITOR_ROUND_GROUP_V1 = 'visitor-round';
+/** The step that saves a round's versions: the Machine adds their names to the private draft there. */
+export const WORKFLOW_VISITOR_REGISTER_BLOCK_V1 = 'visitor-register';
 const readLoop = 'visitor-reading';
 const previous = { kind: 'previous_iteration', loopBlockId: roundLoop } as const;
 const previousRead = { kind: 'previous_iteration', loopBlockId: readLoop } as const;
@@ -204,14 +206,14 @@ function visitorRound(): Extract<WorkflowBlock, { kind: 'group' }> {
         list: result('visitor-list'), versions: result('visitor-site-previews', ['versions']),
         previous: optional(prior('visitor-switch')), expectedRevision: optional(result('visitor-permission', ['revision'])),
       }, exists(result('visitor-list'))),
-      action('visitor-register', 'Register the versions without changing traffic', DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1,
+      action(WORKFLOW_VISITOR_REGISTER_BLOCK_V1, 'Register the versions without changing traffic', DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1,
         { ...versionScope, ...pick('visitor-save', 'input', ['expectedRevision', 'serving']) }, ok('visitor-save')),
       phase('visitor-start', 'Prepare the visitor split', {
-        timing, winner: input('winner'), comparison: input('comparison'), saved: result('visitor-register'),
+        timing, winner: input('winner'), comparison: input('comparison'), saved: result(WORKFLOW_VISITOR_REGISTER_BLOCK_V1),
         ruleId: result('visitor-save', ['ruleId']), baselineVersionId: result('visitor-save', ['baselineVersionId']),
         versions: result('visitor-site-previews', ['versions']), shares: result('visitor-site-previews', ['shares']),
         maxRounds: input('maxRounds'), previous: optional(prior('visitor-switch')),
-      }, exists(result('visitor-register'))),
+      }, exists(result(WORKFLOW_VISITOR_REGISTER_BLOCK_V1))),
       action('visitor-switch', 'Start the visitor round', DEPLOYMENT_VERSION_START_ACTION_ID_V1,
         { ...versionScope, ...pick('visitor-start', 'start', ['expectedRevision', 'ruleId',
           'shares', 'newVisitorsUntilMs', 'resultOnMs', 'counted']),

@@ -137,6 +137,9 @@ import { validateExecutionRunProfileResult } from '@happier-dev/protocol/executi
 import type { ExecutionRunResultDecodeResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { isAuthoritativeAutomationRunCancellation } from '@/daemon/automation/automationRunCancellation';
 import type { WorkflowCleanupStop } from './workflowCleanupStop';
+import { DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { WORKFLOW_VISITOR_REGISTER_BLOCK_V1 } from '@happier-dev/protocol/workflows/builtins/visitorExperimentRound';
+import { readWorkflowVisitorVersionChoicesV1 } from '@happier-dev/protocol/workflows/workflowVisitorReleaseV1';
 import { readWorkflowOriginRequester } from './workflowOriginRequester';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import type { LiveWorkProducerV1 } from '../lifecycle/managedActivity';
@@ -5478,6 +5481,14 @@ async function executeActionBlock(
       ...(selected.inputRoles ? { inputRoles: selected.inputRoles } : {}),
       ...(effectSignal ? { signal: effectSignal } : {}) }));
     const builtActionContext: WorkflowActionApprovalContext = { ...baseActionContext, actionRequestId,
+      ...(actionId === DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 && leaf.id === WORKFLOW_VISITOR_REGISTER_BLOCK_V1
+        ? { readWorkflowVisitorVersionChoices: async save => {
+            const [list, previews] = await Promise.all([
+              runtime.resolveResult({ blockId: 'visitor-list', scope: { kind: 'current' } }),
+              runtime.resolveResult({ blockId: 'visitor-site-previews', scope: { kind: 'current' } }),
+            ]);
+            return readWorkflowVisitorVersionChoicesV1(save, list, previews);
+          } } : {}),
       browserRequestRulesRun: { workspace: actionWorkspace,
         ...(context.observeOutsideServiceOrigin ? { observeOutsideServiceOrigin: context.observeOutsideServiceOrigin } : {}),
         ...(context.sourceKey === '$root' && context.answerRecording ? { answerRecording: context.answerRecording } : {}),

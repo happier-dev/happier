@@ -69,6 +69,26 @@ function getExactListedVersion(input: { address: z.infer<typeof address>; list: 
         && (!row.mayChange || row.key === input.address.key));
 }
 
+const confirmedVisitorPreviews = z.object({ versions: z.array(version), ideas: z.array(idea) });
+
+/** The choice names and exact draft published by the preceding steps of this round. */
+export function readWorkflowVisitorVersionChoicesV1(
+    input: Pick<import('../deployments/deploymentVersionsV1.js').DeploymentVersionSaveActionInputV1,
+        'serverId' | 'environmentId' | 'key' | 'expectedRevision'>,
+    listed: unknown,
+    checked: unknown,
+) {
+    const list = DeploymentVersionListResultV1Schema.safeParse(listed);
+    const previews = confirmedVisitorPreviews.safeParse(checked);
+    if (!list.success || !previews.success) return null;
+    const row = getExactListedVersion({ address: { kind: 'visitors', ...input }, list: list.data });
+    if (!row?.mayChange || row.revision !== input.expectedRevision || !row.content) return null;
+    const confirmedIds = new Set(previews.data.versions.map(({ id }) => id));
+    const choices = previews.data.ideas.flatMap(({ versionId, name }) =>
+        name && confirmedIds.has(versionId) ? [{ id: versionId, name, sentence: null }] : []);
+    return choices.length > 0 ? { content: row.content, choices } : null;
+}
+
 function getExactSplit(input: { address: z.infer<typeof address>; started: z.infer<typeof started> }) {
     const { testId, round, allocationRevision } = input.started;
     return { ...revisionAddress(input.address), testId, round, allocationRevision };

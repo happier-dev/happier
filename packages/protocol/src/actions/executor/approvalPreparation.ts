@@ -243,14 +243,16 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
   if (actionId === DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1) {
     const parsed = DeploymentVersionSaveActionInputV1Schema.safeParse(input);
     if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-    if (!parsed.data.draft) return null;
-    if (!deps.prepareDeploymentVersionSave) return forApproval || (parsed.data.draft.pageEditor &&
-      (context.actionCaller?.kind === 'session' || context.surface === 'agent' || !DeploymentVersionSaveInputV1Schema.safeParse(input).success))
+    const authoredDraft = parsed.data.draft;
+    const joinVisitorChoices = !authoredDraft && !parsed.data.content && !!context.readWorkflowVisitorVersionChoices;
+    if (!authoredDraft && !joinVisitorChoices) return null;
+    if (!deps.prepareDeploymentVersionSave) return authoredDraft && (forApproval || (authoredDraft.pageEditor &&
+      (context.actionCaller?.kind === 'session' || context.surface === 'agent' || !DeploymentVersionSaveInputV1Schema.safeParse(input).success)))
       ? { ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' } : null;
     const candidate = await deps.prepareDeploymentVersionSave({ input: parsed.data, context, forApproval });
-    if ('errorCode' in candidate) return candidate;
+    if ('errorCode' in candidate) return joinVisitorChoices && !context.signal?.aborted ? null : candidate;
     const prepared = DeploymentVersionSaveInputV1Schema.safeParse(candidate.input);
-    if (!prepared.success || forApproval && !prepared.data.content)
+    if (!prepared.success || forApproval && !prepared.data.content && (!joinVisitorChoices || prepared.data.draft))
       return { ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' };
     return { input: prepared.data, preview: projectNativeJsonValueForTransport(prepared.data.content ?? null) };
   }

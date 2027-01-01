@@ -6489,6 +6489,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const prepared = await readDeploymentPreparation(deps, actionId, admittedInput, ctx, undefined, undefined,
         approvalRouting.required || approvalRouting.uiConfirmationRequired === true || confirmedReviewDigest !== undefined
           || shouldRunBeforeChecks && !onlyNotifyBeforeAction);
+      if (ctx.readWorkflowVisitorVersionChoices) ctx = { ...ctx, readWorkflowVisitorVersionChoices: undefined };
       if (prepared) {
         if ('errorCode' in prepared) return prepared;
         if ('input' in prepared) {
