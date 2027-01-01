@@ -6,16 +6,28 @@ import { SESSION_PLAN_OFFER_META_KIND_V1, SessionPlanOfferV1Schema, type Waiting
 
 import { readMessageHappierMetaEnvelope } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
 import { sessionExecutionRunGet } from '@/sync/ops/sessionExecutionRuns';
-import { useSessionMessages, useSessionSelector } from '@/sync/store/hooks';
-import type { Message } from '@happier-dev/session-core/messages';
+import { sync } from '@/sync/sync';
+import { storage, useSessionMessages, useSessionSelector } from '@/sync/domains/state/storage';
+import type { Message, ToolCall } from '@happier-dev/session-core/messages';
+import { buildReducerStoredPermissionFromCompletedRequest, buildToolPermissionFromStored } from '@happier-dev/session-core/reducer';
+import type { AgentState } from '@happier-dev/session-core/state';
 import { readExitPlanInput } from './exitPlanApproval';
+import { readOfferedPlanAnswer, type OfferedPlanAnswer } from './offeredPlanAnswer';
 import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
 import { nativePlanTaskSource, sessionPlanOfferTaskSource, type PlanChangeSource } from './planChangeRoute';
 
 export type OfferedPlanVersion = Readonly<{ text: string; tasks: NonNullable<PlanOutputV1['tasks']>; milestones?: PlanOutputV1['milestones'];
     version: number | readonly [requestId: string, createdAt?: number | null];
 }>;
-type Read = Readonly<{ kind: 'reading' } | { kind: 'gone' } | { kind: 'read'; plan: OfferedPlanVersion; source: PlanChangeSource }>;
+type Permission = NonNullable<ToolCall['permission']>;
+type Read = Readonly<
+    | { kind: 'reading' }
+    | { kind: 'gone' }
+    | { kind: 'failed'; retry: () => void }
+    | { kind: 'read'; plan: OfferedPlanVersion; source: PlanChangeSource; answer?: { words: OfferedPlanAnswer; permission: Permission } }
+>;
+
+export type ReadOfferedPlan = Extract<Read, { kind: 'read' }>;
 
 const READING: Read = { kind: 'reading' };
 const GONE: Read = { kind: 'gone' };
@@ -26,11 +38,13 @@ type NativeOffer = Readonly<{
     createdAt?: number | null;
     revisesPlanRequestId?: string;
     sidechainId?: unknown;
+    transcript?: ToolCall;
 }>;
 type NativeOffers = Readonly<Record<string, NativeOffer>>;
-type SelectedNativeOffer = Readonly<{ requestId: string; offer: NativeOffer }>;
+type CompletedOffers = AgentState['completedRequests'];
+type SelectedNativeOffer = Readonly<{ requestId: string; offer: NativeOffer; completion?: NonNullable<CompletedOffers>[string] }>;
 
-function readNewestNativeOffer(id: string, pending?: NativeOffers | null, completed?: NativeOffers | null) {
+function readNewestNativeOffer(id: string, pending?: NativeOffers | null, completed?: CompletedOffers | null) {
     const requested = pending?.[id] ?? completed?.[id];
     const root = nativePlanTaskSource({ id, revisesPlanRequestId: requested?.revisesPlanRequestId });
     let newest: SelectedNativeOffer | undefined;
@@ -38,25 +52,46 @@ function readNewestNativeOffer(id: string, pending?: NativeOffers | null, comple
         for (const [requestId, offer] of Object.entries(offers ?? {})) {
             if (offer.sidechainId || normalizeToolNameForView(offer.tool) !== 'ExitPlanMode'
                 || nativePlanTaskSource({ id: requestId, revisesPlanRequestId: offer.revisesPlanRequestId }).id !== root.id) continue;
-            if (!newest || (offer.createdAt ?? 0) > (newest.offer.createdAt ?? 0)) newest = { offer, requestId };
+            const candidate = { offer, requestId, completion: completed?.[requestId] };
+            if (requestId === id) return candidate;
+            if (!newest || (offer.createdAt ?? 0) > (newest.offer.createdAt ?? 0)) newest = candidate;
         }
     }
     return newest ?? null;
 }
 
-function readTranscriptOffers(messages: readonly Message[]): NativeOffers {
+function readTranscriptOffers(messages: Iterable<Message>): NativeOffers {
     const offers: Record<string, NativeOffer> = Object.create(null);
     for (const message of messages) {
         if (message.kind !== 'tool-call') continue;
         const { name, input, permission, createdAt } = message.tool;
-        if (!permission || normalizeToolNameForView(name) !== 'ExitPlanMode') continue;
+        if (!permission || normalizeToolNameForView(name) !== 'ExitPlanMode' || !readExitPlanInput(input).tasks) continue;
         const offeredAt = permission.requestCreatedAt ?? createdAt;
         if (offeredAt <= (offers[permission.id]?.createdAt ?? -Infinity)) continue;
         offers[permission.id] = {
             tool: name, arguments: input, createdAt: offeredAt, revisesPlanRequestId: permission.revisesPlanRequestId,
+            transcript: message.tool,
         };
     }
     return offers;
+}
+
+function readNativePlan(selected: SelectedNativeOffer | null, own: SelectedNativeOffer | null): ReadOfferedPlan | null {
+    if (!selected) return null;
+    const { offer, requestId } = selected;
+    const { plan, tasks, milestones } = readExitPlanInput(offer.arguments);
+    if (!tasks) return null;
+    const completion = selected.completion ?? (own?.requestId === requestId ? own.completion : undefined);
+    const stored = completion && buildReducerStoredPermissionFromCompletedRequest(completion);
+    const transcript = offer.transcript?.permission;
+    const permission: Permission | undefined = transcript && transcript.status !== 'pending'
+        ? { ...transcript, decisionActor: transcript.decisionActor ?? stored?.decisionActor }
+        : stored ? buildToolPermissionFromStored(requestId, stored) : transcript;
+    const words = readOfferedPlanAnswer({ name: offer.tool, permission, result: offer.transcript?.result });
+    return { kind: 'read',
+        plan: { text: plan ?? '', tasks, milestones, version: [requestId, offer.createdAt] },
+        source: nativePlanTaskSource({ id: requestId, revisesPlanRequestId: offer.revisesPlanRequestId }),
+        ...(words && permission ? { answer: { words, permission } } : {}) };
 }
 
 const storedSessionOffer = createStoredReadSchema(SessionPlanOfferV1Schema);
@@ -101,12 +136,17 @@ export function useOfferedPlan(sessionId: string, serverId: string | null | unde
                 const record = session.agentState?.waitingSessionPlanOfferV1;
                 return record && sessionPlanOfferTaskSource(record.offer).id === id ? record : SHARED_TRANSCRIPT;
             }
-            return session.agentState
-                ? readNewestNativeOffer(id, session.agentState.requests, session.agentState.completedRequests)
-                : SHARED_TRANSCRIPT;
+            return readNewestNativeOffer(id, session.agentState?.requests, session.agentState?.completedRequests);
         }),
     );
-    const { messages, isLoaded } = useSessionMessages(sessionId, { enabled: ownOffer === SHARED_TRANSCRIPT, textUpdates: false });
+    const nativeOwn = ownOffer && typeof ownOffer === 'object' && 'requestId' in ownOffer ? ownOffer : null;
+    const nativeRead = React.useMemo(() => readNativePlan(nativeOwn, null), [nativeOwn]);
+    const needsNativeTranscript = kind === 'native_exit_plan' && ownOffer !== undefined
+        && (!nativeRead || !!nativeRead.answer || nativeOwn?.requestId !== id);
+    const { messages, isLoaded } = useSessionMessages(sessionId, { enabled: needsNativeTranscript || ownOffer === SHARED_TRANSCRIPT, textUpdates: false });
+    const [settled, setSettled] = React.useState<Readonly<{ key: string; read: Read }> | null>(null);
+    const key = JSON.stringify([serverId, sessionId, kind, id]);
+    const result = settled?.key === key ? settled.read : null;
     const asked = React.useMemo((): Read => {
         if (ownOffer === undefined || (ownOffer === SHARED_TRANSCRIPT && !isLoaded)) return READING;
         if (kind === 'session_plan_offer') {
@@ -121,24 +161,53 @@ export function useOfferedPlan(sessionId: string, serverId: string | null | unde
                 version: [offer.offerId, createdAt],
             } };
         }
-        const offer = ownOffer === SHARED_TRANSCRIPT ? readNewestNativeOffer(id, readTranscriptOffers(messages))
-            : ownOffer && 'requestId' in ownOffer ? ownOffer : null;
-        const { plan, tasks, milestones } = readExitPlanInput(offer?.offer.arguments);
-        return offer && tasks ? { kind: 'read',
-            plan: { text: plan ?? '', tasks, milestones, version: [offer.requestId, offer.offer.createdAt] },
-            source: nativePlanTaskSource({ id, revisesPlanRequestId: offer.offer.revisesPlanRequestId }) } : GONE;
-    }, [id, isLoaded, kind, messages, ownOffer]);
-    const [run, setRun] = React.useState<Readonly<{ id: string; read: Read }> | null>(null);
+        if (needsNativeTranscript && isLoaded) {
+            const selected = readNewestNativeOffer(id, readTranscriptOffers(messages));
+            const fromChat = readNativePlan(selected, nativeOwn);
+            if (selected?.requestId === id && fromChat) return fromChat;
+            if (result?.kind === 'gone') return fromChat ?? nativeRead ?? GONE;
+        }
+        return (nativeOwn?.requestId === id ? nativeRead : null) ?? READING;
+    }, [id, isLoaded, kind, messages, nativeOwn, nativeRead, needsNativeTranscript, ownOffer, result]);
+    const retry = React.useCallback(() => setSettled(null), []);
+    const searchHistory = needsNativeTranscript && isLoaded && asked.kind === 'reading' && !result;
+    React.useEffect(() => {
+        if (!searchHistory) return;
+        let canceled = false;
+        void (async () => {
+            while (!canceled) {
+                try {
+                    const page = await sync.loadOlderMessages(sessionId);
+                    const older = page.pending ? await page.pending : page;
+                    if (canceled) return;
+                    const transcript = storage.getState().sessionMessages[sessionId];
+                    const selected = transcript && readNewestNativeOffer(id, readTranscriptOffers(Object.values(transcript.messagesById)));
+                    if (selected?.requestId === id) return;
+                    if (older.status === 'no_more' || (older.status === 'loaded' && !older.hasMore)) {
+                        setSettled({ key, read: GONE });
+                        return;
+                    }
+                    if (older.status === 'loaded') continue;
+                } catch {
+                    if (canceled) return;
+                }
+                setSettled({ key, read: { kind: 'failed', retry } });
+                return;
+            }
+        })();
+        return () => { canceled = true; };
+    }, [id, key, retry, searchHistory, sessionId]);
+
     React.useEffect(() => {
         if (kind !== 'plan_run') return;
         const reading = new AbortController();
         void readNewestRunPlan(sessionId, id, { serverId, signal: reading.signal }).then(result => {
             if (reading.signal.aborted) return;
             const plan = result.kind === 'read' ? result.plan : undefined;
-            setRun({ id, read: plan?.tasks?.length
+            setSettled({ key, read: plan?.tasks?.length
                 ? { kind: 'read', source: { kind: 'plan_run', id }, plan: { text: plan.summary, tasks: plan.tasks, milestones: plan.milestones, version: plan.generatedAtMs } } : GONE });
         });
         return () => reading.abort();
-    }, [id, kind, serverId, sessionId]);
-    return kind !== 'plan_run' ? asked : run?.id === id ? run.read : READING;
+    }, [id, key, kind, serverId, sessionId]);
+    return kind !== 'plan_run' && asked.kind !== 'reading' ? asked : result ?? READING;
 }

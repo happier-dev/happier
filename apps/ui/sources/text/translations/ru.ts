@@ -11839,6 +11839,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       seeChanges: 'Посмотреть, что изменится',
       comparingVersions: 'Сравнение…',
       changesUnavailable: 'Сейчас нельзя показать изменения. Сохранённые задачи не тронуты.',
+      planNoLongerInChat: 'Этого плана больше нет в чате.',
       versionNew: ({ count }: { count: number }) => count === 1 ? 'Новых: 1' : `Новых: ${count}`,
       versionGone: ({ count }: { count: number }) => count === 1 ? 'Отпадает: 1' : `Отпадает: ${count}`,
       versionStays: ({ count }: { count: number }) => count === 1 ? 'Без изменений: 1' : `Без изменений: ${count}`,

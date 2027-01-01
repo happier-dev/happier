@@ -9935,6 +9935,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             seeChanges: '查看變更',
             comparingVersions: '正在比較…',
             changesUnavailable: '目前無法顯示變更。已儲存的任務沒有改動。',
+            planNoLongerInChat: '聊天中已沒有這個計畫。',
             versionNew: ({ count }: { count: number }) => count === 1 ? '新增 1 個' : `新增 ${count} 個`,
             versionGone: ({ count }: { count: number }) => count === 1 ? '去掉 1 個' : `去掉 ${count} 個`,
             versionStays: ({ count }: { count: number }) => count === 1 ? '1 個保持不變' : `${count} 個保持不變`,

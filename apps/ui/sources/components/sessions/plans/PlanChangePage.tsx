@@ -7,6 +7,7 @@ import { buildTriageEntryPageV1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1
 
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { PlanAnswerWords } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
 import { ExternalTranscriptLoadIssueBanner } from '@/components/sessions/shell/view/ExternalTranscriptLoadIssueBanner';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
@@ -30,7 +31,7 @@ import { readPlanStepAgent } from './planStepPresentation';
 import { PlanTaskSave } from './PlanTaskSave';
 import { canCopyPlanTasks, type PlanVersionChange } from './planTaskSaveState';
 import { PlanVersionChangeView } from './PlanVersionChangeView';
-import { useOfferedPlan, type OfferedPlanVersion } from './useOfferedPlan';
+import { useOfferedPlan, type ReadOfferedPlan } from './useOfferedPlan';
 import { usePlanCardContext } from './usePlanCardContext';
 import { planTaskStepId, usePlanStepAgentDraft } from './usePlanStepAgents';
 import { usePlanTaskSave } from './usePlanTaskSave';
@@ -44,10 +45,17 @@ type PlanChangePageProps = Readonly<{ sessionId: string; serverId: string | null
 /** What a plan's new version would do to the job that was saved from it, before anything is changed. */
 export function PlanChangePage(props: PlanChangePageProps) {
     const read = useOfferedPlan(props.sessionId, props.serverId, props.source);
-    return read.kind === 'read' ? <PlanChange {...props} source={read.source} plan={read.plan} />
+    const router = useRouter();
+    return read.kind === 'read' ? <PlanChange {...props} {...read} />
         : <PlanChangeFrame>{read.kind === 'reading' ? props.source.kind === 'plan_run'
             ? <ActivitySpinner size="small" /> : <PlanChangeReading {...props} />
-            : <Text style={styles.words}>{t('session.planOutput.changesUnavailable')}</Text>}</PlanChangeFrame>;
+            : <View style={styles.unread}>
+                <Text style={styles.words}>{t(read.kind === 'gone' && props.source.kind === 'native_exit_plan'
+                    ? 'session.planOutput.planNoLongerInChat' : 'session.planOutput.changesUnavailable')}</Text>
+                {read.kind === 'failed' ? <RoundButton testID="plan-change-transcript-retry" size="small" display="secondary" title={t('common.retry')} onPress={read.retry} />
+                    : props.source.kind === 'native_exit_plan' ? <RoundButton testID="plan-change-open-session" size="small" display="secondary" title={t('runs.openSession')}
+                        onPress={() => router.push(buildScopedSessionRouteHref(props) as never)} /> : null}
+            </View>}</PlanChangeFrame>;
 }
 
 function PlanChangeReading({ sessionId, serverId }: PlanChangePageProps) {
@@ -58,13 +66,14 @@ function PlanChangeReading({ sessionId, serverId }: PlanChangePageProps) {
         agentId={agentId} cloudCopyLeftAt={cloudCopyLeftAt} fallback={<ActivitySpinner size="small" />} />;
 }
 
-function PlanChange({ sessionId, serverId, source, plan }: PlanChangePageProps & Readonly<{ plan: OfferedPlanVersion }>) {
+function PlanChange({ sessionId, serverId, source, plan, answer }: PlanChangePageProps & ReadOfferedPlan) {
     const router = useRouter();
     const { theme } = useUnistyles();
-    const save = usePlanTaskSave({ sessionId, serverId, source, tasks: plan.tasks, milestones: plan.milestones, visible: true });
+    const answered = answer !== undefined;
+    const save = usePlanTaskSave({ sessionId, serverId, source, tasks: plan.tasks, milestones: plan.milestones, visible: true, answered });
     const { state, compare, openHref, taskHref, useNewVersion: changeJob } = save;
     const { lead } = usePlanCardContext(sessionId, serverId, false);
-    const stepAgents = usePlanStepAgentDraft({ tasks: plan.tasks, taskSave: save, serverId, sessionId, editable: save.ready, version: plan.version });
+    const stepAgents = usePlanStepAgentDraft({ tasks: plan.tasks, taskSave: save, serverId, sessionId, editable: !answered && save.ready, version: plan.version });
     const steps = stepAgents.decorate(plan.tasks.map(({ id, title }) => ({ id: planTaskStepId(id), title })));
     const byId = new Map(steps.map(step => [step.id, step]));
     const renderNewTaskAgent = (taskId: string) => {
@@ -88,7 +97,7 @@ function PlanChange({ sessionId, serverId, source, plan }: PlanChangePageProps &
 
     const leave = React.useCallback(() => safeRouterBack({ router, fallbackHref: buildScopedSessionRouteHref({ sessionId, serverId }) }), [router, serverId, sessionId]);
     const openTask = React.useCallback((taskId: string) => { const href = taskHref(taskId); if (href) router.push(href as never); }, [router, taskHref]);
-    const used = state.kind === 'saved' && shown !== null;
+    const used = !answered && state.kind === 'saved' && shown !== null;
     React.useEffect(() => { if (used && openHref) router.replace(openHref as never); }, [openHref, router, used]);
 
     const heading = /^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/m.exec(plan.text)?.[1];
@@ -103,14 +112,15 @@ function PlanChange({ sessionId, serverId, source, plan }: PlanChangePageProps &
                 {lead ? <View style={styles.reasonMark}>{lead.mark}</View> : null}
                 <Text style={styles.reasonWords} numberOfLines={REASON_LINES}>{[reason, suggests].filter(Boolean).join(' ')}</Text>
             </View> : undefined}
-            answers={change ? [
+            answers={change && !answered ? [
                 <RoundButton key="leave" testID="plan-change-leave" size="small" display="secondary" disabled={using || choosing} title={t('session.planOutput.leaveAsIs')} onPress={leave} />,
                 <RoundButton key="use" testID="plan-change-use" size="small" loading={using} disabled={using || choosing} title={t('session.planOutput.useNewPlan')} action={async () => { await changeJob(stepAgents.draftTasks, stepAgents.assignments); }} />,
             ] : undefined}
         >
-            {choosing ? <PlanTaskSave flat state={state} count={plan.tasks.length} testID="plan-change-state" {...planTaskChoiceProps(save, serverId, 'plan-change-state')} /> : null}
+            {answer ? <PlanAnswerWords permission={answer.permission} serverId={serverId ?? undefined} planAnswer={answer.words} /> : null}
+            {choosing && !answered ? <PlanTaskSave flat state={state} count={plan.tasks.length} testID="plan-change-state" {...planTaskChoiceProps(save, serverId, 'plan-change-state')} /> : null}
             {change ? <PlanVersionChangeView change={change} serverId={serverId} onOpenTask={openTask} renderNewTaskAgent={renderNewTaskAgent} testID="plan-change" />
-                : state.kind === 'unsaved' && save.known ? <View style={styles.unread}>
+                : (state.kind === 'unsaved' && save.known) || (answered && state.kind === 'changed' && state.look === 'failed') ? <View style={styles.unread}>
                     <Text style={styles.words}>{t('session.planOutput.changesUnavailable')}</Text>
                     <RoundButton testID="plan-change-again" size="small" display="secondary" title={t('common.retry')} action={compare} />
                 </View>
@@ -119,8 +129,8 @@ function PlanChange({ sessionId, serverId, source, plan }: PlanChangePageProps &
                     {canCopyPlanTasks(state) ? <PlanSteps steps={steps} leadMark={lead?.mark} renderAgentPicker={stepAgents.renderPicker} /> : null}
                     <PlanTaskSave flat state={state} count={plan.tasks.length} testID="plan-change-state"
                         onOpen={openHref ? () => router.push(openHref as never) : undefined}
-                        onCheck={async () => { await save.check(); }}
-                        onSaveAsNew={async () => { await save.saveAsNew(undefined, stepAgents.draftTasks, stepAgents.assignments); }}
+                        onCheck={answered ? undefined : async () => { await save.check(); }}
+                        onSaveAsNew={answered ? undefined : async () => { await save.saveAsNew(undefined, stepAgents.draftTasks, stepAgents.assignments); }}
                         onCompare={() => void compare()} />
                 </>}
         </PlanChangeFrame>

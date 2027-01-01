@@ -12035,6 +12035,7 @@ const enSession = {
     seeChanges: 'See what changes',
     comparingVersions: 'Comparing…',
     changesUnavailable: 'What changes can’t be shown right now. Your saved tasks are untouched.',
+    planNoLongerInChat: 'This plan is no longer in the chat.',
     versionNew: ({ count }: { count: number }) => count === 1 ? '1 is new' : `${count} are new`,
     versionGone: ({ count }: { count: number }) => count === 1 ? '1 falls away' : `${count} fall away`,
     versionStays: ({ count }: { count: number }) => count === 1 ? '1 goes on as it is' : `${count} go on as they are`,

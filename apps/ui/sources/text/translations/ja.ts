@@ -11604,6 +11604,7 @@ localTailscale: {
       seeChanges: '変更内容を見る',
       comparingVersions: '比較中…',
       changesUnavailable: '今は変更内容を表示できません。保存したタスクはそのままです。',
+      planNoLongerInChat: 'このプランはチャットに残っていません。',
       versionNew: ({ count }: { count: number }) => count === 1 ? '新規 1件' : `新規 ${count}件`,
       versionGone: ({ count }: { count: number }) => count === 1 ? 'なくなるもの 1件' : `なくなるもの ${count}件`,
       versionStays: ({ count }: { count: number }) => count === 1 ? 'そのまま残るもの 1件' : `そのまま残るもの ${count}件`,

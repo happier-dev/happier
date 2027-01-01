@@ -10978,6 +10978,7 @@ export const zhHans: TranslationStructure = {
       seeChanges: '查看变化',
       comparingVersions: '正在比较…',
       changesUnavailable: '现在无法显示变化。已保存的任务没有改动。',
+      planNoLongerInChat: '聊天中已没有此计划。',
       versionNew: ({ count }: { count: number }) => count === 1 ? '新增 1 个' : `新增 ${count} 个`,
       versionGone: ({ count }: { count: number }) => count === 1 ? '去掉 1 个' : `去掉 ${count} 个`,
       versionStays: ({ count }: { count: number }) => count === 1 ? '1 个保持不变' : `${count} 个保持不变`,

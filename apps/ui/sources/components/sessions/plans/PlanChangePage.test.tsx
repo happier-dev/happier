@@ -60,7 +60,8 @@ async function openChange(revised: boolean = false, firstReadFails: boolean = fa
             actions: { respondToPermission: async () => {}, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
         });
         const tool = makeToolCall({ name: 'ExitPlanMode', input: request.arguments, state: 'running', completedAt: null,
-            permission: { id: requestId, status: 'pending', requestCreatedAt: 2 } });
+            permission: { id: requestId, status: 'pending', requestCreatedAt: 2,
+                ...(revised ? { revisesPlanRequestId: SOURCE.id } : {}) } });
         const offer = await renderWithSessionTranscriptSource(<ModalProvider>
             <ExitPlanToolView {...makeToolViewProps(tool, { sessionId: 'lead', serverId })} />
         </ModalProvider>, { ...source, kind: 'app' });
@@ -71,6 +72,7 @@ async function openChange(revised: boolean = false, firstReadFails: boolean = fa
         await vi.waitFor(() => expect(offer.getTextContent(offer.findByTestId('plan-step-agent:pay')!)).toContain(t('session.planOutput.thisChat')));
         await offer.pressByTestIdAsync('plan-task-save-compare');
         const href = new URL(navigate.mock.calls[0]![0], 'https://app.test');
+        expect(href.searchParams.get('plan')).toBe(requestId);
         router.current!.module.router.setParams({ id: 'lead', serverId: href.searchParams.get('serverId')!,
             from: href.searchParams.get('from')!, plan: href.searchParams.get('plan')! });
         await offer.unmount();
@@ -80,7 +82,7 @@ async function openChange(revised: boolean = false, firstReadFails: boolean = fa
         return { home, saved, screen, words: () => screen.getTextContent() };
     }
     if (firstReadFails) home.onNextLookup(async () => Response.json({ error: 'unavailable' }, { status: 503 }));
-    const screen = await renderScreen(<PlanChangePage sessionId="lead" serverId={home.offer.serverId!} source={SOURCE} />);
+    const screen = await renderScreen(<PlanChangePage sessionId="lead" serverId={home.offer.serverId!} source={{ ...SOURCE, id: requestId }} />);
     await vi.waitFor(() => expect(screen.findByTestId(firstReadFails ? 'plan-change-again' : 'plan-change-use')).toBeTruthy());
     return { home, saved, screen, words: () => screen.getTextContent() };
 }
@@ -348,7 +350,7 @@ it.each(['none', 'transcript', 'metadata'] as const)('reads the newest offer thr
     }
     await act(async () => finishMessages(Response.json({ messages: [
         permissionRow('unrelated', 4, 'pending', { plan: 'An unrelated new plan', tasks: [{ id: 'other', title: 'Other' }] }),
-        permissionRow('revised', 2, 'denied', {}, SOURCE.id),
+        permissionRow(SOURCE.id, 1, 'denied', {}),
         permissionRow('revised', 2, 'pending', offer.arguments, SOURCE.id),
     ], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null })));
     await vi.waitFor(() => expect(screen.findByTestId('plan-change-use')).toBeTruthy());
@@ -402,4 +404,94 @@ it('compares again on Retry when its first read got no answer', async () => {
     await pressTestInstanceAsync(screen.findByTestId('plan-change-again')!);
     await vi.waitFor(() => expect(screen.findByTestId('plan-change-use')).toBeTruthy());
     expect(words()).toContain('Show their payment page');
+});
+
+function nativePlanRow({ id, seq, offered = seq, status = 'pending', input, revisesPlanRequestId }: Readonly<{
+    id: string; seq: number; offered?: number; status?: 'pending' | 'approved'; input: unknown;
+    revisesPlanRequestId?: string;
+}>) {
+    const localId = `permission-request:${id}:${offered}:${status === 'pending' ? 'pending' : 'settled'}`;
+    return {
+        id: localId, localId, seq, createdAt: seq, updatedAt: seq,
+        content: { t: 'plain', v: {
+            role: 'agent', content: { type: 'acp', agentId: 'happier', data: {
+                type: 'tool-call', callId: id, id: localId, name: 'ExitPlanMode', input,
+                permission: { id, status, ...(revisesPlanRequestId ? { revisesPlanRequestId } : {}),
+                    nativeChoices: { requirementId: 'plan-offer', source: 'native-test', choices: [
+                        { id: 'approve', label: 'Approve', decision: 'approved', scope: 'once', response: { approved: true } },
+                    ] }, ...(status === 'approved' ? { nativeChoice: { requirementId: 'plan-offer', choiceId: 'approve' } } : {}) },
+            } },
+        } },
+    };
+}
+
+it.each([
+    { scenario: 'answered by me', accountId: 'owner' },
+    { scenario: 'answered by another person and revised later', accountId: 'teammate', revised: true },
+    { scenario: 'older than the loaded revision, with a failed older read', revised: true, older: true },
+    { scenario: 'no longer in the chat', missing: true },
+])('opens a cold plan link when $scenario', async ({ accountId, revised, older, missing }) => {
+    const title = 'Use the shared payment page';
+    const input = {
+        plan: title, tasks: [{ id: 'build', title: 'Build' }, { id: 'pay', title }],
+    };
+    const offered = nativePlanRow({ id: SOURCE.id, seq: 2, input });
+    const answered = nativePlanRow({ id: SOURCE.id, seq: 3, offered: 2, status: 'approved', input: {} });
+    const newer = nativePlanRow({ id: 'revised', seq: 5, input: { ...input, plan: '# Newer revision', tasks: [{ id: 'later', title: 'Later task' }] },
+        revisesPlanRequestId: revised ? SOURCE.id : undefined });
+    const page = (messages: readonly unknown[], nextBeforeSeq: number | null = null) =>
+        Response.json({ messages, hasMore: nextBeforeSeq !== null, nextBeforeSeq, nextAfterSeq: null });
+    let olderReads = 0;
+    const home = await mountPlanSaveHome({ versioned: true,
+        readSession: async () => Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({
+            id: 'lead', seq: revised || older || missing ? 5 : 3,
+            agentState: {
+                controlledByUser: false,
+                ...(accountId ? { completedRequests: { [SOURCE.id]: {
+                    tool: 'ExitPlanMode', arguments: {}, status: 'approved', createdAt: 2, completedAt: 3,
+                    permissionDecisionActorV1: { kind: 'accountUser', accountId,
+                        relationship: accountId === 'owner' ? 'owner' : 'sharedApprover' },
+                } } } : {}),
+            },
+        }))),
+        readMessages: async () => missing ? page([newer]) : page(revised ? [newer, answered, offered] : [answered, offered]),
+        ...(older ? { route: async ({ method, url }) => {
+            if (method !== 'GET' || url.pathname !== '/v1/sessions/lead/messages') return;
+            if (!url.searchParams.has('beforeSeq')) return page([newer], 5);
+            return ++olderReads === 1 ? Response.json({ error: 'unavailable' }, { status: 503 }) : page([answered, offered]);
+        } } : {}),
+    });
+    const card = await home.mount({ ...home.offer, title: undefined, source: SOURCE });
+    await act(async () => { await card.getCurrent().save(); });
+    await card.unmount();
+    const writes = home.writes;
+    const serverId = home.offer.serverId!;
+    const { WorkspaceRouteBody } = await import('@/app/(app)/session/[id]/plan-change');
+    router.current!.module.router.setParams({ id: 'lead', serverId, from: SOURCE.kind, plan: SOURCE.id });
+    const screen = await renderScreen(<WorkspaceRouteBody />);
+    if (missing) {
+        const back = 'plan-change-open-session';
+        await vi.waitFor(() => expect(screen.findByTestId(back)).toBeTruthy());
+        expect(screen.getTextContent()).toContain(t('session.planOutput.planNoLongerInChat'));
+        expect(screen.findByTestId('plan-change-transcript-retry')).toBeNull();
+        await screen.pressByTestIdAsync(back);
+        expect(router.current!.spies.push).toHaveBeenLastCalledWith(`/session/lead?serverId=${serverId}`);
+    } else {
+        if (older) {
+            const retry = 'plan-change-transcript-retry';
+            await vi.waitFor(() => expect(screen.findByTestId(retry)).toBeTruthy());
+            expect(screen.findByTestId('plan-change-open-session')).toBeNull();
+            await screen.pressByTestIdAsync(retry);
+            await vi.waitFor(() => expect(olderReads).toBe(2));
+        }
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(title));
+        expect(screen.findByTestId('plan-change-new')).toBeTruthy();
+        expect(screen.getTextContent()).toContain(t(accountId === 'owner' ? 'session.planOutput.startedByYou' : 'session.planOutput.youStarted'));
+        expect(screen.getTextContent()).not.toContain('Later task');
+    }
+    expect(screen.findByTestId('plan-change-use')).toBeNull();
+    expect(screen.findByTestId('plan-change-leave')).toBeNull();
+    expect(screen.findByTestId('plan-step-agent:pay')).toBeNull();
+    expect(home.writes).toBe(writes);
+    expect(home.batches).toHaveLength(0);
 });

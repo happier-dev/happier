@@ -45,6 +45,7 @@ type OfferedPlan = Readonly<Omit<PlanInput, 'compare' | 'copy' | 'joins' | 'revi
     visible: boolean;
     /** The plan was answered. Another card or device may have saved its Tasks just before. */
     answered?: boolean;
+    changePlanId?: string;
     deliveryKey?: string;
     begunTaskIds?: ReadonlySet<string>;
     /** A Work save selects from its pressed offer using the current Task list. */
@@ -199,7 +200,7 @@ export type PlanTaskSaveOffer = {
 };
 
 /** Presents the bound Account's Task-owner answers for the offer currently on the card. */
-export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, title, milestones, tasks, visible, answered, deliveryKey, begunTaskIds, selectTasksBeforeSave }: OfferedPlan) {
+export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, title, milestones, tasks, visible, answered, changePlanId, deliveryKey, begunTaskIds, selectTasksBeforeSave }: OfferedPlan) {
     const home = serverId ?? resolveServerIdForSessionIdFromLocalCache(sessionId);
     const { binding, executeCaptured, executeValue, isCurrent, ready, resolution } = useMountedActionExecution(home);
     const scope = resolution.kind === 'bound' ? resolution.scope : null;
@@ -733,7 +734,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         openHref,
         taskHref,
         /** Its own page says what a new version does to the saved job. */
-        changeHref: state.kind === 'changed' && isPlanChangeSourceKind(kind) ? buildPlanChangeRoute({ sessionId, serverId: home, source: { kind, id } }) : null,
+        changeHref: state.kind === 'changed' && isPlanChangeSourceKind(kind) ? buildPlanChangeRoute({ sessionId, serverId: home, source: { kind, id: changePlanId ?? id } }) : null,
         save: React.useCallback((pressedAccount?: ServerAccountScopeLifetime, pressedTasks?: Readonly<PlanInput['tasks']>, assignments?: PlanStepAssignments) =>
             run('save', undefined, pressedAccount, pressedTasks, undefined, undefined, assignments), [run]),
         check: React.useCallback(() => run('check'), [run]),

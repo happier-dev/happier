@@ -109,7 +109,7 @@ export function useExitPlanApproval(
     const answered = activeRequest === null;
     const taskSave = usePlanTaskSave({
         sessionId: source.sessionId, serverId: source.serverId, source: nativePlanTaskSource(request),
-        tasks: tasks ?? NO_TASKS, milestones, visible: source.kind === 'app' && presented && tasks !== null, answered,
+        tasks: tasks ?? NO_TASKS, milestones, changePlanId: request.id, visible: source.kind === 'app' && presented && tasks !== null, answered,
     });
     const occurrence = {
         sessionId: source.sessionId, serverId: source.serverId, requestId: request.id,
