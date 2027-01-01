@@ -58,6 +58,7 @@ type SignInOptions = OAuthOptions & Readonly<{
     credentialValues: Values;
     configurationSecrets: Values;
     entryDigest: string;
+    homeEntryDigest?: string;
     readRetainedResult(operationId: string): Promise<unknown>;
     openHomeCredential(reference: BrokerPermissionRefV1 & Readonly<{ entryDigest: string }>): Promise<{
         authenticationModeId: string; settings: BrokerScopedEntryHeaderV1['settings']; credentialValues: Values;
@@ -124,7 +125,7 @@ export function registerBrokerOAuth(app: FastifyInstance, store: Awaited<ReturnT
 
     async function openSignInMode(
         entry: NonNullable<Awaited<ReturnType<typeof readSignInEntry>>>,
-        actionId: BrokerSignInStartV1['actionId'], binding: JsonValue, signal: AbortSignal,
+        { actionId, homeEntryDigest }: BrokerSignInAttempt['admission'], binding: JsonValue, signal: AbortSignal,
     ) {
         const { scope } = entry;
         if (!('service' in scope.ref) || parseQualifiedPluginActionId(actionId)?.pluginId !== scope.ref.service.pluginId) return;
@@ -137,7 +138,7 @@ export function registerBrokerOAuth(app: FastifyInstance, store: Awaited<ReturnT
         const options: SignInOptions = {
             binding, owner: entry.owner, destination: scope.destination, configurationValues: scope.settings,
             credentialValues: credentials.credentialValues, configurationSecrets: credentials.configurationValues, http, signal,
-            entryDigest: entry.entryDigest,
+            entryDigest: entry.entryDigest, homeEntryDigest,
             readRetainedResult: settings.readRetainedResult,
             async openHomeCredential(reference) {
                 const admitted = await admitPrivateBrokerScopedPermission(store, {
@@ -162,7 +163,7 @@ export function registerBrokerOAuth(app: FastifyInstance, store: Awaited<ReturnT
         const callback = entry && resolveBrokerOAuthCallbackV1(baseUrl, entry.scope.destination);
         if (!entry || !fixed || !callback || !sameStrictJsonValue(fixed.binding, binding)) return brokerUnavailable();
         try {
-            const provider = await openSignInMode(entry, input.actionId, fixed.binding, signal);
+            const provider = await openSignInMode(entry, admission, fixed.binding, signal);
             if (!provider) return brokerUnavailable();
             const attemptDigest = randomBytes(32).toString('base64url');
             const returnValue = randomBytes(32).toString('base64url');
@@ -207,7 +208,7 @@ export function registerBrokerOAuth(app: FastifyInstance, store: Awaited<ReturnT
             const attemptKey = sealed.success && readBrokerEntryWrappingKey(settings, sealed.data.keyId);
             if (!fixed || !sealed.success || !attemptKey) return brokerUnavailable();
             const staged = await openBrokerEntrySecret(attemptKey, attemptContext(attempt.attemptDigest, stateDigest), sealed.data, stagedSignIn);
-            const provider = await openSignInMode(entry, attempt.admission.actionId, fixed.binding, signal);
+            const provider = await openSignInMode(entry, attempt.admission, fixed.binding, signal);
             if (!staged || !provider) return brokerUnavailable();
             const outcome = await provider.mode.complete({
                 ...provider.options, code, state, callbackUrl, pkceVerifier: staged.verifier,

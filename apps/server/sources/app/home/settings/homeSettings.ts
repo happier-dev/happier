@@ -514,7 +514,7 @@ async function writeHomeSettingsRevisionInTx(
 /** Project the public receipt of a Broker connect or withdrawal into Home settings. */
 export async function publishWorkosBrokerPlatformBindingInTx(
     tx: Tx, actorAccountId: string, change:
-        | { binding: WorkosBrokerPlatformBindingV1 }
+        | { binding: WorkosBrokerPlatformBindingV1; replaces?: string }
         | { withdrawn: Pick<WorkosBrokerPlatformBindingV1, 'homeId' | 'brokerId' | 'entryDigest'> },
 ): Promise<'applied' | 'forbidden' | 'revision_conflict'> {
     await lockHomeSettingsRowInTx(tx);
@@ -535,7 +535,10 @@ export async function publishWorkosBrokerPlatformBindingInTx(
     if ('binding' in change) {
         const { binding } = change;
         if (previous?.entryDigest === binding.entryDigest && previous.permissionDigest === binding.permissionDigest) return 'applied';
-        if (previous && previous.entryDigest !== binding.entryDigest) return 'revision_conflict';
+        if (change.replaces !== undefined || (previous && previous.entryDigest !== binding.entryDigest)) {
+            if (!previous || previous.entryDigest !== change.replaces || previous.permissionId !== binding.permissionId
+                || previous.permissionDigest !== binding.permissionDigest) return 'revision_conflict';
+        }
         values[HOME_WORKOS_BROKER_SETTING] = binding;
     } else {
         delete values[HOME_WORKOS_BROKER_SETTING];

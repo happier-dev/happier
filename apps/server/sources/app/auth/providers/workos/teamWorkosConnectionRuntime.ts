@@ -36,7 +36,6 @@ export function resolveWorkosBrokerSignInRuntime(input: Readonly<{
     const { brokerOrganization, brokerSignIn, organizationId, connectionId } = input.externalReference;
     const platform = input.platform.binding;
     if (!brokerOrganization || !brokerSignIn || !organizationId || !connectionId
-        || brokerOrganization.operatorEntryDigest !== platform.entryDigest
         || brokerOrganization.organizationId !== organizationId
         || brokerSignIn.binding.operatorEntryDigest !== brokerOrganization.operatorEntryDigest
         || brokerSignIn.binding.setupOperationId !== brokerOrganization.setupOperationId
@@ -53,6 +52,7 @@ export function resolveWorkosBrokerSignInRuntime(input: Readonly<{
             brokerId: platform.brokerId,
             owner: input.teamId === null ? { kind: "home" } : { kind: "team", teamId: input.teamId },
             entryDigest: brokerSignIn.entryDigest,
+            homeEntryDigest: platform.entryDigest,
             actionId: WORKOS_BROKER_ACTIONS.signIn,
             permission: { permissionId: brokerSignIn.permissionId, permissionDigest: brokerSignIn.permissionDigest },
             binding: brokerSignIn.binding,

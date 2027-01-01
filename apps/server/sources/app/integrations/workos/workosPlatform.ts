@@ -120,7 +120,7 @@ export function resolveWorkosPlatformRuntimeMetadata(
         if (!binding) return { available: false, code: 'workos_platform_unavailable', reason: 'not_configured' };
         return {
             available: true, mode: 'broker', clientId: binding.clientId, binding,
-            runtimeFingerprint: `workos-broker:v1:${binding.brokerId}:${binding.entryDigest}:${binding.permissionDigest}`,
+            runtimeFingerprint: `workos-broker:v1:${binding.brokerId}:${binding.permissionDigest}`,
         };
     }
     const { apiKey, clientId } = readWorkosPlatformCredentials(env);

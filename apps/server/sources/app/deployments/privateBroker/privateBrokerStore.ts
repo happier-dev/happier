@@ -112,12 +112,14 @@ export type BrokerCloudStartScope = Readonly<{
 type BrokerCloudStart = BrokerCloudStartScope & Readonly<{ retryOf?: string; retriedBy?: string }>;
 
 // OAuth and webhook standing pins follow activation. Rental control opts in separately.
-const followsReplacementPin = `(pin.target->>'oauth' IS NOT DISTINCT FROM 'replaced'
-    OR pin.scope->>'authenticationModeId' IS NOT DISTINCT FROM '${BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1}')`;
+const followsReplacementPin = (pin: 'pin' | 'permission_pin') => `(${pin}.target->>'oauth' IS NOT DISTINCT FROM 'replaced'
+    OR ${pin}.scope->>'authenticationModeId' IS NOT DISTINCT FROM '${BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1}')`;
+const resolvedEntryDigest = (pin: 'pin' | 'permission_pin') =>
+    `CASE WHEN ${followsReplacementPin(pin)} THEN COALESCE(${pin}.replaced_by_digest, ${pin}.entry_digest) ELSE ${pin}.entry_digest END`;
 const resolvedBrokerEntry = (standingRental = false, exactEntry = false) => `FROM broker_credential_binding AS pin
     JOIN broker_credential_binding AS live ON live.entry_digest = ${exactEntry ? 'pin.entry_digest' : standingRental
         ? 'COALESCE(pin.replaced_by_digest, pin.entry_digest)'
-        : `CASE WHEN ${followsReplacementPin} THEN COALESCE(pin.replaced_by_digest, pin.entry_digest) ELSE pin.entry_digest END`}`;
+        : resolvedEntryDigest('pin')}`;
 
 const credentialFailure = `CASE
     WHEN live.withdrawn AND live.scope->'ref' ? 'savedSecret' AND live.replaced_by_digest IS NOT NULL THEN 'broker_credential_replaced'
@@ -373,11 +375,12 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                     live.target->'installation' AS installation
                 ${resolvedBrokerEntry()}
                 JOIN broker_credential_binding AS permission ON permission.resource_id = $1
+                JOIN broker_credential_binding AS permission_pin ON permission_pin.entry_digest = permission.target->'permission'->>'entryDigest'
                 WHERE pin.entry_digest = $6 AND NOT permission.withdrawn AND NOT live.withdrawn
                     AND permission.scope->>'homeId' = $2 AND permission.scope->>'brokerId' = $3
                     AND permission.scope->'owner' = $4::jsonb AND permission.target->>'digest' = $5
                     AND live.scope->>'homeId' = $2 AND live.scope->>'brokerId' = $3 AND live.scope->'owner' = $4::jsonb
-                    AND permission.target->'permission'->>'entryDigest' = pin.entry_digest`,
+                    AND ${resolvedEntryDigest('permission_pin')} = live.entry_digest`,
             [`permission:${scope.permissionId}`, scope.homeId, scope.brokerId, scope.owner, scope.permissionDigest, scope.entryDigest]);
             return rows[0];
         },
@@ -684,7 +687,7 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                     SELECT live.resource_id, live.entry_digest,
                         live.withdrawn AND NOT ($3::text IS NULL AND (live.target ? 'accountCloseWithdrawal')) AS withdrawn,
                         pin.replaced_by_digest,
-                        CASE WHEN $3::text IS NULL AND NOT (${followsReplacementPin}) AND pin.replaced_by_digest IS NOT NULL
+                        CASE WHEN $3::text IS NULL AND NOT ${followsReplacementPin('pin')} AND pin.replaced_by_digest IS NOT NULL
                             THEN json_build_object('entryId', live.scope->>'entryId', 'entryDigest', live.entry_digest,
                                 'entryVersion', live.scope->'entryVersion') END AS replacement,
                         ($3::text IS NULL OR EXISTS (

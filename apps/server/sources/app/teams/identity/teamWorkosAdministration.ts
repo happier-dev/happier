@@ -418,7 +418,7 @@ async function openBrokerWorkosAdminPortal(
     const { request } = job.press;
     const stored = preflight.connection.externalReference;
     const link = stored.brokerOrganization;
-    if (stored.organizationId !== null && (!link || link.operatorEntryDigest !== binding.entryDigest)) {
+    if (stored.organizationId !== null && !link) {
         return { ok: false, error: 'workos_organization_mismatch' };
     }
     const owner = identityConnectionOwner(input.teamId);
@@ -434,8 +434,7 @@ async function openBrokerWorkosAdminPortal(
         || request.requester.accountId !== input.actorAccountId || request.schedulePermission
         || request.homeId !== binding.homeId || request.brokerId !== binding.brokerId
         || request.entries.length !== 1 || !entryDigest || request.actionId !== expectedAction
-        || (input.teamId === null && entryDigest !== binding.entryDigest)
-        || (link && entryDigest !== link.entryDigest)
+        || (link ? entryDigest !== link.entryDigest : input.teamId === null && entryDigest !== binding.entryDigest)
         || (continuingOrganization && (control.data.setupOperationId !== continuingOrganization.setupOperationId
             || control.data.organizationId !== continuingOrganization.organizationId))) {
         return { ok: false, error: 'identity_connection_invalid' };

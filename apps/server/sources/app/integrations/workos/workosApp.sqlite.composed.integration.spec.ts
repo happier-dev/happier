@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 
 import { ACCOUNT_ERASURE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasure';
 import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
-import { HOME_IDENTITY_ACTION_PATHS_V1 } from '@happier-dev/protocol/actions';
+import { HOME_IDENTITY_ACTION_PATHS_V1, TEAM_IDENTITY_ACTION_PATHS_V1 } from '@happier-dev/protocol/actions';
 import { BROKER_ENTRIES_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { HOME_BROKER_PERMISSIONS_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -26,6 +26,7 @@ import { createBrokerTestDatabase } from '@/app/deployments/privateBroker/privat
 import { createPrivateDeploymentBroker } from '@/app/deployments/privateBroker/privateDeploymentBroker';
 import { readHomeConfigEnv, setHomeSettings as saveHomeSettings } from '@/app/home/settings/homeSettings';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { registerTeamIdentityRoutes } from '@/app/teams/identity/registerTeamIdentityRoutes';
 import { db } from '@/storage/db';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
@@ -69,6 +70,7 @@ it.each(['remove connection', 'close connecting Account', 'omitted WorkOS projec
     const portalUrl = 'https://setup.workos.example/setup/private-capability';
     const apiKey = 'sk_test_workos_app_fixture';
     const newKey = 'sk_test_workos_replaced_fixture';
+    const nextKey = 'sk_test_workos_next_fixture';
     const refusedKey = 'sk_test_workos_bad_fixture';
     const clientId = 'client_workos_app';
     const displayName = 'Company sign-in';
@@ -76,6 +78,7 @@ it.each(['remove connection', 'close connecting Account', 'omitted WorkOS projec
     const home = await createLightSqliteHarness({ initAuth: true, initEncrypt: true, tempDirPrefix: 'broker-workos-app-', env: {
         HAPPIER_PUBLIC_SERVER_URL: homeOrigin,
         HAPPIER_WEBAPP_URL: appOrigin,
+        HAPPIER_FEATURE_TEAMS__ENABLED: '1',
         HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: brokerOrigin,
         HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: submitToken,
     } });
@@ -85,6 +88,7 @@ it.each(['remove connection', 'close connecting Account', 'omitted WorkOS projec
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         registerHomeSettingsRoutes(app, { authEmailDelivery: createDisabledAuthEmailDelivery() });
         registerHomeIdentityRoutes(app);
+        registerTeamIdentityRoutes(app);
         registerHomeBrokerRoutes(app);
         registerAccountErasureRoute(app);
         registerAuthEntryRoute(app, { isEmailDeliveryReady: () => false });
@@ -136,6 +140,8 @@ it.each(['remove connection', 'close connecting Account', 'omitted WorkOS projec
         const organizationId = 'org_workos_app';
         const workosConnectionId = 'conn_company';
         const alternateWorkosConnectionId = 'conn_alternate';
+        const teamOrganizations = new Map<string, { organizationId: string; connectionId: string }>();
+        let signingInTo = { organizationId, connectionId: workosConnectionId };
         const providerCalls: string[] = [];
         const observedKeys: string[] = [];
         let expectedKey = apiKey;
@@ -161,7 +167,7 @@ it.each(['remove connection', 'close connecting Account', 'omitted WorkOS projec
                     const presented = authorization?.replace(/^Bearer /u, '') ?? '';
                     observedKeys.push(presented);
                     if (presented === refusedKey) return Response.json({ message: 'Invalid API key' }, { status: 401 });
-                    expect(presented === newKey || presented === apiKey).toBe(true);
+                    expect([apiKey, newKey, nextKey]).toContain(presented);
                     return Response.json({ object: 'list', data: [], list_metadata: { before: null, after: null } });
                 }
                 if (path === '/sso/token' && method === 'POST') {
@@ -173,8 +179,10 @@ it.each(['remove connection', 'close connecting Account', 'omitted WorkOS projec
                     });
                     expect(createHash('sha256').update(form.get('code_verifier')!).digest('base64url')).toBe(browserCodeChallenge);
                     return Response.json({ access_token: providerAccessToken, profile: {
-                        id: providerProfileId, idp_id: 'idp_person', email: 'company-user@example.test',
-                        organization_id: organizationId, connection_id: workosConnectionId, connection_type: 'GenericSAML',
+                        id: providerProfileId, idp_id: 'idp_person',
+                        email: signingInTo.connectionId === workosConnectionId
+                            ? 'company-user@example.test' : signingInTo.connectionId + '@example.test',
+                        organization_id: signingInTo.organizationId, connection_id: signingInTo.connectionId, connection_type: 'GenericSAML',
                         first_name: 'Company', last_name: 'User',
                     } });
                 }
@@ -185,7 +193,18 @@ it.each(['remove connection', 'close connecting Account', 'omitted WorkOS projec
                         ? Response.json({ external_id: externalId, id: 'org_existing', name: 'Existing organization', domains: [] })
                         : Response.json({ message: 'not found' }, { status: 404 });
                 }
+                if (path.startsWith('/organizations/external_id/')) {
+                    expect(teamOrganizations.has(path.slice('/organizations/external_id/'.length))).toBe(true);
+                    return Response.json({ message: 'not found' }, { status: 404 });
+                }
                 if (path === '/connections' && method === 'GET') {
+                    const team = [...teamOrganizations.values()].find(team => team.organizationId === url.searchParams.get('organization_id'));
+                    if (team) {
+                        return Response.json({ object: 'list', data: [
+                            { object: 'connection', id: team.connectionId, organization_id: team.organizationId,
+                                name: 'Team SSO', connection_type: 'GenericSAML', state: 'active' },
+                        ], list_metadata: { before: null, after: null } });
+                    }
                     expect(url.searchParams.get('organization_id')).toBe(organizationId);
                     return Response.json({ object: 'list', data: [
                         ...(workosConnectionPresent ? [{ object: 'connection', id: workosConnectionId, organization_id: organizationId,
@@ -203,11 +222,14 @@ it.each(['remove connection', 'close connecting Account', 'omitted WorkOS projec
                 }
                 const body = await new Response(init?.body).json();
                 if (path === '/organizations' && method === 'POST') {
+                    const team = teamOrganizations.get(body.external_id);
+                    if (team) return Response.json({ ...body, id: team.organizationId, domains: [] }, { status: 201 });
                     expect(body).toMatchObject({ external_id: externalId, name: displayName });
                     return Response.json({ ...body, id: organizationId, domains: [] }, { status: 201 });
                 }
                 if (path === '/portal/generate_link') {
-                    expect(body).toMatchObject({ organization: organizationId, intent: 'sso' });
+                    expect([organizationId, ...[...teamOrganizations.values()].map(team => team.organizationId)]).toContain(body.organization);
+                    expect(body.intent).toBe('sso');
                     expect(new URL(body.return_url).origin).toBe(appOrigin);
                     return Response.json({ link: portalUrl });
                 }
@@ -232,7 +254,7 @@ it.each(['remove connection', 'close connecting Account', 'omitted WorkOS projec
         const portalPath = HOME_IDENTITY_ACTION_PATHS_V1['home.identity.workos.adminPortalLink.create'];
         const brokerPaths = new Set<string>([HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1]);
         const homePaths = new Set<string>([
-            ...brokerPaths, ...Object.values(HOME_IDENTITY_ACTION_PATHS_V1),
+            ...brokerPaths, ...Object.values(HOME_IDENTITY_ACTION_PATHS_V1), ...Object.values(TEAM_IDENTITY_ACTION_PATHS_V1),
             homeDomainActionPathForMethod('home.settings.get', 'POST'),
             homeDomainActionPathForMethod('home.settings.set', 'POST'),
         ]);
@@ -369,15 +391,15 @@ it.each(['remove connection', 'close connecting Account', 'omitted WorkOS projec
         if (!selected.ok) throw new Error('The App could not select the WorkOS connection');
         const providerId = selected.value.connection.provider.id;
         const homeCallback = `${homeOrigin}/v1/oauth/${providerId}/callback`;
-        async function returnFromWorkos(launchUrl: string) {
+        async function returnFromWorkos(launchUrl: string, callbackUrl = homeCallback) {
             const startUrl = new URL(launchUrl);
-            expect(startUrl.origin + startUrl.pathname).toBe(homeCallback);
+            expect(startUrl.origin + startUrl.pathname).toBe(callbackUrl);
             expect(startUrl.searchParams.get('browserStart')).toBeTruthy();
             const begin = await homeApi.inject({ method: 'GET', url: startUrl.pathname + startUrl.search });
             expect(begin.statusCode, begin.body).toBe(303);
             const providerStart = new URL(String(begin.headers.location));
             expect(providerStart.origin + providerStart.pathname).toBe('https://api.workos.com/sso/authorize');
-            expect(providerStart.searchParams.get('connection')).toBe(workosConnectionId);
+            expect(providerStart.searchParams.get('connection')).toBe(signingInTo.connectionId);
             expect(providerStart.searchParams.get('client_id')).toBe(clientId);
             expect(providerStart.searchParams.get('code_challenge_method')).toBe('S256');
             browserCodeChallenge = providerStart.searchParams.get('code_challenge');
@@ -400,7 +422,7 @@ it.each(['remove connection', 'close connecting Account', 'omitted WorkOS projec
             const brokerReturn = await privateApp.inject({ method: 'GET', url: providerCallback.pathname + providerCallback.search });
             expect(brokerReturn.statusCode, brokerReturn.body).toBe(303);
             const browserReturn = new URL(String(brokerReturn.headers.location));
-            expect(browserReturn.origin + browserReturn.pathname).toBe(homeCallback);
+            expect(browserReturn.origin + browserReturn.pathname).toBe(callbackUrl);
             expect([...browserReturn.searchParams.keys()]).toEqual(['attemptDigest']);
             const returnedAttempt = browserReturn.searchParams.get('attemptDigest');
             if (!returnedAttempt) throw new Error('The Broker did not return a continuation digest');
@@ -540,8 +562,102 @@ it.each(['remove connection', 'close connecting Account', 'omitted WorkOS projec
         if (ending === 'rotate and remove platform key') {
             if (saved.kind !== 'succeeded' || !saved.value.workosBroker?.binding) throw new Error('Expected a bound platform');
             const binding = saved.value.workosBroker.binding;
+            await db.homeGovernancePolicy.update({ where: { id: 'home' }, data: {
+                teamProviderPolicy: { v: 1, allowedTeamProviderKinds: ['workos_sso'], teamJitAllowed: true,
+                    approvedGitHubEnterpriseOrigins: [] },
+            } });
+            const teams = [];
+            for (const suffix of ['a', 'b']) {
+                const teamName = 'Team ' + suffix;
+                const { id: teamId } = await db.team.create({ data: { name: teamName, admissionMode: 'jit' } });
+                await db.teamMembership.create({ data: { teamId, accountId, role: 'owner' } });
+                const upstream = { organizationId: 'org_team_' + suffix, connectionId: 'conn_team_' + suffix };
+                teamOrganizations.set('happier:' + homeId + ':team:' + teamId, upstream);
+                const draft = await identity.execute('teams.identity.workos.connection.create', { v: 1, teamId, displayName: teamName });
+                if (!draft.ok) throw new Error(draft.failure.code);
+                const { connection: teamConnection } = draft.value;
+                const ref = { v: 1 as const, teamId, connectionId: teamConnection.id };
+                const portal = await identity.executeWorkosAdminPortal({ ...ref, intent: 'sso' }, {
+                    binding: teamConnection.workosBroker, displayName: teamName,
+                });
+                expect(portal).toEqual({ ok: true, value: { url: portalUrl } });
+                const readConnection = async () => {
+                    const listed = await identity.execute('teams.identity.connections.list', { v: 1, teamId });
+                    const current = listed.ok && listed.value.items.find(item => item.id === ref.connectionId);
+                    if (!current) throw new Error('Expected the Team connection');
+                    return current;
+                };
+                const linked = await readConnection();
+                const selected = await identity.execute('teams.identity.workos.connection.set', {
+                    ...ref, expectedRevision: linked.revision, workosConnectionId: upstream.connectionId,
+                }, { workosBinding: linked.workosBroker });
+                if (!selected.ok) throw new Error(selected.failure.code);
+                const { connection } = selected.value;
+                const callbackUrl = homeOrigin + '/v1/oauth/' + connection.provider.id + '/callback';
+                const started = await identity.execute('teams.identity.connections.test.start', {
+                    ...ref, expectedRevision: connection.revision,
+                });
+                if (!started.ok) throw new Error(started.failure.code);
+                signingInTo = upstream;
+                const attempt = await returnFromWorkos(started.value.authorizeUrl, callbackUrl);
+                const callback = await homeApi.inject({ method: 'GET', url: attempt.callbackPath, headers: { cookie: attempt.browserCookie } });
+                const resultHandle = new URL(String(callback.headers.location)).searchParams.get('resultHandle');
+                if (!resultHandle) throw new Error('Expected a verified Team sign-in');
+                await expect(identity.execute('teams.identity.connections.test.consume', { ...ref, resultHandle }))
+                    .resolves.toMatchObject({ ok: true });
+                const enabled = await identity.execute('teams.identity.connections.enable', {
+                    ...ref, expectedRevision: (await readConnection()).revision,
+                });
+                expect(enabled).toMatchObject({ ok: true, value: { connection: { enabled: true } } });
+                await db.team.update({ where: { id: teamId }, data: {
+                    authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'team_connection', connectionId: ref.connectionId }] },
+                } });
+                teams.push({ ref, providerId: connection.provider.id, callbackUrl, upstream, secret: randomBytes(32),
+                    userId: undefined as string | undefined, username: 'team-user-' + suffix });
+            }
+            signingInTo = { organizationId, connectionId: workosConnectionId };
+
+            const beginTeamSignIn = (team: (typeof teams)[number], teamProof: string) => {
+                const query = new URLSearchParams({
+                    mode: 'keyed', purpose: 'team_admission', origin: 'team', teamId: team.ref.teamId,
+                    connectionId: team.ref.connectionId, publicKey: encodeBase64(deriveAccountSigningPublicKey(team.secret)),
+                    proofHash: createHash('sha256').update(teamProof).digest('hex'),
+                });
+                return requestHome('/v1/auth/external/' + team.providerId + '/params?' + query);
+            };
+            const verifyTeamSignIn = async () => {
+                for (const team of teams) {
+                    const teamProof = randomBytes(32).toString('base64url');
+                    const start = await beginTeamSignIn(team, teamProof);
+                    const startResult = await start.json();
+                    expect(start.status, JSON.stringify(startResult)).toBe(200);
+                    signingInTo = team.upstream;
+                    const attempt = await returnFromWorkos(startResult.url, team.callbackUrl);
+                    const callback = await homeApi.inject({ method: 'GET', url: attempt.callbackPath, headers: { cookie: attempt.browserCookie } });
+                    const location = new URL(String(callback.headers.location));
+                    const pending = location.searchParams.get('pending');
+                    if (!pending) throw new Error('Team sign-in failed: ' + location.searchParams.get('error'));
+                    const finalized = await finalizeKeyedExternalOAuth({
+                        providerId: team.providerId, pending: { pending, proof: teamProof, username: team.username }, secret: team.secret,
+                        expectedAudience: { origin: homeOrigin, serverIdentityId: homeId }, credentialKind: 'account',
+                        bootstrapping: true, request: requestHome, ownsCustody: async () => true,
+                    });
+                    const result = await finalized.json();
+                    expect(finalized.status, JSON.stringify(result.error)).toBe(200);
+                    const session = await auth.verifyToken(result.token);
+                    if (!session) throw new Error('Expected a Team session');
+                    if (team.userId) expect(session.userId).toBe(team.userId);
+                    team.userId = session.userId;
+                    await expect(db.teamMembership.findFirst({
+                        where: { teamId: team.ref.teamId, accountId: session.userId },
+                    })).resolves.toMatchObject({ status: 'active' });
+                }
+                signingInTo = { organizationId, connectionId: workosConnectionId };
+            };
+
+            let currentSettings = saved.value;
             const update = (replacement: string, requestedClientId = clientId) => setHomeSettings({
-                scope, currentSettings: saved.value, expectedRevision: saved.value.revision,
+                scope, currentSettings, expectedRevision: currentSettings.revision,
                 values: { WORKOS_CLIENT_ID: requestedClientId }, secrets: { WORKOS_API_KEY: { replace: replacement } },
             });
             const keyRows = async () => (await storage.database.query<{ entry_digest: string; sealed: boolean }>(
@@ -560,11 +676,18 @@ it.each(['remove connection', 'close connecting Account', 'omitted WorkOS projec
             await returnFromWorkos((await beginCompanySignIn(signingSecret, proof)).url);
             expect(observedKeys.at(-1)).toBe(apiKey);
 
+            await verifyTeamSignIn();
             lostReplacementAnswer = true;
             const lost = await update(newKey).catch(() => null);
             expect(lost?.kind ?? 'no answer').not.toBe('succeeded');
             expect(lostReplacementAnswer).toBe(false);
-            expect(await update(newKey)).toMatchObject({ kind: 'succeeded', value: { workosBroker: { binding } } });
+            const rotated = await update(newKey);
+            expect(rotated).toMatchObject({ kind: 'succeeded', value: { workosBroker: { binding: {
+                ...binding, entryDigest: expect.not.stringMatching(binding.entryDigest),
+            } } } });
+            if (rotated.kind !== 'succeeded' || !rotated.value.workosBroker?.binding) throw new Error('Expected the first replacement');
+            const firstReplacement = rotated.value.workosBroker.binding;
+            currentSettings = rotated.value;
             expect((await keyRows()).filter(row => row.sealed)).toHaveLength(1);
             expect(await keyRows()).toContainEqual({ entry_digest: binding.entryDigest, sealed: false });
             expectedKey = newKey;
@@ -582,7 +705,29 @@ it.each(['remove connection', 'close connecting Account', 'omitted WorkOS projec
             await expect(auth.verifyToken(nextSession.token)).resolves.toMatchObject({ userId: member.userId });
             expect(observedKeys.slice(afterReplacement)).toEqual([newKey]);
 
-            const cleared = await setHomeSettings({ scope, currentSettings: saved.value, expectedRevision: saved.value.revision,
+            const pinnedLinks = await db.teamIdentityConnection.findMany({
+                where: { id: { in: [company.id, ...teams.map(team => team.ref.connectionId)] } },
+                orderBy: { id: 'asc' }, select: { externalReference: true },
+            });
+            await verifyTeamSignIn();
+            const twice = await update(nextKey);
+            expect(twice).toMatchObject({ kind: 'succeeded', value: { workosBroker: { binding: {
+                ...binding, entryDigest: expect.not.stringMatching(firstReplacement.entryDigest),
+            } } } });
+            if (twice.kind !== 'succeeded' || !twice.value.workosBroker?.binding) throw new Error('Expected the second replacement');
+            const latest = twice.value.workosBroker.binding;
+            expect((await keyRows()).filter(row => row.sealed)).toEqual([{ entry_digest: latest.entryDigest, sealed: true }]);
+            expectedKey = nextKey;
+            await verifyTeamSignIn();
+            const second = await returnFromWorkos((await beginCompanySignIn(signingSecret, proof)).url);
+            const secondCallback = await homeApi.inject({ method: 'GET', url: second.callbackPath, headers: { cookie: second.browserCookie } });
+            expect(new URL(String(secondCallback.headers.location)).searchParams.get('pending')).toBeTruthy();
+            await expect(db.teamIdentityConnection.findMany({
+                where: { id: { in: [company.id, ...teams.map(team => team.ref.connectionId)] } },
+                orderBy: { id: 'asc' }, select: { externalReference: true },
+            })).resolves.toEqual(pinnedLinks);
+
+            const cleared = await setHomeSettings({ scope, currentSettings: twice.value, expectedRevision: twice.value.revision,
                 values: { WORKOS_CLIENT_ID: null }, secrets: { WORKOS_API_KEY: { clear: true } },
             });
             expect(cleared).toMatchObject({ kind: 'succeeded', value: { workosBroker: { binding: null } } });
@@ -590,17 +735,35 @@ it.each(['remove connection', 'close connecting Account', 'omitted WorkOS projec
             const afterClear = await identity.execute('teams.identity.connections.list', { v: 1, teamId: null });
             expect(afterClear).toMatchObject({ ok: true, value: { items: expect.arrayContaining([expect.objectContaining({ id: company.id })]) } });
             const beforeRefusal = observedKeys.length;
-            await expect(beginCompanySignIn(signingSecret, proof)).rejects.toThrow();
+            const beginForStatus = async () => homeApi.inject({
+                method: 'GET', url: '/v1/auth/external/' + providerId + '/params?' + new URLSearchParams({
+                    publicKey: encodeBase64(deriveAccountSigningPublicKey(signingSecret)),
+                    proofHash: createHash('sha256').update(proof).digest('hex'),
+                }),
+            });
+            expect((await beginForStatus()).json()).toMatchObject({ error: 'unsupported-provider' });
+            for (const team of teams) {
+                const refused = await beginTeamSignIn(team, randomBytes(32).toString('base64url'));
+                expect(await refused.json()).toMatchObject({ error: 'unsupported-provider' });
+            }
             expect(observedKeys).toHaveLength(beforeRefusal);
             const fresh = await setHomeSettings({ scope,
                 expectedRevision: cleared.kind === 'succeeded' ? cleared.value.revision : saved.value.revision,
                 currentSettings: cleared.kind === 'succeeded' ? cleared.value : saved.value,
-                values: { WORKOS_CLIENT_ID: 'client_different' }, secrets: { WORKOS_API_KEY: { replace: newKey } },
+                values: { WORKOS_CLIENT_ID: clientId }, secrets: { WORKOS_API_KEY: { replace: newKey } },
             });
             expect(fresh).toMatchObject({ kind: 'succeeded', value: { workosBroker: { binding: {
-                clientId: 'client_different', entryDigest: expect.not.stringMatching(binding.entryDigest),
+                clientId, entryDigest: expect.not.stringMatching(latest.entryDigest),
             } } } });
-            expect(JSON.stringify(homeMessages).includes(newKey)).toBe(false);
+            const beforeForeign = observedKeys.length;
+            expect((await beginForStatus()).json()).toMatchObject({ error: 'workos_platform_unavailable' });
+            for (const team of teams) {
+                const refused = await beginTeamSignIn(team, randomBytes(32).toString('base64url'));
+                expect(await refused.json()).toMatchObject({ error: 'workos_platform_unavailable' });
+            }
+            expect(observedKeys).toHaveLength(beforeForeign);
+            expect(JSON.stringify(homeMessages)).not.toContain(newKey);
+            expect(JSON.stringify(homeMessages)).not.toContain(nextKey);
             return;
         }
         if (ending === 'close connecting Account') {

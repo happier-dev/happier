@@ -57,6 +57,7 @@ export const BrokerSignInRequestV1Schema = lazyZodSchema(() => z.discriminatedUn
     z.extend(BrokerScopedAddressV1Schema, {
         kind: z.literal('signIn.start'), entryDigest: brokerDigestSchemaV1, actionId: QualifiedPluginActionIdSchema,
         permission: BrokerPermissionRefV1Schema, binding: StrictJsonValueSchema,
+        homeEntryDigest: z.optional(brokerDigestSchemaV1),
     }),
     z.strictObject({
         ...brokerScopeFieldsV1(), kind: z.literal('signIn.read'), attemptDigest: brokerDigestSchemaV1,

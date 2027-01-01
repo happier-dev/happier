@@ -47,6 +47,12 @@ export const WORKOS_BROKER_HOME_PERMISSION_ACTIONS = Object.freeze([
     WORKOS_BROKER_ACTIONS.signIn,
 ].sort());
 
+export const WorkosBrokerPlatformConnectInputV1Schema = lazyZodSchema(() => z.strictObject({
+    owner: z.strictObject({ kind: z.literal('home') }),
+    ...BrokerPermissionRefV1Schema.shape,
+    replaces: z.optional(BrokerPressV1Schema.shape.inputDigest),
+}));
+
 export const WorkosBrokerPlatformBindingV1Schema = lazyZodSchema(() => z.strictObject({
     ...BrokerPermissionRefV1Schema.shape,
     homeId: BrokerScopedAddressV1Schema.shape.homeId,
@@ -77,6 +83,7 @@ export const WorkosBrokerConnectionV1Schema = lazyZodSchema(() => z.strictObject
     owner: BrokerScopedAddressV1Schema.shape.owner,
     organization: z.nullable(WorkosBrokerOrganizationLinkV1Schema),
     entryDigest: z.optional(BrokerPressV1Schema.shape.inputDigest),
+    operatorEntryDigest: z.optional(BrokerPressV1Schema.shape.inputDigest),
     webappBaseUrl: z.url(),
     signInReturnUrl: z.optional(z.url({ protocol: /^https$/ })),
 }));

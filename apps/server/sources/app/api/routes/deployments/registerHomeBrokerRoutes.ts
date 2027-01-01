@@ -53,7 +53,7 @@ import { registerHostedRepositoryWebhook, stageHostedRepositoryWebhook, retireHo
 
 import type { FastifyRequest } from 'fastify';
 import type { Fastify } from '@/app/api/types';
-import { isWorkosBrokerAdministrationAction, WORKOS_BROKER_ACTIONS, WorkosBrokerPlatformBindingV1Schema } from '@happier-dev/protocol/teams';
+import { isWorkosBrokerAdministrationAction, WORKOS_BROKER_ACTIONS, WorkosBrokerPlatformBindingV1Schema, WorkosBrokerPlatformConnectInputV1Schema } from '@happier-dev/protocol/teams';
 import { publishWorkosBrokerPlatformBindingInTx } from '@/app/home/settings/homeSettings';
 import { authorizeTeamIdentityAdministrationInTx } from '@/app/teams/identity/teamIdentityAdministrationAuthority';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
@@ -347,8 +347,11 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
             if (response.status !== 200) return response;
             const envelope = BrokerJobSuccessV1Schema.safeParse(response.body);
             const binding = WorkosBrokerPlatformBindingV1Schema.safeParse(envelope.success ? envelope.data.result : undefined);
-            if (!binding.success) return { status: 503, body: brokerUnavailable() };
-            const status = await inTx(tx => publishWorkosBrokerPlatformBindingInTx(tx, body.press.request.requester.accountId, { binding: binding.data }));
+            const connect = WorkosBrokerPlatformConnectInputV1Schema.safeParse(body.input);
+            if (!binding.success || !connect.success) return { status: 503, body: brokerUnavailable() };
+            const status = await inTx(tx => publishWorkosBrokerPlatformBindingInTx(tx, body.press.request.requester.accountId, {
+                binding: binding.data, replaces: connect.data.replaces,
+            }));
             if (status === 'applied') return response;
             return { status: status === 'forbidden' ? 403 : 409, body: brokerFailure(
                 status === 'forbidden' ? 'broker_signer_unavailable' : 'revision_conflict',
