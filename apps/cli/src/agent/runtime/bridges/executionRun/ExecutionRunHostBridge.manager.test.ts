@@ -638,7 +638,8 @@ function createExecutionRunManager(
   return new ExecutionRunManager({
     ...bridgeOptions,
     // Account preference transport is the external boundary; this fixture chooses Important.
-    resolveRunReportPolicy: bridgeOptions.resolveRunReportPolicy ?? (async () => ({ preset: 'important' })),
+    resolveRunReportPolicy: 'resolveRunReportPolicy' in bridgeOptions
+      ? bridgeOptions.resolveRunReportPolicy : async () => ({ preset: 'important' }),
     reviewComments: bridgeOptions.reviewComments ?? createReviewRunCommentService({
       cwd: defaultExecutionRunManagerTestCwd,
       scope: { workspace: { machineId: 'manager-fixture-machine', path: defaultExecutionRunManagerTestCwd } },
@@ -4807,6 +4808,32 @@ describe('ExecutionRunManager (long-lived runs)', () => {
         code: 'execution_run_not_allowed',
       });
       expect(resolveRunReportPolicy).toHaveBeenCalledTimes(1);
+    } finally {
+      await manager.dispose();
+    }
+  });
+
+  it('starts a reporting Run where the host cannot read Account preferences', async () => {
+    const manager = createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: process.cwd(),
+      createRuntime: () => createPromptEchoResumeRuntime(),
+      sendAcp: async () => {},
+      resolveRunReportPolicy: undefined,
+    });
+    try {
+      await expect(manager.start({
+        sessionId: 'parent_session_1',
+        intent: 'voice_agent',
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        permissionMode: 'read_only',
+        retentionPolicy: 'resumable',
+        runClass: 'long_lived',
+        ioMode: 'streaming',
+        chatModelId: 'chat',
+        commitModelId: 'commit',
+        notifyParentOnCompletion: true,
+      })).resolves.toMatchObject({ runId: expect.any(String) });
     } finally {
       await manager.dispose();
     }

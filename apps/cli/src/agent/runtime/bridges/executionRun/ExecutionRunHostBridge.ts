@@ -5588,13 +5588,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         if (this.resolveRunReportPolicy) {
           // A failed fresh read cannot inherit a predecessor default.
           preparedParams = { ...preparedParams, runReportPolicy: FollowPolicyV1Schema.parse(await this.resolveRunReportPolicy(params.signal)) };
-        } else if (appliedSessionSelection?.teamCredentialModel?.deliveryMode === 'brokered'
-          || (preparedParams.requesterReviewPorts && preparedParams.installedReviewCustody === 'refused'
-            && preparedParams.requesterExecutionAuthorization?.binding.restrictedTarget === true)) {
-          // A scoped start can report to its Session without opening Account preferences.
-          preparedParams = { ...preparedParams, runReportPolicy: DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1.runReportPolicy };
         } else {
-          throw createExecutionRunCodedError('execution_run_not_allowed', 'Run report preferences are unavailable');
+          // A Session host without Account preference access uses the built-in report policy.
+          preparedParams = { ...preparedParams, runReportPolicy: DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1.runReportPolicy };
         }
       }
       const { secretReferenceOverlay, requiredMachineSecretNames } = preparedParams;
