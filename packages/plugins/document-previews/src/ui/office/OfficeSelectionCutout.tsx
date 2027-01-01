@@ -26,28 +26,36 @@ export function OfficeSelectionCutout({ value }: Readonly<{ value: OfficeSelecti
             <DocumentText numberOfLines={3} style={{ fontFamily: documentFace, fontSize: 13, lineHeight: 18, color: colors.text }}>{words}</DocumentText>
         </View> : null;
     }
-    // One line per row of the sheet; several pointed cells of a row stand side by side.
-    const rows = new Map<string, { name: string; texts: string[] }>();
+    // One line per row of the sheet; the pointed columns stand side by side, each as wide as its widest value.
+    const rows = new Map<string, { name: string; texts: Map<string, string> }>();
+    const columns = new Set<string>();
     for (const cell of value.cells) {
         const row = cell.ref.replace(/^[A-Za-z]+/u, '');
-        const line = rows.get(row) ?? { name: cell.name ?? cell.ref, texts: [] };
-        line.texts.push(cell.text ?? (cell.value === null ? '' : String(cell.value)));
+        const column = cell.ref.slice(0, -row.length);
+        const line = rows.get(row) ?? { name: cell.name ?? cell.ref, texts: new Map() };
+        line.texts.set(column, cell.text ?? (cell.value === null ? '' : String(cell.value)));
         rows.set(row, line);
+        columns.add(column);
     }
     const lines = [...rows.entries()];
     const more = lines.length - shownRows;
+    const shown = lines.slice(0, more === 1 ? shownRows + 1 : shownRows);
+    const shownColumns = [...columns].sort((a, b) => a.length - b.length || (a < b ? -1 : 1)).slice(0, 3);
+    const cellStyle = { minHeight: 21, justifyContent: 'center', paddingHorizontal: 9, borderTopWidth: 1, borderTopColor: colors.divider } as const;
     return <View testID="office-attachment" style={{ maxWidth: 280 }}>
-        {lines.slice(0, more === 1 ? shownRows + 1 : shownRows).map(([row, line]) => (
-            <View key={row} style={{ flexDirection: 'row', alignItems: 'stretch', minHeight: 21, borderTopWidth: 1, borderTopColor: colors.divider }}>
-                <View style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, justifyContent: 'center', paddingHorizontal: 9 }}>
+        <View style={{ flexDirection: 'row' }}>
+            <View style={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+                {shown.map(([row, line]) => <View key={row} style={cellStyle}>
                     <Text variant="meta" tone="secondary" numberOfLines={1} value={line.name} />
-                </View>
-                {line.texts.slice(0, 3).map((text, index) => <View key={index} style={{ justifyContent: 'center', alignItems: 'flex-end', paddingHorizontal: 9, borderLeftWidth: 1, borderLeftColor: colors.divider, position: 'relative' }}>
-                    <View style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.focus, opacity: 0.09 }} />
-                    <Text variant="meta" emphasis="semiBold" numberOfLines={1} value={text} />
                 </View>)}
             </View>
-        ))}
+            {shownColumns.map(column => <View key={column} style={{ borderLeftWidth: 1, borderLeftColor: colors.divider, position: 'relative' }}>
+                <View style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.focus, opacity: 0.09 }} />
+                {shown.map(([row, line]) => <View key={row} style={{ ...cellStyle, alignItems: 'flex-end' }}>
+                    <Text variant="meta" emphasis="semiBold" numberOfLines={1} value={line.texts.get(column) ?? ''} />
+                </View>)}
+            </View>)}
+        </View>
         {more > 1 ? <View style={{ borderTopWidth: 1, borderTopColor: colors.divider, paddingHorizontal: 9, paddingTop: 3, paddingBottom: 5 }}>
             <Text variant="meta" tone="secondary" value={copy('officePage.moreRows', { count: more })} />
         </View> : null}

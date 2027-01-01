@@ -155,8 +155,9 @@ test.each([['held by one cell', (bytes: Uint8Array) => bytes], ['held by two cel
 test('a finger pulls the corner of the selected cells, also past the edge, and scrolls the sheet everywhere else', async () => {
     await withWorkbook(await readFile(workbook), `
         window.said = [];
+        window.cells = null;
         window.unselect = () => office.clearSelection();
-        office.onSelect(value => { window.said.push(value ? value.place.range : null); });`, async page => {
+        office.onSelect(value => { window.said.push(value ? value.place.range : null); window.cells = value?.cells?.map(cell => cell.ref + ' ' + cell.text) ?? null; });`, async page => {
         await page.setViewportSize({ width: 390, height: 844 });
         const viewer = page.locator('#workbook');
         const picked = () => page.evaluate(() => (window as unknown as { said: (string | null)[] }).said.at(-1) ?? null);
@@ -226,11 +227,13 @@ test('a finger pulls the corner of the selected cells, also past the edge, and s
         const range = await expect.poll(picked).toMatch(/^B4:B\d+$/).then(picked);
         expect(Number(range!.slice(4))).toBeGreaterThanOrEqual(9);
 
-        // Taken back, no frame stays; the very same cell can be pointed at again.
+        // Taken back, no frame stays; the very same cell can be pointed at again, and its value comes along again.
         await toTop();
+        const cells = () => page.evaluate(() => (window as unknown as { cells: string[] | null }).cells);
         for (let time = 0; time < 2; time += 1) {
             await page.touchscreen.tap(b, await rowMiddle(4));
             await expect.poll(picked).toBe('B4');
+            await expect.poll(cells).toEqual([expect.stringMatching(/^B4 .*14/u)]);
             await page.evaluate(() => (window as unknown as { unselect: () => void }).unselect());
             await expect.poll(picked).toBeNull();
             expect(await corner('end').count()).toBe(0);

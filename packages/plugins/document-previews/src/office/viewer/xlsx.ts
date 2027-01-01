@@ -227,6 +227,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         if (changed) {
             selectionKey = key;
             selectionCells = undefined;
+            // The same cells pointed at again are read again.
+            pendingSelection = undefined;
         }
         if (changed || JSON.stringify(selectionGeometry) !== JSON.stringify(next)) {
             selectionGeometry = next;
