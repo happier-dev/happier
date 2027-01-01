@@ -48,7 +48,8 @@ afterEach(async () => {
     storage.setState(storage.getInitialState(), true);
 });
 
-async function mountTasksWithHomeFailure(failure?: 403 | 503 | 'disconnect' | Promise<void>) {
+async function mountTasksWithHomeFailure(failure?: 403 | 503 | 'disconnect' | Promise<void>,
+    originProbe?: { module: typeof tasksModule; installReads: (manifest: import('@happier-dev/protocol/plugins/manifest').ParsedPluginManifestV2) => void }) {
     const { Platform } = await import('react-native');
     const previousPlatform = Platform.OS;
     Object.assign(Platform, { OS: 'ios' });
@@ -76,6 +77,7 @@ async function mountTasksWithHomeFailure(failure?: 403 | 503 | 'disconnect' | Pr
     const availability = readPluginAccountAvailability(scope);
     const selected = await availability.ensureCurrentAccountExecution(declaration.pluginId);
     if (selected.kind !== 'available') throw new Error(`Tasks Account admission failed: ${selected.code}`);
+    originProbe?.installReads(selected.manifest);
     const projection = availability.readAccountUiProjection();
     expect(projection).not.toBeNull();
     const accountExecutionOrigin = { ...scope, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody };
@@ -87,6 +89,7 @@ async function mountTasksWithHomeFailure(failure?: 403 | 503 | 'disconnect' | Pr
         serverId: scope.serverId, accountLifetime: lifetime, accountExecutionOrigin, occurrenceId: selected.custodyId,
         pluginUiProjection: projection, resolveContributedAction: createPluginUiProjectedActionResolver(projection?.actionsById),
         interactionEnabled: true, daemonInteractionEnabled: false,
+        ...(originProbe ? { resourceContext: { kind: 'surface', mountInstanceKey: surfaceId, target } as const } : {}),
     }, binding: { executeHostAction: scopedHomeActionExecutor(scope) } });
     onTestFinished(controller.dispose);
     const { INTERNAL_TASK_DESCRIPTOR_V1 } =
@@ -140,24 +143,24 @@ async function mountTasksWithHomeFailure(failure?: 403 | 503 | 'disconnect' | Pr
     }
     const dataClient = createPluginUiDataClient({ pluginId: declaration.pluginId, accountLifetime: lifetime,
         readAvailability: () => readPluginAccountAvailability(scope) });
-    const page = (active: boolean) => (
+    const page = (active: boolean, open = true) => (
         <AppShellPluginUiProjectionProvider>
-            <PluginReactNativeSurface surfaceId={surfaceId} decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
-                renderContext={active ? activeContext : inactiveContext} module={tasksModule}
+            {open ? <PluginReactNativeSurface surfaceId={surfaceId} decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
+                renderContext={active ? activeContext : inactiveContext} module={originProbe?.module ?? tasksModule}
                 privateHostBindings={{ accountLifetime: lifetime, presentationActive: active, ephemeralSharedScope,
-                    dataClient: failure === undefined ? dataClient : undefined }} />
+                    dataClient: failure === undefined && !originProbe ? dataClient : undefined }} /> : null}
         </AppShellPluginUiProjectionProvider>
     );
     const screen = await renderMountedCurrentUiContext(page(true));
     unmount = screen.unmount;
-    const setFocus = async (active: boolean) => { await screen.update(<>{page(active)}</>); };
+    const setFocus = async (active: boolean) => { await screen.update(page(active)); };
     const diagnostic = () => JSON.stringify({
         codes: screen.tree.root.findAll(node => typeof node.props.diagnosticCode === 'string').map(node => node.props.diagnosticCode),
         requests: account.home.requests.map(request => request.path),
     });
     const retry = () => screen.tree.root.findAll(node => node.props.title === 'Retry' && node.props.variant === 'secondary'
         && typeof node.props.onPress === 'function').at(-1);
-    const setPageOpen = async (open: boolean) => { await screen.update(<>{open ? page(true) : null}</>); };
+    const setPageOpen = async (open: boolean) => { await screen.update(page(true, open)); };
     return { screen, failedHomeRead, query, retry, setFocus, diagnostic, setPageOpen, accountId: scope.accountId };
 }
 
@@ -386,4 +389,78 @@ it('shows another client’s saved plan while Tasks is open and after leaving, w
     heldList.resolve();
     await setPageOpen(true);
     await waitForHomeGovernance(() => expect(screen.getTextContent(), diagnostic()).toContain('Saved just before leaving'));
+});
+
+
+const originFailure = 'Couldn’t read where this came from.';
+
+it.each(['remount', 'supersede', 'failed Home'] as const)('handles Home read outcomes in mounted Task origin (%s)', async mode => {
+    const { defineUiSurface } = await import('@happier-dev/plugin-ui');
+    const { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } = await import('@happier-dev/triage-protocol/v1');
+    const { TriageTaskOrigin } = await import('../../../../../../../packages/plugins/triage/src/ui/detail/taskOrigin');
+    const { PluginCollectionContractReadRequestV1Schema, PluginCollectionGetRequestV1Schema, PluginCollectionGetResultV1Schema,
+        normalizePluginAccountCollectionContractsV1 } =
+        await import('@happier-dev/protocol/plugins/data/collectionsV1');
+    const { encodePluginCollectionLogicalValueV1 } = await import('@happier-dev/protocol/plugins/data/collectionLogicalCodecV1');
+    const { compilePluginJsonSchema, isValidPluginJsonSchemaValue } = await import('@happier-dev/plugin-sdk/manifest');
+    const { abortServerFetches } = await import('@/sync/http/client');
+    const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-origin-probe') };
+    const first = Promise.withResolvers<void>();
+    let originalSignal: AbortSignal | undefined;
+    let reads = 0;
+    const { screen, diagnostic, setPageOpen } = await mountTasksWithHomeFailure(undefined, {
+        module: { renderSurface: defineUiSurface(() => <TriageTaskOrigin entryRef={entryRef} />) },
+        installReads(manifest) {
+            const contract = normalizePluginAccountCollectionContractsV1({ pluginId: manifest.id,
+                contributions: manifest.contributes.accountCollections })
+                .find(item => item.collectionId === 'user-marks')!;
+            account.home.answer(account.serverId, 'POST /v1/plugins/data/contract', { select: body => {
+                const { ref } = PluginCollectionContractReadRequestV1Schema.parse(body);
+                expect(ref).toMatchObject({ pluginId: contract.pluginId, collectionId: contract.collectionId });
+                return { body: { access: 'writable', contract } };
+            } });
+            const validate = compilePluginJsonSchema(contract.schema);
+            account.home.answer(account.serverId, 'POST /v1/plugins/data/get', { select: (body, { signal }) => {
+                const request = PluginCollectionGetRequestV1Schema.parse(body);
+                expect(request.collectionId).toBe(contract.collectionId);
+                const row = encodePluginCollectionLogicalValueV1({ contract, value: {
+                    markTag: request.rowId, pinned: false, markedAtMs: 1, entryRef,
+                    displayAtMark: { title: 'The Task', scopeLabel: 'Tasks' },
+                    originError: { entryRef: { ...entryRef, entryId: 'original-error' },
+                        display: { title: 'Origin before the cut', scopeLabel: 'Tasks' } },
+                }, isValidLogicalValue: value => isValidPluginJsonSchemaValue(validate, value),
+                    encryptionMode: 'plain', material: null, writePolicy: null, randomBytes: length => new Uint8Array(length) });
+                if (row.status !== 'encoded') throw new Error(`Invalid Home fixture: ${row.reason}`);
+                const answer = { body: PluginCollectionGetResultV1Schema.parse({
+                    row: { rowId: row.rowId, content: row.content, projection: row.projection, revision: 1 },
+                    absenceEpoch: 0,
+                }) };
+                reads += 1;
+                if (mode === 'failed Home') return { status: 503, body: { error: 'collection_unavailable' } };
+                if (reads !== 1) return answer;
+                originalSignal = signal ?? undefined;
+                return { ...answer, respondAfter: first.promise };
+            } });
+        },
+    });
+    try {
+        if (mode === 'failed Home') {
+            await waitForHomeGovernance(() => expect(screen.getTextContent(), diagnostic()).toContain(originFailure));
+            expect(reads).toBe(1);
+            return;
+        }
+        await waitForHomeGovernance(() => expect(originalSignal, diagnostic() + screen.getTextContent()).toBeDefined());
+        if (mode === 'remount') {
+            await setPageOpen(false);
+            expect(originalSignal?.aborted).toBe(true);
+            await setPageOpen(true);
+            await waitForHomeGovernance(() => expect(screen.getTextContent(), diagnostic()).toContain('Origin before the cut'));
+            expect(reads).toBe(2);
+        } else {
+            await act(async () => { abortServerFetches('manual-retry', { readOnly: true }); });
+            expect(originalSignal?.aborted).toBe(true);
+            expect(reads).toBe(1);
+        }
+        expect(screen.getTextContent()).not.toContain(originFailure);
+    } finally { first.resolve(); }
 });

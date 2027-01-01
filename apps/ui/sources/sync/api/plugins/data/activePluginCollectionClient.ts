@@ -31,7 +31,7 @@ import { isResourceDataKeyAuthoredByAccount } from '@/sync/encryption/resourceDa
 import { fetchAccountEncryptionIdentity, invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import { bufferResponse } from '@/sync/http/bufferResponse';
-import { readHomeTransportFailure } from '@/sync/http/client';
+import { readHomeTransportFailure, ServerFetchReadSupersededError } from '@/sync/http/client';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
@@ -630,15 +630,14 @@ export async function requestCollectionOperation(input: Readonly<{
             invalidateAccountEncryptionModeCache({ serverId: input.operation.authority.scope.serverId });
         }
         return { status: 'response', ok: response.ok, httpStatus: response.httpStatus, body };
-    } catch {
+    } catch (error) {
         // An interrupted mutation stays outcome-unknown: cancelling the request
         // cannot establish that the server did not apply it.
         if (input.kind === 'mutation') return unavailable('mutation-outcome-unknown');
-        return unavailable(input.options?.signal?.aborted || input.operation.callerSignal?.aborted
-            ? 'operation-cancelled'
-            : input.operation.lifetime.isCurrent()
-                ? 'transport-unavailable'
-                : 'account-scope-changed');
+        if (input.options?.signal?.aborted || input.operation.callerSignal?.aborted) return unavailable('operation-cancelled');
+        const currentness = isScopeAndServerCurrent(input.operation.lifetime, input.operation.serverSnapshot);
+        if (currentness) return unavailable(currentness);
+        return unavailable(error instanceof ServerFetchReadSupersededError ? 'operation-cancelled' : 'transport-unavailable');
     } finally {
         if (mutationIssued && mutationReadScope !== undefined) {
             // A receipt or unknown outcome may have changed rows. Later demand
