@@ -1652,7 +1652,7 @@ describe('the mounted PRs & Issues surface', () => {
             todos[index] = { ...todos[index]!, version: 4, state: 'started', claimedAt: 2, readiness: { ready: false, reason: 'task_claimed' },
                 attemptBinding: { sessionId: faster ? 'somebody-else' : 'mine' } };
             return (faster
-                ? { v: 1, type: 'linkPending', sessionId: 'late', disposition: 'created', failure: { codes: ['task_version_conflict'] } }
+                ? { v: 1, type: 'linkPending', sessionId: 'late', disposition: 'created', takeRefusal: 'task_claimed', failure: { codes: ['task_claimed'] } }
                 : { v: 1, type: 'linked', sessionId: 'mine', disposition: 'created', finalOpen: 'suppressed', delivery: 'accepted' }) as never;
         };
         Object.assign(harness, { executeAction });

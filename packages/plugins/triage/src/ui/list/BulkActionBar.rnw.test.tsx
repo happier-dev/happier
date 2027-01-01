@@ -101,9 +101,9 @@ it('shows starting progress and stops the run from the selection bar', async () 
   expect(stop).toHaveBeenCalledOnce();
 });
 
-it('explains that somebody took the Task first and lets the person close the result after selection ends', async () => {
+it('explains that the Task changed and lets the person close the result after selection ends', async () => {
   const close = vi.fn();
-  const takenFirst: Result = {
+  const changed: Result = {
     unit: refusedStart('task').unit,
     status: 'settled',
     outcome: { start: {
@@ -111,12 +111,28 @@ it('explains that somebody took the Task first and lets the person close the res
       failure: { codes: ['task_version_conflict'] },
     }, entries: [] },
   };
-  await mountBar({ kind: 'settled', results: [takenFirst], selectionKeys: ['task'], unavailableKeys: [], refusals: [] },
+  await mountBar({ kind: 'settled', results: [changed], selectionKeys: ['task'], unavailableKeys: [], refusals: [] },
     ['task'], { selected: false, onTryTakeAgain: vi.fn(), onDismiss: close });
-  expect(document.body.textContent).toContain('Somebody changed or took this task first');
-  expect(document.body.textContent).not.toContain('Try again');
+  expect(document.body.textContent).toContain('This task changed meanwhile. Nothing was sent. Look at it, then try again.');
+  expect(await fixture!.queryByRole('button', { name: 'Try again' })).toBeUndefined();
   await act(async () => { await fixture!.press(await fixture!.getByRole('button', { name: 'Close' })); });
   expect(close).toHaveBeenCalledOnce();
+});
+
+it.each([
+  [{ outsideTake: { status: 'refused', reason: 'task_not_ready' } }, 'This task still waits for another one. Nothing was sent.'],
+  [{ failure: { codes: ['task_review_pending'] } }, 'Ready for review'],
+] as const)('shows the specific Take refusal in the selection bar (%j)', async (refusal, sentence) => {
+  const unit = refusedStart('task').unit;
+  const start = { v: 1, type: 'linkPending', sessionId: 'unused', disposition: 'created', ...refusal } as const;
+  const outcome = { start, entries: projectTriageBulkEntryOutcomesV1({
+    entries: unit.entries, start, secondaryLinks: [], compose: 'notRequested',
+  }) };
+  await mountBar({ kind: 'settled', results: [{ unit, status: 'settled', outcome }],
+    selectionKeys: ['task'], unavailableKeys: [], refusals: [] }, ['task'], { selected: false, onTryTakeAgain: vi.fn() });
+
+  expect(document.body.textContent).toContain(sentence);
+  expect(document.body.textContent).not.toContain('Try again');
 });
 
 it('says in words that one Task did not start and why, and takes it again', async () => {
@@ -235,12 +251,12 @@ it('shows when each Task was created if state, agent and age are the same', asyn
   expect(new Set(rows).size).toBe(2);
 });
 
-it('keeps the started and left counts beside the issues that require a choice or were taken first', async () => {
+it('keeps the started and left counts beside the issues that require a choice or changed', async () => {
   const started: Result = {
     unit: refusedStart('Running issue').unit, status: 'settled',
     outcome: { start: { v: 1, type: 'linked', sessionId: 'running', disposition: 'created' }, entries: [] },
   };
-  const lostUnit = refusedStart('Taken Task').unit;
+  const lostUnit = refusedStart('Changed Task').unit;
   const lost = { v: 1, type: 'linkPending', sessionId: 'lost', disposition: 'created', restartRequired: true,
     failure: { codes: ['task_version_conflict'] } } as const;
   await mountSettled([
@@ -254,7 +270,7 @@ it('keeps the started and left counts beside the issues that require a choice or
 
   const text = document.body.textContent;
   expect(text).toContain('1 started, 3 could not be used');
-  expect(text).toContain('Somebody changed or took this task first');
+  expect(text).toContain('This task changed meanwhile. Nothing was sent. Look at it, then try again.');
   expect(text).toMatch(/Issue A.*several of your Tasks.*First.*Second.*Issue B.*several of your Tasks.*Third.*Fourth/su);
 });
 

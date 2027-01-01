@@ -32,11 +32,11 @@ import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import { TriageTaskChoicesNotice } from '../TaskChoicesNotice.js';
 import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
 import type { TriageNewSessionFailureV1 } from '../header/newSessionSeedCommand.js';
-import { describeTriageEntrySessionPhaseV1 } from '../header/sessionStartOutcome.js';
+import { describeTriageEntrySessionPhaseV1, describeTriageStoppedTakeV1 } from '../header/sessionStartOutcome.js';
 import { useTriagePluralCount } from '../pluralCount.js';
 import { useLinkedSessionOpen } from '../detail/useLinkedSessionOpen.js';
 import type { TriageBulkSessionDestinationV1 } from './bulkSessionPlan.js';
-import { TRIAGE_BULK_UNAVAILABLE_COPY_V1, TRIAGE_TASK_TAKEN_FIRST_COPY_V1, isTriageTakeOverV1, readTriageOneStartedSessionV1, readTriageOnlyStartedSessionV1, readTriageTaskChoicesV1, summarizeTriageBulkSettlementV1, wasTriageTaskTakenFirstV1, type TriageBulkSettlementSummaryV1 } from './bulkSessionOutcome.js';
+import { TRIAGE_BULK_UNAVAILABLE_COPY_V1, isTriageTakeOverV1, readTriageOneStartedSessionV1, readTriageOnlyStartedSessionV1, readTriageTaskChoicesV1, summarizeTriageBulkSettlementV1, type TriageBulkSettlementSummaryV1 } from './bulkSessionOutcome.js';
 import type {
   TriageBulkSessionsPhaseV1,
   TriageBulkSettledPhaseV1,
@@ -444,9 +444,9 @@ function TriageBulkPhaseStatus(props: Readonly<{
       }
       if (notices.length > 0) return notices;
       const choices = readTriageTaskChoicesV1(start);
+      const refusal = describeTriageStoppedTakeV1(start);
       const notice = choices !== null ? <TriageBulkTaskChoicesNotice choices={choices} />
-        : wasTriageTaskTakenFirstV1(start) ? <Status tone="warning" labelKey={TRIAGE_TASK_TAKEN_FIRST_COPY_V1.key}
-          label={TRIAGE_TASK_TAKEN_FIRST_COPY_V1.fallback} /> : null;
+        : refusal === null ? null : <Status tone="warning" labelKey={refusal.labelKey} label={refusal.label} />;
       if (notice === null) return [];
       if (single) return [<React.Fragment key={result.unit.creationKey}>{notice}</React.Fragment>];
       const label = result.unit.entries[0]?.presentation.label;

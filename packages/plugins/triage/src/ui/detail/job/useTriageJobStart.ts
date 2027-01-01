@@ -7,13 +7,10 @@ import { projectInternalTaskSessionDisplayV1 } from '../../../internalTasks/sour
 import { projectTriageEntrySessionLinkDisplay } from '../../../sessions/entrySessionLinks.js';
 import type { TriageActionV1 } from '../../../settings/actions.js';
 import type { TriageMountedActionsV1 } from '../../actions/useTriageActions.js';
-import { describeTriageEntrySessionPhaseV1 } from '../../header/sessionStartOutcome.js';
+import { describeTriageEntrySessionPhaseV1, describeTriageStoppedTakeV1 } from '../../header/sessionStartOutcome.js';
 import { presentTriageMountedUiActionFailure } from '../../mountedActions.js';
 import { planTriageBulkOfferedActionsV1, useTriageBulkCounts } from '../../list/BulkActionBar.js';
-import {
-  isTriageBulkEntryOutcomeIncompleteV1, TRIAGE_BULK_UNAVAILABLE_COPY_V1, TRIAGE_TASK_TAKEN_FIRST_COPY_V1,
-  wasTriageTaskTakenFirstV1,
-} from '../../list/bulkSessionOutcome.js';
+import { isTriageBulkEntryOutcomeIncompleteV1, TRIAGE_BULK_UNAVAILABLE_COPY_V1 } from '../../list/bulkSessionOutcome.js';
 import {
   isTriageBulkSessionsPhaseRunningV1, readTriageBulkDestinationUnavailableReasonV1, readTriageBulkWorkflowSubjectsV1,
   runTriageConfiguredBulkStartV1, useTriageBulkEntrySessions, type TriageBulkSessionsRequestV1,
@@ -96,9 +93,9 @@ export function useTriageJobStart(input: Readonly<{
         results[entry.key] = { status: 'unconfirmed', sentence: counts({ unknown: 1 }) };
       } else {
         const { start } = result.outcome;
-        if (wasTriageTaskTakenFirstV1(start)) {
-          const copy = TRIAGE_TASK_TAKEN_FIRST_COPY_V1;
-          results[entry.key] = { status: 'takenFirst', sentence: text(copy.key, copy.fallback) };
+        const take = describeTriageStoppedTakeV1(start);
+        if (take !== null) {
+          results[entry.key] = { status: 'takenFirst', sentence: text(take.labelKey, take.label) };
           continue;
         }
         if ((start.type === 'linked' || start.type === 'opened') && !result.outcome.entries.some(isTriageBulkEntryOutcomeIncompleteV1)) {

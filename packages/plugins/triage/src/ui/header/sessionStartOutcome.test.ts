@@ -44,6 +44,9 @@ describe('a started Session whose message is still owed', () => {
 it.each([
     ['task_access_forbidden', 'plugins.triage.internal.sharedViewOnly'],
     ['task_version_conflict', 'plugins.triage.tasks.give.refused.changed'],
+    ['task_claim_lost', 'plugins.triage.tasks.ready.takenFirst'],
+    ['task_not_ready', 'plugins.triage.tasks.give.refused.waiting'],
+    ['task_review_pending', 'plugins.triage.status.readyForReview'],
 ])('says why an outside Take was refused (%s)', (reason, labelKey) => {
     const result = TriageStartEntrySessionResultV1Schema.parse({
         v: 1, type: 'linkPending', sessionId, disposition: 'created',
@@ -51,6 +54,18 @@ it.each([
     });
     expect(describeTriageEntrySessionPhaseV1({ kind: 'settled', result }))
         .toMatchObject({ labelKey, failureCode: reason });
+});
+
+it.each([
+    [{ takeRefusal: 'task_not_ready' }, 'task_not_ready', 'plugins.triage.tasks.give.refused.waiting'],
+    [{ failure: { codes: ['task_review_pending'] } }, 'task_review_pending', 'plugins.triage.status.readyForReview'],
+    [{ failure: { codes: ['task_version_conflict'] } }, 'task_version_conflict', 'plugins.triage.tasks.give.refused.changed'],
+] as const)('says why an internal Take was refused (%j)', (refusal, failureCode, labelKey) => {
+    const result = TriageStartEntrySessionResultV1Schema.parse({
+        v: 1, type: 'linkPending', sessionId, disposition: 'created', ...refusal,
+    });
+    expect(describeTriageEntrySessionPhaseV1({ kind: 'settled', result }))
+        .toMatchObject({ labelKey, failureCode });
 });
 
 it('offers the Tasks from a late Take choice and keeps the unused Session available', () => {

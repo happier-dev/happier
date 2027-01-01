@@ -3,7 +3,7 @@ import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-
 import { readTaskTakeRefusalCopyV1, type TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
 
 import { canRetryTriageOutsideTakeV1, type TriageStartEntrySessionInputV1, type TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
-import { TRIAGE_SEVERAL_TASKS_COPY_V1, TRIAGE_TASK_TAKEN_FIRST_COPY_V1, readTriageTaskChoicesV1, wasTriageTaskTakenFirstV1 } from '../list/bulkSessionOutcome.js';
+import { TRIAGE_SEVERAL_TASKS_COPY_V1, TRIAGE_TASK_TAKEN_FIRST_COPY_V1, readTriageStoppedTakeCodeV1, readTriageTaskChoicesV1 } from '../list/bulkSessionOutcome.js';
 import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../../sourceResourceFailure.js';
 import type { TriageEntrySessionStartPhaseV1 } from '../../sessions/entrySessionStartController.js';
 import type { TriageNewSessionFailureV1 } from './newSessionSeedCommand.js';
@@ -184,8 +184,9 @@ function settledNotice(
         'plugins.triage.surface.session.linkedNotOpened',
         'The session was created and linked, but it was not opened.',
       );
-    case 'linkPending':
-      if (result.outsideTake !== undefined) return outsideTakeNotice(result, result.outsideTake);
+    case 'linkPending': {
+      const take = linkPendingTakeNotice(result);
+      if (take !== null) return take;
       if (reviewLinkPending) return notice(
         'warning',
         'plugins.triage.surface.session.reviewLinkPending',
@@ -198,6 +199,7 @@ function settledNotice(
         'The session was created, but this entry is not linked to it yet. Press the same action again to finish linking.',
         result.failure,
       );
+    }
     case 'openPending':
       if (result.retryDelivery === true) return undeliveredNotice(result);
       return notice(
@@ -323,20 +325,30 @@ function describePersonStoppedSend(context: TriageEntrySessionNoticeContextV1 | 
     '{session} is stopped by a person.', context, failure);
 }
 
-function outsideTakeNotice(
+export function describeTriageStoppedTakeV1(result: TriageStartEntrySessionResultV1): TriageEntrySessionNoticeV1 | null {
+  if (result.type !== 'linkPending') return null;
+  const failureCode = readTriageStoppedTakeCodeV1(result);
+  if (failureCode === undefined) return null;
+  const reason = failureCode === 'task_claimed'
+    ? undefined : readTaskTakeRefusalCopyV1(failureCode);
+  const { key, fallback } = TRIAGE_TASK_TAKEN_FIRST_COPY_V1;
+  return Object.freeze({ ...notice('warning', reason?.labelKey ?? key, reason?.label ?? fallback, result.failure), failureCode });
+}
+
+function linkPendingTakeNotice(
   result: Extract<TriageStartEntrySessionResultV1, { type: 'linkPending' }>,
-  take: NonNullable<Extract<TriageStartEntrySessionResultV1, { type: 'linkPending' }>['outsideTake']>,
-): TriageEntrySessionNoticeV1 {
+): TriageEntrySessionNoticeV1 | null {
+  const stopped = describeTriageStoppedTakeV1(result);
+  const take = result.outsideTake;
+  if (stopped !== null || take === undefined) return stopped;
   const failureCode = 'reason' in take ? take.reason : take.status;
   const reason = take.status === 'refused' ? readTaskTakeRefusalCopyV1(failureCode) : undefined;
   if (reason) return Object.freeze({ ...notice('warning', reason.labelKey, reason.label, result.failure), failureCode });
-  const copy = wasTriageTaskTakenFirstV1(result)
-    ? TRIAGE_TASK_TAKEN_FIRST_COPY_V1
-    : take.status === 'task_choices'
-      ? TRIAGE_SEVERAL_TASKS_COPY_V1
-      : canRetryTriageOutsideTakeV1(take)
-        ? { key: 'plugins.triage.surface.session.handoffUncertain', fallback: 'Happier could not confirm this action. Press again to resume the same request.' }
-        : { key: 'plugins.triage.surface.session.handoffUnavailable', fallback: 'This action could not be completed.' };
+  const copy = take.status === 'task_choices'
+    ? TRIAGE_SEVERAL_TASKS_COPY_V1
+    : canRetryTriageOutsideTakeV1(take)
+      ? { key: 'plugins.triage.surface.session.handoffUncertain', fallback: 'Happier could not confirm this action. Press again to resume the same request.' }
+      : { key: 'plugins.triage.surface.session.handoffUnavailable', fallback: 'This action could not be completed.' };
   return Object.freeze({ ...notice('warning', copy.key, copy.fallback, result.failure), failureCode });
 }
 
@@ -384,7 +396,8 @@ export function describeTriageEntrySessionPhaseV1(
       return null;
     case 'handoffSettled': {
       const start = phase.result.result;
-      if (start?.type === 'linkPending' && start.outsideTake !== undefined) return outsideTakeNotice(start, start.outsideTake);
+      const take = start?.type === 'linkPending' ? linkPendingTakeNotice(start) : null;
+      if (take !== null) return take;
       if (start?.type === 'openPending' && start.retryDelivery === true) return undeliveredNotice(start);
       const result = phase.result.handoff;
       switch (result.kind) {

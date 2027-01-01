@@ -42,16 +42,19 @@ export function isTriageBulkEntryOutcomeIncompleteV1(outcome: TriageBulkEntryOut
 
 const TASK_TAKEN_FIRST_CODES_V1: readonly string[] = ['task_version_conflict', 'task_not_ready', 'task_claim_lost', 'task_review_pending'];
 
-/** The Task owner refused this start's Take: somebody was faster, so pressing again with the same facts can't win. */
+/** The Task owner refused this start's Take, so pressing again with the same facts can't win. */
 export function wasTriageTaskTakenFirstV1(start: TriageStartEntrySessionResultV1): boolean {
-    if (start.type !== 'linkPending') return false;
+    return start.type === 'linkPending' && readTriageStoppedTakeCodeV1(start) !== undefined;
+}
+
+/** The refusal that makes another press with the same facts terminal. */
+export function readTriageStoppedTakeCodeV1(start: Extract<TriageStartEntrySessionResultV1, { type: 'linkPending' }>): string | undefined {
     const take = start.outsideTake;
     if (take !== undefined) {
-        return take.status === 'task_claimed'
-            || (take.status === 'refused' && TASK_TAKEN_FIRST_CODES_V1.includes(take.reason));
+        if (take.status === 'task_claimed') return take.status;
+        return take.status === 'refused' && TASK_TAKEN_FIRST_CODES_V1.includes(take.reason) ? take.reason : undefined;
     }
-    return start.takeRefusal !== undefined
-        || start.failure?.codes.some((code) => TASK_TAKEN_FIRST_CODES_V1.includes(code)) === true;
+    return start.takeRefusal ?? start.failure?.codes.find((code) => TASK_TAKEN_FIRST_CODES_V1.includes(code));
 }
 
 export function readTriageTaskChoicesV1(start: TriageStartEntrySessionResultV1) {
@@ -75,7 +78,7 @@ export function readTriageOnlyStartedSessionV1(phase: TriageBulkSessionsPhaseV1)
         && result.outcome.entries.some(isTriageBulkEntryOutcomeIncompleteV1)) ? null : readTriageOneStartedSessionV1(phase);
 }
 
-/** Pressing this Take again can change nothing: its Session started, or somebody else has the Task. */
+/** Pressing this Take again can change nothing: its Session started, or the Take was refused. */
 export function isTriageTakeOverV1(phase: TriageBulkSessionsPhaseV1): boolean {
     return readTriageOnlyStartedSessionV1(phase) !== null || (phase.kind === 'settled' && phase.results.some(result =>
         result.status === 'settled' && wasTriageTaskTakenFirstV1(result.outcome.start)));
