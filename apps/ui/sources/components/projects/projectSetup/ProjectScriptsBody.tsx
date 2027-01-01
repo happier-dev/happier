@@ -94,7 +94,6 @@ import {
 import {
   projectScriptRowKey,
   useProjectScriptRun,
-  useProjectSetupRun,
 } from './projectScriptRuns';
 import { ProjectScriptRow } from './ProjectScriptRow';
 import { ProjectEnvironmentBindings } from './ProjectEnvironmentBindings';
@@ -204,7 +203,9 @@ export function ProjectScriptsBody({
     ? inspectedScripts.filter(([, declaration]) => declaration.execution === 'portable')
       .map(([name]) => projectScriptRowKey(workspace, name))
     : undefined, [hasInspected, inspectedScripts, workspace]);
-  const controller = useProjectScriptsController(workspace, retry, binding, { runChoiceKeys, environmentBindingsEnabled: presentation !== 'widget', sessionId });
+  const controller = useProjectScriptsController(workspace, retry, binding, {
+    runChoiceKeys, environmentBindingsEnabled: presentation !== 'widget', sessionId, setupReadiness: currentReadValue?.setupReadiness,
+  });
   const lastScript = useLatestProjectScriptActionOperation(runLastScript && accountId ? { accountId, workspace } : null);
   const rerunConsumed = React.useRef(false);
   const [noLastScript, setNoLastScript] = React.useState(false);
@@ -229,8 +230,7 @@ export function ProjectScriptsBody({
   const reviewEntryTarget = React.useRef<FocusReturnTarget>(null);
   const reviewFocusPending = React.useRef(false);
   const restoreReviewEntryFocus = useRestoreFocusToTrigger(reviewEntryTarget);
-  const setupRun = useProjectSetupRun(workspace, controller.accountId, undefined, sessionId);
-  const setupReview = useProjectSetupReviewDecision(workspace, controller, setupRun, currentReadValue?.setupReadiness);
+  const setupReview = useProjectSetupReviewDecision(workspace, controller, controller.setupOperation, currentReadValue?.setupReadiness);
   const { setScope: setReviewScope } = setupReview;
   React.useLayoutEffect(() => {
     if (reviewPageOpen || !reviewFocusPending.current) return;
@@ -343,7 +343,6 @@ export function ProjectScriptsBody({
         inspecting={read.refreshing && !read.error && !waiting}
         binding={binding}
         controller={controller}
-        sessionId={sessionId}
         workers={workers}
         page={page}
         glance={glance}
@@ -431,7 +430,6 @@ export function ProjectScriptsContent(
     /** The Account reading this checkout; names a shared setup's Source. Absent in the dev specimen. */
     binding?: ServerCredentialAccountScopeBinding | null;
     controller: ScriptsController;
-    sessionId?: string;
     workers?: ReturnType<typeof useWorkspaceWorkerPreference>;
     page: boolean;
     /** The Overview widget: scripts as glance rows (name and status), not the runnable sheet. */
@@ -571,7 +569,6 @@ function DeclaredScripts(
     binding?: ServerCredentialAccountScopeBinding | null;
     inspection: ProjectDefinitionInspection;
     controller: ScriptsController;
-    sessionId?: string;
     workers?: ReturnType<typeof useWorkspaceWorkerPreference>;
     page: boolean;
     glance?: boolean;
@@ -602,7 +599,7 @@ function DeclaredScripts(
   const workers = props.workers ?? localWorkers;
   const preference = workers.state.kind === 'ready' ? workers.state.value.preference : null;
   const managed = props.manifest.toolchain !== undefined && props.manifest.toolchain.kind !== 'host';
-  const setupRun = useProjectSetupRun(props.workspace, props.controller.accountId, undefined, props.sessionId);
+  const setupRun = props.controller.setupOperation;
   const setupPresentation = presentProjectRun(setupRun, machineName, '');
   const setupActive = setupPresentation.live || Boolean(props.controller.consent || props.controller.pendingKeys.setup);
   const readinessKind = props.inspection.setupReadiness?.kind;
@@ -960,7 +957,7 @@ function SetupRow(
     workspace: WorkspaceAddressV1;
     manifest: ProjectManifestV1;
     controller: ScriptsController;
-    operation: ReturnType<typeof useProjectSetupRun>;
+    operation: ScriptsController['setupOperation'];
     readiness: ProjectDefinitionInspection['setupReadiness'];
     inspectedReadiness: ProjectDefinitionInspection['setupReadiness'];
     compact: boolean;

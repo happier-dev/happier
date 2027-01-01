@@ -4,6 +4,7 @@ import * as React from 'react';
 import { t } from '@/text';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { ProjectSetupReadinessV1 } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import {
   ProjectWorkerNoAcceptanceFailureDetailsV1Schema,
   type ProjectWorkerNoAcceptanceFailureDetailsV1,
@@ -97,10 +98,18 @@ export function useProjectScriptsController(
     environmentBindingsEnabled?: boolean;
     /** The Session beside which these Scripts show. */
     sessionId?: string;
+    setupReadiness?: ProjectSetupReadinessV1;
   }>,
 ) {
   const accountId = binding?.isCurrent() ? binding.accountId : null;
-  const setupOperation = useProjectSetupRun(workspace, accountId, binding, options?.sessionId);
+  const observedSetup = useProjectSetupRun(workspace, accountId, binding, options?.sessionId);
+  const setup = observedSetup?.snapshot;
+  const readiness = options?.setupReadiness;
+  // The Machine has already matched this completion to the checkout's current inputs.
+  // An older completion cannot settle a newer failed attempt.
+  const setupOperation = setup?.state === 'failed' && setup.settledAt !== undefined
+    && readiness?.kind === 'current' && readiness.completedAtMs > setup.settledAt
+    ? null : observedSetup;
   const setupStop = useActionOperationStopControl(setupOperation);
   const scopeKey = JSON.stringify([
     workspace.serverId,

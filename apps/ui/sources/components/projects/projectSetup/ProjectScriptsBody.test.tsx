@@ -2458,6 +2458,43 @@ describe('ProjectScriptsBody setup row', () => {
     };
   }
 
+  it('replaces an older Setup failure only after Script recovery proves the current inputs completed', async () => {
+    const earlier = { definition: presentDefinition(withSetup), detection, importCandidates: [] };
+    const updated = { ...earlier, definition: presentDefinition({
+      ...withSetup, workspace: { setup: [{ kind: 'command', command: 'yarn install --immutable' }] },
+    }) };
+    const reviewedEffectDigest = 'b'.repeat(64);
+    shared.inspection = { ...earlier, setupReadiness: { kind: 'unprepared', reviewedEffectDigest: 'a'.repeat(64) } };
+    const screen = await render('page', 'scripts.setup');
+    const publish = async (snapshot: unknown) => {
+      await act(async () => actionOperationStore.mergeSnapshots({
+        serverId: workspace.serverId, snapshots: [ActionOperationSnapshotV1Schema.parse(snapshot)],
+      }));
+    };
+    const failed = setupOperation('failed');
+    await publish(failed);
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.setup.failed')).not.toBeNull());
+
+    shared.inspection = { ...updated, setupReadiness: { kind: 'unprepared', reviewedEffectDigest } };
+    await publish({ ...operation('accepted', 1), createdAt: 3_000 });
+    await vi.waitFor(() => expect(screen.findByType(ProjectScriptsContent).props.inspection.setupReadiness)
+      .toMatchObject({ kind: 'unprepared', reviewedEffectDigest }));
+    expect(screen.findByTestId('scripts.setup.failed')).not.toBeNull();
+
+    shared.inspection = { ...updated, setupReadiness: { kind: 'current', reviewedEffectDigest, completedAtMs: 3_200 } };
+    await publish({ ...operation('succeeded', 2), createdAt: 3_000, startedAt: 3_100, settledAt: 3_300 });
+    await vi.waitFor(() => expect(screen.findByType(ProjectScriptsContent).props.inspection.setupReadiness)
+      .toMatchObject({ kind: 'current', reviewedEffectDigest }));
+    expect(screen.findByTestId('scripts.setup.failed')).toBeNull();
+    expect(textOf(screen, 'scripts.setup')).toContain('projects.scripts.setup.readySince');
+    expect(textOf(screen, 'scripts.setup.run')).toContain('projects.scripts.setup.runAgain');
+
+    // The last inspected success predates this retry, so it cannot hide the retry's failure.
+    await publish({ ...failed, operationId: 'setup-retry', createdAt: 4_000, startedAt: 4_100, settledAt: 4_200 });
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.setup.failed')).not.toBeNull());
+    expect(textOf(screen, 'scripts.setup')).toContain('projects.scripts.setup.failed');
+  });
+
   it('swaps Run again for Stop while setup runs and requests the real cancellation', async () => {
     shared.inspection = { definition: presentDefinition(withSetup), detection, importCandidates: [] };
     const screen = await render('page', 'scripts.setup');
