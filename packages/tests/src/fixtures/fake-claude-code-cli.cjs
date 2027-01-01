@@ -1032,7 +1032,7 @@ async function runSdkStreamUntilEof() {
       const promptWithoutTrailingContext = trailingContext < 0 ? trimmedPrompt : trimmedPrompt.slice(0, trailingContext).trimEnd();
       const input = promptWithoutTrailingContext.split('\n').at(-1);
       const refused = account === 'a' && input?.startsWith('pool continuation birch');
-      safeAppendJsonl(logPath, { type: 'sdk_pool_input', input, refused, account, model: sdkModel, invocationId, ts: now });
+      safeAppendJsonl(logPath, { type: 'sdk_pool_input', input, refused, account, model: sdkModel, invocationId, sessionId, resumeSessionId, ts: now });
       const continuationSignal = process.env.HAPPIER_E2E_FAKE_CLAUDE_POOL_CONTINUATION_SIGNAL;
       if (account === 'b' && input === 'Continue where you left off' && continuationSignal) {
         const deadline = Date.now() + 30_000;

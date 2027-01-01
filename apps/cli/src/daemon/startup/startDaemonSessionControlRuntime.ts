@@ -134,7 +134,7 @@ import { createSessionFollowOccurrenceDispatcher } from '@/agent/runtime/session
 import { createObservedAccountRunFollowRoutes } from '@/agent/runtime/session/follow/accountRunFollowRoutes';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
-import { blockPendingQueueV2Delivery } from '@/api/session/pendingQueueV2Transport';
+import { blockPendingQueueV2Delivery, discardPendingQueueV2Messages } from '@/api/session/pendingQueueV2Transport';
 import { BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG, DIRECT_SIGN_IN_RESTART_FAILURE_PHASE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type { PendingActivationAuthorizationV1, PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { readTrackedSessionInputLiveWorkRequired } from '../lifecycle/readTrackedSessionInputLiveWork';
@@ -9727,8 +9727,26 @@ export async function startDaemonSessionControlRuntime(
               ...target, groupId: target.groupId, activeProfileId: target.activeProfileId,
               generation: target.generation, action: 'restart_requested',
             });
-            await continueAfterRuntimeAuthSwitch(continuation);
+            const outcome = await continueAfterRuntimeAuthSwitch(continuation);
             replacementContinuationAttemptId = continuation.attemptId;
+            const localId = outcome?.status === 'enqueued' ? outcome.admittedLocalId : undefined;
+            if (!localId) return;
+
+            // Home can commit Stop while the Pending admission response is in flight.
+            await withSessionAccountHome(accountContext, async () => {
+              const session = await fetchSessionByIdCompat({
+                reason: 'session-control', token: sessionCredentials.token, sessionId: input.sessionId, signal: input.signal,
+              });
+              if (session?.latestTurnStatus !== 'cancelled') return;
+              await discardPendingQueueV2Messages({
+                token: sessionCredentials.token, sessionId: input.sessionId, localIds: [localId],
+                reason: 'session_input_cancelled', signal: input.signal,
+              }).catch(error => logger.warn('[connected-services] Could not withdraw the stopped continuation', {
+                sessionId: input.sessionId,
+                error: serializeAxiosErrorForLog(error),
+              }));
+              throw new RpcError('Session recovery stopped', 'session_input_cancelled');
+            });
           },
         });
         const beforeReplacementLaunch = rejectedInput ? releaseRefusedInput
