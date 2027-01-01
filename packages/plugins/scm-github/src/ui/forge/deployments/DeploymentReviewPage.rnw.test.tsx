@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -163,6 +163,38 @@ describe('deployment notice to the existing review page', () => {
       input: { repository, runId: '93', attempt: '5', environmentIds: ['43'], comment: 'Reviewing this attempt only.' },
     }]);
     expect(controls.presentation('Approve and deploy')?.disabled).toBe(true);
+  });
+
+  it('names the environment and its reviewers when GitHub does not let the viewer answer', async () => {
+    const vector = createForgeCiConformanceVectorsV1().github;
+    const repository = vector.run.ref.repository;
+    const run = { ...vector.run, currentAttempt: { run: vector.run.ref, attemptId: '1', number: 1 }, attemptCount: 1,
+      state: { phase: 'waiting', outcome: null, outcomeBucket: 'pending', nativeLabel: 'waiting' } as const };
+    function RunSummaryReview() {
+      const binding = useGithubCiBindingV1(repository);
+      return <GithubRunDeploymentReview reads={binding.reads} repository={repository} run={run} />;
+    }
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'run-summary-not-eligible', mountNonce: 'run-summary-not-eligible' },
+        authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
+        surface: defineUiSurface(() => <RunSummaryReview />),
+        surfaceContext: createSurfaceContextFixture(),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        handlers: { watchResource: async () => ({}), executeAction: async ({ action }) => {
+          if (typeof action !== 'object' || action.localId !== GITHUB_CI_ACTION_IDS_V1.listDeployments) throw new Error('Unexpected provider read');
+          return projectNativeJsonValueForTransport({ kind: 'value', value: {
+            rows: [{ id: '41', selection: { kind: 'run', run: run.ref }, environment: { id: '41', name: 'restricted' }, eligible: false, reviewers: ['octo-reviewer'] }],
+            omittedRowCount: 0, projectionTruncated: false, continuation: null, incomplete: null,
+          } });
+        } },
+      });
+    });
+    mounted.push(fixture);
+    await vi.waitFor(() => fixture.getByText('Waiting to deploy to restricted'));
+    await fixture.getByText('GitHub doesn’t let this account approve it. Reviewers: octo-reviewer');
+    expect(await fixture.queryByRole('button', { name: 'Approve and deploy' })).toBeUndefined();
   });
 
   it('keeps the approved default environment in the receipt after pending deployments refresh', async () => {

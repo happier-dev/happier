@@ -970,6 +970,8 @@
   "plugins.github.deploymentReview.unreadable.description": "Nada foi aprovado nem rejeitado.",
   "plugins.github.deploymentReview.viewRun": "Ver execução no GitHub",
   "plugins.github.deploymentReview.waitUntil": "Espera até",
+  "plugins.github.deploymentReview.waitingFor": "A aguardar a implementação em {environments}",
+  "plugins.github.deploymentReview.notEligible": "O GitHub não permite que esta conta a aprove. Revisores: {reviewers}",
   "plugins.github.deploymentReview.whoCanApprove": "{reviewers} podem aprovar",
   "plugins.github.actions.runWorkflow": "Executar fluxo de trabalho",
   "plugins.github.actions.runLocally": "Executar localmente",

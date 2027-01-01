@@ -970,6 +970,8 @@
   "plugins.github.deploymentReview.unreadable.description": "No s’ha aprovat ni rebutjat res.",
   "plugins.github.deploymentReview.viewRun": "Mostra l’execució a GitHub",
   "plugins.github.deploymentReview.waitUntil": "Espera fins a",
+  "plugins.github.deploymentReview.waitingFor": "Esperant per desplegar a {environments}",
+  "plugins.github.deploymentReview.notEligible": "GitHub no permet que aquest compte ho aprovi. Revisors: {reviewers}",
   "plugins.github.deploymentReview.whoCanApprove": "{reviewers} poden aprovar",
   "plugins.github.actions.runWorkflow": "Executa el flux de treball",
   "plugins.github.actions.runLocally": "Executa en local",

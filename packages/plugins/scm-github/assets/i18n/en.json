@@ -971,6 +971,8 @@
   "plugins.github.deploymentReview.unreadable.description": "Nothing was approved or rejected.",
   "plugins.github.deploymentReview.viewRun": "View run on GitHub",
   "plugins.github.deploymentReview.waitUntil": "Waits until",
+  "plugins.github.deploymentReview.waitingFor": "Waiting to deploy to {environments}",
+  "plugins.github.deploymentReview.notEligible": "GitHub doesn’t let this account approve it. Reviewers: {reviewers}",
   "plugins.github.deploymentReview.whoCanApprove": "{reviewers} can approve",
   "plugins.github.actions.runWorkflow": "Run workflow",
   "plugins.github.actions.runLocally": "Run locally",

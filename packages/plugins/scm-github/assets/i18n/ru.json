@@ -970,6 +970,8 @@
   "plugins.github.deploymentReview.unreadable.description": "Ничего не было одобрено или отклонено.",
   "plugins.github.deploymentReview.viewRun": "Открыть запуск на GitHub",
   "plugins.github.deploymentReview.waitUntil": "Ждёт до",
+  "plugins.github.deploymentReview.waitingFor": "Ожидает развёртывания в {environments}",
+  "plugins.github.deploymentReview.notEligible": "GitHub не разрешает этой учётной записи одобрить его. Рецензенты: {reviewers}",
   "plugins.github.deploymentReview.whoCanApprove": "Могут одобрить: {reviewers}",
   "plugins.github.actions.runWorkflow": "Запустить рабочий процесс",
   "plugins.github.actions.runLocally": "Запустить локально",

@@ -970,6 +970,8 @@
   "plugins.github.deploymentReview.unreadable.description": "沒有核准或拒絕任何內容。",
   "plugins.github.deploymentReview.viewRun": "在 GitHub 上查看執行",
   "plugins.github.deploymentReview.waitUntil": "等待至",
+  "plugins.github.deploymentReview.waitingFor": "正在等待部署到 {environments}",
+  "plugins.github.deploymentReview.notEligible": "GitHub 不允許此帳號核准。審查者：{reviewers}",
   "plugins.github.deploymentReview.whoCanApprove": "{reviewers} 可以核准",
   "plugins.github.actions.runWorkflow": "執行工作流程",
   "plugins.github.actions.runLocally": "在本機執行",

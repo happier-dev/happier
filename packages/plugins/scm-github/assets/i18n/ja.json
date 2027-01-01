@@ -970,6 +970,8 @@
   "plugins.github.deploymentReview.unreadable.description": "承認も却下もされていません。",
   "plugins.github.deploymentReview.viewRun": "GitHub で実行を表示",
   "plugins.github.deploymentReview.waitUntil": "待機期限",
+  "plugins.github.deploymentReview.waitingFor": "{environments} へのデプロイを待っています",
+  "plugins.github.deploymentReview.notEligible": "GitHub では、このアカウントは承認できません。レビュー担当者: {reviewers}",
   "plugins.github.deploymentReview.whoCanApprove": "{reviewers} が承認できます",
   "plugins.github.actions.runWorkflow": "ワークフローを実行",
   "plugins.github.actions.runLocally": "ローカルで実行",

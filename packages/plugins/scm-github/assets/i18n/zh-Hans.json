@@ -970,6 +970,8 @@
   "plugins.github.deploymentReview.unreadable.description": "没有批准或拒绝任何内容。",
   "plugins.github.deploymentReview.viewRun": "在 GitHub 上查看运行",
   "plugins.github.deploymentReview.waitUntil": "等待至",
+  "plugins.github.deploymentReview.waitingFor": "正在等待部署到 {environments}",
+  "plugins.github.deploymentReview.notEligible": "GitHub 不允许此账号批准。审核者：{reviewers}",
   "plugins.github.deploymentReview.whoCanApprove": "{reviewers} 可以批准",
   "plugins.github.actions.runWorkflow": "运行工作流",
   "plugins.github.actions.runLocally": "在本地运行",

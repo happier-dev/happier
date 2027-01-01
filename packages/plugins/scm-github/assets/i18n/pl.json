@@ -970,6 +970,8 @@
   "plugins.github.deploymentReview.unreadable.description": "Nic nie zostało zatwierdzone ani odrzucone.",
   "plugins.github.deploymentReview.viewRun": "Zobacz uruchomienie na GitHubie",
   "plugins.github.deploymentReview.waitUntil": "Czeka do",
+  "plugins.github.deploymentReview.waitingFor": "Oczekuje na wdrożenie do {environments}",
+  "plugins.github.deploymentReview.notEligible": "GitHub nie pozwala temu kontu na zatwierdzenie. Recenzenci: {reviewers}",
   "plugins.github.deploymentReview.whoCanApprove": "Mogą zatwierdzić: {reviewers}",
   "plugins.github.actions.runWorkflow": "Uruchom przepływ pracy",
   "plugins.github.actions.runLocally": "Uruchom lokalnie",

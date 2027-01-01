@@ -970,6 +970,8 @@
   "plugins.github.deploymentReview.unreadable.description": "Rien n’a été approuvé ni rejeté.",
   "plugins.github.deploymentReview.viewRun": "Voir l’exécution sur GitHub",
   "plugins.github.deploymentReview.waitUntil": "Attend jusqu’à",
+  "plugins.github.deploymentReview.waitingFor": "En attente de déploiement vers {environments}",
+  "plugins.github.deploymentReview.notEligible": "GitHub ne permet pas à ce compte de l’approuver. Réviseurs : {reviewers}",
   "plugins.github.deploymentReview.whoCanApprove": "{reviewers} peuvent approuver",
   "plugins.github.actions.runWorkflow": "Lancer le workflow",
   "plugins.github.actions.runLocally": "Exécuter en local",

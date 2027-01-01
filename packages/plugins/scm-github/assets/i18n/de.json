@@ -970,6 +970,8 @@
   "plugins.github.deploymentReview.unreadable.description": "Es wurde nichts genehmigt oder abgelehnt.",
   "plugins.github.deploymentReview.viewRun": "Ausführung auf GitHub ansehen",
   "plugins.github.deploymentReview.waitUntil": "Wartet bis",
+  "plugins.github.deploymentReview.waitingFor": "Wartet auf das Deployment nach {environments}",
+  "plugins.github.deploymentReview.notEligible": "GitHub lässt dieses Konto nicht zustimmen. Prüfer: {reviewers}",
   "plugins.github.deploymentReview.whoCanApprove": "{reviewers} können genehmigen",
   "plugins.github.actions.runWorkflow": "Workflow ausführen",
   "plugins.github.actions.runLocally": "Lokal ausführen",
