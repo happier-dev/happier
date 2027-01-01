@@ -64,7 +64,7 @@ import { useComposerTextStore, type ComposerTextSource } from "@/components/sess
 import { SessionComposerAgentInput } from "@/components/sessions/composer/SessionComposerAgentInput";
 import { SessionReadAlongFooter } from "@/components/sessions/composer/SessionReadAlongFooter";
 import { useSessionReadAlong } from "@/components/sessions/composer/useSessionReadAlong";
-import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
+import { useSessionBotWorkFace } from '@/components/sessions/bots/face/useSessionBotWorkFace';
 import { useOpenSessionAgents } from '@/components/sessions/agents/navigation/useOpenSessionAgents';
 import { hasSessionAgentInputAccess, isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { canStartSession, nextMessageStartsSession } from '@/sync/domains/session/control/sessionStartAccess';
@@ -2177,7 +2177,7 @@ export function useSessionComposerController({
             ? createWorkflowRunRoute(runId, sessionRouteServerId)
             : createWorkflowInvocationRoute(runId, invocationId, sessionRouteServerId)) as never);
     }, [router, sessionAccountLifetime, sessionRouteServerId]);
-    const botWorkFace = React.useMemo(() => readSessionBotFaceFacts(session, sessionRouteServerId), [session, sessionRouteServerId]);
+    const botWorkFace = useSessionBotWorkFace(session, sessionRouteServerId);
     const openSessionWork = useOpenSessionAgents({ target: { sessionId, serverId: sessionRouteServerId },
         pane: embedded ? undefined : pane ?? undefined });
     const workProjection = sessionWorkSources?.projection;

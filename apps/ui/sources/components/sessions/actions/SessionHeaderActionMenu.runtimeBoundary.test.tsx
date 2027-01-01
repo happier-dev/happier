@@ -964,6 +964,28 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         expect(vi.mocked(router.push)).not.toHaveBeenCalled();
     });
 
+    it('updates the composer’s paused Bot face after another surface resumes intake', async () => {
+        const { useSessionBotWorkFace } = await import('@/components/sessions/bots/face/useSessionBotWorkFace');
+        const serverId = homes.homes.projection!.id;
+        const original = storage.getState().sessions.sess_1!;
+        const retainedSession = createSessionFixture({ ...original, serverId, botPausedAt: 1234,
+            metadata: { ...original.metadata!, bot: { kind: 'bot' } },
+        });
+        storage.getState().applySessions([retainedSession]);
+
+        const workFace = await renderHook(() => useSessionBotWorkFace(retainedSession, serverId));
+        try {
+            expect(workFace.getCurrent()).toMatchObject({ monochrome: true });
+            await act(async () => { storage.getState().applySessions([{ ...retainedSession, botPausedAt: null }]); });
+            expect(workFace.getCurrent()).not.toBeNull();
+            expect(workFace.getCurrent()?.monochrome).toBeUndefined();
+            await act(async () => { storage.getState().applySessions([{ ...retainedSession, botPausedAt: 5678 }]); });
+            expect(workFace.getCurrent()).toMatchObject({ monochrome: true });
+        } finally {
+            await workFace.unmount();
+        }
+    });
+
     it('restores the original pause through the Bot demotion menu and its Undo notice', async () => {
         const serverId = homes.homes.projection!.id;
         const original = storage.getState().sessions.sess_1!;
