@@ -41,10 +41,11 @@ describe('resolveNewSessionProjectFilesRequirement', () => {
         ['a member copies between two of their own computers', 'member', machine('desktop', 'member'), laptop, { projectFiles: copyOnce, projectFilesSource: from('laptop') }, ready],
         ['both computers belong to the same other person', 'member', studio, machine('rack', 'owner'), { projectFiles: copyOnce, projectFilesSource: from('rack') }, ready],
         ['a member starts in a folder of the shared computer', 'member', studio, studio, { projectFiles: copyOnce, projectFilesSource: from('studio') }, ready],
+        ['the source computer has not arrived yet', 'member', studio, null, { projectFiles: copyOnce, projectFilesSource: from('laptop') }, ready],
         ['a member starts without a copy', 'member', studio, null, {}, ready],
         ['a member chose no folder', 'member', studio, laptop, { projectFiles: { kind: 'none' as const }, projectFilesSource: from('laptop') }, ready],
     ])('%s', (_case, accountId, target, source, files, expected) => {
-        expect(resolveNewSessionProjectFilesRequirement({ accountId, target, source, reason,
+        expect(resolveNewSessionProjectFilesRequirement({ accountId, target, sourceCustodianAccountId: source === null ? null : source.access?.custodian.accountId, reason,
             placement: { kind: 'machine', target: { serverId: 'home', machineId: target.id }, ...files } })).toEqual(expected);
     });
 });

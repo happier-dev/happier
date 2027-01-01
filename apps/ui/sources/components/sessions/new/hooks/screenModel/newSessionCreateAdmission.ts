@@ -86,15 +86,15 @@ export function resolveNewSessionTargetRequirement(input: Readonly<{
 export function resolveNewSessionProjectFilesRequirement(input: Readonly<{
     placement: SessionPlacementSelectionV1 | undefined;
     target: Pick<Machine, 'access'> | null;
-    /** The computer the files are on; `null` while this device doesn't know it. */
-    source: Pick<Machine, 'access'> | null;
+    /** Null while the source computer is unknown, undefined when it has no custodian projection. */
+    sourceCustodianAccountId: string | null | undefined;
     accountId: string | undefined;
     reason: string | null;
 }>): NewSessionCreateRequirement {
-    const { placement, target, source, accountId } = input;
-    const refused = placement?.kind === 'machine' && placement.projectFilesSource !== undefined && source !== null
+    const { placement, target, sourceCustodianAccountId, accountId } = input;
+    const refused = placement?.kind === 'machine' && placement.projectFilesSource !== undefined && sourceCustodianAccountId !== null
         && readForeignMachineRole(target, accountId) !== undefined
-        && source.access?.custodian.accountId !== target?.access?.custodian.accountId
+        && sourceCustodianAccountId !== target?.access?.custodian.accountId
         && needsEnrolledSessionProjectFilesOpenV1({ placement, executionTarget: placement.target });
     return refused ? { ready: false, reason: input.reason, wrapText: true } : { ready: true, reason: null };
 }

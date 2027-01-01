@@ -4020,12 +4020,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const filesSource = sessionPlacement?.kind === 'machine' ? sessionPlacement.projectFilesSource : undefined;
     const filesSourceTarget = filesSource && ('workspace' in filesSource
         ? { serverId: filesSource.workspace.serverId, machineId: filesSource.workspace.controller.machineId } : filesSource.target);
-    const filesSourceMachine = useServerScopedMachine(filesSourceTarget?.serverId, filesSourceTarget?.machineId);
+    const filesSourceCustodian = useServerScopedMachine(filesSourceTarget?.serverId, filesSourceTarget?.machineId,
+        machine => machine === null ? null : machine.access?.custodian.accountId);
     const filesSourceLabel = useServerScopedMachineLabel(filesSourceTarget?.serverId, filesSourceTarget?.machineId);
     // The name the "Copies … from …" line gives a server's folder, else the computer's own.
     const filesSourceName = (filesSource && 'workspace' in filesSource ? remoteWorkspacePlacement.outcome?.workspaceName : null) ?? filesSourceLabel;
     const projectFilesRequirement = resolveNewSessionProjectFilesRequirement({
-        placement: sessionPlacement, target: selectedMachine, source: filesSourceMachine,
+        placement: sessionPlacement, target: selectedMachine, sourceCustodianAccountId: filesSourceCustodian,
         accountId: targetAccountScopeResolution.kind === 'bound' ? targetAccountScopeResolution.scope.accountId : undefined,
         reason: filesSourceName ? t('newSession.remoteWorkspaceWhere.sharedComputerCannotCopy', { source: filesSourceName }) : null,
     });
