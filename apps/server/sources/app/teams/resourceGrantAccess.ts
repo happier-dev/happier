@@ -332,7 +332,11 @@ export function resourceGrantAccessSqlPredicate(input: ResourceGrantSqlScope): R
 
 /** Index-driven recipient roots for resource inventories that also traverse descendants. */
 export function resourceGrantReceivedIdsSql(input: ResourceGrantSqlScope): ReturnType<typeof prismaRuntime.sql> {
-    return prismaRuntime.join(resourceGrantSqlArms(input, false).received, ' UNION ALL ');
+    return prismaRuntime.join(resourceGrantReceivedIdArmsSql(input), ' UNION ALL ');
+}
+
+export function resourceGrantReceivedIdArmsSql(input: ResourceGrantSqlScope): readonly ReturnType<typeof prismaRuntime.sql>[] {
+    return resourceGrantSqlArms(input, false).received;
 }
 
 /** Uncorrelated principal-index arms for a shared page, with optional Team provenance scope. */

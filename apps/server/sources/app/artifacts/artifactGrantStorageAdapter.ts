@@ -426,7 +426,7 @@ const artifactOwnerTeamManagerRoles = () => TEAM_PRINCIPAL_ROLES_V1.filter(role 
     accountStatus: 'active', membership: { role, status: 'active' }, teamArchivedAt: null,
 }).manageSettings);
 
-export function artifactTeamOwnerMembershipSqlPredicate(actorAccountId: string, managersOnly = false): ReturnType<typeof prismaRuntime.sql> {
+export function artifactOwningTeamIdsSql(actorAccountId: string, managersOnly = false, correlated = false): ReturnType<typeof prismaRuntime.sql> {
     const provider = getDbProviderFromEnv(process.env, 'postgres');
     const identifier = (name: string) => prismaRuntime.raw(provider === 'mysql'
         ? `\`${name.replaceAll('`', '``')}\`` : `"${name.replaceAll('"', '""')}"`);
@@ -436,12 +436,16 @@ export function artifactTeamOwnerMembershipSqlPredicate(actorAccountId: string, 
     const manager = managersOnly ? prismaRuntime.sql` AND ${column('m', 'role')} IN (${prismaRuntime.join(artifactOwnerTeamManagerRoles().map(role =>
         provider === 'postgres' || provider === 'pglite' ? prismaRuntime.sql`CAST(${role} AS ${identifier('TeamRole')})` : prismaRuntime.sql`${role}`))})`
         : prismaRuntime.empty;
-    return prismaRuntime.sql`EXISTS (
-        SELECT 1 FROM ${identifier('TeamMembership')} m
+    return prismaRuntime.sql`
+        SELECT ${column('m', 'teamId')} FROM ${identifier('TeamMembership')} m
         JOIN ${identifier('Account')} c ON ${column('c', 'id')} = ${column('m', 'accountId')}
         JOIN ${identifier('Team')} t ON ${column('t', 'id')} = ${column('m', 'teamId')}
-        WHERE ${column('m', 'teamId')} = ${column('a', 'ownerTeamId')} AND ${teamMembership}${manager}
-    )`;
+        WHERE ${teamMembership}${manager}
+            ${correlated ? prismaRuntime.sql`AND ${column('m', 'teamId')} = ${column('a', 'ownerTeamId')}` : prismaRuntime.empty}`;
+}
+
+export function artifactTeamOwnerMembershipSqlPredicate(actorAccountId: string, managersOnly = false): ReturnType<typeof prismaRuntime.sql> {
+    return prismaRuntime.sql`EXISTS (${artifactOwningTeamIdsSql(actorAccountId, managersOnly, true)})`;
 }
 
 export function artifactAccessSqlPredicate(actorAccountId: string, admittedFolder?: ArtifactSharedFolderPath): ReturnType<typeof prismaRuntime.sql> {

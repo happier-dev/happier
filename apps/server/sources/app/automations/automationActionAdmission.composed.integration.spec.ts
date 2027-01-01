@@ -662,9 +662,8 @@ describe("Action occurrence admission through the real router", () => {
                 accessLevel: "edit", createdByAccountId: ownerId })) });
         const readIds: string[] = [];
         const stop = observePrismaRequests(db, { after(request, result) {
-            if (request.model !== 'Artifact' || request.action !== 'findMany' || !Array.isArray(result)) return;
-            const args = request.args as { select?: { id?: boolean } } | undefined;
-            if (args?.select?.id !== true || Object.keys(args.select).length !== 1) return;
+            if (request.action !== 'queryRaw' || !request.rawSql?.includes('SELECT a."id" FROM')) return;
+            if (!request.rawSql.includes('"Artifact"') || !Array.isArray(result)) return;
             for (const row of result) if (row && typeof row.id === 'string') readIds.push(row.id);
         } });
         try {

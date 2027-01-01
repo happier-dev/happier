@@ -1,8 +1,7 @@
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, ArtifactCoarseKindV1Schema, encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { automationSubjectKeyV1, type AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
-import { artifactReceivedCandidateArms, readArtifactCandidateAccessInTx, resolveArtifactAccessInTx } from '@/app/artifacts/artifactAccessService';
-import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
+import { artifactCandidateKindsSql, readArtifactCandidateIdsInTx, resolveArtifactAccessInTx } from '@/app/artifacts/artifactAccessService';
 import { projectDeploymentSourceAdmission, type DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
 import { loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader } from '@/app/deployments/deploymentEnvironmentService';
 import { listMachineCandidatesInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
@@ -50,18 +49,10 @@ export async function resolveAutomationActionReachInTx(tx: Tx, input: Readonly<{
         if (subjectKey && subjectKind === 'approvalProfile') {
             const serverId = await readCurrentServerIdentityId(process.env, tx);
             if (serverId) {
-                const access = await readArtifactCandidateAccessInTx(tx, input.accountId);
-                let profile: { id: string } | undefined;
-                for (const where of [access.owned!, ...artifactReceivedCandidateArms(access, input.accountId, approvalProfileStoredKinds.length + 1)]) {
-                    const rows = await tx.artifact.findMany({
-                        where: { ...where, ...artifactVisibleWhere, kind: { in: approvalProfileStoredKinds } },
-                        select: { id: true },
-                    });
-                    profile = rows.find(({ id: profileId }) => automationSubjectKeyV1({ kind: 'approvalProfile', serverId, profileId }) === subjectKey);
-                    if (profile) break;
-                }
-                if (profile) {
-                    const access = await resolveArtifactAccessInTx(tx, { actorAccountId: input.accountId, artifactId: profile.id, authentication });
+                const candidates = await readArtifactCandidateIdsInTx(tx, input.accountId, artifactCandidateKindsSql(approvalProfileStoredKinds));
+                const profileId = candidates.find(profileId => automationSubjectKeyV1({ kind: 'approvalProfile', serverId, profileId }) === subjectKey);
+                if (profileId) {
+                    const access = await resolveArtifactAccessInTx(tx, { actorAccountId: input.accountId, artifactId: profileId, authentication });
                     if (access !== null && hasResourceAccessLevelV1(access.level, 'edit')) return true;
                 }
             }

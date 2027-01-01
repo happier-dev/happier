@@ -1,6 +1,6 @@
-import { artifactReceivedCandidateArms, readArtifactCandidateAccessInTx } from '@/app/artifacts/artifactAccessService';
+import { storageSql } from '@/storage/storageSql';
+import { readArtifactCandidateIdsInTx } from '@/app/artifacts/artifactAccessService';
 import { readAccessibleArtifactIdsInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
-import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
 import type { Prisma } from "@prisma/client";
 import { type SessionOrganizationSnapshotRequest } from '@happier-dev/protocol/sessions/organization/snapshot';
 
@@ -953,16 +953,12 @@ export async function fetchResourceSpaceMemberships(params: Readonly<{
     accountId: string; spaceId: string;
 }>): Promise<Readonly<{ resourceIds: string[] }>> {
     return await captureReadSnapshot(async tx => {
-        const access = await readArtifactCandidateAccessInTx(tx, params.accountId);
-        const arms = [...(access.owned ? [access.owned] : []), ...artifactReceivedCandidateArms(access, params.accountId, 3)];
-        const artifactIds: string[] = [];
-        for (const arm of arms) {
-            const rows = await tx.artifact.findMany({
-                where: { AND: [arm, artifactVisibleWhere, createArtifactResourceSpaceMembershipWhere(params)] },
-                select: { id: true }, orderBy: { id: 'asc' },
-            });
-            for (const row of rows) artifactIds.push(row.id);
-        }
+        const { sql, identifier: name } = storageSql();
+        const { some } = createArtifactResourceSpaceMembershipWhere(params).resourceSpaceMemberships;
+        const artifactIds = await readArtifactCandidateIdsInTx(tx, params.accountId, sql.sql`a.${name('id')} IN (
+            SELECT ${name('resourceId')} FROM ${name('ResourceSpaceMembership')}
+            WHERE ${name('accountId')} = ${some.accountId} AND ${name('spaceId')} = ${some.spaceId}
+                AND ${name('resourceKind')} = ${some.resourceKind})`);
         const ids = await readAccessibleArtifactIdsInTx(tx, { actorAccountId: params.accountId,
             artifactIds });
         return { resourceIds: [...ids].sort() };

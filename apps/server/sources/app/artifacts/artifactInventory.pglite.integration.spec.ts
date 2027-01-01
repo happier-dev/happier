@@ -16,7 +16,7 @@ import { resourceGrantAccessSqlPredicate, resourceGrantArmWheres } from '@/app/t
 import { readMachineAudienceAccountIdsInTx, readMachineRecipientWorkInTx } from '@/app/machines/machineRecipientWork';
 import { createSavedSecretResourceInTx, listSavedSecretResourceMaterialsForAccountInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { inTx } from '@/storage/inTx';
-import { readArtifactCandidateAccess, readArtifactsForCallerInTx } from './artifactAccessService';
+import { readArtifactCandidateIdsInTx, readArtifactsForCallerInTx } from './artifactAccessService';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol';
 import { listDeploymentDataPageInTx } from '@/app/deployments/deploymentAccountPageReadService';
@@ -469,10 +469,9 @@ describe('Artifact inventory through PostgreSQL wire protocol', () => {
                     SELECT a.id FROM "Artifact" a WHERE a.id IN (${prismaRuntime.join(artifacts.map(row => row.id))})
                     AND ${resourceGrantAccessSqlPredicate({ actorAccountId: reader.id,
                         resourceTablePrefix: 'Artifact', resourceIdColumn: 'artifactId' })}`);
-                const access = readArtifactCandidateAccess(reader.id);
-                const admitted = await db.artifact.findMany({ where: { id: { in: artifacts.map(row => row.id) },
-                    OR: [access.owned!, ...access.received] }, select: { id: true } });
-                expect(new Set(candidates.map(row => row.id))).toEqual(new Set(admitted.map(row => row.id)));
+                const admitted = await readArtifactCandidateIdsInTx(db, reader.id,
+                    prismaRuntime.sql`a.id IN (${prismaRuntime.join(artifacts.map(row => row.id))})`);
+                expect(new Set(candidates.map(row => row.id))).toEqual(new Set(admitted));
                 const result = await app.inject({ method: 'GET', url: '/v1/artifacts?kind=skill&limit=3', headers: {
                     'x-test-user-id': reader.id,
                     'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION),

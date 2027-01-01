@@ -1,3 +1,4 @@
+import { artifactFolderKindSqlPredicate } from './artifactFolderKindPolicy';
 import { readArtifactRevisionDetailsFrameV1, readBoundPlainArtifactRevisionFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG,
     readEncryptedDataKeyEnvelopeV1Base64Tag, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
@@ -20,6 +21,7 @@ import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1, PROJECT_SETUP_REVIEW_UNAVAILABLE
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { sqlTimestampParam, storedDateTimestamp } from '@/storage/storageSql';
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import type { AccountAdmissionIntent } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
@@ -46,10 +48,9 @@ import { ARTIFACT_BROWSER_NON_LISTED_KINDS_V1, artifactKindRequiresSharedAudienc
 import { withdrawBoundApiTokenGrantsInTx } from '@/app/auth/apiTokenProfileBindings';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, artifactKindHasIndexedChildrenV1, ArtifactCoarseKindV1Schema, decodeArtifactKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
     type ArtifactCoarseKindV1, type ArtifactKindCoverageV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { mergeResourceGrantArmPages, resourceGrantArmWheres, resourceGrantPageAccessArms,
-    resourceGrantReceivedIdsSql } from '@/app/teams/resourceGrantAccess';
+import { mergeResourceGrantArmPages, resourceGrantReceivedIdArmsSql } from '@/app/teams/resourceGrantAccess';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { artifactEnvelopeUsesAccountRecipient, resolveArtifactSignInTeamIdFromFacts, artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter, artifactAccessSqlPredicate, artifactTeamOwnerMembershipSqlPredicate, isUnsharedArtifactRow, readArtifactHintAccessFactsInTx, readArtifactHintSharedFactsInTx, withArtifactAccessFactsInTx, resolveArtifactInheritedAudienceAccessFromFacts, qualifyArtifactTeamOwnerRowsInTx,
+import { artifactEnvelopeUsesAccountRecipient, resolveArtifactSignInTeamIdFromFacts, artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter, artifactOwningTeamIdsSql, isUnsharedArtifactRow, readArtifactHintAccessFactsInTx, readArtifactHintSharedFactsInTx, withArtifactAccessFactsInTx, resolveArtifactInheritedAudienceAccessFromFacts, qualifyArtifactTeamOwnerRowsInTx,
     matchesCoveredArtifactAudienceInTx, readArtifactAudienceForPublicationInTx, readArtifactAudiencesForPublicationInTx, withArtifactFoldersInTx, resolveArtifactMemberTeamIdsFromFacts, resolveArtifactAccessFromFacts as resolveArtifactOwnerAccessFromFacts,
     resolveArtifactAudienceFromFacts as resolveArtifactOwnerAudienceFromFacts, resolveArtifactProvenanceRecipientAccountIdsFromFacts,
     artifactGrantContributionFacts, resolveArtifactOwnerFromFacts, admitArtifactTeamCreationInTx, readArtifactOwnerTeamRecipientsInTx, type ArtifactAccessFacts, type StoredArtifactAccessFacts, type ArtifactAccess as StoredArtifactAccess } from './artifactGrantStorageAdapter';
@@ -69,7 +70,7 @@ import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import type { ArtifactTemplateAcceptedVersionInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { projectAdmittedTemplateAcceptedVersionsInTx, writeAdmittedTemplateAcceptedVersionInTx } from './artifactTemplateAcceptedVersionStorage';
-import { admitArtifactListFolderInTx, artifactFolderAccessSqlPredicate, readReadableArtifactFolderIdsInTx,
+import { admitArtifactListFolderInTx, readableArtifactFolderIdsSql, readReadableArtifactFolderIdsInTx,
     type ArtifactSharedFolderPath } from './artifactSharedFolderStorage';
 import { readTeamArtifactPagePositionsInTx, resolveTeamArtifactScopeInTx } from './artifactTeamResourceQuery';
 import { DEPLOYMENT_NOTICE_INDEXED_KIND_PREFIX_V1, deploymentNoticeEnvironmentIndexedKindV1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
@@ -295,6 +296,7 @@ export async function resolveArtifactAccessBatchInTx(tx: Tx, input: Readonly<{
 export type ArtifactCandidateAccess = Readonly<{
     owned: Prisma.ArtifactWhereInput | null;
     received: readonly Prisma.ArtifactWhereInput[];
+    actorAccountId?: string;
     disjointReceivedBindings?: number;
     folderIds?: readonly string[];
     admittedFolder?: ArtifactSharedFolderPath;
@@ -312,12 +314,7 @@ export function receivedArtifactOwnerSqlPredicate(actorAccountId: string) {
 
 /** Index-servable access for ordered inventory pages. Final admission follows the current credential. */
 export function readArtifactCandidateAccess(actorAccountId: string): ArtifactCandidateAccess {
-    const { owned, received } = resourceGrantPageAccessArms(actorAccountId, (arm, grantWhere): Prisma.ArtifactWhereInput =>
-        ({ grants: { some: { ...grantWhere, principalKind: arm } } }));
-    return { owned, received: [
-        { ownerTeam: resourceGrantArmWheres(actorAccountId).team.team },
-        ...received.map(({ accountId: _accountId, ...grant }) => ({ ...grant, ...receivedArtifactOwnerWhere(actorAccountId) })),
-    ] };
+    return { owned: { accountId: actorAccountId }, received: [], actorAccountId };
 }
 
 export async function readArtifactCandidateAccessInTx(tx: Tx, actorAccountId: string): Promise<ArtifactCandidateAccess> {
@@ -325,12 +322,78 @@ export async function readArtifactCandidateAccessInTx(tx: Tx, actorAccountId: st
     return { ...readArtifactCandidateAccess(actorAccountId), ...(folderIds.length ? { folderIds } : {}) };
 }
 
-/** Each independently paged arm reserves bindings for the caller's full selection. */
-export function artifactReceivedCandidateArms(access: ArtifactCandidateAccess, actorAccountId: string, fixedBindings: number): readonly Prisma.ArtifactWhereInput[] {
+/** Keep folder chunks on the native selector, including its non-null Account comparison. */
+function artifactReceivedCandidateArms(access: ArtifactCandidateAccess, actorAccountId: string, fixedBindings: number): readonly Prisma.ArtifactWhereInput[] {
     if (!access.folderIds?.length) return access.received;
     return [...access.received, ...portableQueryChunks({ values: access.folderIds, bindingsPerValue: 1,
         fixedBindings: fixedBindings + 1,
     }).map((ids): Prisma.ArtifactWhereInput => ({ accountId: { not: actorAccountId }, sharedFolderId: { in: [...ids] } }))];
+}
+
+type ArtifactCandidateSql = ReturnType<typeof prismaRuntime.sql>;
+
+function artifactSqlColumns() {
+    const { sql, identifier, dialect, mysql } = storageSql();
+    const column = (key: string) => sql.sql`a.${identifier(key)}`;
+    const table = sql.sql`${identifier('Artifact')} a`;
+    const visible = sql.sql`${column('deletedAt')} IS NULL AND ${sql.raw(artifactOrdinarySqlPredicate(mysql))}`;
+    return { sql, identifier, dialect, mysql, column, table, visible };
+}
+
+function artifactReceivedGrantArms(actorAccountId: string) {
+    return resourceGrantReceivedIdArmsSql({ actorAccountId, resourceTablePrefix: 'Artifact', resourceIdColumn: 'artifactId' });
+}
+
+/** Root each query in a grant or in an indexed ownership relation. */
+function artifactReceivedArtifactIdSources(actorAccountId: string, folders: ArtifactCandidateSql | undefined, folderKind: boolean) {
+    const { sql, identifier: name, dialect, column, table } = artifactSqlColumns();
+    const owningTeams = artifactOwningTeamIdsSql(actorAccountId);
+    const ownerIndex = dialect === 'sqlite' ? sql.sql`INDEXED BY ${name('Artifact_ownerTeamId_kind_updatedAt_id_idx')}` : sql.empty;
+    const ownerTeams = sql.sql`SELECT ${column('id')} AS ${name('artifactId')} FROM (${owningTeams}) teams
+        CROSS JOIN ${table} ${ownerIndex} WHERE ${column('ownerTeamId')} = teams.${name('teamId')}`;
+    const direct = artifactReceivedGrantArms(actorAccountId);
+    const folder = folders && sql.sql`SELECT ${column('id')} FROM (${folders}) folders
+        CROSS JOIN ${table} WHERE ${column('sharedFolderId')} = folders.${name('id')}
+        ${folderKind ? sql.sql`AND ${artifactFolderKindSqlPredicate()}` : sql.empty}`;
+    return [ownerTeams, ...direct, ...(folder ? [folder] : [])];
+}
+
+function distinctArtifactCandidateIdsSql(sources: readonly ArtifactCandidateSql[]) {
+    const { sql, identifier: name } = artifactSqlColumns();
+    return sql.sql`(SELECT DISTINCT ${name('artifactId')} FROM
+        (${sql.join(sources, ' UNION ALL ')}) grants) candidates`;
+}
+
+function artifactCandidateFolderIdsSql(actorAccountId: string, admittedFolder?: ArtifactSharedFolderPath) {
+    const { sql, identifier } = storageSql();
+    return admittedFolder ? sql.sql`SELECT ${admittedFolder[0].id} AS ${identifier('id')}`
+        : readableArtifactFolderIdsSql(actorAccountId);
+}
+
+/** Unpaged readers hydrate or admit only the ids selected by the same inventory roots. */
+export async function readArtifactCandidateIdsInTx(tx: Tx, actorAccountId: string, selection: ArtifactCandidateSql) {
+    const { sql, identifier: name, column, table, visible } = artifactSqlColumns();
+    const access = await readArtifactCandidateAccessInTx(tx, actorAccountId);
+    const sources = artifactReceivedArtifactIdSources(actorAccountId, undefined, false);
+    const folderIds = access.folderIds ?? [];
+    const select = (from: ArtifactCandidateSql, scope: ArtifactCandidateSql) => tx.$queryRaw<{ id: string }[]>(sql.sql`
+        SELECT ${column('id')} FROM ${from} WHERE ${scope} AND ${selection} AND ${visible}`);
+    const owned = await select(table, sql.sql`${column('accountId')} = ${actorAccountId}`);
+    const received = await select(sql.sql`${distinctArtifactCandidateIdsSql(sources)} CROSS JOIN ${table}`, sql.sql`${column('id')} = candidates.${name('artifactId')} AND ${receivedArtifactOwnerSqlPredicate(actorAccountId)}`);
+    const ids = new Set([...owned, ...received].map(row => row.id));
+    for (const chunk of portableQueryChunks({ values: folderIds, bindingsPerValue: 1, fixedBindings: selection.values.length + 1 })) {
+        const rows = await select(table, sql.sql`${column('sharedFolderId')} IN (${sql.join([...chunk])})
+            AND ${column('accountId')} <> ${actorAccountId}`);
+        for (const row of rows) ids.add(row.id);
+    }
+    return [...ids];
+}
+
+export function artifactCandidateKindsSql(kinds: readonly string[], includeNull = false) {
+    const { sql, column } = artifactSqlColumns();
+    const kind = column('kind');
+    const exact = kinds.length ? sql.sql`${kind} IN (${sql.join([...kinds])})` : sql.sql`FALSE`;
+    return includeNull ? sql.sql`(${kind} IS NULL OR ${exact})` : exact;
 }
 
 /** Fan-out and recipient preparation consume the same live access decision. */
@@ -1422,7 +1485,8 @@ function selectArtifactCandidateArms(access: ArtifactCandidateAccess, input: Rea
 }>): ArtifactCandidateAccess {
     const ownedOnly = input.ownerAccountId === input.actorAccountId;
     return { owned: input.audience === 'received' || (input.ownerAccountId !== undefined && !ownedOnly) ? null : access.owned,
-        received: ownedOnly ? [] : access.received, ...(ownedOnly ? {} : { folderIds: access.folderIds }) };
+        received: ownedOnly ? [] : access.received,
+        ...(ownedOnly ? {} : { actorAccountId: access.actorAccountId, folderIds: access.folderIds }) };
 }
 
 /**
@@ -1432,10 +1496,24 @@ function selectArtifactCandidateArms(access: ArtifactCandidateAccess, input: Rea
  * the first `limit` rows of the union lie within that set.
  */
 async function readArtifactCandidatePageScopeInTx(tx: Tx, access: ArtifactCandidateAccess,
-    where: Prisma.ArtifactWhereInput, conditions: readonly Prisma.ArtifactWhereInput[], limit: number): Promise<Prisma.ArtifactWhereInput | null> {
-    if (access.received.length === 0) return access.owned;
-    if (access.owned === null && access.received.length === 1) return access.received[0]!;
+    where: Prisma.ArtifactWhereInput, conditions: readonly Prisma.ArtifactWhereInput[], limit: number,
+    positionSelection?: ArtifactCandidateSql): Promise<Prisma.ArtifactWhereInput | null> {
+    if (access.actorAccountId === undefined && access.received.length === 0) return access.owned;
+    if (access.actorAccountId === undefined && access.owned === null && access.received.length === 1) return access.received[0]!;
     const armPages: Array<Array<{ id: string; updatedAt: Date }>> = [];
+    if (access.actorAccountId !== undefined && positionSelection !== undefined) {
+        const { sql, identifier: name, column, table, visible } = artifactSqlColumns();
+        // Keep each arm's native order and LIMIT before the existing cross-arm merge.
+        for (const source of artifactReceivedArtifactIdSources(access.actorAccountId, undefined, false)) {
+            const rows = await tx.$queryRaw<{ id: string; updatedAt: Date | bigint | number | string }[]>(sql.sql`
+                SELECT DISTINCT ${column('id')}, ${column('updatedAt')}
+                FROM (${source}) candidates CROSS JOIN ${table}
+                WHERE ${column('id')} = candidates.${name('artifactId')}
+                    AND ${receivedArtifactOwnerSqlPredicate(access.actorAccountId)} AND ${positionSelection} AND ${visible}
+                ORDER BY ${column('updatedAt')} DESC, ${column('id')} DESC LIMIT ${limit}`);
+            armPages.push(rows.map(row => ({ id: row.id, updatedAt: new Date(storedDateTimestamp(row.updatedAt)) })));
+        }
+    }
     for (const arm of access.received) {
         armPages.push(await tx.artifact.findMany({
             where: { ...where, AND: [...conditions, arm] }, orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }], take: limit,
@@ -1511,16 +1589,49 @@ async function listArtifactHeaderWithAccessInTx(tx: Tx, input: ArtifactListInput
     return listArtifactHeaderQueryInTx(tx, input, access, teamPageIds);
 }
 
+function artifactKindPatternsSql(exact: readonly string[], prefixes: readonly string[]) {
+    const { sql, column } = artifactSqlColumns();
+    const matches = [artifactCandidateKindsSql(exact),
+        ...prefixes.map(prefix => sql.sql`${column('kind')} LIKE ${`${prefix}%`}`)];
+    return sql.sql`(${sql.join(matches, ' OR ')})`;
+}
+
+function artifactUnclassifiedSql(coarseOnly: boolean, includeApprovalState = true) {
+    const { sql, column } = artifactSqlColumns();
+    const kind = column('kind');
+    if (coarseOnly) return sql.sql`${kind} IS NULL`;
+    const approval = includeApprovalState ? sql.sql`
+        OR (${column('approvalState')} IS NULL AND ${artifactKindPatternsSql(approvalStoredKinds, approvalStoredKindPrefixes)})` : sql.empty;
+    return sql.sql`(${artifactCandidateKindsSql(ArtifactCoarseKindV1Schema.options, true)} ${approval})`;
+}
+
+function artifactPositionSelectionSql(input: ArtifactListInput, cursor: ArtifactListInput['cursor'], selection: ArtifactCandidateSql) {
+    const { sql, dialect, column } = artifactSqlColumns();
+    const updatedAt = column('updatedAt');
+    const states = input.approvalStates === undefined ? undefined : [...new Set(input.approvalStates)];
+    const approvalState = states?.length ? sql.sql`${column('approvalState')} IN (${sql.join(states)})` : sql.sql`FALSE`;
+    return sql.sql`(${selection})
+        ${input.ownerAccountId === undefined ? sql.empty : sql.sql`AND ${column('accountId')} = ${input.ownerAccountId}`}
+        ${input.sharedFolderId === undefined ? sql.empty : sql.sql`AND ${column('sharedFolderId')} = ${input.sharedFolderId}`}
+        ${input.unclassified || input.approvalSessionIds === undefined ? sql.empty
+            : sql.sql`AND ${column('approvalSessionId')} IN (${sql.join([...input.approvalSessionIds])})`}
+        ${input.unclassified || states === undefined ? sql.empty
+            : sql.sql`AND (NOT ${artifactKindPatternsSql(approvalStoredKinds, approvalStoredKindPrefixes)} OR ${approvalState})`}
+        ${cursor ? sql.sql`AND (${updatedAt} < ${sqlTimestampParam(sql, dialect, cursor.updatedAt)}
+            OR (${updatedAt} = ${sqlTimestampParam(sql, dialect, cursor.updatedAt)} AND ${column('id')} < ${cursor.id}))` : sql.empty}`;
+}
+
 async function listArtifactHeaderQueryInTx(tx: Tx, input: Parameters<typeof listArtifactHeadersForCallerInTx>[1],
     candidateAccess: ArtifactCandidateAccess, teamPageIds?: readonly string[]): Promise<ArtifactInventoryItemForCaller[]> {
     if (input.browserListed) {
         // MySQL's retained text collation folds unknown case/accent/space variants.
         // Byte-exact candidate paging preserves the kind policy's ordinary documents.
         if (getDbProviderFromEnv(process.env, 'postgres') === 'mysql') return listBrowserArtifactHeadersMysqlInTx(tx, input, candidateAccess, teamPageIds);
+        const { sql, column } = artifactSqlColumns();
         return listArtifactHeaderSelectionInTx(tx, input, candidateAccess, { OR: [
             { kind: null }, { AND: [{ kind: { notIn: browserNonListedStoredKinds } },
                 { NOT: { OR: browserNonListedNoticePrefixes.map(prefix => ({ kind: { startsWith: prefix } })) } }] },
-        ] });
+        ] }, sql.sql`${column('kind')} IS NULL OR NOT ${artifactKindPatternsSql(browserNonListedStoredKinds, browserNonListedNoticePrefixes)}`);
     }
     if (input.kinds !== undefined) {
         // Exact strings use indexed equality over every existing family. Chunk at
@@ -1536,7 +1647,7 @@ async function listArtifactHeaderQueryInTx(tx: Tx, input: Parameters<typeof list
             const annotations = kinds.filter(kind => annotatedParents.has(kind));
             selected.push(...await listArtifactHeaderSelectionInTx(tx, input, candidateAccess, { OR: [
                 { kind: { in: [...kinds] } }, ...annotations.map(kind => ({ kind: { startsWith: `${kind}#` } })),
-            ] }, new Set(kinds), annotations, kinds.length + annotations.length));
+            ] }, artifactKindPatternsSql(kinds, annotations.map(kind => `${kind}#`)), new Set(kinds), annotations, kinds.length + annotations.length));
         }
         return mergeArtifactHeaderPages(selected, input.limit);
     }
@@ -1544,14 +1655,28 @@ async function listArtifactHeaderQueryInTx(tx: Tx, input: Parameters<typeof list
         ? artifactUnclassifiedWhere(input.unclassified === 'coarse')
         : input.kind === null ? { kind: null }
             : input.kind === undefined ? {} : { OR: [{ kind: input.kind }, { kind: { startsWith: `v1:${input.kind}:` } }] };
-    return listArtifactHeaderSelectionInTx(tx, input, candidateAccess, selection);
+    const { sql, column } = artifactSqlColumns();
+    const positionSelection = input.unclassified ? artifactUnclassifiedSql(input.unclassified === 'coarse')
+        : input.kind === null ? sql.sql`${column('kind')} IS NULL` : input.kind === undefined ? sql.sql`TRUE`
+            : artifactKindPatternsSql([input.kind], [`v1:${input.kind}:`]);
+    return listArtifactHeaderSelectionInTx(tx, input, candidateAccess, selection, positionSelection);
 }
 
 /** Only page-sized identities cross the MySQL bytewise-query/Prisma-content boundary. */
 async function listBrowserArtifactHeadersMysqlInTx(tx: Tx, input: Parameters<typeof listArtifactHeadersForCallerInTx>[1],
     candidateAccess: ArtifactCandidateAccess, teamPageIds?: readonly string[]): Promise<ArtifactInventoryItemForCaller[]> {
     const sql = prismaRuntime.sql;
-    const access = artifactAccessSqlPredicate(input.actorAccountId, candidateAccess.admittedFolder);
+    const { identifier: name, column, table } = artifactSqlColumns();
+    const candidate = selectArtifactCandidateArms(candidateAccess, input);
+    const receivedSources = candidate.actorAccountId === undefined ? []
+        : artifactReceivedArtifactIdSources(input.actorAccountId,
+            artifactCandidateFolderIdsSql(input.actorAccountId, candidateAccess.admittedFolder), true);
+    const owned = candidate.owned === null ? []
+        : [sql`SELECT ${column('id')} FROM ${table} WHERE ${column('accountId')} = ${input.actorAccountId}`];
+    const sources = [...owned, ...receivedSources];
+    if (!teamPageIds && sources.length === 0) return [];
+    const access = teamPageIds ? sql`a.${name('id')} IN (${prismaRuntime.join([...teamPageIds])})`
+        : sql`a.${name('id')} IN (${prismaRuntime.join(sources, ' UNION ALL ')})`;
     const listed = browserNonListedStoredKinds.length === 0 ? sql`TRUE`
         : sql`(a.\`kind\` IS NULL OR CAST(a.\`kind\` AS BINARY) NOT IN
             (${prismaRuntime.join(browserNonListedStoredKinds.map(kind => sql`CAST(${kind} AS BINARY)`))}))`;
@@ -1563,9 +1688,7 @@ async function listBrowserArtifactHeadersMysqlInTx(tx: Tx, input: Parameters<typ
         const positions = await tx.$queryRaw<Array<{ id: string; updatedAt: Date }>>(sql`
             SELECT a.\`id\`, a.\`updatedAt\` FROM \`Artifact\` a
             WHERE a.\`deletedAt\` IS NULL AND ${prismaRuntime.raw(artifactOrdinarySqlPredicate(true))}
-                AND ${teamPageIds
-                    ? sql`a.\`id\` IN (${prismaRuntime.join([...teamPageIds])})`
-                    : access} AND ${listed} AND (a.\`kind\` IS NULL OR NOT (${noticePrefixes}))
+                AND ${access} AND ${listed} AND (a.\`kind\` IS NULL OR NOT (${noticePrefixes}))
                 ${input.audience === 'received' ? sql`AND ${receivedArtifactOwnerSqlPredicate(input.actorAccountId)}` : prismaRuntime.empty}
                 ${input.ownerAccountId === undefined ? prismaRuntime.empty : sql`AND a.\`accountId\` = ${input.ownerAccountId}`}
                 ${input.sharedFolderId === undefined ? prismaRuntime.empty : sql`AND a.\`sharedFolderId\` = ${input.sharedFolderId}`}
@@ -1573,8 +1696,9 @@ async function listBrowserArtifactHeadersMysqlInTx(tx: Tx, input: Parameters<typ
                     OR (a.\`updatedAt\` = ${cursor.updatedAt} AND a.\`id\` < ${cursor.id}))` : prismaRuntime.empty}
             ORDER BY a.\`updatedAt\` DESC, a.\`id\` DESC LIMIT ${input.limit}`);
         if (positions.length === 0) break;
+        const ids = positions.map(row => row.id);
         result.push(...await listArtifactHeaderSelectionInTx(tx, { ...input, cursor, limit: input.limit - result.length },
-            candidateAccess, { id: { in: positions.map(row => row.id) } }));
+            candidateAccess, { id: { in: ids } }, sql`${column('id')} IN (${prismaRuntime.join(ids)})`));
         if (positions.length < input.limit) break;
         cursor = positions[positions.length - 1];
     }
@@ -1588,11 +1712,11 @@ function artifactUnclassifiedWhere(coarseOnly = false, includeApprovalState = tr
 }
 
 async function listArtifactHeaderSelectionInTx(tx: Tx, input: Parameters<typeof listArtifactHeadersForCallerInTx>[1],
-    candidateAccess: ArtifactCandidateAccess, selection: Prisma.ArtifactWhereInput, storedKinds?: ReadonlySet<string>,
+    candidateAccess: ArtifactCandidateAccess, selection: Prisma.ArtifactWhereInput, positionSelection?: ArtifactCandidateSql, storedKinds?: ReadonlySet<string>,
     annotations: readonly string[] = [], extraBindings = 0): Promise<ArtifactInventoryItemForCaller[]> {
     const result: ArtifactInventoryItemForCaller[] = [];
     const candidate = selectArtifactCandidateArms(candidateAccess, input);
-    const access = { owned: candidate.owned, received: artifactReceivedCandidateArms(candidate, input.actorAccountId,
+    const access = { ...candidate, received: artifactReceivedCandidateArms(candidate, input.actorAccountId,
         artifactListFixedBindings(input) + (input.approvalSessionIds?.length ?? 0) + extraBindings) };
     let cursor = input.cursor;
     while (result.length < input.limit) {
@@ -1605,7 +1729,8 @@ async function listArtifactHeaderSelectionInTx(tx: Tx, input: Parameters<typeof 
                 { updatedAt: { lt: cursor.updatedAt } },
                 { updatedAt: cursor.updatedAt, id: { lt: cursor.id } },
             ] }] : [])];
-        const scope = await readArtifactCandidatePageScopeInTx(tx, access, where, conditions, input.limit);
+        const scope = await readArtifactCandidatePageScopeInTx(tx, access, where, conditions, input.limit,
+            positionSelection === undefined ? undefined : artifactPositionSelectionSql(input, cursor, positionSelection));
         if (scope === null) break;
         // MySQL's browser selection supplies a page of IDs. A merged Team scope
         // is already a subset of those IDs, so hydration needs only the merged list.
@@ -1669,7 +1794,7 @@ async function countUnclassifiedArtifactsInTx(tx: Tx, input: Readonly<{
     const team = input.candidateAccess.kind === 'team' ? input.candidateAccess.scope : null;
     const access = input.candidateAccess.kind === 'ordinary' ? selectArtifactCandidateArms(input.candidateAccess.access, input) : null;
     if (team && input.ownerAccountId === input.actorAccountId) return 0;
-    if (access && access.received.length <= 1) {
+    if (access && access.actorAccountId === undefined) {
         const arms = access.owned ? [access.owned] : access.received;
         let total = 0;
         for (const arm of arms) {
@@ -1686,18 +1811,14 @@ async function countUnclassifiedArtifactsInTx(tx: Tx, input: Readonly<{
     // The ordinary three-arm scope is a semi-join: a resource with several live
     // grants counts once. Keep the owner count separate so it can use its index.
     const { sql, identifier: name, mysql } = storageSql();
-    const kind = sql.sql`a.${name('kind')}`;
-    const approval = input.includeApprovalState === false ? sql.empty : sql.sql`
-        OR (a.${name('approvalState')} IS NULL AND (${kind} IN (${sql.join(approvalStoredKinds)})
-            OR ${sql.join(approvalStoredKindPrefixes.map(prefix => sql.sql`${kind} LIKE ${`${prefix}%`}`), ' OR ')}))`;
-    const unclassified = input.coarseOnly ? sql.sql`${kind} IS NULL` : sql.sql`
-        (${kind} IS NULL OR ${kind} IN (${sql.join(ArtifactCoarseKindV1Schema.options)}) ${approval})`;
+    const unclassified = artifactUnclassifiedSql(input.coarseOnly, input.includeApprovalState);
     const owner = input.ownerAccountId === undefined ? sql.empty : sql.sql`AND a.${name('accountId')} = ${input.ownerAccountId}`;
     const folder = input.sharedFolderId === undefined ? sql.empty : sql.sql`AND a.${name('sharedFolderId')} = ${input.sharedFolderId}`;
-    const count = (scope: typeof kind) => sql.sql`
-        SELECT COUNT(*) AS n FROM ${name('Artifact')} a
-        WHERE a.${name('deletedAt')} IS NULL AND ${sql.raw(artifactOrdinarySqlPredicate(mysql))}
-            AND ${unclassified} ${owner} ${folder} AND ${scope}`;
+    const artifact = sql.sql`${name('Artifact')} a`;
+    const count = (scope: ArtifactCandidateSql, from = artifact) => sql.sql`
+        SELECT COUNT(*) AS n FROM ${from}
+        WHERE ${scope} ${owner} ${folder} AND a.${name('deletedAt')} IS NULL AND ${unclassified}
+            AND ${sql.raw(artifactOrdinarySqlPredicate(mysql))}`;
     if (team) {
         const received = input.audience === 'received' ? sql.sql`AND ${receivedArtifactOwnerSqlPredicate(input.actorAccountId)}` : sql.empty;
         const bucket = team.bucket === undefined ? sql.empty : sql.sql`AND ${team.bucket}`;
@@ -1705,13 +1826,12 @@ async function countUnclassifiedArtifactsInTx(tx: Tx, input: Readonly<{
             a.${name('id')} IN (SELECT ${name('artifactId')} FROM (${team.candidates}) candidates) ${received} ${bucket}`));
         return Number(result!.n);
     }
-    const grantIds = resourceGrantReceivedIdsSql({ actorAccountId: input.actorAccountId,
-        resourceTablePrefix: 'Artifact', resourceIdColumn: 'artifactId' });
-    const inherited = artifactFolderAccessSqlPredicate(input.actorAccountId,
+    const folderIds = artifactCandidateFolderIdsSql(input.actorAccountId,
         input.candidateAccess.kind === 'ordinary' ? input.candidateAccess.access.admittedFolder : undefined);
-    const teamOwned = artifactTeamOwnerMembershipSqlPredicate(input.actorAccountId);
-    const received = count(sql.sql`${receivedArtifactOwnerSqlPredicate(input.actorAccountId)}
-        AND (a.${name('id')} IN (${grantIds}) OR ${teamOwned} OR ${inherited})`);
+    const sources = artifactReceivedArtifactIdSources(input.actorAccountId, folderIds, true);
+    const received = count(sql.sql`a.${name('id')} = candidates.${name('artifactId')}
+        AND ${receivedArtifactOwnerSqlPredicate(input.actorAccountId)}`,
+        sql.sql`${distinctArtifactCandidateIdsSql(sources)} CROSS JOIN ${artifact}`);
     const statement = access?.owned == null ? received : sql.sql`SELECT SUM(n) AS n FROM (
         ${count(sql.sql`a.${name('accountId')} = ${input.actorAccountId}`)} UNION ALL ${received}) coverage`;
     const [result] = await tx.$queryRaw<Array<{ n: bigint | number | string }>>(statement);
