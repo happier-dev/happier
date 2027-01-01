@@ -155,7 +155,7 @@ describe('ConnectedAccountRequestAuthRecovery', () => {
         ['legacy_ask', 'switch_account'],
         ['legacy_auto_wait', 'switch_account'],
     ] as const)('handles a usage limit on the active pool account with the admitted %s choice', async (usageLimitRecoveryPreference, effect) => {
-        let active = resolved.account.accountId;
+        let active: ConnectedAccountRequestAuthRecoveryInput['resolved']['account']['accountId'] = resolved.account.accountId;
         const result = await applyConnectedAccountRequestAuthRecovery({
             ...recoveryInput({
                 failure: { class: 'quota', evidence: { httpStatus: 429, resetAtMs: 1_791_763_200_000,

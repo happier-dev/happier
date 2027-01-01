@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { join, relative, isAbsolute } from 'node:path';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import { AccountSettingsSchema, applyAccountSettingsSavedSecretMutation, FeaturesResponseSchema, SavedSecretResourceMaterialsResponseV1Schema,
+import { AccountSettingsSchema, applyAccountSettingsSavedSecretMutation, FeaturesResponseSchema, PluginManifestV2Schema, SavedSecretResourceMaterialsResponseV1Schema,
   sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { type RequesterSessionCurrentnessPurposeV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -74,16 +74,17 @@ describe('foreground requester Account admission through protected custody', () 
         expect(request).toEqual({ kind: 'files', fileIds: ['auth.json'] });
         return { kind: 'files', files: { 'auth.json': await readFile(bobFile) } };
       } });
-    const plugins = alicePurpose.plugins.map<typeof alicePurpose.plugins[number]>(plugin => {
-      const agent = plugin.manifest.contributes.agents?.[0];
-      if (!agent) return plugin;
-      return { ...plugin, manifest: { ...plugin.manifest, contributes: { ...plugin.manifest.contributes, settings: [{
+    const plugins = alicePurpose.plugins.map(plugin => {
+      const manifest = PluginManifestV2Schema.parse(plugin.manifest);
+      const agent = manifest.contributes.agents?.[0];
+      if (!agent) return { ...plugin, manifest };
+      return { ...plugin, manifest: PluginManifestV2Schema.parse({ ...manifest, contributes: { ...manifest.contributes, settings: [{
         id: 'preferences', version: 1, title: 'Preferences', target: { kind: 'agent', agent: agent.id },
         scope: 'account', fields: [{ id: 'summaries', title: 'Summaries', schema: { type: 'string' },
           default: 'automatic', levels: { scope: 'agent', places: ['team', 'home', 'project', 'preset'] } },
         { id: 'groupSummaries', title: 'Group summaries', schema: { type: 'string' },
           default: 'automatic', levels: { scope: 'agent', places: ['group'] } }],
-      }] } } };
+      }] } }) };
     });
     await withRealForegroundAdmissionFixture({ plugins: [...plugins, { manifest: vault.manifest,
       files: { 'daemon.mjs': 'export function activate() {}' }, instantiateCommittedModule: () => ({ activate: vault.activate }) }],

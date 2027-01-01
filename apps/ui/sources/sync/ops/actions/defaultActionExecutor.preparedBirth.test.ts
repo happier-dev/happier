@@ -27,7 +27,7 @@ import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessi
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createAccountEncryptionCurrentnessFixtureForCredentials, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { projectBotTemplateArtifactHeaderV1, type BotTemplateArtifactV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { BotTemplateReleasedArtifactV1Schema, projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
@@ -171,7 +171,7 @@ it.each([
                     context: 'fixedTeam' in options ? {
                         primaryTeamId: 'team',
                         teamDefaults: { team: { fixedSettings: { sessionMessageCollect: { afterMinutes: 3 },
-                            ...('capacity' in options ? { coordinationWorkAtOnce: { limit: options.capacity } } : {}),
+                            ...(options.capacity !== undefined ? { coordinationWorkAtOnce: { limit: options.capacity } } : {}),
                         } }, groups: {} },
                     } : {
                         readFailures: { team: { ok: false, effectAttempted: false, errorCode: 'team_not_found', error: 'Team unavailable' } },
@@ -820,7 +820,7 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
         return opened.ownerMetadata;
     };
     const sourceId = '84a6bc9c-0418-44f6-a593-8a751bde13e0';
-    const released = { v: 1, state: 'released', release: { v: 1, version: '1.0.0', changelog: '', releasedAtMs: 1,
+    const released = BotTemplateReleasedArtifactV1Schema.parse({ v: 1, state: 'released', release: { v: 1, version: '1.0.0', changelog: '', releasedAtMs: 1,
         content: { v: 1, identity: { name: 'Helper', description: 'Reusable helper' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Helper', createdAt: 1, updatedAt: 1 }),
         role: { name: 'Helper', instructions: roleInstructionsFromTextV1('Help carefully.'), runsAs: { kind: 'session' as const },
           workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [{ key: 'guide', title: 'Guide', bundleSchemaId: 'skills.skill_md_v1', entries: [
@@ -839,7 +839,7 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
                     trigger: { kind: 'schedule' as const, schedule: { kind: 'interval' as const, everyMs: 1800000, scheduleExpr: null, timezone: null } },
                 })) : [{ kind: 'memoryUpkeep' as const, key: 'upkeep' }]),
             ] } : {}),
-            firstTask: 'Review my change' } } } satisfies BotTemplateArtifactV1;
+            firstTask: 'Review my change' } } });
     const seed = await captureLazyActionAccountContext(serverId);
     if (!seed) throw new Error('Missing Home');
     const source = await seed.homeHubArtifactTransport.create({ artifactId: sourceId,

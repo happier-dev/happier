@@ -40,6 +40,7 @@ import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/appro
 import { ArtifactHeaderMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { PluginAccountSettingsMutationRequestV1Schema, PluginAccountSettingsStorageUnavailableV1Schema } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
 import { createStablePluginSettingsModel } from '@happier-dev/protocol/plugins/contributions/ui';
+import { PluginSettingsContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/settings';
 import { NO_TEAM_CAPABILITIES_V1, TeamPolicySetInputV1Schema, TeamSummaryV1Schema } from '@happier-dev/protocol/teams';
 import { createCliSettingsActionDeps } from '@/session/actions/cliActionDeps/settings';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
@@ -886,7 +887,9 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
   expect(write, JSON.stringify(write)).toMatchObject({ ok: true, result: { data: { revision: '8' } } });
   const contribution = manifest.contributes?.settings?.[0];
   if (!contribution) throw new Error('Missing fixture Settings declaration');
-  const anchor = createStablePluginSettingsModel({ pluginId, contribution }).fields[0]!.qualifiedId;
+  const anchor = createStablePluginSettingsModel({
+    pluginId, contribution: PluginSettingsContributionV2Schema.parse(contribution),
+  }).fields[0]!.qualifiedId;
   const agent = (actionId: 'settings.get' | 'settings.set' | 'settings.reset') => ({
     ...admittedContext(actionId, 'requester', 'custodian'), bypassApprovals: true as const,
   });

@@ -1,4 +1,5 @@
-import { readAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
+import { AdmittedAgentAccountSettingsV1Schema, readAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
+import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
@@ -376,10 +377,10 @@ describe('Session spawn defaults at admission', () => {
   });
   it('uses the admitted Pool entry for the selected Agent, including an unavailable fallback for a missing entry', async () => {
     const otherAgent = { pluginId: 'happier.agent.claude', localId: 'claude' };
-    const decision = { agent: target.identity, v: 1, decisions: { codexReasoningSummaries: {
-      value: 'disabled', decision: { status: 'available', source: 'team' },
-    } } } as const;
-    const other = { agent: otherAgent, v: 1, decisions: {} } as const;
+    const decision = AdmittedAgentAccountSettingsV1Schema.parse({ agent: target.identity, v: 1, decisions: { codexReasoningSummaries: {
+      value: 'disabled', decision: { status: 'available', source: 'team', lock: null, groupConflict: false },
+    } } });
+    const other = AdmittedAgentAccountSettingsV1Schema.parse({ agent: otherAgent, v: 1, decisions: {} });
     const readPluginAccountSettings = vi.fn(async () => ({ values: { codexReasoningSummaries: 'enabled' } }));
     const result = async (entries: Record<string, typeof decision | typeof other>, retained = false) => (await resolveSessionSpawnManagedDefaults({
       executionTarget: { serverId: 'home', machineId: 'machine' }, agentTarget: target,
@@ -471,15 +472,15 @@ describe('Session spawn defaults at admission', () => {
     await reopened.dispose();
     expect(providerArguments.map(args => args.filter(arg => arg.startsWith('model_reasoning_summary='))))
       .toEqual([['model_reasoning_summary="none"'], ['model_reasoning_summary="none"']]);
-    const fork = resolveForkInheritedOverridesFromMetadata(ownerMetadata.ownerMetadata, target);
+    const fork = resolveForkInheritedOverridesFromMetadata(ownerMetadata.ownerMetadata, readBackendTargetRefV2(target));
     const child = await open({ ...launch, sessionId: 'forked-codex-session', kind: 'create' },
       context(fork.spawn.agentAccountSettings));
     await child.dispose();
     expect.soft(providerArguments.at(-1)?.filter(arg => arg.startsWith('model_reasoning_summary=')))
       .toEqual(['model_reasoning_summary="none"']);
-    expect.soft(resolveForkInheritedOverridesFromMetadata(ownerMetadata.ownerMetadata, {
-      kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
-    }).spawn.agentAccountSettings).toBeUndefined();
+    const claudeTarget = readBackendTargetRefV2({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
+    expect.soft(resolveForkInheritedOverridesFromMetadata(ownerMetadata.ownerMetadata, claudeTarget).spawn.agentAccountSettings)
+      .toBeUndefined();
 
     const sessionKeyMetadata = keepSessionStartLimits(ownerMetadata.ownerMetadata, { work: undefined });
     const tracked = buildTrackedSessionFromMarker({ startedByFallback: 'reattached', reattachedFromDiskMarker: true,

@@ -1457,7 +1457,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         workflowSubject: entry === 'Investigate' ? 'errorIssue' : 'issue',
         presentation: { label: 'The issue' }, display: { ...TESTKIT_LINK_DISPLAY, title: 'The issue' },
         resolvedReferences: { status: 'resolved' },
-        ...(isTaking ? { fixButton: true as const } : {}),
+        ...(isTaking ? { fixButton: 'button' as const } : {}),
         ...(entry === 'Add instructions' ? { savedAction: startFix, launchMode: 'review' as const,
           pageOwned: { title: 'Fix #17' } } : {}),
         ...(entry === 'settled fallback' ? { settlement: { ...TESTKIT_SPAWN_REQUEST,

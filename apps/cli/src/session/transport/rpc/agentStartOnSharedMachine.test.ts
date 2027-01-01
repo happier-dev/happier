@@ -38,6 +38,7 @@ import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creat
 import { SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import type { SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 const reasoningField = 'codexReasoningSummaries';
 const reasoningId = 'happier.agent.codex/settings/account/agent-settings/fields/codexReasoningSummaries';
@@ -134,7 +135,7 @@ it.each([
   const sent: unknown[] = [];
   const births: unknown[] = [];
   let sealedInvocation: unknown;
-  let sealedOwnerMetadata: unknown;
+  let sealedOwnerMetadata: SessionOwnerMetadataV1 | undefined;
   home.post.mockImplementation(async (address: string, body: unknown) => {
     // Bob has no Project in that folder.
     if (new URL(address).pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return { status: 200, data: { status: 'listed', rows: [], coverage: 'complete' } };
@@ -253,7 +254,7 @@ it.each([
     expect(sealedInvocation).toMatchObject({ agentAccountSettingsByAgentTargetKey: {
       [buildQualifiedPluginContributionKey(agentTarget.identity)]: { agent: agentTarget.identity, decisions: { [reasoningField]: choice } },
     } });
-    expect(readAgentAccountStartSettingsV1(sealedOwnerMetadata && 'work' in sealedOwnerMetadata ? sealedOwnerMetadata.work : undefined)).toMatchObject({ agent: agentTarget.identity, decisions: { [reasoningField]: choice } });
+    expect(readAgentAccountStartSettingsV1(sealedOwnerMetadata?.work)).toMatchObject({ agent: agentTarget.identity, decisions: { [reasoningField]: choice } });
     expect(sealedInvocation).not.toHaveProperty('nearerSettings');
     expect(JSON.stringify(sealedInvocation)).not.toContain(reasoningId);
     expect(home.get.mock.calls.some(([address]) => new URL(address).pathname.startsWith('/v1/account/plugin-settings/'))).toBe(false);

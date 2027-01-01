@@ -381,7 +381,8 @@ it('carries the withheld Me setting reason into an encrypted guest’s detached 
   const resolved = await start({ v: 2, bindingsByServiceId: { 'happier.agent.codex/openai': {
     source: 'connected', selection: 'profile', profileId: 'guest-key',
   } } }, { kind: 'builtInAgent', agentId: 'codex' });
-  expect(await resolved?.prepareAgentAccountSettings?.()).toMatchObject({
+  if (!resolved || !('quietReport' in resolved)) throw new Error('Expected managed defaults for the guest Run');
+  expect(await resolved.prepareAgentAccountSettings?.()).toMatchObject({
     decisions: { codexReasoningSummaries: {
       decision: { status: 'unavailable', source: 'member', failure: {
         errorCode: 'requester_account_material_unavailable',

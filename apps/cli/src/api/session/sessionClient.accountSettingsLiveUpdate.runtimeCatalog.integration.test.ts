@@ -816,7 +816,9 @@ describe('ApiSessionClient live account settings convergence', () => {
         const birth = resolveSessionBirthSettingsV1({
             nearer: [{ source: 'preset', settings: { coordinationAutonomousCheckIn: { afterTurns: 10 } } }],
         }, {}, { record: {} });
-        const metadata = JSON.parse(JSON.stringify(buildCommittedLaunchMetadata({ options: birth })));
+        const metadata = JSON.parse(JSON.stringify(buildCommittedLaunchMetadata({
+            options: { startSettingsApplied: birth.startSettingsApplied },
+        })));
         const { client, sessionSocket } = createClient({
             readDiscussionAutonomousCheckIn, getServerFeaturesSnapshot: features,
         }, 'discussion-check-in', credentials.token, metadata);

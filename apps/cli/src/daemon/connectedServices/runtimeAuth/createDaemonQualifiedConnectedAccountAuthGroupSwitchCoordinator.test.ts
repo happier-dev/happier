@@ -333,10 +333,11 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                 const intake = await scheduler.beginClassifiedFailure({
                     reportId: 'runtime-auth-report:ask-limit', sessionId, classification: failure, resumePromptMode: 'standard',
                 });
-                if (intake.status !== 'scheduled' || !intake.attemptId) throw new Error('Expected Ask to hold the refused turn');
+                const { attemptId } = intake;
+                if (intake.status !== 'scheduled' || !attemptId) throw new Error('Expected Ask to hold the refused turn');
                 const result = await recover(failure);
                 expect(result).toMatchObject({ status: 'awaiting_limit_reset', followPoolOnly: true });
-                await scheduler.settleResultByKey({ sessionId, serviceId, groupId, profileId, expectedAttemptId: intake.attemptId,
+                await scheduler.settleResultByKey({ sessionId, serviceId, groupId, profileId, expectedAttemptId: attemptId,
                     result, classificationFailureKind: failure.kind, classificationResetsAtMs: resetAtMs });
                 expect(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', nextRetryAtMs: null });
 
@@ -345,7 +346,7 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                     expect(selection.selected?.profileId).toBe('backup');
                 } else {
                     const press = () => checkRuntimeAuthUsageLimitRecovery({
-                        scheduler, sessionId, attemptId: intake.attemptId,
+                        scheduler, sessionId, attemptId,
                         ...(action === 'Resume' ? { reportResumeWhenInputAdmitted: true } : {}),
                     });
                     if (action === 'Resume') {
