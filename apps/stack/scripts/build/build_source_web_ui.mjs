@@ -704,13 +704,13 @@ async function exportCapturedSourceWebUiInputs({ repoDir, baseDir, outputDir, in
  * finite export captures inputs; interactive Expo intentionally reads live source.
  * Metro imports this launcher in plain Node. Load finite export and reload
  * tooling only from their entry points, and let the existing child load source. */
-export async function prepareSourcePluginUiInventory({ repoDir, inputRepoDir = repoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication = false, preparePlugins = true, env = process.env, signal,
+export async function prepareSourcePluginUiInventory({ repoDir, inputRepoDir = repoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication = false, preparePlugins = true, pluginDirectories, env = process.env, signal,
   stdoutStream = process.stdout, devStartup = false, treesRoot, inputCacheDir, prepareBrowserBundles = false, retainLastGreenWorkers = false }) {
   await runSourceBuildCommand({ repoDir, scriptPath: fileURLToPath(import.meta.url),
-    args: [JSON.stringify({ repoDir: inputRepoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication, preparePlugins, treesRoot, inputCacheDir, prepareBrowserBundles, retainLastGreenWorkers })], env, signal, captureStdout: false, captureStderr: true, stdoutStream, startsAtOnce: devStartup });
+    args: [JSON.stringify({ repoDir: inputRepoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication, preparePlugins, pluginDirectories, treesRoot, inputCacheDir, prepareBrowserBundles, retainLastGreenWorkers })], env, signal, captureStdout: false, captureStderr: true, stdoutStream, startsAtOnce: devStartup });
 }
 
-async function prepareSourceWebUiInputs({ repoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication, preparePlugins = true, treesRoot, inputCacheDir, prepareBrowserBundles, retainLastGreenWorkers }) {
+async function prepareSourceWebUiInputs({ repoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication, preparePlugins = true, pluginDirectories, treesRoot, inputCacheDir, prepareBrowserBundles, retainLastGreenWorkers }) {
   const uiProjectDir = join(repoDir, 'apps/ui');
   // Keep the captured bundle compiler in the finite preparation process.
   // Its esbuild service exits with this process before Metro starts.
@@ -744,7 +744,7 @@ async function prepareSourceWebUiInputs({ repoDir, outputDir, inventoryPath, ret
     `import { copyFile, mkdir } from 'node:fs/promises';`,
     `import { dirname } from 'node:path';`,
     `const workspaces = await readWorkspacePackages(${JSON.stringify(repoDir)});`,
-    ...(preparePlugins ? [`await prepareSourcePluginUiArtifacts({repoRoot:${JSON.stringify(repoDir)},outputDir:${JSON.stringify(inputsDir)},outputPath:${JSON.stringify(inventoryPath)},retainedInventoryPath:${JSON.stringify(retainedInventoryPath)},artifactStoreDir:${JSON.stringify(artifactStoreDir)},inputCacheDir:process.argv[2],plugins:[${plugins.map(([name]) => (
+    ...(preparePlugins ? [`await prepareSourcePluginUiArtifacts({repoRoot:${JSON.stringify(repoDir)},outputDir:${JSON.stringify(inputsDir)},outputPath:${JSON.stringify(inventoryPath)},retainedInventoryPath:${JSON.stringify(retainedInventoryPath)},artifactStoreDir:${JSON.stringify(artifactStoreDir)},inputCacheDir:process.argv[2],pluginDirectories:${JSON.stringify(pluginDirectories)},plugins:[${plugins.map(([name]) => (
       `{directory:${JSON.stringify(name.slice('@happier-dev/plugins-'.length))},loadManifest:async()=> (await import(pathToFileURL(resolveWorkspaceSource(workspaces,${JSON.stringify(`${name}/manifest`)})).href)).PLUGIN_MANIFEST,uiArtifacts:${Boolean(uiPackage.dependencies?.[name] && listBundledPluginUiArtifactExports(packages.get(name).manifest).length > 0)}}`
     )).join(',')}]});`] : [
       `await mkdir(dirname(${JSON.stringify(inventoryPath)}), {recursive:true});`,

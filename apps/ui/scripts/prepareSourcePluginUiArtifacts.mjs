@@ -6,7 +6,7 @@ import { isPluginUiHostRuntimeExternalSpecifierV1 } from '@happier-dev/protocol/
 import { buildUniversalPluginUiArtifacts } from '../../../packages/plugin-sdk/src/ui/build/buildUniversalUiArtifacts.ts';
 import { discoverPluginUiArtifactsFromManifest, projectCollectionMigrationArtifactManifest } from '../../../packages/plugin-sdk/src/ui/build/manifestArtifactDiscovery.ts';
 import { generateBundledPluginUiArtifacts, readBundledPluginUiArtifactsRetainedInventory,
-  resolveBundledPluginUiArtifactsOutputPath, collectBundledPluginUiArtifactSources } from './generateBundledPluginUiArtifacts.mjs';
+  resolveBundledPluginUiArtifactsOutputPath, collectBundledPluginUiArtifactSources, readBundledPluginUiInventoryRows } from './generateBundledPluginUiArtifacts.mjs';
 import { createBundledPluginPublicationFailure } from '../../../scripts/workspaces/bundledPluginPublicationFailure.mjs';
 import { readWorkspacePackages, SOURCE_CONDITION } from '../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { sourcePluginUiBuildOptions, SOURCE_PLUGIN_UI_IMPORT_CONDITIONS } from '../../../scripts/workspaces/sourcePluginUiBuildOptions.mjs';
@@ -92,15 +92,18 @@ async function retainSourcePluginUiInputGraph({ repoRoot, directory, manifest, r
  * package dist or compiler projections. Callers publish a consumer-owned inventory
  * beside retained input roots, never the shared source-tree projection. Several
  * preparations may share an input cache; only a lock around them compiles a graph once. */
-export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plugins, resolveSourceImport, sourceImportConditions: conditions = SOURCE_PLUGIN_UI_IMPORT_CONDITIONS, artifactOutputDirs = {}, retainedArtifactOutputDirs = {}, artifactStoreDir, inputCacheDir, outputPath = join(outputDir, 'inventory.js'), retainedInventoryPath = outputPath }) {
+export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plugins, pluginDirectories, resolveSourceImport, sourceImportConditions: conditions = SOURCE_PLUGIN_UI_IMPORT_CONDITIONS, artifactOutputDirs = {}, retainedArtifactOutputDirs = {}, artifactStoreDir, inputCacheDir, outputPath = join(outputDir, 'inventory.js'), retainedInventoryPath = outputPath }) {
+  const retainedRows = pluginDirectories && artifactStoreDir && readBundledPluginUiInventoryRows(retainedInventoryPath);
+  const updatedPackages = retainedRows && new Set(pluginDirectories.map(directory => `@happier-dev/plugins-${directory}`));
+  if (retainedRows) plugins = plugins.filter(({ directory }) => updatedPackages.has(`@happier-dev/plugins-${directory}`));
   const artifactRoots = {};
   const pluginManifests = {};
   /** @type {Map<string, Awaited<ReturnType<typeof collectBundledPluginUiArtifactSources>>>} */
   const admittedPluginArtifacts = new Map();
   const outputDirs = { ...artifactOutputDirs };
   const compilationFailures = [];
-  const retainedInventory = readBundledPluginUiArtifactsRetainedInventory(retainedInventoryPath);
-  const producerInventory = readBundledPluginUiArtifactsRetainedInventory(resolveBundledPluginUiArtifactsOutputPath(repoRoot));
+  const retainedInventory = readBundledPluginUiArtifactsRetainedInventory(retainedInventoryPath, updatedPackages || undefined);
+  const producerInventory = readBundledPluginUiArtifactsRetainedInventory(resolveBundledPluginUiArtifactsOutputPath(repoRoot), updatedPackages || undefined);
   const retainedRoots = retainedInventory.roots;
   const producerRoots = producerInventory.roots;
   const retainedRecords = new Map();
@@ -264,7 +267,7 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
   const result = await generateBundledPluginUiArtifacts({
     repoRoot, outputPath, artifactRoots, artifactOutputDirs: outputDirs, artifactStoreDir,
     pluginManifests, compilationFailures, admittedPluginArtifacts, publicationMode: 'source',
-    retainedArtifactDirectories: new Set(Object.keys(retainedArtifactOutputDirs)),
+    retainedArtifactDirectories: new Set(Object.keys(retainedArtifactOutputDirs)), retainedRows, updatedPackages,
   });
   const publicationPackageInputs = new Map();
   const reusedInputRecords = [];

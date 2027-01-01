@@ -38,10 +38,9 @@ const GENERATED_OUTPUT_RELATIVE_PATH = join(
 const INVENTORY_REQUIRE = /^(const BUNDLED_PLUGIN_UI_APP_ASSET_\d+ = (?:\(\) => )?)require\(("(?:[^"\\]|\\.)*")\);$/gm;
 const INVENTORY_DECLARATION_IMPORT = /import\(("(?:[^"\\]|\\.)*")\)/g;
 const INVENTORY_DECLARATION_ASSET = /^(const BUNDLED_PLUGIN_UI_APP_DECLARATION_ASSET_\d+ = (?:\(\) => )?)require\(("(?:[^"\\]|\\.)*")\);$/gm;
-function readBundledPluginUiArtifactsInventory(inventoryPath) {
-  let source;
+function readBundledPluginUiArtifactsInventory(inventoryPath, source) {
   try {
-    source = readFileSync(inventoryPath, 'utf8');
+    source ??= readFileSync(inventoryPath, 'utf8');
   } catch (error) {
     if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null;
     throw error;
@@ -198,7 +197,7 @@ export function resolveBundledPluginUiArtifactsRetainedRoots(inventoryPath) {
 
 /** Recover the producer's admitted declarations with their candidate roots.
  * Compiler reuse metadata is optional; it does not own last-green availability. */
-export function readBundledPluginUiArtifactsRetainedInventory(inventoryPath) {
+export function readBundledPluginUiArtifactsRetainedInventory(inventoryPath, packageNames) {
   const retained = readBundledPluginUiArtifactsInventory(inventoryPath);
   const roots = new Map();
   const declarations = new Map();
@@ -221,7 +220,13 @@ export function readBundledPluginUiArtifactsRetainedInventory(inventoryPath) {
       declarations.set(declaration.pluginId, declaration);
     } catch { return { roots, declarations }; }
   }
-  for (const path of retained.declarationPaths) {
+  const selectedDeclarations = packageNames && new Set([...retained.source.matchAll(inventoryDeclaration)]
+    .filter(([, , json]) => packageNames.has(JSON.parse(json).packageName))
+    .map(([, index]) => index));
+  const declarationPaths = selectedDeclarations ? [...retained.source.matchAll(INVENTORY_DECLARATION_ASSET)]
+    .flatMap(([binding], index) => selectedDeclarations.has(binding.match(/ASSET_(\d+)/)[1]) ? [retained.declarationPaths[index]] : [])
+    : retained.declarationPaths;
+  for (const path of declarationPaths) {
     try {
       const source = readFileSync(path, 'utf8');
       const declaration = readBundledPluginUiDeclarationSource(source);
@@ -235,6 +240,10 @@ export function readBundledPluginUiArtifactsRetainedInventory(inventoryPath) {
     const resourceId = JSON.parse(encodedResourceId);
     const resource = declarations.get(pluginId)?.normalizedManifest?.contributes?.resources?.find(entry => entry.id === resourceId);
     if (resource?.path) retainRoot(pluginId, `${PLUGIN_UI_PACKAGED_RESOURCES_DIRECTORY}/${resource.path}.bundle`, assetIndex);
+  }
+  if (packageNames) {
+    for (const [id, declaration] of declarations) if (!packageNames.has(declaration.packageName)) declarations.delete(id);
+    for (const id of roots.keys()) if (!declarations.has(id)) roots.delete(id);
   }
   return { roots, declarations };
 }
@@ -847,6 +856,108 @@ function renderBundledPluginBrandMarks(marks, brandMarkAssetPaths, assetSymbolBy
   ].join('\n');
 }
 
+const INVENTORY_ARRAY_NAMES = [
+  'BUNDLED_PLUGIN_UI_APP_DECLARATIONS',
+  'BUNDLED_PLUGIN_UI_APP_ARTIFACTS',
+  'BUNDLED_PLUGIN_PACKAGED_RESOURCES',
+  'BUNDLED_PLUGIN_BRAND_MARKS',
+];
+
+const inventoryArray = name => new RegExp(`(^export const ${name} = Object\\.freeze\\(\\[\\n)([\\s\\S]*?)(^\\]\\);$)`, 'm');
+const inventoryDeclaration = /^const BUNDLED_PLUGIN_UI_APP_DECLARATION_(\d+) = (.+);$/gm;
+const inventoryDeclarationBinding = /^(?:\/\*\* @type \{import\('.\/bundledPluginUiArtifactInventory'\)\.PluginHostBundledUiDeclaration\} \*\/\n)?const BUNDLED_PLUGIN_UI_APP_DECLARATION_(?:ASSET_)?\d+ = .+;\n/gm;
+const inventoryAssetBinding = /^const BUNDLED_PLUGIN_UI_APP_ASSET_\d+ = .+;\n/gm;
+const inventoryLazyReader = /^const BUNDLED_PLUGIN_UI_APP_ASSET_CACHE = new Map\(\);\n[\s\S]*?^}\n/m;
+
+function readInventoryRows(inventory) {
+  if (!inventory) return null;
+  const { source } = inventory;
+  const declarations = new Map([...source.matchAll(inventoryDeclaration)].map(([, index, json]) => [index, JSON.parse(json)]));
+  const assets = new Map([...source.matchAll(INVENTORY_REQUIRE)].map(([binding], index) => [
+    binding.match(/ASSET_(\d+)/)[1], inventory.references[index],
+  ]));
+  const declarationAssets = new Map([...source.matchAll(INVENTORY_DECLARATION_ASSET)].map(([binding], index) => [
+    binding.match(/ASSET_(\d+)/)[1], inventory.declarationPaths[index],
+  ]));
+  const sections = INVENTORY_ARRAY_NAMES.map((name, index) => {
+    const body = source.match(inventoryArray(name))?.[2];
+    if (body === undefined) return null;
+    const pattern = index === 0 ? /^  Object\.freeze\(\{ \.\.\.BUNDLED_PLUGIN_UI_APP_DECLARATION_(\d+),.*\}\),\n/gm
+      : /^  Object\.freeze\(\{\n    pluginId: ("(?:[^"\\]|\\.)*"),\n[\s\S]*?^  \}\),\n/gm;
+    const rows = [...body.matchAll(pattern)];
+    if (rows.map(([row]) => row).join('') !== body) return null;
+    return rows.map(([row, key]) => ({ row, key, pluginId: index === 0 ? declarations.get(key)?.pluginId : JSON.parse(key) }));
+  });
+  if (sections.some(rows => !rows || rows.some(row => !row.pluginId))
+    || sections[0].length !== declarations.size || declarations.size !== declarationAssets.size) return null;
+  const packages = new Map([...declarations.values()].map(({ pluginId, packageName }) => [pluginId, packageName]));
+  if (sections.flat().some(({ pluginId }) => !packages.has(pluginId))) return null;
+  return { ...inventory, declarations, declarationAssets, assets, sections, packages };
+}
+
+/** The current producer's static rows already carry admitted bytes and declarations. */
+export function readBundledPluginUiInventoryRows(path) {
+  try {
+    const browser = readInventoryRows(readBundledPluginUiArtifactsInventory(path));
+    const native = readInventoryRows(readBundledPluginUiArtifactsInventory(nativeBundledPluginUiInventoryPath(path)));
+    if (browser && native) return { browser, native };
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  return null;
+}
+
+function mergeInventoryRows(current, fresh, updatedPackages) {
+  const replacing = new Set([...current.packages].filter(([, name]) => updatedPackages.has(name)).map(([id]) => id));
+  const retained = id => !replacing.has(id);
+  const names = new Map([...current.packages].filter(([id]) => retained(id)));
+  for (const [id, name] of fresh.packages) {
+    if (names.has(id)) throw new Error(`Ambiguous bundled Plugin UI declaration '${id}' from '${names.get(id)}' and '${name}'`);
+    names.set(id, name);
+  }
+  const assetBindings = new Map();
+  const declarationBindings = [];
+  const sections = current.sections.map((rows, section) => [
+    ...rows.filter(({ pluginId }) => retained(pluginId)).map(row => ({ ...row, owner: current })),
+    ...fresh.sections[section].map(row => ({ ...row, owner: fresh })),
+  ].sort((a, b) => names.get(a.pluginId).localeCompare(names.get(b.pluginId)))
+    .map(({ row, key, owner }) => {
+      if (section === 0) {
+        const index = declarationBindings.length;
+        declarationBindings.push(
+          "/** @type {import('./bundledPluginUiArtifactInventory').PluginHostBundledUiDeclaration} */",
+          `const BUNDLED_PLUGIN_UI_APP_DECLARATION_${index} = ${JSON.stringify(owner.declarations.get(key))};`,
+          `const BUNDLED_PLUGIN_UI_APP_DECLARATION_ASSET_${index} = () => require(${JSON.stringify(owner.declarationAssets.get(key))});`,
+        );
+        row = row.replace(/(?<=\.\.\.BUNDLED_PLUGIN_UI_APP_DECLARATION_)\d+|(?<=readBundledPluginUiDeclarationAsset\(BUNDLED_PLUGIN_UI_APP_DECLARATION_ASSET_)\d+/g, String(index));
+      }
+      const bind = (_match, prefix, index) => {
+        const path = owner.assets.get(index);
+        if (!path) throw new Error('Missing retained bundled Plugin UI asset binding');
+        if (!assetBindings.has(path)) assetBindings.set(path, `BUNDLED_PLUGIN_UI_APP_ASSET_${assetBindings.size}`);
+        return prefix + assetBindings.get(path);
+      };
+      return section === 0
+        ? row.replace(/(\) => readBundledPluginUiTargetedDeclarationAsset\()BUNDLED_PLUGIN_UI_APP_ASSET_(\d+)(?=\(\)\))/g, bind)
+        : row.replace(/(^ +(?:get asset\(\) \{ return readLazyAsset\(|loadBytes: \(\) => readBundledPluginUiAppArtifactAssetBytes\())BUNDLED_PLUGIN_UI_APP_ASSET_(\d+)/gm, bind);
+    }).join(''));
+  const roots = { ...Object.fromEntries(Object.entries(current.artifactRoots).filter(([id]) => retained(id))), ...fresh.artifactRoots };
+  const lazyReader = fresh.source.match(inventoryLazyReader)?.[0] ?? current.source.match(inventoryLazyReader)?.[0];
+  const bindings = [
+    `// BUNDLED_PLUGIN_UI_ARTIFACT_ROOTS = ${JSON.stringify(roots)};`,
+    '',
+    ...[...assetBindings].map(([path, name]) => `const ${name} = () => require(${JSON.stringify(path)});`),
+    ...(assetBindings.size > 0 ? ['', lazyReader] : []),
+    ...declarationBindings,
+  ].join('\n');
+  let output = fresh.source.replace(inventoryDeclarationBinding, '').replace(inventoryAssetBinding, '').replace(inventoryLazyReader, '')
+    .replace(/^\/\/ BUNDLED_PLUGIN_UI_ARTIFACT_ROOTS = .+;\n[\n]*/m, () => `${bindings}\n\n`);
+  for (const [index, name] of INVENTORY_ARRAY_NAMES.entries()) {
+    output = output.replace(inventoryArray(name), (_match, start, _body, end) => start + sections[index] + end);
+  }
+  return output;
+}
+
 export function resolveBundledPluginUiArtifactsOutputPath(repoRoot) {
   return resolve(repoRoot, GENERATED_OUTPUT_RELATIVE_PATH);
 }
@@ -864,6 +975,8 @@ export async function generateBundledPluginUiArtifacts({
   pluginManifests = {},
   admittedPluginArtifacts,
   retainedArtifactDirectories,
+  retainedRows,
+  updatedPackages,
 } = {}) {
   if (mode !== 'write' && mode !== 'check') {
     throw new Error(`Unsupported bundled Plugin UI artifact generation mode '${String(mode)}'`);
@@ -895,7 +1008,8 @@ export async function generateBundledPluginUiArtifacts({
       collected.pluginFailures.push(failure);
     }
   }
-  const brands = await collectBundledPluginBrandMarks(repoRoot, pluginManifests,
+  const brands = retainedRows && Object.keys(pluginManifests).length === 0 ? { marks: [], pluginFailures: [] }
+    : await collectBundledPluginBrandMarks(repoRoot, pluginManifests,
     new Set(collected.pluginFailures.map((failure) => failure.packageName)));
   collected.pluginFailures.push(...brands.pluginFailures);
   if ((mode === 'check' || publicationMode === 'artifact') && collected.pluginFailures.length > 0) {
@@ -951,11 +1065,18 @@ export async function generateBundledPluginUiArtifacts({
     return renderBundledPluginUiArtifactInventory(targetSources, declarations, collected.packagedResources,
       declarationPaths, targetedDeclarationPaths, collected.compilerRoots, brands.marks, brandMarkAssetPaths);
   };
-  const browserOutput = await render(sources, collected.declarations);
-  const nativeOutput = sources.some(source => source.browserOnly)
+  let browserOutput = await render(sources, collected.declarations);
+  let nativeOutput = sources.some(source => source.browserOnly)
     ? await render(sources.map(source => source.browserOnly ? { ...source, files: [] } : source), collected.declarations)
     : browserOutput;
-  await publishInventory(nativeBundledPluginUiInventoryPath(outputPath), nativeOutput, { mode, repoRoot });
+  const nativeOutputPath = nativeBundledPluginUiInventoryPath(outputPath);
+  if (retainedRows) {
+    browserOutput = mergeInventoryRows(retainedRows.browser,
+      readInventoryRows(readBundledPluginUiArtifactsInventory(outputPath, browserOutput)), updatedPackages);
+    nativeOutput = mergeInventoryRows(retainedRows.native,
+      readInventoryRows(readBundledPluginUiArtifactsInventory(nativeOutputPath, nativeOutput)), updatedPackages);
+  }
+  await publishInventory(nativeOutputPath, nativeOutput, { mode, repoRoot });
   await publishInventory(outputPath, browserOutput, { mode, repoRoot });
   if (mode === 'write' && publicationMode === 'live') {
     writeBundledPluginPublicationFailures(repoRoot, collected.pluginFailures);

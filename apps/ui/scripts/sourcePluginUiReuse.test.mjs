@@ -190,3 +190,56 @@ test('unchanged captured plugin UI inputs run zero graph or artifact compilers',
   assert.equal(adopted.manifest.displayName, 'adopted while source moved');
   assert.equal(adopted.fingerprint, undefined, 'the adopted graph cannot certify unchanged inputs after the edit');
 });
+
+test('one plugin refresh retains its sibling publication without reading the sibling manifest', async t => {
+  const { prepareSourcePluginUiArtifacts } = await import('./prepareSourcePluginUiArtifacts.mjs');
+  const fixture = await createTempFixture(t, { prefix: 'happier-ui-selective-reuse-' });
+  const repoRoot = fixture.path('workspace');
+  const artifactStoreDir = fixture.path('artifacts');
+  const write = async (path, bytes) => {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, bytes);
+  };
+  await write(join(repoRoot, 'apps/ui/package.json'), JSON.stringify({ name: '@fixture/ui' }));
+  const loaded = [];
+  const plugins = [];
+  for (const directory of ['alpha', 'beta']) {
+    const root = join(repoRoot, 'packages/plugins', directory);
+    await write(join(root, 'package.json'), JSON.stringify({
+      name: `@happier-dev/plugins-${directory}`, version: '0.0.0',
+      exports: { './happier-plugin-ui/panel': { 'happier-source': './src/ui.ts' } },
+    }));
+    await write(join(root, 'src/ui.ts'), `export function renderSurface() { return "${directory}-before"; }`);
+    plugins.push({ directory, loadManifest: async () => {
+      loaded.push(directory);
+      return {
+        schemaVersion: 2, id: `happier.${directory}`, version: '0.0.0', displayName: directory,
+        runtime: { apiVersion: 1 }, contributes: { ui: {
+          renderers: [{ id: 'panel', kind: 'reactNative', artifact: 'panel' }],
+          views: [{ id: 'panel', container: 'appPage', target: { kind: 'app' }, renderer: 'panel', title: directory }],
+        } },
+      };
+    } });
+  }
+  const prepare = (name, more) => prepareSourcePluginUiArtifacts({
+    repoRoot, plugins, artifactStoreDir, outputDir: fixture.path(name),
+    outputPath: fixture.path(name, 'inventory.js'), ...more,
+  });
+  const first = await prepare('first');
+  assert.deepEqual(first.pluginFailures, []);
+  const betaPath = join(first.artifactRoots.beta, 'react-native/panel/entry.cjs.bundle');
+  assert.match(await readFile(betaPath, 'utf8'), /beta-before/);
+  loaded.length = 0;
+  await write(join(repoRoot, 'packages/plugins/alpha/src/ui.ts'),
+    'export function renderSurface() { return "alpha-after"; }');
+  const next = await prepare('next', { retainedInventoryPath: first.outputPath, pluginDirectories: ['alpha'] });
+  assert.deepEqual(next.pluginFailures, []);
+  assert.deepEqual(loaded, ['alpha']);
+  assert.match(await readFile(join(next.artifactRoots.alpha, 'react-native/panel/entry.cjs.bundle'), 'utf8'), /alpha-after/);
+  for (const name of ['inventory.js', 'inventory.native.js']) {
+    const inventory = await readFile(fixture.path('next', name), 'utf8');
+    assert.ok(inventory.includes(JSON.stringify(betaPath)));
+    assert.match(inventory, /pluginId: "happier\.alpha"/);
+    assert.match(inventory, /pluginId: "happier\.beta"/);
+  }
+});

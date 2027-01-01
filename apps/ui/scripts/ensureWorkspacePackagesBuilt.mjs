@@ -8,7 +8,7 @@ import { readMetroFileChanges } from './metroFileChanges.mjs';
 import localeAssetPaths from './localeAssetPaths.cjs';
 import { nativeBundledPluginUiInventoryPath } from './bundledPluginUiInventoryPaths.cjs';
 
-import { waitForDependencyRefresh } from '../../stack/scripts/utils/proc/dependency_refresh.mjs';
+import { resolveDependencyRefreshMarkerPath, waitForDependencyRefresh } from '../../stack/scripts/utils/proc/dependency_refresh.mjs';
 import { withJsonOwnerFileLock } from '../../stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
 import { assertExpoDevPluginUiInventoryProject } from '../../stack/scripts/utils/expo/expo.mjs';
 import { PLUGIN_UI_PUBLISHED_LINE } from '../../stack/scripts/utils/dev/expo_dev_supervision.mjs';
@@ -155,7 +155,7 @@ function readRequestedPluginUiInventoryPath(uiPackageDir, env) {
   return inventoryPath;
 }
 
-export async function prepareUiSourcePluginInventory({ uiPackageDir = uiDir, env = process.env, signal, metroServer, metroConfig, preparePlugins = true, prepareBrowserBundles = false } = {}) {
+export async function prepareUiSourcePluginInventory({ uiPackageDir = uiDir, env = process.env, signal, metroServer, metroConfig, preparePlugins = true, pluginDirectories, prepareBrowserBundles = false } = {}) {
   const requestedInventory = readRequestedPluginUiInventoryPath(uiPackageDir, env);
   const repoRoot = resolve(uiPackageDir, '../..');
   // The compiler import itself reads installed modules, before its subprocess
@@ -166,11 +166,11 @@ export async function prepareUiSourcePluginInventory({ uiPackageDir = uiDir, env
   const outputPath = requestedInventory || resolve(parent, 'inventory.js');
   const artifactStoreDir = resolve(parent, 'artifacts');
   return await withPluginUiPublication(artifactStoreDir, signal, () => prepareUiSourcePluginInventoryInStore({
-    repoRoot, outputPath, artifactStoreDir, env, signal, metroServer, metroConfig, preparePlugins, prepareBrowserBundles,
+    repoRoot, outputPath, artifactStoreDir, env, signal, metroServer, metroConfig, preparePlugins, pluginDirectories, prepareBrowserBundles,
   }));
 }
 
-async function prepareUiSourcePluginInventoryInStore({ repoRoot, outputPath, artifactStoreDir, env, signal, metroServer, metroConfig, preparePlugins, prepareBrowserBundles = false }) {
+async function prepareUiSourcePluginInventoryInStore({ repoRoot, outputPath, artifactStoreDir, env, signal, metroServer, metroConfig, preparePlugins, pluginDirectories, prepareBrowserBundles = false }) {
   const { prepareSourcePluginUiInventory } = await import('../../stack/scripts/build/build_source_web_ui.mjs');
   // The artifact owner already knows excluded compiler scratch and its age,
   // process custody and inventory references. Reuse it before allocating again.
@@ -189,7 +189,7 @@ async function prepareUiSourcePluginInventoryInStore({ repoRoot, outputPath, art
     signal?.throwIfAborted();
     const buildMode = resolveWorkspaceBuildMode({ env, buildMode: env[WORKSPACE_BUILD_MODE_ENV] ?? 'source-dev' });
     await prepareSourcePluginUiInventory({ repoDir: repoRoot, outputDir, inventoryPath: candidatePath,
-      retainedInventoryPath: outputPath, artifactStoreDir, deferSourceAssetsPublication: true, preparePlugins, prepareBrowserBundles, env, signal,
+      retainedInventoryPath: outputPath, artifactStoreDir, deferSourceAssetsPublication: true, preparePlugins, pluginDirectories, prepareBrowserBundles, env, signal,
       inputCacheDir: env.HAPPIER_UI_PLUGIN_INPUT_CACHE, devStartup: true, retainLastGreenWorkers: buildMode !== 'strict' });
     if (metroServer) await waitForMetroPluginUiInventory({ metroServer, metroConfig,
       inventoryPath: candidatePath, artifactStoreDir, sourceAssetsRecordPath, signal });
@@ -226,107 +226,132 @@ export function watchUiSourcePluginInventory({ metroServer, metroConfig, uiPacka
   const cancellation = new AbortController();
   let closed = false;
   let queued = false;
-  let pluginsQueued = false;
   let pending = Promise.resolve();
-  let inputsPromise;
+  let groups;
   let admission;
-  // Identity of the observed inputs the last successful preparation consumed.
-  let preparedIdentity;
+  const preparedIdentities = new Map();
+  const compiler = Symbol();
+  const assets = Symbol();
+  const changes = new Map();
+  const dependencyMarker = resolveDependencyRefreshMarkerPath(repoRoot);
   const sourceAssetsRecordPath = resolveSourceUiAssetsRecordPath(inventoryPath);
   const publicationIdentity = async () => (await Promise.all([inventoryPath, sourceAssetsRecordPath].map(async path => {
     try { return fileDigestMetadataIdentity(await stat(path, { bigint: true })); }
     catch (error) { if (error.code === 'ENOENT') return null; throw error; }
   }))).join('\n');
   const report = error => { if (!closed) logger.error('[plugin-ui] source inventory refresh failed:', error); };
-  const inputs = () => inputsPromise ??= (async () => {
-    await waitForDependencyRefresh({ installDir: repoRoot, env, signal: cancellation.signal });
+  const discover = async (previous, selected) => {
+    const started = Date.now();
     const { readWorkspacePackages } = await import('../../../packages/cli-common/sourceRuntimeEntries.mjs');
-    const { readSourcePluginUiBuildInputs } = await import('../../stack/scripts/utils/fs/workspaceBuildInputs.mjs');
+    const { readSourcePluginUiBuildInputs, readSourcePluginUiInventoryInputs } =
+      await import('../../stack/scripts/utils/fs/workspaceBuildInputs.mjs');
     const packages = await readWorkspacePackages(repoRoot);
-    const cli = JSON.parse(await readFile(resolve(repoRoot, 'apps/cli/package.json'), 'utf8'));
-    const packageInputs = new Map();
-    const startedAt = Date.now();
-    // Discovery shares Expo's process and esbuild service, and no change is
-    // looked at until it ends. Read all plugins in one pass: a pass per plugin
-    // read the shared files once for each and took up to an hour here.
-    const groups = [await readSourcePluginUiBuildInputs({ repoDir: repoRoot,
-      compiler: true, inventory: true, packages, includeDirectories: true, packageInputs })];
-    const pluginDirectory = (cli.bundledDependencies ?? []).filter(name => name.startsWith('@happier-dev/plugins-'))
-      .map(name => name.slice('@happier-dev/plugins-'.length));
-    groups.push(await readSourcePluginUiBuildInputs({ repoDir: repoRoot,
-      pluginDirectory, inventory: true, packages, includeDirectories: true, packageInputs }));
-    logger.info?.(`[source-ui] phase=plugin-ui-inputs elapsedMs=${Date.now() - startedAt} plugins=${pluginDirectory.length}`);
+    const groups = selected ? new Map(previous) : new Map();
+    const absolute = paths => new Set(paths.map(path => resolve(repoRoot, path)));
+    if (!selected) {
+      groups.set(compiler, absolute([...await readSourcePluginUiBuildInputs({ repoDir: repoRoot,
+        compiler: true, inventory: true, packages, includeDirectories: true }),
+      'apps/cli/package.json', 'apps/ui/package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml']));
+      const cli = JSON.parse(await readFile(resolve(repoRoot, 'apps/cli/package.json'), 'utf8'));
+      selected = (cli.bundledDependencies ?? []).filter(name => name.startsWith('@happier-dev/plugins-'))
+        .map(name => name.slice('@happier-dev/plugins-'.length));
+    }
+    for (const [directory, files] of await readSourcePluginUiInventoryInputs({
+      repoDir: repoRoot, pluginDirectories: selected, packages,
+    })) groups.set(directory, absolute(files));
     const sourceInputs = [
-      ...(readSourceUiAssetsRecord(resolveSourceUiAssetsRecordPath(inventoryPath))?.inputPaths ?? []),
+      ...(readSourceUiAssetsRecord(sourceAssetsRecordPath)?.inputPaths ?? []),
       'apps/ui/scripts/sourceUiAssetPaths.mjs',
       'apps/ui/scripts/prepareSourceUiAssets.mjs',
     ];
-    const pluginPaths = new Set([...groups.flat(), 'apps/cli/package.json', 'apps/ui/package.json'].map(path => resolve(repoRoot, path)));
-    const paths = new Set([...pluginPaths, ...sourceInputs, ...sourceInputs.map(path => dirname(path))].map(path => resolve(repoRoot, path)));
-    return { paths, pluginPaths };
-  })().catch(error => { inputsPromise = null; throw error; });
-  const onChange = event => {
-    const changedFiles = readMetroFileChanges(event);
-    if (changedFiles.length === 0) return;
-    // Publication changes and removal/repair of admitted files invalidate at
-    // the existing watcher boundary, before asynchronous compiler discovery.
-    if (changedFiles.some(({ filePath, type }) =>
-      filePath === inventoryPath || filePath === sourceAssetsRecordPath
-        || (type !== 'change' && admission?.paths.has(filePath)))) admission = undefined;
-    const previous = pending;
-    const refresh = inputs().then(async ({ paths, pluginPaths }) => {
-      const { isWorkspaceBuildInputIgnoredPath } = await import('../../stack/scripts/utils/fs/workspaceBuildInputs.mjs');
-      const changed = changedFiles.find(({ filePath, type }) => {
-        let path = filePath;
-        if (paths.has(path)) return true;
-        if (isWorkspaceBuildInputIgnoredPath(relative(repoRoot, path))) return false;
-        // Directory membership matters for additions/removals and repairing
-        // missing imports. An edit to an unrelated sibling is not a UI input.
-        if (type === 'change') return false;
-        while (dirname(path) !== path) {
-          path = dirname(path);
-          if (paths.has(path)) return true;
-        }
-        return false;
-      });
-      if (closed || !changed) return;
-      pluginsQueued ||= changedFiles.some(({ filePath, type }) =>
-        pluginPaths.has(filePath) || (type !== 'change' && pluginPaths.has(dirname(filePath))
-          && !isWorkspaceBuildInputIgnoredPath(relative(repoRoot, filePath))));
-      if (queued) return;
-      queued = true;
-      await previous;
-      // Arrivals during an install share one refresh. Edits during the actual
-      // compiler still request the existing trailing preparation.
+    groups.set(assets, absolute([...sourceInputs, ...sourceInputs.map(path => dirname(path))]));
+    if (!previous) logger.info?.(`[source-ui] phase=plugin-ui-inputs elapsedMs=${Date.now() - started} plugins=${selected.length}`);
+    return groups;
+  };
+  const refresh = async () => {
+    let batch = [];
+    try {
       try {
         await waitForDependencyRefresh({ installDir: repoRoot, env, signal: cancellation.signal });
       } finally { queued = false; }
       if (closed) return;
-      // An event is not a change: generated locale bundles, files added beneath
-      // an input directory's subtree and same-bytes rewrites leave every observed
-      // input (content, and member names of input directories) as the last
-      // successful preparation read it. Read after the install wait and before
-      // compiling, so an edit made while compiling still differs next time.
+      batch = [...changes.values()];
+      changes.clear();
+      const { isWorkspaceBuildInputIgnoredPath } = await import('../../stack/scripts/utils/fs/workspaceBuildInputs.mjs');
+      const installedChange = batch.some(({ filePath }) => filePath === dependencyMarker
+        || relative(repoRoot, filePath).split(sep).includes('node_modules'));
+      const relevant = batch.filter(({ filePath }) => !isWorkspaceBuildInputIgnoredPath(relative(repoRoot, filePath)));
+      if (!installedChange && relevant.length === 0) return;
+      // The published inventory can serve immediately. Only edits need this graph.
+      groups ??= await discover();
       const { readBuildInputIdentity } = await import('../../../scripts/workspaces/buildInputConvergence.mjs');
-      const identity = await readBuildInputIdentity({ sourceDir: repoRoot,
+      const identity = paths => readBuildInputIdentity({ sourceDir: repoRoot,
         files: [...paths].map(path => relative(repoRoot, path)), directoryEntries: true });
-      const preparePlugins = pluginsQueued;
-      pluginsQueued = false;
-      if (closed || identity === preparedIdentity) return;
-      logger.info?.(`[source-ui] phase=${preparePlugins ? 'plugin-ui-refresh' : 'source-assets-refresh'} input=${relative(repoRoot, changed.filePath)}`);
-      try {
-        const { published } = await prepareUiSourcePluginInventory({ uiPackageDir, env, signal: cancellation.signal, metroServer, metroConfig, preparePlugins });
-        preparedIdentity = identity;
-        // The Stack supervisor retires superseded graphs after this line.
-        if (published) logger.info?.(PLUGIN_UI_PUBLISHED_LINE);
-      } finally { inputsPromise = null; }
-    });
-    // Retain discovery and preparation for trailing refreshes and shutdown;
-    // serving requests consume the published inventory independently.
-    pending = Promise.all([previous, refresh.catch(report)]).then(() => {});
+      const dirty = new Map();
+      const membershipCandidates = [];
+      const additions = relevant.filter(change => change.type !== 'change');
+      const addedParents = new Set();
+      for (const { filePath } of additions) {
+        for (let parent = dirname(filePath); isWithin(repoRoot, parent) && parent !== repoRoot; parent = dirname(parent)) {
+          addedParents.add(parent);
+        }
+      }
+      for (const [group, paths] of groups) {
+        const direct = relevant.some(({ filePath }) => paths.has(filePath));
+        const membershipChanged = group === assets
+          ? additions.some(({ filePath }) => paths.has(dirname(filePath)))
+          : [...addedParents].some(path => paths.has(path));
+        if (group === compiler && installedChange) {
+          dirty.set(group, undefined);
+        } else if (direct || (membershipChanged && group === assets)) {
+          const observed = await identity(paths);
+          if (observed !== preparedIdentities.get(group)) dirty.set(group, observed);
+        } else if (membershipChanged && group !== compiler) {
+          membershipCandidates.push(group);
+        }
+      }
+      if (!dirty.has(compiler) && membershipCandidates.length > 0) {
+        const candidate = await discover(groups, membershipCandidates);
+        for (const directory of membershipCandidates) {
+          const before = groups.get(directory);
+          const after = candidate.get(directory);
+          if (before.size !== after.size || [...after].some(path => !before.has(path))) {
+            dirty.set(directory, await identity(after));
+          }
+        }
+      }
+      if (closed || dirty.size === 0) return;
+      const pluginDirectories = dirty.has(compiler) ? undefined : [...dirty.keys()].filter(group => group !== assets);
+      const preparePlugins = !pluginDirectories || pluginDirectories.length > 0;
+      logger.info?.(`[source-ui] phase=${preparePlugins ? 'plugin-ui-refresh' : 'source-assets-refresh'} input=${relative(repoRoot, batch[0].filePath)}`);
+      const { published } = await prepareUiSourcePluginInventory({ uiPackageDir, env, signal: cancellation.signal,
+        metroServer, metroConfig, preparePlugins, pluginDirectories });
+      for (const [group, observed] of dirty) {
+        if (observed !== undefined) preparedIdentities.set(group, observed);
+      }
+      if (published) logger.info?.(PLUGIN_UI_PUBLISHED_LINE);
+      groups = await discover(groups, pluginDirectories);
+    } catch (error) {
+      groups = undefined;
+      // What this refresh was for is still to be done: the next change takes it along.
+      for (const change of batch) if (!changes.has(change.filePath)) changes.set(change.filePath, change);
+      report(error);
+    }
+  };
+  const onChange = event => {
+    const changedFiles = readMetroFileChanges(event);
+    if (changedFiles.length === 0) return;
+    if (changedFiles.some(({ filePath, type }) =>
+      filePath === inventoryPath || filePath === sourceAssetsRecordPath
+        || (type !== 'change' && admission?.paths.has(filePath)))) admission = undefined;
+    for (const change of changedFiles) {
+      if (change.type !== 'change' || !changes.has(change.filePath)) changes.set(change.filePath, change);
+    }
+    if (queued) return;
+    queued = true;
+    pending = pending.then(refresh);
   };
   watcher.on('change', onChange);
-  void inputs().catch(report);
   return { async ready() {
     cancellation.signal.throwIfAborted();
     // Background preparation publishes only after Metro admits its assets.

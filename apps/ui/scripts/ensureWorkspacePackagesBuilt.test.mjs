@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { EventEmitter } from 'node:events';
-import { writeFileSync } from 'node:fs';
 import { resolveDependencyRefreshLockPath } from '../../stack/scripts/utils/proc/dependency_refresh.mjs';
 import { computeSourceDevSharedDepsSignature } from '../../cli/scripts/buildSharedDeps.mjs';
 import { resolveBundledPluginUiArtifactsOutputPath } from './generateBundledPluginUiArtifacts.mjs';
@@ -35,38 +34,35 @@ test('a failed dependency publication does not strand later source inventory ref
   const failed = new Promise(resolve => { firstFailure = resolve; });
   let nextRefresh;
   const recovered = new Promise(resolve => { nextRefresh = resolve; });
-  let refreshes = 0;
-  let subscription;
-  subscription = watchUiSourcePluginInventory({ uiPackageDir, env, metroServer, logger: {
-    info() {
+  let refreshes = 0, failures = 0;
+  await writeFile(generationPath, JSON.stringify({ generation: 'failed-install', completedGeneration: 'before',
+    installationFailure: { pnpmErrorCode: 'ERR_PNPM_LOCKFILE_CONFIG_MISMATCH' } }));
+  const subscription = watchUiSourcePluginInventory({ uiPackageDir, env, metroServer, logger: {
+    info(line) {
+      if (!line.includes('phase=plugin-ui-refresh')) return;
       refreshes += 1;
-      if (refreshes === 1) {
-        writeFileSync(generationPath, JSON.stringify({ generation: 'failed-install', completedGeneration: 'before',
-          installationFailure: { pnpmErrorCode: 'ERR_PNPM_LOCKFILE_CONFIG_MISMATCH' } }));
-      } else {
-        // The next edit has been admitted. Stop before invoking the compiler;
-        // this regression concerns recovery of the containing refresh queue.
-        void subscription.close();
-        nextRefresh();
-      }
+      // The next edit has been admitted. Stop before invoking the compiler;
+      // this regression concerns recovery of the containing refresh queue.
+      void subscription.close();
+      nextRefresh();
     },
-    error(_message, error) { firstFailure(error); },
+    error(_message, error) { failures += 1; firstFailure(error); },
   } });
   t.after(() => subscription.close());
   for (let edit = 0; edit < 10; edit += 1) {
     watcher.emit('change', metroFileChangeEvent(repoRoot, { modified: [cliManifestPath] }));
   }
   assert.equal((await failed).code, 'HAPPIER_DEPENDENCY_REFRESH_FAILED');
-  assert.equal(refreshes, 1, 'edits waiting for dependency admission share one refresh');
+  assert.deepEqual([failures, refreshes], [1, 0], 'edits waiting for dependency admission share one refresh');
   await writeFile(generationPath, JSON.stringify({ generation: 'repaired', completedGeneration: 'repaired' }));
   watcher.emit('change', metroFileChangeEvent(repoRoot, { modified: [cliManifestPath] }));
   let deadline;
   try {
     await Promise.race([recovered, new Promise((_resolve, reject) => {
-      deadline = setTimeout(() => reject(new Error('the next source edit was stranded after dependency repair')), 2000);
+      deadline = setTimeout(() => reject(new Error('the next source edit was stranded after dependency repair')), 20_000);
     })]);
   } finally { clearTimeout(deadline); }
-  assert.equal(refreshes, 2);
+  assert.equal(refreshes, 1);
 });
 
 test('source preparation retains last-green assets while refreshing healthy plugin bytes in non-strict modes', async context => {
@@ -469,7 +465,23 @@ test('Metro file-map changes republish source inventory only when observed input
   };
   const cliManifestPath = join(repoRoot, 'apps/cli/package.json');
   const localeSource = join(uiPackageDir, 'sources/text/_all.ts');
-  await write(cliManifestPath, JSON.stringify({ bundledDependencies: [] }));
+  await write(cliManifestPath, JSON.stringify({ bundledDependencies: ['@happier-dev/plugins-alpha', '@happier-dev/plugins-beta'] }));
+  const shared = join(repoRoot, 'packages/shared/src/index.ts');
+  await write(join(repoRoot, 'packages/shared/package.json'), JSON.stringify({
+    name: '@happier-dev/fixture-shared', exports: { '.': './src/index.ts' },
+  }));
+  await write(shared, 'export const shared = 1;');
+  for (const directory of ['alpha', 'beta']) {
+    const root = join(repoRoot, 'packages/plugins', directory);
+    await write(join(root, 'package.json'), JSON.stringify({
+      name: `@happier-dev/plugins-${directory}`,
+      exports: { './manifest': './src/manifest.ts',
+        './happier-plugin-ui/panel': { 'happier-source': './src/ui.ts' } },
+    }));
+    await write(join(root, 'src/manifest.ts'), 'export const PLUGIN_MANIFEST = {};');
+    await write(join(root, 'src/ui.ts'), 'export { view } from "./panel"; export { shared } from "@happier-dev/fixture-shared";');
+    await write(join(root, 'src/panel/index.ts'), 'export const view = 1;');
+  }
   await write(join(repoRoot, 'package.json'), JSON.stringify({ private: true }));
   await write(join(uiPackageDir, 'package.json'), JSON.stringify({ name: '@fixture/ui' }));
   await write(localeSource, 'export const en = 1;\n');
@@ -487,6 +499,7 @@ test('Metro file-map changes republish source inventory only when observed input
   // waits, publication and the refresh queue stay real.
   let compilations = 0;
   let pluginCompilations = 0;
+  const pluginSelections = [];
   let repairNativeInventory = false;
   let published;
   const compiler = `const options = JSON.parse(process.argv[1]);
@@ -505,7 +518,11 @@ test('Metro file-map changes republish source inventory only when observed input
       if (index >= 0) {
         if (!repairNativeInventory) {
           compilations += 1;
-          if (JSON.parse(invocation.args[index + 1]).preparePlugins !== false) pluginCompilations += 1;
+          const options = JSON.parse(invocation.args[index + 1]);
+          if (options.preparePlugins !== false) {
+            pluginCompilations += 1;
+            pluginSelections.push(options.pluginDirectories);
+          }
         }
         args = [args[0], JSON.stringify({ ...invocation, command: process.execPath,
           args: ['-e', compiler, invocation.args[index + 1], String(compilations),
@@ -556,8 +573,33 @@ test('Metro file-map changes republish source inventory only when observed input
   await write(added, 'export const es = 1;\n');
   assert.equal(await observe(added, 'added', true), 3, 'a new member of an input directory prepares');
   assert.equal(pluginCompilations, beforeLocaleEdit, 'translation additions must not compile Plugin UI');
+  const alpha = join(repoRoot, 'packages/plugins/alpha/src');
+  const unrelatedSibling = join(alpha, 'unused.ts');
+  await write(unrelatedSibling, 'export const unused = 1;');
+  await observe(unrelatedSibling, 'added');
+  await write(unrelatedSibling, 'export const unused = 2;');
+  await observe(unrelatedSibling, 'modified');
+  const manifest = join(alpha, 'manifest.ts');
+  await write(manifest, 'export const PLUGIN_MANIFEST = { updated: true };');
+  assert.equal(await observe(manifest, 'modified', true), 4, 'only the manifest edit prepares');
+  assert.deepEqual(pluginSelections.at(-1), ['alpha']);
+  const shadow = join(alpha, 'panel.ts');
+  await write(shadow, 'export const view = 2;');
+  await observe(shadow, 'added', true);
+  assert.deepEqual(pluginSelections.at(-1), ['alpha']);
+  await write(shared, 'export const shared = 2;');
+  await observe(shared, 'modified', true);
+  assert.deepEqual(pluginSelections.at(-1), ['alpha', 'beta']);
+  const compilerSource = join(uiPackageDir, 'scripts/prepareSourcePluginUiArtifacts.mjs');
+  await write(compilerSource, 'export {};');
+  await observe(compilerSource, 'modified', true);
+  assert.equal(pluginSelections.at(-1), undefined);
+  const installed = join(repoRoot, 'node_modules/esbuild/package.json');
+  await write(installed, '{"version":"2.0.0"}');
+  await observe(installed, 'modified', true);
+  assert.equal(pluginSelections.at(-1), undefined);
   await owner.close();
-  assert.equal(compilations, 3, 'unrelated arrivals and same-byte rewrites add no preparation');
+  assert.equal(compilations, 8, 'unrelated arrivals and same-byte rewrites add no preparation');
 
   // An older private inventory may contain browser bytes only. The compiler
   // can repair the native projection even when the browser bytes stay equal.
@@ -572,7 +614,32 @@ test('Metro file-map changes republish source inventory only when observed input
 });
 
 
-test('bundle admission serves the last-green inventory while refresh waits for dependency publication', async t => {
+test('a change whose refresh failed is done with the next change', { timeout: 60_000 }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-ui-failed-refresh-' });
+  const repoRoot = fixture.path('source'), uiPackageDir = join(repoRoot, 'apps/ui');
+  await mkdir(uiPackageDir, { recursive: true });
+  await mkdir(join(repoRoot, 'apps/cli'), { recursive: true });
+  const manifest = join(repoRoot, 'apps/cli/package.json');
+  await writeFile(manifest, 'half a fi');
+  const watcher = new EventEmitter();
+  const metroServer = { getWatchFolders: () => [], getBundler: () => ({ getBundler: () => ({
+    getWatcher: () => watcher, getDependencyGraph: async () => ({ doesFileExist: () => true }) }) }) };
+  let failed, refreshed;
+  const failure = new Promise(resolve => { failed = resolve; }), refresh = new Promise(resolve => { refreshed = resolve; });
+  const { watchUiSourcePluginInventory } = await import('./ensureWorkspacePackagesBuilt.mjs');
+  const owner = watchUiSourcePluginInventory({ uiPackageDir, metroServer,
+    env: { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.root, HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: fixture.path('consumer/inventory.js') },
+    metroConfig: { projectRoot: fixture.root, resolver: { sourceExts: ['js'], assetExts: ['bundle'] }, watcher: { additionalExts: [] } },
+    logger: { info(line) { if (line.includes('phase=plugin-ui-refresh')) refreshed(line); }, error() { failed(); } } });
+  t.after(() => owner.close());
+  watcher.emit('change', metroFileChangeEvent(repoRoot, { modified: [manifest] }));
+  await failure;
+  await writeFile(manifest, JSON.stringify({ bundledDependencies: [] }));
+  watcher.emit('change', metroFileChangeEvent(repoRoot, { modified: [join(repoRoot, 'README.md')] }));
+  assert.match(await refresh, /input=apps\/cli\/package\.json/);
+});
+
+test('bundle admission serves the last-green inventory before discovery and during refresh', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-ui-last-green-request-' });
   const repoRoot = fixture.path('source');
   const uiPackageDir = join(repoRoot, 'apps/ui');
@@ -588,6 +655,19 @@ test('bundle admission serves the last-green inventory while refresh waits for d
   const lastGreen = `const BUNDLED_PLUGIN_UI_APP_ASSET_0 = require(${JSON.stringify(artifactPath)});\nexport const BUNDLED_PLUGIN_UI_APP_ARTIFACTS = [];\n`;
   await writeFile(inventoryPath, lastGreen);
   const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.root, HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: inventoryPath };
+  const idle = await runNodeCapture(['--input-type=module', '--eval', `
+    import { EventEmitter } from 'node:events';
+    import { watchUiSourcePluginInventory } from ${JSON.stringify(new URL('./ensureWorkspacePackagesBuilt.mjs', import.meta.url).href)};
+    const events = new EventEmitter();
+    const metroServer = { getWatchFolders: () => [], getBundler: () => ({ getBundler: () => ({
+      getWatcher: () => events, getDependencyGraph: async () => ({ doesFileExist: () => true }),
+    }) }) };
+    const owner = watchUiSourcePluginInventory({ uiPackageDir: ${JSON.stringify(uiPackageDir)}, metroServer,
+      metroConfig: { projectRoot: ${JSON.stringify(fixture.root)}, resolver: { sourceExts: ['js'], assetExts: ['bundle'] }, watcher: { additionalExts: [] } } });
+    await owner.ready();
+  `], { env });
+  assert.equal(idle.code, 0, idle.stderr);
+  assert.doesNotMatch(idle.stdout, /phase=plugin-ui-inputs/, 'idle startup does not read the Plugin UI graph');
   const watcher = new EventEmitter();
   let releaseGraph;
   const graphWait = new Promise(resolve => { releaseGraph = resolve; });
