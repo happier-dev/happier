@@ -6,9 +6,10 @@ import type {
   BrowserRecordingCapturedArtifact,
   BrowserRecordingDaemonUnavailableReason,
 } from '../../../recording/service';
-import type {
-  BrowserRecordingStreamFrameEncoder,
-  BrowserRecordingStreamFrameEncoderFactory,
+import {
+  discardStreamRecording,
+  type BrowserRecordingStreamFrameEncoder,
+  type BrowserRecordingStreamFrameEncoderFactory,
 } from '../../../recording/stream';
 
 /**
@@ -232,11 +233,11 @@ export function createBrowserRecordingCdpScreencastCaptureAdapter(
       if (!active) return;
       active.frames.closed = true;
       activeByRecordingId.delete(input.recordingId);
-      try {
-        await active.session.stop();
-      } finally {
-        await active.encoder.discard({ recording: active.recording, reason: input.reason });
-      }
+      await discardStreamRecording(
+        () => active.session.stop(),
+        () => active.encoder.discard({ recording: active.recording, reason: input.reason }),
+        input.onCleanupFailure,
+      );
     },
   };
 }

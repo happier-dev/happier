@@ -230,6 +230,8 @@ export type BrowserRecordingCaptureDiscardInput<R extends RecordingSession = Bro
   recordingId: string;
   recording: R;
   reason: BrowserRecordingOutcomeReasonV1;
+  /** Report output cleanup failure after the producer has confirmed its stop. */
+  onCleanupFailure?(error: unknown): Promise<never>;
 }>;
 
 export type BrowserRecordingRuntimeStopInput = Readonly<{
@@ -370,7 +372,9 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
       clearDurationTimer(recording.recordingId);
       active?.unregisterConfidentialityDrain?.();
       activeAdapterByRecordingId.delete(recording.recordingId);
-      await active?.releaseCustody?.();
+      await active?.releaseCustody?.().catch(error => {
+        logger.warn('[recording] cleanup failed', { failureCause: projectActionFailureCauseV1(error, 'recording.cleanup') });
+      });
     }
     for (const listener of storageChangeListeners) listener(failure, recording.recordingId);
   }
@@ -453,7 +457,6 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
   ): Promise<BrowserRecordingRuntimeTerminalResult<R>> {
     const status = resolveTerminalStatus(reason);
     clearDurationTimer(recording.recordingId);
-    await adapter.discard({ recordingId: recording.recordingId, recording, reason });
     const updated = parseRecordingSession({
       ...recording,
       status,
@@ -461,6 +464,13 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
       stoppedAtMs: atMs,
       durationMs: durationFrom(recording, atMs),
       mediaRef: undefined,
+    });
+    await adapter.discard({
+      recordingId: recording.recordingId, recording, reason,
+      async onCleanupFailure(error) {
+        await putRecording(parseRecordingSession({ ...updated, status: 'failed', outcomeReason: 'capture_failed' }), false);
+        throw error;
+      },
     });
     await putRecording(updated, false);
     return { status, recording: updated };
@@ -861,11 +871,14 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
       }
       const terminal = failedStopResults.get(recording.recordingId);
       if (terminal) return terminal;
-      const control = activeAdapterByRecordingId.get(recording.recordingId)?.control ?? input.resolveInputControl?.(recording);
+      const active = activeAdapterByRecordingId.get(recording.recordingId);
+      const control = active?.control ?? input.resolveInputControl?.(recording);
       if (recording.status === 'finalized' || recording.status === 'completed') {
         return { status: 'finalized', recording };
       }
-      if (control?.isObservationHeld()) return confidentialityUnavailable();
+      // Close may have already admitted the finalization this Stop is joining.
+      if (control?.hasConfidentialityHold()
+        || (control?.isClosed() && active?.terminal?.kind !== 'stop')) return confidentialityUnavailable();
       if (recording.status === 'failed' && recording.outcomeReason) {
         return { status: 'failed', recording, reason: recording.outcomeReason };
       }
@@ -885,7 +898,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
         stopInput.onSourceStopped?.();
         return terminalInProgress();
       }
-      const adapter = activeAdapterByRecordingId.get(recording.recordingId)?.adapter;
+      const adapter = active?.adapter;
       if (!adapter) {
         return {
           status: 'unavailable',
@@ -931,7 +944,14 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
       // An unpublished capture has no content result to suppress. Its retirement
       // must join the acquisition even after the input target is held or closed.
       if (recording.status === 'starting' || !control || control.isClosed()) return await cancel();
-      return await control.observeWhile(cancel) ?? confidentialityUnavailable();
+      if (control.getObservationFailure('agent')) return confidentialityUnavailable();
+      try {
+        return await control.drainWhile(cancel);
+      } catch (error) {
+        // A confidential hold must still see the failed producer drain through active.terminal.
+        if (control.hasConfidentialityHold()) return confidentialityUnavailable();
+        throw error;
+      }
     },
 
     async endRecordingWithSource(recordingId) {

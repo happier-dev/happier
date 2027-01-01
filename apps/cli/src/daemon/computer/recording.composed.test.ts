@@ -26,6 +26,11 @@ vi.mock('node:child_process', async importOriginal => {
   return stubH264EncoderProbe(await importOriginal<typeof import('node:child_process')>());
 });
 
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, rm: vi.fn(actual.rm) };
+});
+
 afterEach(() => { vi.restoreAllMocks(); });
 
 async function setup(encoder: 'available' | 'unavailable' | 'failed' | 'stop-failed' = 'available',
@@ -199,7 +204,9 @@ describe('Computer recording through the real Action entry', () => {
   });
 
   it('delivers one save failure before the Computer viewer loses a closed window', async () => {
-    const fixture = await setup('available', undefined, false, true);
+    const finishing = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const fixture = await setup('available', () => { finishing.resolve(); return finish.promise; }, false, true);
     const events: Array<{ recordingFailure?: unknown; terminal?: boolean }> = [];
     let windowClosed = false;
     try {
@@ -226,12 +233,21 @@ describe('Computer recording through the real Action entry', () => {
           mediaTarget: { sessionId: 'session', messageLocalId: 'window-closed' } });
         expect(started).toMatchObject({ ok: true, result: { status: 'started' } });
         windowClosed = true;
-        await vi.waitFor(() => expect(events.at(-1)).toEqual({ terminal: true }));
+        await finishing.promise;
+        try {
+          expect.soft(stream.session.applySidebandControl?.({
+            v: 1, streamId: 'viewer', sourceId: source.sourceId, eventId: 'late-key', kind: 'keyboard_key', key: 'a',
+          })).toEqual({ ok: false, reasonCode: 'capture_stopped' });
+        } finally { finish.resolve(); }
+        await vi.waitFor(() => {
+          expect(events.at(-1)).toEqual({ terminal: true });
+          expect(fixture.registry.list()).toEqual([]);
+        });
         expect(events.flatMap(event => event.recordingFailure ? [event.recordingFailure] : [])).toEqual([
           { recordingId: expect.any(String), status: 'failed', reason: 'media_persistence_failed', saveFailure: 'transcript_attach_failed' },
         ]);
       } finally { await stream.session.stop(); }
-    } finally { await fixture.close(); }
+    } finally { finish.resolve(); await fixture.close(); }
   });
 
   it('ends a recording when its encoder exits without another frame and allows a new start', async () => {
@@ -409,25 +425,104 @@ describe('Computer recording through the real Action entry', () => {
     it.each(['stop', 'close'] as const)('ends once when Stop sharing sends both and %s arrives first', async first => {
       const finishing = Promise.withResolvers<void>();
       const finish = Promise.withResolvers<void>();
+      const keyDown = Promise.withResolvers<void>();
+      const keyUp = Promise.withResolvers<void>();
       const fixture = await setup('available', () => { finishing.resolve(); return finish.promise; });
+      const readNative = native.call.getMockImplementation()!;
+      let held = false;
+      const keys: unknown[] = [];
+      native.call.mockImplementation(async request => {
+        if (request.name !== 'press_key') return readNative(request);
+        keys.push(request.arguments.key);
+        if (request.arguments.key === 'a') {
+          held = true;
+          keyDown.resolve();
+          await keyUp.promise;
+          held = false;
+        }
+        return { structuredContent: { effect: 'unverifiable' } };
+      });
       try {
         const { selection, clip } = await startByVoice(fixture);
-        const stop = () => fixture.executor.execute(recordingIds.stop, clip, person('requester'));
-        const close = () => fixture.executor.execute('computer.target.close', selection, person('requester'));
-        const sent = first === 'stop' ? [stop()] : [close()];
-        if (first === 'stop') await finishing.promise;
-        sent.push(first === 'stop' ? close() : stop());
-        setTimeout(() => finish.resolve(), 50);
-        const answers = await Promise.all(sent);
-        const [stopped, closed] = first === 'stop' ? answers : answers.toReversed();
-        expect(closed).toMatchObject({ ok: true, result: { status: 'dispatched' } });
-        const recording = await fixture.routes.dispatch(recordingIds.status, clip, person('requester'));
-        const kept = fixture.routes.recordingStorage.getStorageRecording(clip.recordingId);
-        expect(stopped).toMatchObject({ ok: true, result: { status: 'finalized' } });
+        const actor = person('requester');
+        const capture = await fixture.executor.execute('computer.capture', selection, actor);
+        expect(capture).toMatchObject({ ok: true, result: { status: 'captured' } });
+        if (!capture.ok) throw new Error(capture.error);
+        const { captureId } = capture.result as { captureId: string };
+        const press = (key: string) => fixture.executor.execute('computer.input',
+          { ...selection, captureId, operation: { kind: 'press', key } }, actor);
+        const early = press('a');
+        await keyDown.promise;
+        expect(held).toBe(true);
+        const stop = () => fixture.executor.execute(recordingIds.stop, clip, actor);
+        const stopped = first === 'stop' ? stop() : undefined;
+        if (stopped) await finishing.promise;
+        const closed = fixture.executor.execute('computer.target.close', selection, actor);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        const late = press('b');
+        expect.soft(await late).toMatchObject({ ok: false, errorCode: 'closed' });
+        keyUp.resolve();
+        expect.soft(await early).toMatchObject({ ok: true, result: { status: 'interrupted', completion: 'known',
+          inputResult: { status: 'dispatched' } } });
+        expect(held).toBe(false);
+        await finishing.promise;
+        expect.soft(await press('c')).toMatchObject({ ok: false, errorCode: 'closed' });
+        expect.soft(keys).toEqual(['a']);
+        const stopAnswer = stopped ?? stop();
+        finish.resolve();
+        expect(await closed).toMatchObject({ ok: true, result: { status: 'dispatched' } });
+        expect(await stopAnswer).toMatchObject({ ok: true, result: { status: 'finalized' } });
+        const recording = await fixture.routes.dispatch(recordingIds.status, clip, actor);
         expect(recording).toMatchObject({ status: 'finalized',
           outcomeReason: first === 'stop' ? 'user_stopped' : 'session_closed' });
-        expect(kept).toMatchObject({ requesterAccountId: 'requester' });
-      } finally { finish.resolve(); await fixture.close(); }
+        expect(fixture.routes.recordingStorage.getStorageRecording(clip.recordingId))
+          .toMatchObject({ requesterAccountId: 'requester' });
+      } finally { keyUp.resolve(); finish.resolve(); await fixture.close(); }
+    });
+
+    it.each(['takeover', 'retry', 'close'] as const)('settles an admitted discard across %s', async mode => {
+      const fixture = await setup();
+      const removing = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const denied = Object.assign(new Error('fixture output removal denied'), { code: 'EACCES' });
+      const remove = vi.mocked(rm).getMockImplementation()!;
+      try {
+        const { selection, clip } = await startByVoice(fixture);
+        const actor = person('requester');
+        vi.mocked(rm).mockImplementationOnce(async (...args) => {
+          removing.resolve();
+          await release.promise;
+          if (mode !== 'takeover') throw denied;
+          await remove(...args);
+        });
+        const discarded = fixture.executor.execute(recordingIds.discard, clip, { ...actor, bypassApprovals: true });
+        await Promise.race([removing.promise, discarded.then(answer => {
+          throw new Error(`Discard settled before reaching output removal: ${JSON.stringify(answer)}`);
+        })]);
+        if (mode === 'takeover') {
+          await expect(fixture.executor.execute('computer.control.interrupt', selection, actor))
+            .resolves.toMatchObject({ ok: true, result: { status: 'interrupted', completion: 'known' } });
+        }
+        const closed = mode === 'close' ? fixture.executor.execute('computer.target.close', selection, actor) : undefined;
+        if (closed) await new Promise<void>(resolve => setImmediate(resolve));
+        release.resolve();
+        if (mode === 'takeover') {
+          expect(await discarded).toMatchObject({ ok: true, result: { status: 'discarded' } });
+        } else {
+          expect(await discarded).toMatchObject({ ok: false });
+          if (closed) {
+            expect.soft(await closed).toMatchObject({ ok: true, result: { status: 'dispatched' } });
+            expect(fixture.registry.list()).toEqual([]);
+          } else {
+            expect(await fixture.executor.execute(recordingIds.start, { ...selection, destination: { kind: 'capture' } },
+              { ...byVoice('requester'), bypassApprovals: true }))
+              .toMatchObject({ ok: true, result: { status: 'started' } });
+          }
+        }
+      } finally {
+        release.resolve();
+        await fixture.close().catch(error => { if (error !== denied) throw error; });
+      }
     });
   });
 
@@ -604,7 +699,7 @@ describe('Computer recording through the real Action entry', () => {
   it.each([1, 30])('resolves only the exact source and records at its declared %s FPS', async fps => {
     const fixture = await setup();
     const registered = fixture.registry.resolve({ sourceId: fixture.source.sourceId });
-    if (!registered.ok) throw new Error('source missing');
+    if (!registered.ok || !registered.source.capabilities) throw new Error('source capabilities missing');
     fixture.registry.register({ sourceId: fixture.source.sourceId, streamFamily: 'screen',
       computer: fixture.source, adapter: fixture.source.adapter,
       capabilities: { ...registered.source.capabilities, maxFramesPerSecond: fps } });

@@ -47,10 +47,8 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
   const writer = createSessionImageMediaWriter({ workingDirectory: configuration.happyHomeDir, storage: 'daemon',
     pathAllowanceRegistry: createTransferPathAllowanceRegistry() });
   const recording = createComputerRecording({ machineId: input.machineId, registry: input.registry, options: input.recording });
-  const closeSource = async (source: ComputerCaptureSource, reason?: ComputerTargetLossReason) => {
-    await recording.closeSource(source.sourceId);
-    return source.close(reason);
-  };
+  const closeSource = (source: ComputerCaptureSource, reason?: ComputerTargetLossReason) =>
+    source.close(reason, recording.closeSource);
   const failure = (code: string, message = code) => ({ ok: false, errorCode: code, error: message } as const);
   const findSelected = (sourceIdentity: ComputerSourceIdentityV1, provider: ComputerProviderIdV1, desktopKey?: string) => input.registry.list()
     .find(entry => entry.computer && computerSourceIdentityKeyV1(entry.computer.sourceIdentity) === computerSourceIdentityKeyV1(sourceIdentity) && entry.computer.provider === provider
@@ -111,9 +109,9 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
           ...capture } : {}) },
       ...(source ? { selectedTarget: source.target, sourceId: source.sourceId, access: source.access } : {}) };
   };
-  const closeSources = async (matches: (source: import('./source').ComputerCaptureSource) => boolean) => {
+  const closeSources = async (matches: (source: ComputerCaptureSource) => boolean, endCapture = recording.closeSource) => {
     await Promise.all(input.registry.list().filter(entry => entry.computer && matches(entry.computer)).map(async entry => {
-      await closeSource(entry.computer!);
+      await entry.computer!.close(undefined, endCapture);
       // Source close proves process retirement; prior input remains historically unknown.
       if (input.registry.list().some(current => current.computer === entry.computer)) {
         input.registry.unregister(entry.sourceId);
@@ -325,7 +323,11 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
         if (conflictingSelection(sourceIdentity, provider, target)) return failure('computer_target_in_use');
         const source = createComputerCaptureSource({ sourceIdentity, target, title, appName, access, executablePath, provider,
           environment: connection.environment, desktopKey, holder: scope.holder, previousInputControl: existing?.inputControl,
-          onCaptureEnded: recording.closeSource,
+          async onCaptureEnded(sourceId, loss) {
+            if (!loss) return recording.closeSource(sourceId);
+            await closeSource(source, loss);
+            if (selected(provider) === source) input.registry.unregister(sourceId);
+          },
           ...(scope.kind === 'personal' ? { createDriver: () => createDriver(connection) } : {}) });
         const sourceId = source.sourceId;
         input.registry.register({ sourceId, streamFamily: 'screen', computer: source, adapter: source.adapter,
@@ -422,15 +424,15 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
     readRequesterAccountIds: () => [...new Set(input.registry.list()
       .flatMap(entry => entry.computer?.holder ? [entry.computer.holder.accountId] : []))],
     async dispose() {
-      // Shutdown discards what still records first; closing its window would otherwise save it.
-      const recordings = await Promise.allSettled([recording.service.dispose()]);
-      try { await closeSession(); }
+      // Shut input on every source before shutdown discards recordings.
+      const recordings = Promise.resolve().then(() => Promise.allSettled([recording.service.dispose()]));
+      try { await closeSources(() => true, async () => { await recordings; }); }
       finally {
         lifetime.abort();
         const cleanup = await Promise.allSettled([
           ...[...personalDesktops.values()].map(async pending => (await pending).dispose())]);
         await desktop.dispose();
-        const failed = [...recordings, ...cleanup].find(result => result.status === 'rejected');
+        const failed = [...await recordings, ...cleanup].find(result => result.status === 'rejected');
         if (failed?.status === 'rejected') throw failed.reason;
       }
     },

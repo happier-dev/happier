@@ -156,20 +156,19 @@ describe('personal desktop composed route and private process', () => {
         { resolveComputer: () => routes });
       const personalAction = handlers.get(RPC_METHODS.DAEMON_COMPUTER_PERSONAL_ACTION_EXECUTE);
       if (!personalAction) throw new Error('Expected personal Computer RPC');
+      const actionContext = { callerAuthority: 'present_user' as const, machineAdmission: requester('alice').machineAdmission,
+        verifyMachineAdmissionCurrent: async () => true, signal: new AbortController().signal };
       const selected = DaemonComputerActionExecuteResponseV1Schema.parse(await personalAction({ actionId: 'computer.target.select',
         input: { machineId: 'machine', target: { kind: 'window', displayId: ':80', pid: 42, windowId: 123 } } },
-        { callerAuthority: 'present_user', machineAdmission: requester('alice').machineAdmission,
-          verifyMachineAdmissionCurrent: async () => true }));
+        actionContext));
       expect(selected.result)
         .toMatchObject({ selectedTarget: { displayId: ':80' } });
-      const clipboardContext = { callerAuthority: 'present_user' as const, machineAdmission: requester('alice').machineAdmission,
-        verifyMachineAdmissionCurrent: async () => true };
       expect(DaemonComputerActionExecuteResponseV1Schema.parse(await personalAction({ actionId: 'computer.clipboard.read',
-        input: { machineId: 'machine' } }, clipboardContext)).result).toEqual({ ok: true, text: 'Clipboard :80' });
+        input: { machineId: 'machine' } }, actionContext)).result).toEqual({ ok: true, text: 'Clipboard :80' });
       expect(DaemonComputerActionExecuteResponseV1Schema.parse(await personalAction({ actionId: 'computer.clipboard.write',
-        input: { machineId: 'machine', text: '' } }, clipboardContext)).result).toEqual({ ok: true });
+        input: { machineId: 'machine', text: '' } }, actionContext)).result).toEqual({ ok: true });
       expect(DaemonComputerActionExecuteResponseV1Schema.parse(await personalAction({ actionId: 'computer.clipboard.read',
-        input: { machineId: 'machine' } }, { ...clipboardContext, machineAdmission: requester('bob').machineAdmission })).result)
+        input: { machineId: 'machine' } }, { ...actionContext, machineAdmission: requester('bob').machineAdmission })).result)
         .toMatchObject({ ok: false, errorCode: 'computer_target_not_open' });
       const machineSource = registry.list().find(entry => entry.computer?.sourceIdentity.kind === 'machine-person');
       expect(machineSource?.computer?.sourceIdentity).toEqual({ kind: 'machine-person', personId: 'alice' });
@@ -185,8 +184,8 @@ describe('personal desktop composed route and private process', () => {
       expect(await routes.admitSourceViewing(machineRequest, requester('bob')))
         .toEqual({ ok: false, reasonCode: 'capture_source_denied' });
       for (const [nativeCode, reasonCode] of [
-        ['target_not_found', 'target_not_found'],
         ['unspecified_native_error', 'capture_source_unavailable'],
+        ['target_not_found', 'target_not_found'],
       ]) {
         const streamId = `private-view-${nativeCode}`;
         let settleReceipt!: (value: string | undefined) => void;
@@ -210,8 +209,15 @@ describe('personal desktop composed route and private process', () => {
           await viewer.session.stop();
         }
       }
+      expect(machineSource.computer?.isClosed()).toBe(true);
+      await vi.waitFor(() => expect(registry.list().some(entry => entry.sourceId === machineSource.sourceId)).toBe(false));
+      const reopened = DaemonComputerActionExecuteResponseV1Schema.parse(await personalAction({ actionId: 'computer.target.select',
+        input: { machineId: 'machine', target: { kind: 'window', displayId: ':80', pid: 42, windowId: 123 } } }, actionContext));
+      expect(reopened.result).toMatchObject({ selectedTarget: { displayId: ':80' }, sourceId: expect.any(String) });
+      const fresh = registry.list().find(entry => entry.computer?.sourceIdentity.kind === 'machine-person');
+      expect(fresh?.sourceId).not.toBe(machineSource.sourceId);
       await routes.closeSession('alice-2');
-      expect(machineSource.computer?.isClosed()).toBe(false);
+      expect(fresh?.computer?.isClosed()).toBe(false);
       expect(await routes.dispatch('computer.control.status', { machineId: 'machine', sourceId: machineSource.sourceId },
         { ...requester('bob'), ownDesktopOnly: true })).toMatchObject({ ok: false, errorCode: 'computer_target_not_open' });
       expect(launchedEnvironments).toHaveLength(2);

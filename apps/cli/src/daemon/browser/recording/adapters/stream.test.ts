@@ -49,7 +49,7 @@ function createRecording(): BrowserRecordingSessionV1 {
 }
 
 describe('browser recording stream-frame adapter', () => {
-  it.each(['producer', 'encoder'] as const)('refuses a failed %s drain and suppresses late human-view frames while held', async (failure) => {
+  it.each(['producer', 'encoder', 'both'] as const)('keeps the original %s drain failure and suppresses late frames while held', async (failure) => {
     const [{ createMachineLiveStreamCaptureRegistry }, { createBrowserRecordingStreamFrameCaptureAdapter }] = await Promise.all([
       import('../../../peer/mediation/stream/captureRegistry'),
       import('../../../recording/stream'),
@@ -65,7 +65,7 @@ describe('browser recording stream-frame adapter', () => {
       adapter: {
         async start(input) {
           offerFrame = input.offerFrame;
-          return { ok: true, session: { async stop() { if (failure === 'producer') throw new Error('source shutdown failed'); } } };
+          return { ok: true, session: { async stop() { if (failure !== 'encoder') throw new Error('source shutdown failed'); } } };
         },
       },
     });
@@ -75,7 +75,7 @@ describe('browser recording stream-frame adapter', () => {
       encoderFactory: async () => ({
         appendFrame: ({ payload }) => { encodedFrames.push(payload); },
         finish: async () => { throw new Error('unused'); },
-        discard: async () => { if (failure === 'encoder') throw new Error('encoder shutdown failed'); },
+        discard: async () => { if (failure !== 'producer') throw new Error('encoder shutdown failed'); },
       }),
       nowMs: () => 1_500,
     });
@@ -83,10 +83,10 @@ describe('browser recording stream-frame adapter', () => {
     expect(await adapter.start({ recording, captureSource: { kind: 'machineLiveStream', sourceId: 'source_1', streamFamily: 'simulator.preview', targetMachineId: 'machine_1' } })).toMatchObject({ status: 'started' });
     offerFrame(frame(1, Buffer.from('safe-frame')));
     await control.beginConfidentialityHold();
-    const discarded = await adapter.discard({ recordingId: recording.recordingId, recording, reason: 'policy_revoked' }).then(() => true, () => false);
+    await expect(adapter.discard({ recordingId: recording.recordingId, recording, reason: 'policy_revoked' }))
+      .rejects.toThrow(failure === 'encoder' ? 'encoder shutdown failed' : 'source shutdown failed');
     offerFrame(frame(2, Buffer.from('D26-stream-fixture-secret')));
 
-    expect(discarded).toBe(false);
     expect(Buffer.concat(encodedFrames).toString()).toBe('safe-frame');
   });
 

@@ -117,6 +117,26 @@ async function stopCaptureSession(captureSession: MachineLiveStreamCaptureSessio
   await captureSession.stop();
 }
 
+/** A producer stop failure stays primary even if retiring its encoder also fails. */
+export async function discardStreamRecording(
+  stop: () => Promise<void>,
+  discard: () => Promise<void>,
+  onCleanupFailure?: (error: unknown) => Promise<never>,
+): Promise<void> {
+  try {
+    await stop();
+  } catch (error) {
+    await discard().catch(cleanupError => {
+      logger.warn('[recording] cleanup failed', { failureCause: projectActionFailureCauseV1(cleanupError, 'recording.cleanup') });
+    });
+    throw error;
+  }
+  await discard().catch(error => {
+    if (onCleanupFailure) return onCleanupFailure(error);
+    throw error;
+  });
+}
+
 export function createBrowserRecordingStreamFrameCaptureAdapter<R extends RecordingSession = RecordingSession>(
   options: BrowserRecordingStreamFrameCaptureAdapterOptions<R>,
 ): BrowserRecordingCaptureAdapter<R> {
@@ -358,11 +378,11 @@ export function createBrowserRecordingStreamFrameCaptureAdapter<R extends Record
       const active = activeByRecordingId.get(input.recordingId);
       if (!active) return;
       activeByRecordingId.delete(input.recordingId);
-      try {
-        await stopCaptureSession(active.captureSession);
-      } finally {
-        await active.encoder.discard({ recording: active.recording, reason: input.reason });
-      }
+      await discardStreamRecording(
+        () => stopCaptureSession(active.captureSession),
+        () => active.encoder.discard({ recording: active.recording, reason: input.reason }),
+        input.onCleanupFailure,
+      );
     },
   };
 }

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
 import { clearTimeout, setTimeout } from 'node:timers';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { computerTargetKeyV1, resolveComputerAccess, withComputerPngNativeGeometry } from '@happier-dev/protocol/computer/v1';
 import { normalizeBrowserActiveTargetRect, BrowserActiveTargetV1Schema } from '@happier-dev/protocol/browser/events/activeTarget';
@@ -54,7 +55,7 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
   holder?: ComputerSelectionHolder;
   createDriver?: () => ReturnType<typeof createManagedComputerDriver>;
   previousInputControl?: SurfaceInputControl;
-  onCaptureEnded?(sourceId: string): Promise<void>;
+  onCaptureEnded?(sourceId: string, loss?: ComputerTargetLossReason): Promise<void>;
 }>) {
   const sourceIdentity: ComputerSourceIdentityV1 = input.sourceIdentity ?? { kind: 'session', sessionId: input.sessionId };
   // A stream source is one selection lifetime; revoked approvals cannot bind a later reselection.
@@ -177,6 +178,42 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     return framePending;
   }
 
+  function reportCloseFailure(error: unknown): void {
+    logger.warn('[computer] closing the source failed', { failureCause: projectActionFailureCauseV1(error, 'computer.close') });
+  }
+
+  async function endCaptureAndViewers(reason: string, endCapture = input.onCaptureEnded): Promise<void> {
+    try {
+      // Keep viewers until they receive the final recording status.
+      await endCapture?.(sourceId);
+    } catch (error) {
+      logger.warn('[computer] recording cleanup failed', { failureCause: projectActionFailureCauseV1(error, 'recording.cleanup') });
+    }
+    for (const viewer of viewers) viewer.fail(reason);
+    viewers.clear();
+  }
+
+  function retireLostTarget(reason: ComputerTargetLossReason): void {
+    void (input.onCaptureEnded ? input.onCaptureEnded(sourceId, reason) : close(reason)).catch(reportCloseFailure);
+  }
+
+  async function close(reason?: ComputerTargetLossReason, endCapture?: (sourceId: string) => Promise<void>) {
+    closed = true;
+    if (timer) clearTimeout(timer);
+    timer = null;
+    const inputDrained = control.close();
+    await endCaptureAndViewers(reason ?? 'capture_stopped', endCapture);
+    const completion = await inputDrained;
+    // Failed initialization already closes its transport in the native boundary.
+    const native = driver ? await driver.catch(() => null) : null;
+    await native?.close();
+    // Process retirement settles the read. Stream start or scheduling owns its failure.
+    await framePending?.catch(() => undefined);
+    modelCaptureId = null;
+    modelCapture = null;
+    return { completion };
+  }
+
   function schedule(): void {
     if (closed || timer || framePending) return;
     const active = [...viewers].filter(viewer => !viewer.paused && viewer.ready);
@@ -185,20 +222,14 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     // Uncapped frames advance on capture completion and viewer acknowledgement, never a polling timer.
     if (delay === 0) {
       void observeFrame().then(schedule, error => {
+        if (closed) return;
         const reason = captureFailureReason(error);
-        // The recording owner can publish its final result on this stream before the terminal receipt.
-        const finishCapture = async () => {
-          try {
-            await input.onCaptureEnded?.(sourceId);
-          } catch {
-            logger.warn('[computer] ending the recording after capture failed');
-          } finally {
-            for (const viewer of viewers) viewer.fail(reason);
-            viewers.clear();
-            framePending = null;
-          }
-        };
-        framePending = finishCapture();
+        if (isComputerTargetLossReason(reason)) {
+          retireLostTarget(reason);
+        } else {
+          // A failed capture can end its viewers without proving that the selection is lost.
+          framePending = endCaptureAndViewers(reason).finally(() => { framePending = null; });
+        }
       });
     } else {
       // Only an explicit admitted FPS cap supplies a deadline.
@@ -286,7 +317,17 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
             }, fail };
           viewer = activeViewer;
           viewers.add(activeViewer);
-          try { await observeFrame(); } catch (error) { viewers.delete(activeViewer); throw { reasonCode: captureFailureReason(error) }; }
+          try {
+            await observeFrame();
+          } catch (error) {
+            viewers.delete(activeViewer);
+            const reasonCode = captureFailureReason(error);
+            if (!closed && isComputerTargetLossReason(reasonCode)) {
+              // Recorder startup can be a viewer here. Let it settle before its owner's close joins it.
+              retireLostTarget(reasonCode);
+            }
+            throw { reasonCode };
+          }
           activeViewer.emitStatus(Buffer.from(JSON.stringify(status())).toString('base64'));
           if (recordingStatus) activeViewer.emitStatus(Buffer.from(JSON.stringify({ ...status(), recording: recordingStatus })).toString('base64'));
           schedule();
@@ -362,7 +403,7 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     get title() { return title; },
     get appName() { return appName; },
     async resolveTarget() {
-      if (closed) throw new Error('capture_source_unavailable');
+      if (closed) throw new ComputerDriverError('closed');
       // Unknown input settlement quarantines this retained process, not the
       // installed driver. Keep its proven selection and authoritative uncertain
       // status readable until admitted target selection retires the process.
@@ -412,8 +453,8 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     status,
     publishRecordingStatus(recording: NonNullable<ComputerControlStatusResponseV1['recording']>,
       failure?: ComputerControlStatusResponseV1['recordingFailure']) {
-      if (closed || (!failure && recordingStatus?.recordingId === recording.recordingId
-        && recordingStatus.status === recording.status)) return;
+      if (!failure && recordingStatus?.recordingId === recording.recordingId
+        && recordingStatus.status === recording.status) return;
       recordingStatus = recording;
       // Preserve the plain control status for readers whose strict schema predates recording fields.
       if (viewers.size === 0) return;
@@ -434,22 +475,7 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     },
     interrupt: () => control.takeOver(),
     handBack: () => control.handBack(),
-    async close(reason?: ComputerTargetLossReason) {
-      closed = true;
-      if (timer) clearTimeout(timer);
-      timer = null;
-      for (const viewer of viewers) viewer.fail(reason ?? 'capture_stopped');
-      viewers.clear();
-      const outcome = await control.close();
-      // Failed initialization already closes its transport in the native boundary.
-      const native = driver ? await driver.catch(() => null) : null;
-      await native?.close();
-      // Process retirement settles the read. Stream start or scheduling owns its failure.
-      await framePending?.catch(() => undefined);
-      modelCaptureId = null;
-      modelCapture = null;
-      return { completion: outcome };
-    },
+    close,
   };
 }
 
