@@ -3,7 +3,7 @@ import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
-import { isSessionHeldByPersonStop, isSessionProcessClosed } from '@/sync/domains/session/control/sessionStopHold';
+import { isSessionHeldByPersonStop, readKeptAnswerWait } from '@/sync/domains/session/control/sessionStopHold';
 import { useSessionSelector } from '@/sync/store/hooks';
 
 /**
@@ -20,16 +20,15 @@ export function PermissionAnswerWaitingNotice(props: Readonly<{ answer?: string;
     notSent?: 'ended' | 'overtaken'; testIDPrefix: string }>) {
     const source = useSessionTranscriptSource();
     const { processLost } = source.useInteraction();
-    const resuming = useSessionSelector(source.sessionId, source.serverId, session => session?.resumingAt != null);
     const stopped = useSessionSelector(source.sessionId, source.serverId,
         session => session !== null && session.active !== true && isSessionHeldByPersonStop(session));
-    const closed = useSessionSelector(source.sessionId, source.serverId, session => session !== null && isSessionProcessClosed(session));
+    const wait = useSessionSelector(source.sessionId, source.serverId, session => session ? readKeptAnswerWait(session) : 'computer');
     const processEnded = processLost || stopped;
     const notSent = props.notSent ?? (processEnded && !props.question ? 'ended' : null);
     const status = t(notSent === 'overtaken' ? 'tools.askUserQuestion.anotherAnswerFirst'
         : notSent ? 'session.pendingMessages.answerNoLongerAwaited'
-        : !processEnded && !closed ? 'session.pendingMessages.answerWaitsForComputer'
-            : resuming ? 'session.resuming' : 'session.pendingMessages.answerWaitsForResume');
+        : wait === 'computer' && !processLost ? 'session.pendingMessages.answerWaitsForComputer'
+            : wait === 'resuming' ? 'session.resuming' : 'session.pendingMessages.answerWaitsForResume');
     return (
         <HappierBodyEdgeContext.Provider value>
             <SurfaceStateCard

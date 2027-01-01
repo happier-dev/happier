@@ -7,6 +7,7 @@ import type { Message } from '@happier-dev/session-core/messages';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { describeDiscussionAudience, readDiscussionUnableReaders } from '@/components/discussions/discussionAudience';
 import { QuestionKeptPicture } from '@/components/tools/renderers/workflow/QuestionAnswerMedia';
+import { KeptAnswerWait } from '@/components/tools/shell/permissions/KeptAnswerWait';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import { useSessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
@@ -89,6 +90,7 @@ export function InvestigationFinding(props: Readonly<{ message: FindingMessage; 
                     actions={{
                         open: route => router.push(route as Href),
                         picture: source => source.picture && serverId ? <QuestionKeptPicture role="mark" serverId={serverId} picture={source.picture} testID={`investigation.picture:${source.id}`} /> : null,
+                        waiting: source => source.kind === 'question' && serverId ? <KeptAnswerWait address={{ serverId, sessionId: source.sessionId }} /> : null,
                         ...(live && review ? {
                             edit: review.edit, takeOut: review.takeOut, putBack: review.putBack,
                             send: (position: number) => { void review.send([position]); },

@@ -55,6 +55,15 @@ export function isSessionProcessClosed(session: SessionStopHoldView & Readonly<{
   return session.active !== true && readSessionOwnerMetadataView(session)?.lifecycleState === 'stopped';
 }
 
+/** What an answer its Home keeps waits for: the Session's computer, or a resume, which may have begun. */
+export function readKeptAnswerWait(
+  session: Parameters<typeof isSessionProcessLost>[0] & Readonly<{ resumingAt?: number | null }>,
+): 'computer' | 'resume' | 'resuming' {
+  const ended = isSessionProcessLost(session) || isSessionProcessClosed(session)
+    || (session.active !== true && isSessionHeldByPersonStop(session));
+  return !ended ? 'computer' : session.resumingAt != null ? 'resuming' : 'resume';
+}
+
 const OWN_WORK_STOPPED: SessionOwnWorkEnd = { status: 'cancelled' };
 const OWN_WORK_OUT_OF_REACH: SessionOwnWorkEnd = { status: 'unknown' };
 

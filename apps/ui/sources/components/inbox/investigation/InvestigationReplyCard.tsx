@@ -27,6 +27,8 @@ export type InvestigationReplyActions = Readonly<{
     open: (route: string) => void;
     /** The picture of the thing a question is about, from its own Home. */
     picture?: (source: InvestigationSource) => React.ReactNode;
+    /** What a kept answer to a question waits for, as its own Home says it. */
+    waiting?: (source: InvestigationSource) => React.ReactNode;
 }>;
 
 /**
@@ -94,7 +96,7 @@ export const InvestigationReplyCard = React.memo(function InvestigationReplyCard
         if (!words) return <Text variant="body" style={styles.quiet}>{t('investigation.noProposal')}</Text>;
         return <Text testID={`${testID}.text`} variant="body" selectable style={styles.words}>{words}</Text>;
     };
-    const line = (icon: React.ReactNode, label: string, done = false) => (
+    const line = (icon: React.ReactNode, label: React.ReactNode, done = false) => (
         <View accessibilityLiveRegion="polite" style={styles.line}>
             {icon}
             <Text testID={`${testID}.state`} variant="body" style={done ? styles.done : styles.quiet}>{label}</Text>
@@ -107,7 +109,7 @@ export const InvestigationReplyCard = React.memo(function InvestigationReplyCard
             row.at === undefined ? t('inbox.work.question.sent') : t('investigation.sentAt', { time: formatAsOfTime(row.at) }), true);
         if (status === 'waiting' || status === 'unconfirmed') return (
             <>
-                {line(null, t(status === 'waiting' ? 'answerTogether.waiting' : 'answerTogether.notConfirmed'))}
+                {line(null, status === 'waiting' ? actions.waiting?.(source) ?? t('answerTogether.waiting') : t('answerTogether.notConfirmed'))}
                 {actions.checkAgain ? <RoundButton testID={`${testID}.check`} size="small" display="secondary" title={t('inbox.work.question.check')}
                     onPress={() => actions.checkAgain?.(position)} /> : null}
             </>
