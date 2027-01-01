@@ -419,26 +419,25 @@ describe('automationWorker', () => {
       if (++reports === 1) throw { response: { status: 503 } };
       return { data: { recorded: true } };
     });
-    const worker = startCapacityAutomationWorker({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+    const credentials = { token: 'custodian-token', encryption: null };
+    migrationBoundary.credentials = credentials;
+    const worker = startAutomationWorker({ token: credentials.token, credentials,
       machineId: 'machine-1', requesterHomeServerIdentityId: 'srv_guest_home', requesterWorkAttributionV1: {
         serverId: configuration.activeServerId, accountId: 'custodian', machineId: 'machine-1', installationId: 'installation' } });
     try {
-      await vi.waitFor(() => expect(mockPost.mock.calls.some(([url]) => String(url).endsWith('/runs/claim'))).toBe(true));
-      await settleRequestDispatch();
+      await worker.resume();
+      expect(mockPost.mock.calls.filter(([url]) => String(url).endsWith('/runs/claim'))).toHaveLength(1);
       mockPost.mockClear();
       worker.handleServerUpdate({ id: 'missing-guest-wake', seq: 1, createdAt: now, body: {
         t: 'automation-run-updated', runId: 'guest-run', automationId: 'automation', requesterScope: { kind: 'workflow_trigger', id: 'missing' },
         state: 'queued', scheduledAt: now, startedAt: null, finishedAt: null, updatedAt: now, machineId: null, targetMachineId: 'machine-1',
       } } satisfies Update);
       await vi.advanceTimersByTimeAsync(0);
-      await settleRequestDispatch();
-      expect(reports).toBe(1);
+      // Custody reads use real filesystem I/O. Wait for each report without advancing the retry clock.
+      await waitForCondition(() => reports === 1);
       await vi.advanceTimersByTimeAsync(60_000);
-      // The retry reads requester custody from disk before sending its report.
-      await vi.waitFor(() => expect(reports).toBe(2));
-      await settleRequestDispatch();
+      await waitForCondition(() => reports === 2);
       await vi.advanceTimersByTimeAsync(60_000);
-      await settleRequestDispatch();
       expect(reports).toBe(2);
       expect(mockPost.mock.calls.filter(([url]) => String(url).endsWith('/runs/claim'))).toEqual([]);
     } finally {
@@ -2028,58 +2027,38 @@ describe('automationWorker', () => {
   });
 
   it('stays idle after an empty successful read until reconnect catch-up reads once', async () => {
+    process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
+    process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-automation-worker-${Date.now()}-${Math.random()}`);
+    reloadCapacityConfiguration();
+
+    mockGet.mockReset().mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
+    mockPost.mockReset().mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
+
     vi.useFakeTimers();
-    try {
-      vi.spyOn(Math, 'random').mockReturnValue(1 - Number.EPSILON);
-      process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
-      process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
-      process.env.HAPPIER_HOME_DIR = join(
-        os.tmpdir(),
-        `happier-automation-worker-${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`,
-      );
-
-      mockGet.mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
-      mockPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
-
-      const { reloadConfiguration } = await import('@/configuration');
-      reloadConfiguration();
-
-      const { startAutomationWorker } = await import('./automationWorker');
-      const worker = startConnectedAutomationWorker(startAutomationWorker, {
-        token: 'token-1',
+    const worker = startAutomationWorker({
+      token: 'token-1',
       credentials: { token: 'token-1', encryption: null },
-        machineId: 'machine-1',
-        env: { NODE_ENV: 'test',
-          HAPPIER_AUTOMATION_ASSIGNMENT_REFRESH_MS: '5000',
-          HAPPIER_AUTOMATION_CLAIM_POLL_MS: '1000',
-        },
-      });
-
-      await settleRequestDispatch();
+      machineId: 'machine-1',
+      env: { NODE_ENV: 'test' },
+    });
+    try {
+      await worker.resume();
       expect(mockGet).toHaveBeenCalledTimes(1);
-      await settleRequestDispatch();
-      mockPost.mockClear();
+      expect(mockPost).toHaveBeenCalledTimes(1);
 
-      // Advance the clock synchronously so each assertion measures only the timer
-      // boundary, then drain the request dispatch that the tick started.
-      vi.advanceTimersByTime(59_999);
-      await settleRequestDispatch();
+      await vi.advanceTimersByTimeAsync(60_000);
       expect(mockGet).toHaveBeenCalledTimes(1);
-
-      vi.advanceTimersByTime(1);
-      await settleRequestDispatch();
-      expect(mockGet).toHaveBeenCalledTimes(1);
-      expect(mockPost).not.toHaveBeenCalled();
+      expect(mockPost).toHaveBeenCalledTimes(1);
 
       await worker.catchUp();
       expect(mockGet).toHaveBeenCalledTimes(2);
-      expect(mockPost).toHaveBeenCalledTimes(1);
+      expect(mockPost).toHaveBeenCalledTimes(2);
       await vi.advanceTimersByTimeAsync(60_000);
       expect(mockGet).toHaveBeenCalledTimes(2);
-      expect(mockPost).toHaveBeenCalledTimes(1);
-
-      worker.stop();
+      expect(mockPost).toHaveBeenCalledTimes(2);
     } finally {
+      await worker.stop();
       vi.useRealTimers();
     }
   });
