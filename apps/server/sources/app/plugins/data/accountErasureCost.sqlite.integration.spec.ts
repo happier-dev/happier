@@ -109,6 +109,12 @@ describe("Account erasure resource census cost", () => {
                 console.info(`retained erasure computers=${size} statements=${statements.length} maxBindings=${maxBindings}`);
                 counts.push(statements.length);
                 expect(maxBindings).toBeLessThanOrEqual(999);
+                const administratorReads = statements.filter(({ query }) => /^SELECT[^]*WHERE[^]*`homeRole` IN/.test(query));
+                expect(administratorReads).not.toHaveLength(0);
+                for (const { query, params } of administratorReads) {
+                    const plan = await db.$queryRawUnsafe<Array<{ detail: string }>>(`EXPLAIN QUERY PLAN ${query}`, ...JSON.parse(params));
+                    expect(plan.map(step => step.detail)).not.toContainEqual(expect.stringMatching(/^SCAN (?:main\.)?Account\b/));
+                }
                 const managed = await db.managedMachine.findMany({ where: { custodianAccountId: accountId },
                     select: { id: true, admittedInput: true, machineSetup: true } });
                 expect(managed.sort((a, b) => a.id.localeCompare(b.id))).toEqual(retained

@@ -282,6 +282,7 @@ model Account {
     AccountSessionReadStates      AccountSessionReadState[]
     @@index([plan, planEndsAt])
     @@index([createdAt])
+    @@index([homeRole])
 }
 
 model AccountLegalAcceptance {
