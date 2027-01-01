@@ -209,7 +209,7 @@ import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMachineMutati
     SessionMessageReplyMutationResultV1Reader, SessionMessageReplyPendingHintV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { recoverSessionMessageRepliesForMachine } from '@/session/services/sessionMessageReply';
 
-import { MachineMetadata, DaemonState, Machine, Update, UpdateMachineBody } from './types';
+import { MachineMetadata, DaemonState, Machine, Update, UpdateMachineBody, UpdateSchema } from './types';
 import type { SessionActionRpcTransport } from '@/session/actions/createCliActionDeps';
 import { readRpcErrorCode, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -655,9 +655,14 @@ export type ConnectedServicesProjectionNotification = Readonly<{
     onDeferredFailure?: (error: unknown) => void;
     connectedServicesV2: unknown;
     connectedServiceCredentialRevisionsV1: unknown;
+    connectedAccountsV4?: unknown;
     connectedAccountGroupsV4: unknown;
     /** Absent means all services (including startup, reconnect and retained self hints). */
     connectedServiceRefs?: readonly QualifiedConnectedAccountServiceRef[];
+    liveSignIn?: Readonly<{
+        accounts: NonNullable<Update['connectedAccountSignIns']>;
+        isCurrent: () => boolean;
+    }>;
     quotaRefreshRecordIds?: readonly string[];
     quotaRefreshOnly?: boolean;
 }>;
@@ -862,6 +867,7 @@ type WorkspaceSyncPrepareBetweenCall = Readonly<{ method: typeof RPC_METHODS.DAE
 
 export class ApiMachineClient {
     private socket: Socket<ServerToDaemonEvents, DaemonToServerEvents> | null = null;
+    private socketLifetime: AbortController | null = null;
     private readonly executionRunUpdateReplay = new ExecutionRunUpdateReplay<ExecutionRunMachineActivityV1>();
     private accountDeliveryPresence: ReturnType<typeof createAccountDeliveryPresence> | undefined;
     private readonly deliveryPresenceListeners = new Set<(frame: SessionHostDeliveryPresenceFrame) => void>();
@@ -1464,7 +1470,6 @@ export class ApiMachineClient {
     private stopAgentIsolationRootsSubscription: (() => void) | undefined;
     private startupAgentIsolation: {
         settlement: DeferredPromise<boolean>;
-        controller: AbortController;
         started: boolean;
     } | null = null;
 
@@ -1805,7 +1810,8 @@ export class ApiMachineClient {
         this.accountDeliveryPresence?.dispose();
         this.accountDeliveryPresence = undefined;
         this.machineAdminAccessInspectedTransport = null;
-        this.startupAgentIsolation?.controller.abort();
+        this.socketLifetime?.abort();
+        this.socketLifetime = null;
         this.startupAgentIsolation?.settlement.resolve(false);
         this.startupAgentIsolation = null;
         this.sessionMessageReplyRecovery?.controller.abort();
@@ -4880,8 +4886,8 @@ export class ApiMachineClient {
         const effects = this.agentIsolationEffects;
         const socket = this.socket;
         const generation = this.activeTransportGeneration;
-        if (!startup || startup.started || !effects || !socket?.connected || this.machineControlRunningGeneration !== generation) return;
-        const signal = startup.controller.signal;
+        const signal = this.socketLifetime?.signal;
+        if (!startup || startup.started || !effects || !socket?.connected || !signal || this.machineControlRunningGeneration !== generation) return;
         const snapshot = this.getAgentIsolationSnapshot();
         if (!canObserveAgentIsolationNativeReadiness(snapshot, effects)) {
             // Nobody waits for a policy or folder list that may never come. Its arrival runs the check.
@@ -5478,13 +5484,38 @@ export class ApiMachineClient {
         };
     }
 
+    private async repairConnectedAccountSignIn(
+        accounts: NonNullable<Update['connectedAccountSignIns']>,
+        signal: AbortSignal,
+    ): Promise<void> {
+        const isCurrent = () => !signal.aborted && !this.projectionSchedulingClosed && this.socket?.connected === true;
+        if (!isCurrent()) return;
+        try {
+            await this.connectedServicesProjectionListener?.({
+                source: 'live',
+                executionAuthority: 'runtime_recovery',
+                signal,
+                liveSignIn: { accounts, isCurrent },
+                connectedServicesV2: undefined,
+                connectedServiceCredentialRevisionsV1: undefined,
+                connectedAccountGroupsV4: undefined,
+            });
+        } catch (error) {
+            if (!signal.aborted) {
+                logger.warn('[API MACHINE] Connected-account sign-in repair failed', serializeAxiosErrorForLog(error));
+            }
+        }
+    }
+
     private async reconcileConnectedServicesProjection(
         notification: Omit<
             ConnectedServicesProjectionNotification,
             | 'signal'
             | 'onDeferredFailure'
+            | 'liveSignIn'
             | 'connectedServicesV2'
             | 'connectedServiceCredentialRevisionsV1'
+            | 'connectedAccountsV4'
             | 'connectedAccountGroupsV4'
         >,
         signal: AbortSignal,
@@ -5514,6 +5545,7 @@ export class ApiMachineClient {
                 },
                 connectedServicesV2: profile?.connectedServicesV2,
                 connectedServiceCredentialRevisionsV1: profile?.connectedServiceCredentialRevisionsV1,
+                connectedAccountsV4: profile?.connectedAccountsV4,
                 connectedAccountGroupsV4: profile?.connectedAccountGroupsV4,
             });
         } catch (error) {
@@ -7996,8 +8028,8 @@ export class ApiMachineClient {
                     socket.io?.on?.('ping', () => {
                         if (this.socket === socket && socket.connected) this.executionRunUpdateReplay.onHeartbeat(socket);
                     });
-                    this.startupAgentIsolation = { settlement: Promise.withResolvers<boolean>(),
-                        controller: new AbortController(), started: false };
+                    this.socketLifetime = new AbortController();
+                    this.startupAgentIsolation = { settlement: Promise.withResolvers<boolean>(), started: false };
                     this.installSocketEventHandlers(
                         socket,
                         transportGeneration,
@@ -8584,11 +8616,13 @@ export class ApiMachineClient {
             ) {
                 const pushed = data.body.t === 'account-change' ? readPushedAccountChangesPageV1(data.body) : undefined;
                 if (pushed === null) logger.warn('[API MACHINE] Malformed pushed Account change page; reading the feed');
+                const signInWake = data.body.t === 'account-change' && data.connectedAccountSignIns !== undefined
+                    ? UpdateSchema.safeParse(data).data?.connectedAccountSignIns : undefined;
                 this.startChangesSyncWithRetry({ reason: 'live',
                     ...(data.body.t === 'account-change' && Number.isSafeInteger(data.seq) && data.seq >= 0
                         ? { requestedCursor: data.seq } : {}),
                     ...(pushed ? { pushedPages: [{ transportGeneration, pushed }] } : {}),
-                });
+                }, signInWake);
             }
             if (!handled && process.env.DEBUG) {
                 logger.debug(`[API MACHINE] Ignored update type: ${(data.body as any).t}`);
@@ -9978,10 +10012,15 @@ export class ApiMachineClient {
         }
     }
 
-    private startChangesSyncWithRetry(opts: AccountChangesSyncDemand): void {
+    private startChangesSyncWithRetry(opts: AccountChangesSyncDemand, signInWake?: Update['connectedAccountSignIns']): void {
         if (opts.reason !== 'live') this.maintenancePolicy = null;
         // A Restricted Machine consumes admitted work, not the custodian's Account feed.
         if (this.projectionSchedulingClosed || readRestrictedMachineCredentialScope(this.token) !== undefined) return;
+        const socketSignal = this.socketLifetime?.signal;
+        if (signInWake?.length && socketSignal) {
+            // A live sign-in belongs to this socket and runs independently of the feed retry.
+            void this.repairConnectedAccountSignIn(signInWake, socketSignal);
+        }
         const demand = this.pendingChangesSyncDemand ?? { ...opts };
         if (this.pendingChangesSyncDemand) {
             if (opts.reason !== 'live') demand.reason = opts.reason;

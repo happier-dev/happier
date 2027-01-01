@@ -1137,6 +1137,22 @@ function isHandlingRuntimeAuthRefusal(intent: RuntimeAuthRecoveryIntent): boolea
           && intent.failureReason === 'classified_failure_reported')));
 }
 
+type TerminalSignInRefusal = RuntimeAuthRecoveryIntent & Readonly<{ attemptId: string }>;
+
+function readTerminalSignInRefusal(intents: ReadonlyArray<RuntimeAuthRecoveryIntent>): TerminalSignInRefusal | undefined {
+  // Any pending attempt still owns the Session's recovery. A terminal refusal can
+  // be resumed by its person only while it is still the newest attempt.
+  if (intents.some(intent => isPendingRuntimeAuthRecoveryStatus(intent.status))) return undefined;
+  const newest = intents.reduce<RuntimeAuthRecoveryIntent | undefined>((latest, intent) =>
+    !latest || intent.armedAtMs > latest.armedAtMs ? intent : latest, undefined);
+  if (!newest?.attemptId || !newest.profileId || newest.lastSettledTransition !== 'terminal'
+    || (newest.status !== 'cancelled' && newest.status !== 'exhausted')
+    || (newest.classification.kind !== 'auth_expired' && newest.classification.kind !== 'refresh_failed')) return undefined;
+  if (newest.terminalReason === USER_CANCELLED_USAGE_LIMIT_WAIT || newest.terminalReason === 'session_stopped'
+    || newest.terminalReason === 'provider_access_withdrawn') return undefined;
+  return { ...newest, attemptId: newest.attemptId };
+}
+
 export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedulerLike {
   readonly #nowMs: () => number;
   readonly #baseBackoffMs: number;
@@ -2112,6 +2128,17 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
 
   readForSession(sessionId: string): ReadonlyArray<RuntimeAuthRecoveryIntent> {
     return this.#readForSession(sessionId);
+  }
+
+  readTerminalSignInRefusals(): ReadonlyArray<TerminalSignInRefusal> {
+    const sessionIds = [...this.#recoveryKeysBySessionId.keys()];
+    const read = this.#readSessionSnapshot(sessionIds);
+    return sessionIds.flatMap(sessionId => readTerminalSignInRefusal(read(sessionId)) ?? []);
+  }
+
+  isCurrentTerminalSignInRefusal(intent: RuntimeAuthRecoveryIntent): boolean {
+    const current = readTerminalSignInRefusal(this.#readSessionSnapshot([intent.sessionId])(intent.sessionId));
+    return current?.attemptId === intent.attemptId && current?.armedAtMs === intent.armedAtMs;
   }
 
   isHandlingRefusalFor(input: Readonly<{

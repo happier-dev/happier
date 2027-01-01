@@ -1,4 +1,6 @@
 import { projectSessionRuntimeIssueForRecipientV1, projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { isSessionCredentialRefusal } from '@/app/session/turns/decideSessionTurnMutation';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { isProjectedSessionStalledV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
@@ -1575,8 +1577,14 @@ export async function reopenUnacceptedSessionInputReplyAfterRefusalInTx(
     if (!original?.progress) return;
     const { progress } = original;
     if (progress.acceptedTurnId || progress.outcome?.kind !== 'failed'
-        || progress.disposition === 'inline' || progress.disposition === 'returned'
-        || !isDeepStrictEqual(progress.outcome.runtimeIssueV1, refusal)) return;
+        || progress.disposition === 'inline' || progress.disposition === 'returned') return;
+    const displayedRefusal = progress.outcome.runtimeIssueV1;
+    // Pending can refine a rejected send to reconnect-required while the author
+    // still sees the first refusal. Both refer to the same unaccepted input.
+    const refinedCredentialRefusal = refusal.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+        && displayedRefusal?.occurredAt === refusal.occurredAt
+        && isSessionCredentialRefusal(displayedRefusal);
+    if (!refinedCredentialRefusal && !isDeepStrictEqual(displayedRefusal, projectSessionRuntimeIssueMetadataV1(refusal))) return;
     const { outcome: _refusal, ...reopened } = progress;
     await writeOriginal(tx, original, reopened);
 }

@@ -96,6 +96,7 @@ export type QualifiedConnectedServiceCredentialMutationResult =
         status: "written";
         credentialRevision: string;
         configurationRevision: string | null;
+        signedIn?: true;
         /** Whether the source identity Team resolution reads changed beyond the credential revision. */
         sourceChange: AccountCredentialSourceChange;
     }>
@@ -1442,6 +1443,10 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
         status: "written",
         credentialRevision,
         configurationRevision: currentConfigurationRevision,
+        ...(params.reconnect && currentProjection?.status === 'connected'
+            && projectQualifiedConnectedAccountPublicAuthenticationModeId({
+                service: params.ref.service, authenticationModeId: current.authenticationModeId,
+            }) !== null ? { signedIn: true as const } : {}),
         sourceChange: isQualifiedConnectedAccountCredentialRotation({ current, metadata }) ? "credential_rotation" : "source",
     };
 }
@@ -1772,6 +1777,7 @@ export async function mutateQualifiedConnectedServiceCredential(
                     accountId: canonicalParams.accountId,
                     service: canonicalParams.ref.service,
                     reason: 'credential-replace',
+                    ...(result.signedIn ? { connectedAccountSignIn: canonicalParams.ref } : {}),
                     sourceChange: result.sourceChange,
                 });
             }
@@ -2820,6 +2826,8 @@ export async function mutateQualifiedConnectedServiceCredentialHealth(
                 tx,
                 accountId: canonical.accountId,
                 service: canonical.ref.service,
+                ...(admitted.previousHealth?.status === "needs_reauth" && canonical.health.status === "connected"
+                    ? { connectedAccountSignIn: canonical.ref } : {}),
                 reason: 'credential-health',
             });
         }

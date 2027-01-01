@@ -4468,7 +4468,10 @@ export async function updatePendingRequestedAction(params: Readonly<{
             const matchesRefusal = issue && (issue.source === "usage_limit"
                 ? currentAction.kind === "enqueue"
                 : (currentAction.kind === "enqueue" || currentAction.kind === "send_now")
-                    && isSessionCredentialRefusal(issue) && !isPendingReconnectIssue(issue.code));
+                    && isSessionCredentialRefusal(issue)
+                    && (issue.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+                        ? accessDecision?.access.level === "owner" && !asksWithLimitedAccess(params.authentication)
+                        : issue.code !== TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1));
             if (!canReplaceBlocked || !issue || !matchesRefusal
                 || existing.deliveryBlockedReason !== "provider_rejected_before_acceptance"
                 || issue.code === INPUT_STOPPED_BEFORE_READ

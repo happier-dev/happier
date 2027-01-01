@@ -263,6 +263,7 @@ import { validateConnectedServiceGroupMutationCurrentness as validateGroupMutati
 import type { resolveQualifiedConnectedAccountPeerOperationTransport } from '@/api/client/qualifiedConnectedAccountApi';
 import {
   listQualifiedConnectedAccountsV4,
+  readQualifiedConnectedAccountCredentialV4,
   readQualifiedConnectedAccountGroupV4,
 } from '@/api/client/qualifiedConnectedAccountApi';
 import { resolveConcreteBackendTargetRefV2 } from '@/session/backendTargets/resolveConcreteBackendTargetRefs';
@@ -20640,21 +20641,142 @@ export async function startDaemonSessionControlRuntime(
       ]);
     };
 
+  const continueAfterConnectedAccountAuthChange = async (
+    wake: NonNullable<ConnectedServicesProjectionNotification['liveSignIn']>,
+    signal: AbortSignal,
+    manualSwitches?: ReadonlyMap<string, { activeProfileId: string; generation: number; previousGeneration: number }>,
+  ): Promise<void> => {
+    const signedInByService = new Map<string, Set<string>>();
+    for (const account of wake.accounts) {
+      const serviceId = buildQualifiedPluginContributionKey(account.service);
+      const accounts = signedInByService.get(serviceId) ?? new Set<string>();
+      accounts.add(account.accountId);
+      signedInByService.set(serviceId, accounts);
+    }
+    const poolRepairs = new Map<string, Promise<boolean>>();
+    const repairs = await Promise.allSettled(runtimeAuthRecoveryScheduler.readTerminalSignInRefusals().map(async intent => {
+      const { sessionId, classification } = intent;
+      const { serviceId, profileId, groupId } = classification;
+      const accounts = signedInByService.get(serviceId);
+      const poolKey = groupId ? JSON.stringify([serviceId, groupId]) : null;
+      const manual = poolKey ? manualSwitches?.get(poolKey) : undefined;
+      if (manual) {
+        if (manual.activeProfileId === profileId || manual.generation <= (classification.groupGeneration ?? manual.previousGeneration)) return;
+      } else if (!accounts || (!groupId && (!profileId || !accounts.has(profileId)))) return;
+      if (!canReconcileSessionAccountProjection(sessionId) || await readKeptScopedSessionRequester(sessionId)) return;
+      const mayResume = sessionRunnerRespawnManager.prepareAutomaticResumeAdmission(sessionId);
+      const isCurrent = () => !signal.aborted && wake.isCurrent()
+        && mayResume() && !connectedServiceTurnDeferralQueue.hasForegroundStop(sessionId)
+        && runtimeAuthRecoveryScheduler.isCurrentTerminalSignInRefusal(intent);
+      await withSessionAccountContext(sessionId, async accountContext => {
+        if (accountContext || !isCurrent()) return;
+        const session = await resolveInactiveConnectedServiceSessionContext({
+          token: params.credentials.token, credentials: params.credentials, sessionId, currentMachineId: params.machineId, signal,
+        });
+        if (!isCurrent() || !session?.continuesHere || resolveSessionAutoResumeAdmissionV1({
+          metadata: session.metadata, machineAvailable: true, authorityAvailable: true,
+        }) !== 'eligible') return;
+        const binding = session.connectedServices.bindingsByServiceId[serviceId];
+        if (binding?.source !== 'connected' || (binding.selection === 'group'
+          ? binding.groupId !== groupId : groupId !== null || binding.profileId !== profileId)) return;
+        if (groupId && poolKey && accounts && !manual) {
+          let selected = poolRepairs.get(poolKey);
+          if (!selected) {
+            selected = (async () => {
+              const group = await readQualifiedConnectedServiceAuthGroup({ serviceId, groupId, signal });
+              const active = group?.activeConnectedAccountId;
+              if (!active || !group || !wake.isCurrent() || signal.aborted) return false;
+              if (accounts.has(active)) return true;
+              if (!group.members.some(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member)
+                && member.enabled && accounts.has(member.connectedAccountId))) return false;
+              const credential = await readQualifiedConnectedAccountCredentialV4({
+                token: params.credentials.token, ref: { service: group.ref.service, accountId: active }, signal,
+              });
+              if (!credential?.credentialRevision || !wake.isCurrent() || signal.aborted) return false;
+              const switched = await qualifiedRequestAuthGroupSwitchCoordinator?.switchAfterCredentialHealth({
+                serviceId: group.ref.service, groupId, profileId: active, credentialRevision: credential.credentialRevision,
+              });
+              return switched?.status === 'switched' && accounts.has(switched.activeProfileId);
+            })();
+            poolRepairs.set(poolKey, selected);
+          }
+          if (!await selected || !isCurrent()) return;
+        }
+        await createConnectedServiceContinuationHandler({
+          credentials: params.credentials,
+          isCurrent: async () => {
+            if (!isCurrent()) return false;
+            await assertSessionAccountCurrent(sessionId, accountContext, undefined, signal);
+            return isCurrent();
+          },
+          resumePromptMode: intent.resumePromptMode ?? await resolveContinuationResumePromptMode({}),
+          customResumePrompt: readContinuationCustomResumePrompt(getActiveAccountSettingsSnapshot()?.settings),
+          pendingQueueDeliveryTiming: getActiveAccountSettingsSnapshot()?.settings.sessionPendingQueueDeliveryTiming,
+          signInRepair: {
+            refusedAt: classification.rejectedInput?.occurredAt ?? classification.replayedFailureObservedAtMs ?? intent.armedAtMs,
+            rejectedInput: classification.rejectedInput, signal,
+          },
+          resolveInterruption: resolveConnectedServiceContinuationInterruptionForSwitch,
+        })({
+          sessionId, attemptId: intent.attemptId, serviceIds: new Set([serviceId]),
+          previousBindings: session.connectedServices, action: 'hot_applied',
+          ...(manual ? { switchReason: 'manual' } : {}),
+        });
+      }, undefined, signal);
+    }));
+    for (const outcome of repairs) {
+      if (outcome.status === 'rejected' && !signal.aborted) {
+        logger.warn('[DAEMON RUN] Sign-in continuation failed', serializeAxiosErrorForLog(outcome.reason));
+      }
+    }
+  };
+
   const reconcileConnectedServicesProjection = async (
     notification: ConnectedServicesProjectionNotification,
   ): Promise<void> => {
     notification.signal.throwIfAborted();
+    if (notification.liveSignIn) {
+      await continueAfterConnectedAccountAuthChange(notification.liveSignIn, notification.signal);
+      return;
+    }
     const projectionSnapshot = parseConnectedServiceProjectionSnapshot({
       connectedServicesV2: notification.connectedServicesV2,
       connectedServiceCredentialRevisionsV1:
         notification.connectedServiceCredentialRevisionsV1,
+      connectedAccountsV4: notification.connectedAccountsV4,
       connectedAccountGroupsV4: notification.connectedAccountGroupsV4,
     });
+    const previousProjection = latestConnectedServiceProjectionSnapshot;
     notification.signal.throwIfAborted();
     await publishObservedConnectedServiceProjectionThenApply({
       projection: projectionSnapshot,
       publishObserved: replaceConnectedServiceProjectionSnapshot,
       applyToRuntime: async () => {
+        // Manual pool selection remains a separate live recovery path. Sign-in itself is
+        // announced by Home and never derived from profile changes.
+        const manualSwitches = new Map<string, { activeProfileId: string; generation: number; previousGeneration: number }>();
+        if (notification.source === 'live' && notification.executionAuthority === 'runtime_recovery'
+          && !notification.quotaRefreshOnly && previousProjection) {
+          const previousGroups = new Map(previousProjection.qualifiedGroups.map(group => [
+            JSON.stringify([buildQualifiedPluginContributionKey(group.ref.service), group.ref.groupId]), group,
+          ]));
+          for (const group of projectionSnapshot.qualifiedGroups) {
+            const activeProfileId = group.activeConnectedAccountId;
+            if (group.state.lastSwitchReason !== 'manual' || !activeProfileId) continue;
+            const serviceId = buildQualifiedPluginContributionKey(group.ref.service);
+            const key = JSON.stringify([serviceId, group.ref.groupId]);
+            const before = previousGroups.get(key);
+            if ((!before || (group.generation > before.generation && activeProfileId !== before.activeConnectedAccountId))
+              && projectionSnapshot.isQualifiedAccountConnected(serviceId, activeProfileId)) {
+              manualSwitches.set(key, { activeProfileId, generation: group.generation, previousGeneration: before?.generation ?? group.generation });
+            }
+          }
+        }
+        const manualRecovery = manualSwitches.size
+          ? continueAfterConnectedAccountAuthChange({
+            accounts: [], isCurrent: () => latestConnectedServiceProjectionSnapshot === projectionSnapshot,
+          }, notification.signal, manualSwitches)
+          : undefined;
         const catchUp = notification.source === 'reconnect' || notification.source === 'startup' || notification.source === 'cursor-gone';
         if (catchUp && !notification.quotaRefreshOnly) {
           await registerTrackedConnectedServiceRuntimeTargets(notification.signal, projectionSnapshot);
@@ -20683,6 +20805,7 @@ export async function startDaemonSessionControlRuntime(
           'passive_projection',
         );
         const outcomes = await Promise.allSettled([
+          manualRecovery,
           directCredentialDelivery,
           ...affectedTargets.filter((target) => ownedConnectedServiceRuntimeRegistry.isSessionTarget(target)).map(async (target) => {
             const live = notification.executionAuthority === 'runtime_recovery';

@@ -974,11 +974,20 @@ describe('continueSessionAfterUsageLimitReset', () => {
       failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401 },
     });
     const signInAgain = async (overrides: Partial<RawSessionRecord> = {}, previousBindings = ownAccount,
-      { switchReason = 'manual' as 'manual' | 'automatic_runtime_failure', service = serviceId, resumePromptMode = 'standard' as 'standard' | 'off' } = {}) => {
+      { switchReason = 'manual' as 'manual' | 'automatic_runtime_failure', service = serviceId, resumePromptMode = 'standard' as 'standard' | 'off', waitingWithHelpers = false } = {}) => {
       http.post.mockClear();
       const metadata = { ...fixture().metadata, sessionUsageLimitRecoveryV1: undefined };
       fixture({ active, lastRuntimeIssue: signedOut(), metadata: JSON.stringify(metadata), ...overrides });
+      if (waitingWithHelpers) {
+        const read = http.get.getMockImplementation()!;
+        http.get.mockImplementation(async (url: string) => url.endsWith('/pending')
+          ? { status: 200, data: { pending: [{ localId: 'newer', status: 'queued', createdAt: 150,
+            personMessageAt: 150, requestedAction: { v: 1, kind: 'enqueue' } }] } } : read(url));
+        http.patch.mockResolvedValue({ status: 200, data: { ok: true, didUpdate: true, requestedAction: { v: 1, kind: 'send_now' } } });
+      }
       await createConnectedServiceContinuationHandler({ credentials, interruptedOriginId: null, resumePromptMode,
+        ...(waitingWithHelpers ? { pendingQueueDeliveryTiming: 'after_runtime_idle',
+          signInRepair: { refusedAt: 120, signal: new AbortController().signal } } as const : {}),
         resolveInterruption: input => resolveConnectedServiceContinuationInterruptionForSwitch({ ...input, interruptedSessionId: sessionId }),
       })({ sessionId, attemptId: 'signed-in', action: 'restart_requested', switchReason, previousBindings, serviceIds: new Set([service]) });
       return http.post.mock.calls.map(([, body]) => body);
@@ -1039,6 +1048,16 @@ describe('continueSessionAfterUsageLimitReset', () => {
       waiting.pop();
       const [sent] = await signInAgain();
       expect(waiting).toEqual([sent.localId]);
+    });
+
+    it.runIf(active)('starts the newer waiting message after sign-in while helpers still run', async () => {
+      const prompts = await signInAgain({ runtimeActivityState: 'active', runtimeActivityActiveCount: 1,
+        runtimeActivityObservedAt: 140, runtimeActivityRevision: 3 }, ownAccount, { waitingWithHelpers: true });
+      expect(http.patch).toHaveBeenCalledWith(
+        expect.stringContaining(`/v2/sessions/${sessionId}/pending/newer/action`),
+        { requestedAction: { v: 1, kind: 'send_now' } }, expect.anything(),
+      );
+      expect(prompts).toEqual([]);
     });
 
     it('only lets waiting messages go when the person switched the Continue message off', async () => {

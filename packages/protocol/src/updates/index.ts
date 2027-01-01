@@ -1,4 +1,6 @@
 import { SessionBotPausedAtV1Schema } from '../sessions/identity/sessionBotV1.js';
+import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { answerReader, createStoredReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -405,6 +407,8 @@ export const UpdateContainerSchema = lazyZodSchema(() => z.looseObject({
   body: UpdateBodySchema,
   // Advisory Account wake routing for Homes that do not consume a changes page.
   // Older readers still accept the unchanged strict Account wake body.
+  // Live only: Home committed a sign-in. Account feed pages do not carry it.
+  connectedAccountSignIns: z.catch(z.optional(z.array(asProtocolZod(QualifiedConnectedAccountRefSchema))), undefined),
   discussionSettingsChangedIds: z.optional(z.array(z.string())),
   discussionAppend: z.catch(z.optional(createStoredReadSchema(z.strictObject({
     discussionId: z.string().check(z.minLength(1)),

@@ -445,6 +445,7 @@ export type EphemeralEvent = Extract<EphemeralUpdate, { type: 'local-service-pub
 // === EVENT PAYLOAD TYPES ===
 
 export interface UpdatePayload {
+    connectedAccountSignIns?: UpdateContainer['connectedAccountSignIns'];
     discussionSettingsChangedIds?: UpdateContainer['discussionSettingsChangedIds'];
     discussionAppend?: UpdateContainer['discussionAppend'];
     teamSharedResourcesAffect?: UpdateContainer['teamSharedResourcesAffect'];

@@ -1,5 +1,6 @@
 import { APPROVAL_RESULT_LOCAL_ID_PREFIX } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG, DIRECT_SIGN_IN_RESTART_FAILURE_PHASE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { readPendingSessionInputAdmission } from '@/app/session/pending/pendingInputAdmission';
 import { resolveSenderPermissionMode } from '@happier-dev/agent-session-host/sessionInputPermission';
@@ -6283,7 +6284,11 @@ describe("pendingMessageService (shared sessions)", () => {
         { recovery: "quota", issue: { source: "usage_limit", code: "insufficient_quota" } },
         { recovery: "credential", issue: { source: "agent_session_error", code: "claude_send_rejected",
             failureCause: { phase: "authentication", failureReason: "authentication_required", httpStatus: 401 } } },
-    ] as const)("keeps the original reply waiting when automatic $recovery recovery releases its refused input", async ({ issue }) => {
+        { recovery: "sign-in after terminal recovery", terminalReconnect: true,
+            issue: { source: "agent_session_error", code: "claude_send_rejected",
+                failureCause: { phase: "authentication", failureReason: "authentication_required", httpStatus: 401 } } },
+    ] as const)("keeps the original reply waiting when $recovery releases its refused input", async (scenario) => {
+        const { issue } = scenario;
         const owner = await createAccount("pending-quota-release-reply");
         const session = await createSession(owner.id);
         const publisherAuthority = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
@@ -6319,6 +6324,14 @@ describe("pendingMessageService (shared sessions)", () => {
             await expect(blockPendingDelivery({ ...input, reason: "provider_rejected_before_acceptance", runtimeIssueV1: {
                 v: 1, scope: "primary_session", status: "failed", occurredAt, ...issue,
             } })).resolves.toMatchObject({ ok: true, didUpdate: true });
+            const code = "terminalReconnect" in scenario
+                ? CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired : issue.code;
+            if ("terminalReconnect" in scenario) {
+                await expect(blockPendingDelivery({ ...input, reason: "provider_rejected_before_acceptance", runtimeIssueV1: {
+                    v: 1, scope: "primary_session", status: "failed", occurredAt, ...issue, code,
+                } })).resolves.toMatchObject({ ok: true, didUpdate: true });
+            }
+            // The person who sent it keeps reading the first refusal.
             const refused = { kind: "failed", runtimeIssueV1: { code: issue.code, occurredAt } };
             expect(await readReply()).toMatchObject({ status: "available", progress: { mode: "wait", outcome: refused } });
             expect((await release(occurredAt + 1)).statusCode).toBe(409);
@@ -6327,6 +6340,9 @@ describe("pendingMessageService (shared sessions)", () => {
             const released = await release(occurredAt);
             expect(released.statusCode, released.body).toBe(200);
             expect(released.json()).toMatchObject({ ok: true, didUpdate: true, pendingBlockedCount: 0 });
+            if ("terminalReconnect" in scenario) {
+                expect((await release(occurredAt)).json()).toMatchObject({ ok: true, didUpdate: false });
+            }
             const waiting = await readReply();
             expect(waiting).toMatchObject({ status: "available", progress: { mode: "wait" } });
             expect.soft(waiting.progress).not.toHaveProperty("outcome");

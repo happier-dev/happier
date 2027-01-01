@@ -75,6 +75,7 @@ import {
   createConnectedServiceProfile,
   fetchQualifiedConnectedAccountGroup,
   patchQualifiedConnectedAccountGroupMemberExhaustion,
+  readQualifiedConnectedServiceCredential,
   readRuntimeAuthRecoveryIntent,
   resolveQualifiedConnectedAccountServiceForLegacyServiceId,
   reportConnectedServiceRuntimeAuthFailure,
@@ -1188,6 +1189,9 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     { mode: 'viable pool', group: true, secondary: true, expected: 'second' },
     { mode: 'exhausted pool', group: true, secondary: false, expected: null },
     { mode: 'revoked account', group: false, secondary: false, expected: null },
+    { mode: 'alternate sign-in', group: true, secondary: true, expected: null },
+    { mode: 'Stop before sign-in', group: false, secondary: false, expected: null },
+    { mode: 'reconnected account', group: false, secondary: false, expected: null },
   ] as const)('settles the exact undated Claude refusal with $mode', async ({ mode, group, secondary, expected }) => {
     const localId = randomUUID();
     const refused = `Repeat the marker for ${localId}`;
@@ -1210,7 +1214,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
         }
         if (path === '/oauth/token') {
           exchanges.push(JSON.parse(body).refresh_token);
-          if (group || mode === 'revoked account' || mode === 'stored renewal') {
+          if (group || mode === 'stored renewal' || !expected) {
             return { status: 400, body: { error: 'invalid_grant' } };
           }
         }
@@ -1242,7 +1246,23 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       providerOrganizationId: `org-claude-${profileId}`, idToken: null, scope: CLAUDE_CODE_E2E_OAUTH_SCOPE, tokenType: 'Bearer',
     });
     const firstRevision = await store('a', 'first');
-    if (secondary) await store('b', 'second');
+    const updateHealth = async (accountId: string, credentialRevision: string, status: 'needs_reauth' | 'connected') => {
+      const result = await fetch(`${fixture.serverBaseUrl}/v4/connect/qualified/credential/health`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${fixture.auth.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ref: { service: resolveQualifiedConnectedAccountServiceForLegacyServiceId(CLAUDE_SUBSCRIPTION_SERVICE_ID), accountId },
+          expectedCredentialRevision: credentialRevision,
+          expectedConfigurationRevision: null,
+          health: { v: 1, status, reconnectRequired: status === 'needs_reauth' },
+        }),
+      });
+      expect(result.status).toBe(200);
+    };
+    if (secondary) {
+      const secondRevision = await store('b', 'second');
+      if (mode === 'alternate sign-in') await updateHealth('b', secondRevision, 'needs_reauth');
+    }
     const start = { fixture, sessionId: randomUUID(), profileId: 'a', modelId: 'claude-sonnet-4-6' };
     const pool = { serverBaseUrl: fixture.serverBaseUrl, authToken: fixture.auth.token,
       legacyServiceId: CLAUDE_SUBSCRIPTION_SERVICE_ID, groupId: `claude-${localId}` };
@@ -1267,7 +1287,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       await waitFor(() => submissions.some(row => row.accessToken === 'first' && row.userText.includes(refused)),
         { context: 'the old sign-in reaches the vendor', timeoutMs: 45_000 });
       if (mode === 'stored renewal') await store('a', 'stored', firstRevision);
-      if (secondary) await send(waiting, undefined, 'enqueue');
+      if (mode === 'viable pool') await send(waiting, undefined, 'enqueue');
     } finally {
       storeBeforeExit.resolve();
     }
@@ -1327,19 +1347,47 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       { context: 'credential recovery leaves exhausted account input blocked', timeoutMs: 80_000 });
       expect(submitted()).toEqual(['first']);
       expect(exchanges).toEqual(['first-refresh']);
-      const replacementRevision = await store('a', 'stored', firstRevision);
-      // A verified reconnect settles health against the new credential revision.
-      const health = await fetch(`${query.baseUrl}/v4/connect/qualified/credential/health`, {
-        method: 'PATCH',
-        headers: { Authorization: `Bearer ${query.token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ref: { service: resolveQualifiedConnectedAccountServiceForLegacyServiceId(CLAUDE_SUBSCRIPTION_SERVICE_ID), accountId: 'a' },
-          expectedCredentialRevision: replacementRevision,
-          expectedConfigurationRevision: null,
-          health: { v: 1, status: 'connected', reconnectRequired: false },
-        }),
+      if (mode === 'Stop before sign-in') {
+        const credentials: StoredCredentials = { token: query.token, encryption: { type: 'legacy', secret: fixture.accountSecret } };
+        expect(await runWithServerHttpBaseUrl(query.baseUrl, () => requestSessionStop({
+          credentials, idOrPrefix: sessionId, stopIntent: 'explicit_stop',
+        }))).toMatchObject({ ok: true });
+        const { ownerMetadata } = await openSessionForRead({ credentials, rawSession: await snapshot(), accountEncryptionMode: 'e2ee' });
+        expect(ownerMetadata && readSessionExplicitStopV1FromMetadata(ownerMetadata)).toBeTruthy();
+      }
+      const accountId = mode === 'alternate sign-in' ? 'b' : 'a';
+      const readCredential = () => readQualifiedConnectedServiceCredential({
+        fixture, serviceId: CLAUDE_SUBSCRIPTION_SERVICE_ID, profileId: accountId,
       });
-      expect(health.status).toBe(200);
+      const previousCredential = await readCredential();
+      expect(previousCredential.credentialRevision).toBeTruthy();
+      expect(previousCredential.health?.status).toBe('needs_reauth');
+      const replacementRevision = await store(accountId, 'stored', previousCredential.credentialRevision ?? undefined);
+      expect(replacementRevision).not.toBe(previousCredential.credentialRevision);
+      expect(await readCredential()).toMatchObject({ credentialRevision: replacementRevision, health: { status: 'needs_reauth' } });
+      expect(submitted()).toEqual(['first']);
+      await updateHealth(accountId, replacementRevision, 'connected');
+      if (mode === 'Stop before sign-in') {
+        await waitFor(async () => (await snapshot()).active === false, {
+          context: 'the explicit Stop still holds after sign-in', timeoutMs: 30_000,
+        });
+        expect(submitted()).toEqual(['first']);
+        expect((await pending()).find(row => row.localId === localId)?.status).toBe('queued');
+        return;
+      }
+      if (mode === 'reconnected account' || mode === 'alternate sign-in') {
+        await waitFor(async () => submitted().length >= 2 && (await snapshot()).latestTurnStatus === 'completed'
+          && (await pending()).length === 0, { context: 'reconnect alone answers the refused input', timeoutMs: 90_000 });
+        expect(submitted()).toEqual(['first', 'stored']);
+        if (mode === 'alternate sign-in') {
+          expect((await fetchQualifiedConnectedAccountGroup(pool)).activeConnectedAccountId).toBe('b');
+        }
+        const transcript = await fetchMessagesSince({ ...query, afterSeq: 0 });
+        const exact = transcript.filter(row => row.localId === localId);
+        expect(exact).toHaveLength(1);
+        expect(transcript.some(row => row.seq > exact[0]!.seq && row.messageRole === 'agent')).toBe(true);
+        return;
+      }
       const resend = await runWithServerHttpBaseUrl(query.baseUrl, () => updatePendingQueueV2RequestedAction({
         token: query.token, sessionId, localId, requestedAction: { v: 1, kind: 'send_now' },
         resumeWhenAvailable: true, executionAuthority: 'present_user',

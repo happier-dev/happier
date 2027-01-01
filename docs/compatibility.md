@@ -2300,6 +2300,12 @@ Team-only source wakes reach shared credential readers without refreshing member
 profiles. Saved Secret resource writes, Team membership and Account currentness
 continue to invalidate Saved Secret resources through the existing feed.
 
+An Account wake can carry optional `connectedAccountSignIns` alongside its
+unchanged body. Home emits it only for a committed credential health transition
+from needs reauthentication to connected or an explicit reconnect of a connected
+account. Older clients ignore the field. The daemon uses it only on the live
+transport. Startup and Account Change pages carry no sign-in instructions.
+
 ## Event webhook authoring setup (unreleased 0.3)
 
 The closed daemon eligible-Event catalog accepts optional `webhookEndpointSetup`.

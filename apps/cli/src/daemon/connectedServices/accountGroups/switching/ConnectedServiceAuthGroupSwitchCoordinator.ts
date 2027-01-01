@@ -2134,6 +2134,8 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 && !input.requestedSwitch && !loaded.activeBorrowedProfile
                 && (reportedProfileId !== null || input.refusalObservedAtMs !== undefined || input.expectedFailureSource !== undefined)
                 && (!reportedProfileId || activeProfileId === reportedProfileId)
+                // Persisted reauth health already settles the refused credential. Continue pool selection.
+                && loaded.memberStatesByProfileId.get(activeProfileId)?.credentialHealthStatus !== 'needs_reauth'
                 && loaded.credentialRevision && probeQuota) {
                 const { credentialRevision, generation } = loaded;
                 const probe = await observeCurrentConnectedServiceMaterializationPhase('group_quota_probe', () => probeQuota({

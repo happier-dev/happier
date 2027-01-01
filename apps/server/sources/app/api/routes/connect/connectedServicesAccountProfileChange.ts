@@ -6,6 +6,7 @@ import { buildUpdateAccountUpdate, eventRouter } from "@/app/events/eventRouter"
 import { afterTx, inReadSnapshot, type Tx } from "@/storage/inTx";
 import { buildAccountConnectedServicesProjection } from "../account/connectedServicesProjection";
 import { readAccountCredentialSourceWakeRecipientsInTx, type AccountCredentialSourceChange } from "@/app/teams/teamChanges";
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { buildConnectedServicesAccountChangeV1 } from '@happier-dev/protocol/changes';
 import { logger } from '@/utils/logging/log';
@@ -16,6 +17,7 @@ export async function recordConnectedServiceAccountProfileChange(params: Readonl
     service?: QualifiedConnectedAccountServiceRef;
     reason?: 'credential-create' | 'credential-replace' | 'credential-delete' | 'credential-health'
         | 'legacy-credential' | 'configuration' | 'group' | 'group-delete' | 'encryption-migration';
+    connectedAccountSignIn?: QualifiedConnectedAccountRef;
     /** The source owner's observation; omitted means the Team-read source may have changed. */
     sourceChange?: AccountCredentialSourceChange;
 }>): Promise<AccountChangePublication> {
@@ -26,6 +28,7 @@ export async function recordConnectedServiceAccountProfileChange(params: Readonl
     });
     const cursor = await markAccountChanged(params.tx, {
         accountId: params.accountId,
+        ...(params.connectedAccountSignIn ? { connectedAccountSignIn: params.connectedAccountSignIn } : {}),
         ...buildConnectedServicesAccountChangeV1(params.service, { sharedSource: sourceRecipients.length > 0 }),
     });
     // Team readers learn that a shared source changed without seeing the custodian's service identity.

@@ -29,6 +29,7 @@ import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { MachineUpdateMetadataRequestSchema, MachineUpdateStateRequestSchema } from '@happier-dev/protocol/machines/metadataUpdate';
+import type { ConnectedServicesProjectionNotification } from './apiMachine';
 import type { MachineAgentInventoryObservation } from '@/capabilities/snapshots/machineAgentInventory';
 
 const ioMock = vi.hoisted(() => vi.fn());
@@ -796,8 +797,10 @@ describe('ApiMachineClient updates', () => {
    * The daemon on one Home: connect catch-up reads the feed once, then Account wakes carry the
    * page the server read for this socket. The HTTP feed is the boundary; the consumer stays real.
    */
-  const startPushedChangesDaemon = async (servePage: (after: number) => Readonly<{ changes: unknown[]; nextCursor: number;
-    full?: boolean; sessionAccessWitness?: unknown }>) => {
+  const startPushedChangesDaemon = async (
+    servePage: (after: number) => Readonly<{ changes: unknown[]; nextCursor: number; full?: boolean; sessionAccessWitness?: unknown }>,
+    reconcile: (notification: ConnectedServicesProjectionNotification) => Promise<void> = async () => {},
+  ) => {
     const persistence = await import('@/persistence');
     const { runWithServerHttpBaseUrl } = await import('./client/serverHttpBaseUrl');
     await Promise.all([
@@ -840,7 +843,7 @@ describe('ApiMachineClient updates', () => {
       id: 'carol-executor', encryptionMode: 'e2ee', encryptionKey: key, encryptionVariant: 'dataKey', dataEncryptionKey: caller,
       metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
     }));
-    client.onConnectedServicesProjection(async () => {});
+    client.onConnectedServicesProjection(reconcile);
     await seedActiveAccountSnapshot(token);
     const sessionChanges: Array<Readonly<{ sessionId: string; cursor: number; removed?: true }>> = [];
     client.onSessionChanged(change => { sessionChanges.push({ sessionId: change.sessionId, cursor: change.cursor,
@@ -853,7 +856,8 @@ describe('ApiMachineClient updates', () => {
     await vi.waitFor(() => expect(Reflect.get(client, 'pendingChangesSyncDemand')).toBeNull());
     const sessionRow = (cursor: number, sessionId = 'session-1') => ({ cursor, kind: 'session', entityId: sessionId, changedAt: cursor,
       hint: { lastMessageSeq: cursor, pendingExecutionRunIds: [] } });
-    const wake = (seq: number, rows?: unknown) => socket.trigger('update', { id: `wake-${seq}`, seq, createdAt: seq,
+    const wake = (seq: number, rows?: unknown, connectedAccountSignIns?: NonNullable<ConnectedServicesProjectionNotification['liveSignIn']>['accounts']) =>
+      socket.trigger('update', { id: `wake-${seq}`, seq, createdAt: seq, connectedAccountSignIns,
       body: { t: 'account-change', changeKinds: ['session'], entityIds: ['session-1'], ...(rows ? { rows } : {}) } });
     return { client, state, sessionChanges, revoked, sessionRow, wake };
   };
@@ -869,6 +873,44 @@ describe('ApiMachineClient updates', () => {
       expect(daemon.state.feedReads).toEqual([0]);
       expect(daemon.sessionChanges.map(change => change.cursor)).toEqual([1, 2, 3, 4, 5]);
     } finally { await daemon.client.shutdown(); }
+  });
+
+  it('applies pushed Account changes and starts another sign-in repair while the first is waiting', async () => {
+    const repairs: string[] = [];
+    const firstRepair = createDeferred();
+    let firstRepairAborted = false;
+    const daemon = await startPushedChangesDaemon(() => ({ changes: [], nextCursor: 0 }), async ({ liveSignIn, signal }) => {
+      if (!liveSignIn) return;
+      const accountId = liveSignIn.accounts[0].accountId;
+      repairs.push(accountId);
+      if (accountId === 'b') throw new Error('Second Session read failed');
+      signal.addEventListener('abort', () => {
+        firstRepairAborted = true;
+        firstRepair.resolve();
+      }, { once: true });
+      await firstRepair.promise;
+    });
+    const service = { pluginId: 'example.connected-accounts', localId: 'fixture' };
+    const push = (cursor: number, accountId: string) => {
+      const sessionId = `session-${accountId}`;
+      daemon.wake(cursor, { v: 1, after: cursor - 1, page: { changes: [daemon.sessionRow(cursor, sessionId)], nextCursor: cursor,
+        sessionAccessWitness: { v: 1, throughCursor: cursor, entries: [{ sessionId, cursor, status: 'available' }] } } },
+      [{ service, accountId }]);
+    };
+    try {
+      push(1, 'a');
+      await vi.waitFor(() => expect(repairs).toEqual(['a']));
+      push(2, 'b');
+      await vi.waitFor(() => expect({ cursor: daemon.state.cursor, repairs }).toEqual({ cursor: 2, repairs: ['a', 'b'] }));
+      expect(daemon.sessionChanges.map(change => change.sessionId)).toEqual(['session-a', 'session-b']);
+      expect(daemon.state.feedReads).toEqual([0]);
+      expect(firstRepairAborted).toBe(false);
+      await daemon.client.shutdown();
+      expect(firstRepairAborted).toBe(true);
+    } finally {
+      firstRepair.resolve();
+      if (!firstRepairAborted) await daemon.client.shutdown();
+    }
   });
 
   it('reads the changes feed exactly once to cover a gap, then applies pushed pages again', async () => {

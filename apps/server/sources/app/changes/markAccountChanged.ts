@@ -24,6 +24,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { summarizeAccountChangeRowsForLog } from './accountChangeDiagnostic';
 import { coalesceAccountKvChangeHintInTx, compactAccountKvChangeHint } from './accountKvChangeHint';
 import { isSessionOrganizationRowChangeEntity, sessionOrganizationRowHintCaseSql, stampSessionOrganizationRowHint } from './sessionOrganizationChangeHint';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { AccountChangeRowFacts } from './readAccountChangesPage';
 
 /** An allocation intent, resolved only by the transaction's publication phase. */
@@ -44,6 +45,7 @@ interface AccountChangeWake {
     changeKinds: Set<ChangeKind>;
     entityIds: Set<string>;
     artifactKinds?: Set<string> | null;
+    connectedAccountSignIns?: QualifiedConnectedAccountRef[];
     discussionSettingsChangedIds?: Set<string>;
     sessionSystemRecords?: Map<string, SessionSystemRecordInvalidationV1> | null;
     /**
@@ -226,6 +228,7 @@ function scheduleAccountChangeWake(
     currentViewSessionId?: string,
     artifactKinds?: readonly string[] | null,
     coveredMachineId?: string,
+    connectedAccountSignIn?: QualifiedConnectedAccountRef,
 ): void {
     const state = publicationPhase(tx);
     const wakes: NonNullable<AccountPublicationPhase['wakes']> = state.wakes ??= new Map();
@@ -255,6 +258,7 @@ function scheduleAccountChangeWake(
         }
         collectSessionSystemRecordWakeTargets(wake, kind, entityIds, hint);
     }
+    if (connectedAccountSignIn) (wake.connectedAccountSignIns ??= []).push(connectedAccountSignIn);
     if (pending) return;
     // Keep one post-commit slot per Account; typed settings facts never widen
     // unrelated Machine/Session changes that committed in the same transaction.
@@ -300,6 +304,7 @@ function scheduleAccountChangeWake(
                 ...(managedMachineChanges !== undefined ? { managedMachineChanges } : {}),
                 ...(wake.artifactKinds ? { artifactKinds: [...wake.artifactKinds] } : {}),
                 ...(wake.discussionSettingsChangedIds ? { discussionSettingsChangedIds: [...wake.discussionSettingsChangedIds] } : {}),
+                ...(wake.connectedAccountSignIns ? { connectedAccountSignIns: wake.connectedAccountSignIns } : {}),
                 ...(discussionAppend ? { discussionAppend } : {}),
                 ...(wake.sessionSystemRecords ? { sessionSystemRecords: [...wake.sessionSystemRecords.values()] } : {}),
             }),
@@ -1212,6 +1217,8 @@ export interface MarkAccountChangedParams {
     entityId: string;
     /** Additional committed routing on the same wake. The feed still stores one row. */
     wakeEntityId?: string;
+    /** A sign-in committed by this Account write. Published on the live wake only. */
+    connectedAccountSignIn?: QualifiedConnectedAccountRef;
     hint?: unknown;
     /** Retain Machine/other-Session wakes; the current-view publisher covers this Session's viewers. */
     currentViewSessionId?: string;
@@ -1241,6 +1248,7 @@ function captureAccountChange(params: MarkAccountChangedParams): CapturedAccount
         accountId: params.accountId,
         kind,
         entityId: params.entityId,
+        ...(params.connectedAccountSignIn ? { connectedAccountSignIn: params.connectedAccountSignIn } : {}),
         ...(params.wakeEntityId ? { wakeEntityId: params.wakeEntityId } : {}),
         ...(params.currentViewSessionId ? { currentViewSessionId: params.currentViewSessionId } : {}),
         ...(params.sessionRowWrittenInTx && kind === "session" ? { sessionRowWrittenInTx: true as const } : {}),
@@ -1453,7 +1461,7 @@ async function publishAccountChanged(
             throw new Error("markAccountChanged: failed to allocate cursor");
         }
         scheduleAccountChangeWake(tx, accountId, cursor, kind, wakeEntityIds, hint, params.currentViewSessionId,
-            kind === 'artifact' ? artifactPublicationKinds(hint, rows[0]?.artifactKind) : undefined);
+            kind === 'artifact' ? artifactPublicationKinds(hint, rows[0]?.artifactKind) : undefined, undefined, params.connectedAccountSignIn);
         recordAccountChangeRows(tx, accountId, [{ cursor, kind, entityId, changedAt: now, hint: rows[0]?.hint ?? null }]);
         return cursor;
     }
@@ -1546,7 +1554,7 @@ async function publishAccountChanged(
             : await tx.accountChange.create({ select, data: create })
         : await tx.accountChange.upsert({ where, select, create, update });
 
-    scheduleAccountChangeWake(tx, accountId, cursor, kind, wakeEntityIds, hint, params.currentViewSessionId, artifactKinds);
+    scheduleAccountChangeWake(tx, accountId, cursor, kind, wakeEntityIds, hint, params.currentViewSessionId, artifactKinds, undefined, params.connectedAccountSignIn);
     recordAccountChangeRows(tx, accountId, [{ cursor, kind, entityId, changedAt: now, hint: stored.hint ?? null }]);
     return cursor;
 }

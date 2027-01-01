@@ -550,6 +550,7 @@ export function buildAccountChangeWakeUpdate(
     changes?: Readonly<{ changeKinds: readonly ChangeKind[]; entityIds: readonly string[];
         artifactKinds?: readonly string[];
         discussionSettingsChangedIds?: readonly string[];
+        connectedAccountSignIns?: UpdatePayload['connectedAccountSignIns'];
         discussionAppend?: UpdatePayload['discussionAppend'];
         teamSharedResourcesAffect?: false;
         teamIds?: UpdatePayload['teamIds'];
@@ -570,6 +571,7 @@ export function buildAccountChangeWakeUpdate(
     const payload: Record<string, unknown> = { id: updateId, seq: changeCursor };
     if (changes) {
         if (changes.discussionSettingsChangedIds) payload.discussionSettingsChangedIds = [...changes.discussionSettingsChangedIds];
+        if (changes.connectedAccountSignIns) payload.connectedAccountSignIns = changes.connectedAccountSignIns;
         if (changes.discussionAppend) payload.discussionAppend = changes.discussionAppend;
         if (changes.teamIds) payload.teamIds = changes.teamIds;
         if (changes.deploymentSavedCheckEnvironmentIds) {
