@@ -3140,6 +3140,41 @@ describe('Design Panel journeys from the mounted card', () => {
     /** The person goes to the other pane. */
     const comeBack = () => act(async () => { window.dispatchEvent(new Event('focus')); });
 
+    it.each(['rejected', 'unavailable', 'empty', 'drawn'] as const)('builds the selected revision after a %s device read', async choice => {
+        const { native, hostApi } = await mixedDesigns();
+        const original = pinned('destination');
+        native.advance(original.ref.artifactId, work('Refined pricing', original));
+        const refined = native.revisions.get(original.ref.artifactId)!;
+        const displayed = designDisplayedRevision(hostApi);
+        const options = { signal: new AbortController().signal };
+        await displayed.write(original.ref, refined, options, choice === 'drawn' ? 'drawn' : 'refined');
+        let readingForBuild = false;
+        const card = await mountJourney(runId, { ...hostApi, async deviceState(request) {
+            if (readingForBuild && request.operation === 'read' && request.key.startsWith('displayedRevision:')) {
+                if (choice === 'rejected') throw new Error('Device read failed.');
+                if (choice === 'unavailable') return { status: 'unavailable', reason: 'storage_unavailable' };
+                if (choice === 'empty') return { status: 'ready', value: null };
+            }
+            return hostApi.deviceState!(request, options);
+        } });
+        const preview = () => card.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent;
+        const blocked = choice === 'rejected' || choice === 'unavailable';
+        if (blocked) expect(preview()).toContain('Refined pricing');
+        readingForBuild = true;
+        await card.click('Build this');
+        if (blocked) {
+            expect.soft(native.messageWrites).toHaveLength(0);
+            expect.soft(preview()).toContain('Refined pricing');
+            expect(card.element.querySelector('.dpc-below[role="alert"]')?.textContent).toBeTruthy();
+            readingForBuild = false;
+            await card.click('Build this');
+        }
+        expect(native.messageWrites).toHaveLength(1);
+        expect(await deliveredFrame(native)).toMatchObject({
+            destination: { ref: original.ref, revision: blocked ? refined : original.revision },
+        });
+    });
+
     it('opens the first variant card in the same frame, dark mode and 390px viewport as Details', async () => {
         const { native, hostApi, openSurface } = await mixedDesigns();
         const saved = native.rows.get('destination')!;

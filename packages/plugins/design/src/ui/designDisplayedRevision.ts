@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ArtifactRevisionV1Schema, type ArtifactRevisionV1, type CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { z } from 'zod/v4';
@@ -17,7 +18,7 @@ export const DesignImprovementRoundIdentitySchema = z.object({
     round: roundNumber,
 });
 export type DesignImprovementRoundIdentity = z.infer<typeof DesignImprovementRoundIdentitySchema>;
-export type DesignRevisionReadOptions = Readonly<{ signal: AbortSignal; round?: DesignImprovementRoundIdentity }>;
+export type DesignRevisionReadOptions = Readonly<{ signal: AbortSignal; round?: DesignImprovementRoundIdentity; requireReadable?: boolean }>;
 
 export type DisplayedDesignRevision = Readonly<{
     revision: ArtifactRevisionV1;
@@ -52,13 +53,16 @@ export function sameDesignRevision(left: ArtifactRevisionV1, right: ArtifactRevi
 }
 
 export function designDisplayedRevision(host: Pick<PluginUiHostApi, 'deviceState'>) {
-    async function read(key: string, options: { signal: AbortSignal }) {
-        const result = await host.deviceState?.({ operation: 'read', scope: 'plugin', key }, options).catch(() => undefined);
+    async function read(key: string, options: DesignRevisionReadOptions) {
+        const result = await host.deviceState?.({ operation: 'read', scope: 'plugin', key }, options).catch(error => {
+            if (options.requireReadable) throw error;
+        });
         options.signal.throwIfAborted();
+        if (result?.status === 'unavailable' && options.requireReadable) throw new PluginError({ code: result.reason });
         return result?.status === 'ready' ? result.value : undefined;
     }
 
-    async function readRun(ref: CanvasNodeRefV1['ref'], runId: string, options: { signal: AbortSignal }) {
+    async function readRun(ref: CanvasNodeRefV1['ref'], runId: string, options: DesignRevisionReadOptions) {
         const state = runSelectionSchema.safeParse(await read(runKey(ref, runId), options)).data;
         return {
             selectedRound: state?.selectedRound ?? 0,

@@ -583,11 +583,14 @@ it('shows a rejected round in the media and widths of the revision it was drawn 
     expect(saves).toEqual([]);
 });
 
-function improvementDeviceState() {
+function improvementDeviceState(readUnavailable = () => false) {
     const values = new Map<string, JsonValue>();
     const reads: string[] = [];
     const deviceState: NonNullable<PluginUiHostApi['deviceState']> = async request => {
-        if (request.operation === 'read') reads.push(request.key);
+        if (request.operation === 'read') {
+            reads.push(request.key);
+            if (readUnavailable()) return { status: 'unavailable', reason: 'storage_unavailable' };
+        }
         if (request.operation === 'write') values.set(request.key, request.value);
         if (request.operation === 'update') {
             const previous = values.get(request.key);
@@ -620,7 +623,8 @@ it('reopens the selected round and its notes with one device-state read for the 
 });
 
 it('reopens the committed Work for a retained round and uses its displayed revision for Implement and Restore', async () => {
-    const { displayedRound } = improvementDeviceState();
+    let unavailable = false;
+    const { displayedRound } = improvementDeviceState(() => unavailable);
     const openedWorks = new Map<number, ReturnType<typeof work>>();
     const restored = { headerVersion: 20, bodyVersion: 20 };
     const onRestoreTurn = vi.fn(async (candidate: DesignPanelCandidateSelection) => {
@@ -662,6 +666,14 @@ it('reopens the committed Work for a retained round and uses its displayed revis
     expect(review()?.querySelector('button.pin')?.getAttribute('aria-label')).toContain('The new headline wraps to three lines.');
     await act(async () => toggle()!.click());
     await vi.waitFor(() => expect(toggle()?.textContent).toBe('As drawn'));
+    const preview = () => reopened.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent;
+    expect(preview()).toContain('Accepted edit');
+    unavailable = true;
+    await act(async () => reopened.button('Build this')!.click());
+    expect.soft(reopened.onImplement).not.toHaveBeenCalled();
+    expect.soft(preview()).toContain('Accepted edit');
+    expect(reopened.element.querySelector('.dpc-below[role="alert"]')?.textContent).toBeTruthy();
+    unavailable = false;
     await act(async () => reopened.button('Build this')!.click());
     await vi.waitFor(() => expect(reopened.onImplement).toHaveBeenCalledOnce());
     expect(reopened.onImplement.mock.calls[0]![0].ref.revision).toEqual(refined);
