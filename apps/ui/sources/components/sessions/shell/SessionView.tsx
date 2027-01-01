@@ -1365,6 +1365,9 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         && resolveEmbeddedComposerControls(embedded)?.attachments !== false
         ? resolveAgentUiBehavior(readSessionPresentationAgentId(session)).cloud?.inputPictures?.maxFileBytes
         : undefined;
+    const reportBrowserContextUnavailable = React.useCallback((reason: Parameters<typeof alertBrowserContextUnavailable>[0]) =>
+        alertBrowserContextUnavailable(reason, { serverId: currentSessionRouteServerId, sessionId: acceptedSessionId }),
+    [acceptedSessionId, currentSessionRouteServerId]);
     const sessionBrowserContextRuntime = useSessionBrowserContextRuntime({
         // The runtime only serves this Session's own subtree (its composer and Browser pane); it is not a
         // focus-elected target, so a visible pane keeps it while another pane has focus.
@@ -1374,7 +1377,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         accountScope: sessionAccountBinding?.scope,
         attachmentsUploadsEnabled: attachmentsUploadsAvailable,
         nowMs: nowServerMs,
-        onAttachUnavailable: alertBrowserContextUnavailable,
+        onAttachUnavailable: reportBrowserContextUnavailable,
     });
     // The narrow width: this shell needs the numbers and the recipient list, not the transcript
     // detail the Agents pane pays for. The counts come from the ONE owner, so the header glyph and

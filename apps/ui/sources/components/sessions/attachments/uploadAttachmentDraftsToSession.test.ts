@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { createDeferred } from '@/dev/testkit';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { storage } from '@/sync/domains/state/storage';
 import { AttachmentUploadCancelled, recoverRejectedAttachmentDrafts, uploadAttachmentDraftsToSession } from './uploadAttachmentDraftsToSession';
 import type { AttachmentDraft } from './attachmentDraftModel';
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
@@ -55,7 +58,7 @@ describe('uploadAttachmentDraftsToSession', () => {
         const args = { sessionId: 's1', drafts: [draft], config: { uploadLocation: 'workspace' as const,
             workspaceRelativeDir: '.happier/attachments', vcsIgnoreStrategy: 'none' as const,
             vcsIgnoreWritesEnabled: false, maxFileBytes: 1024 }, applyDraftPatch: vi.fn() };
-        await expect(uploadAttachmentDraftsToSession(args)).rejects.toThrow(describeUploadFailure('other', t('common.machine')));
+        await expect(uploadAttachmentDraftsToSession(args)).rejects.toThrow(describeUploadFailure('other', t('machine.thisMachineInSentence')));
         await expect(uploadAttachmentDraftsToSession(args)).resolves.toMatchObject({ uploaded: [{ attachmentHandle }] });
     });
 
@@ -128,7 +131,7 @@ describe('uploadAttachmentDraftsToSession', () => {
             config: { uploadLocation: 'workspace', workspaceRelativeDir: '.happier/attachments', vcsIgnoreStrategy: 'none',
                 vcsIgnoreWritesEnabled: false, maxFileBytes: 1024 }, applyDraftPatch,
         }).catch((error: unknown) => error);
-        const humanReason = describeUploadFailure('other', t('common.machine'));
+        const humanReason = describeUploadFailure('other', t('machine.thisMachineInSentence'));
         expect(failure).toBeInstanceOf(Error);
         expect((failure as Error).message).toBe(humanReason);
         expect(failure).toMatchObject({ rpcErrorCode: 'EADDRINUSE' });
@@ -144,7 +147,40 @@ describe('uploadAttachmentDraftsToSession', () => {
             config: { uploadLocation: 'workspace', workspaceRelativeDir: '.happier/attachments', vcsIgnoreStrategy: 'none',
                 vcsIgnoreWritesEnabled: false, maxFileBytes: 1024 }, applyDraftPatch: () => {},
         }).catch((error: unknown) => error);
-        expect(failure).toMatchObject({ message: describeUploadFailure(reason, t('common.machine')), rpcErrorCode: errorCode });
+        expect(failure).toMatchObject({ message: describeUploadFailure(reason, t('machine.thisMachineInSentence')), rpcErrorCode: errorCode });
+    });
+
+    it.each([
+        ['its display name', 'Studio Mac', 'Studio Mac'],
+        ['the host its Session recorded while the Machine is locked', null, 'studio.local'],
+    ] as const)('names the computer of the Session at its own Home in the dialog and on the file: %s', async (_case, displayName, name) => {
+        const machine = (title: string) => createMachineFixture({ id: 'm1',
+            metadata: { ...createMachineFixture().metadata!, host: 'studio.local', displayName: title } });
+        const before = storage.getState();
+        storage.setState({
+            sessions: { s1: createSessionFixture({ id: 's1', serverId: 'home-b',
+                metadata: { path: '/repo', host: 'studio.local', homeDir: '/home', machineId: 'm1' } }) },
+            machineListByServerId: { 'home-a': [machine('Other Home computer')], 'home-b': [displayName ? machine(displayName)
+                : createMachineFixture({ id: 'm1', metadata: null, availability: { kind: 'locked', reason: 'decryption_failed' } })] },
+            machineListStatusByServerId: { 'home-a': 'idle', 'home-b': 'idle' },
+        });
+        try {
+            sessionAttachmentsUploadFileSpy.mockResolvedValue({ success: false, error: 'refused', errorCode: 'EACCES_UNKNOWN' });
+            const applyDraftPatch = vi.fn();
+            const source = { kind: 'memory', name: 'note.txt', bytes: new Uint8Array([1]) } as const;
+            const failure = await uploadAttachmentDraftsToSession({ sessionId: 's1', messageLocalId: 'm1',
+                sessionTarget: { serverId: 'home-b', accountId: 'alice', sessionId: 's1' },
+                drafts: [{ id: 'note', status: 'pending', source }],
+                config: { uploadLocation: 'workspace', workspaceRelativeDir: '.happier/attachments', vcsIgnoreStrategy: 'none',
+                    vcsIgnoreWritesEnabled: false, maxFileBytes: 1024 }, applyDraftPatch,
+            }).catch((error: unknown) => error);
+            const message = describeUploadFailure('other', name);
+            expect(failure).toMatchObject({ message });
+            expect(applyDraftPatch).toHaveBeenLastCalledWith('note', expect.objectContaining({ status: 'error', error: message }), source);
+        } finally {
+            storage.setState({ sessions: before.sessions, machineListByServerId: before.machineListByServerId,
+                machineListStatusByServerId: before.machineListStatusByServerId });
+        }
     });
 
     it('shows that the Session target is unavailable when sending a text attachment', async () => {
@@ -416,7 +452,7 @@ describe('uploadAttachmentDraftsToSession', () => {
             },
             applyDraftPatch: () => {},
         })).rejects.toMatchObject({
-            message: describeUploadFailure('other', t('common.machine')),
+            message: describeUploadFailure('other', t('machine.thisMachineInSentence')),
             rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
         });
     });

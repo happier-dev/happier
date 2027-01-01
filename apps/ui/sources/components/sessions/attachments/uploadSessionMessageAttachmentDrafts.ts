@@ -1,8 +1,7 @@
 import { sessionAttachmentsUploadFile, type AttachmentsUploadConfig } from '@/sync/domains/transfers/ops/uploadSessionAttachment';
 import { classifyTransferFailure, isTransferFinalizeRecoveryFailure } from '@/sync/domains/transfers/runtime/transferRuntime';
 import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
-import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
-import { t } from '@/text';
+import { describeSessionUploadFailure } from '@/components/transfers/describeSessionUploadFailure';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionAttachmentsUploadFinalizeResponse } from '@/sync/domains/transfers/runtime/transferRuntime/families/sessionAttachmentTransfers';
 import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
@@ -127,7 +126,7 @@ export async function uploadSessionMessageAttachmentDrafts(args: Readonly<{
         if (!isCurrent()) return null;
         const errorCode = readRpcErrorCode(error);
         if (errorCode) return { ok: false, errorCode,
-            error: describeUploadFailure(classifyTransferFailure({ errorCode }), t('common.machine')) };
+            error: describeSessionUploadFailure(classifyTransferFailure({ errorCode }), args.target) };
         return null;
     }
 }

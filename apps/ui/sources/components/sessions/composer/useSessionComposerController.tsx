@@ -371,7 +371,7 @@ import {
     uploadAttachmentDraftsToSession,
     type IssuedUploadedAttachment,
 } from "@/components/sessions/attachments/uploadAttachmentDraftsToSession";
-import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
+import { describeSessionUploadFailure } from '@/components/transfers/describeSessionUploadFailure';
 import { classifyTransferFailure } from '@/sync/domains/transfers/runtime/transferRuntime';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcTimeoutError';
 import { createSessionDraftMessageExecute, submitSessionDraft } from './submitSessionDraft';
@@ -9166,8 +9166,9 @@ export function useSessionComposerController({
                             : await attachmentDraftManager.prepareDraftsForSubmit(sourceComposerSubmissionSnapshot.references);
                         if (submittedAttachmentDrafts.length > 0 && !attachmentsUploadsAvailable) {
                             if (!redirectTargets) {
-                                Modal.alert(t('common.error'), describeUploadFailure(
-                                    classifyTransferFailure({ errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE }), t('common.machine'),
+                                Modal.alert(t('common.error'), describeSessionUploadFailure(
+                                    classifyTransferFailure({ errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE }),
+                                    { serverId: sessionRouteServerId, sessionId },
                                 ));
                             }
                             return;

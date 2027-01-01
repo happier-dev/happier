@@ -14,13 +14,13 @@ import { readRpcErrorCode, RpcError } from '@/sync/runtime/rpcErrors';
 import { randomUUID } from '@/platform/randomUUID';
 import { recoverStagedUpload } from '@/components/transfers/recovery/runTransferFinalizeRecovery';
 import { t } from '@/text';
-import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
+import { describeSessionUploadFailure } from '@/components/transfers/describeSessionUploadFailure';
 import { classifyTransferFailure, observeTransferOperation, readTransferFailureCode } from '@/sync/domains/transfers/runtime/transferRuntime';
 import { isTransferFinalizeRecoveryFailure } from '@/sync/domains/transfers/runtime/transferRuntime';
 import type { SessionAttachmentsUploadFinalizeResponse, SessionAttachmentTransferContext } from '@/sync/domains/transfers/runtime/transferRuntime/families/sessionAttachmentTransfers';
 
 import { assertAttachmentDraftSourcesAvailable, type AttachmentDraft } from './attachmentDraftModel';
-import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
+import type { ExactSessionMachineTargetIdentity, SessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
 import type { BrowserAnnotationPicture } from '@/sync/domains/session/input/browserContext';
 
 export { buildUploadedAttachment, type UploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
@@ -110,15 +110,15 @@ export function describeAttachmentUploadSource(source: AttachmentUploadSource): 
     };
 }
 
-function createAttachmentUploadFailureError(input: Readonly<{
+function createAttachmentUploadFailureError(target: SessionMachineTargetIdentity, input: Readonly<{
     errorCode?: string | null;
     failureCause?: ActionFailureCauseV1;
     thrown?: unknown;
 }>): Error {
     const normalizedCode = typeof input.errorCode === 'string' ? input.errorCode.trim() : '';
-    const message = describeUploadFailure(classifyTransferFailure({
+    const message = describeSessionUploadFailure(classifyTransferFailure({
         ...(normalizedCode ? { errorCode: normalizedCode } : {}), thrown: input.thrown,
-    }), t('common.machine'));
+    }), target);
     const cause = input.failureCause ?? (isRpcError(input.thrown) ? input.thrown.failureCause : undefined);
     return normalizedCode ? new RpcError(message, normalizedCode, cause) : new Error(message);
 }
@@ -268,13 +268,13 @@ export async function uploadAttachmentDraftsToSession(args: Readonly<{
             uploadRes = await uploadAndRecoverDraft(args, stillPresent, messageLocalId, described.name);
         } catch (error) {
             settleIfCancelled();
-            const failure = createAttachmentUploadFailureError({ errorCode: readRpcErrorCode(error) ?? readTransferFailureCode(error), thrown: error });
+            const failure = createAttachmentUploadFailureError(args.sessionTarget ?? args.sessionId, { errorCode: readRpcErrorCode(error) ?? readTransferFailureCode(error), thrown: error });
             args.applyDraftPatch(stillPresent.id, { status: 'error', error: failure.message, errorCode: readRpcErrorCode(failure) }, stillPresent.source);
             throw failure;
         }
         settleIfCancelled();
         if (!uploadRes.success) {
-            const failure = createAttachmentUploadFailureError(uploadRes);
+            const failure = createAttachmentUploadFailureError(args.sessionTarget ?? args.sessionId, uploadRes);
             args.applyDraftPatch(stillPresent.id, { status: 'error', error: failure.message, errorCode: readRpcErrorCode(failure) }, stillPresent.source);
             throw failure;
         }

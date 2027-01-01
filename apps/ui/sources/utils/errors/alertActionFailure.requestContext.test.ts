@@ -45,7 +45,7 @@ it.each([
 });
 
 it('preserves a closed Browser runtime refusal in deliberate Technical details', () => {
-    alertBrowserContextUnavailable(refusal);
+    alertBrowserContextUnavailable(refusal, 'session-a');
     expect(vi.mocked(Modal.alert).mock.calls[0]?.[1]).not.toContain(refusal.requestId);
     expect(revealDetails()).toEqual({ code: refusal.error, requestId: refusal.requestId });
 });
@@ -54,7 +54,7 @@ it('keeps Browser failure cause and safe details alongside the request ID withou
     alertBrowserContextUnavailable({ ...refusal, error: 'private transport text',
         details: { reasonCode: 'browser_context_annotation_unavailable', path: '/private/page' },
         failureCause: { phase: 'browser.context.annotation.start', errorClass: 'Error',
-            errorCode: 'machine_socket_unavailable', httpStatus: null } });
+            errorCode: 'machine_socket_unavailable', httpStatus: null } }, 'session-a');
     expect(revealDetails()).toEqual({ code: refusal.errorCode, requestId: refusal.requestId,
         reasonCode: 'browser_context_annotation_unavailable', phase: 'browser.context.annotation.start',
         // An absent value (here the HTTP status) is not listed.

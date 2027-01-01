@@ -670,7 +670,7 @@ vi.mock('react-native-unistyles', async () => {
 vi.mock('@/text', async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         const text = createTextModuleMock();
-        return createTextModuleMock({ translate: (key, params) => key === 'errors.errorWithCode'
+        return createTextModuleMock({ translate: (key, params) => key === 'errors.errorWithCode' || key === 'projects.checkouts.outOfReach'
             ? text.t(key, params) : key });
     });
 vi.mock('@/modal', async () => {
@@ -1651,7 +1651,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             expect(uploadSpy).not.toHaveBeenCalled();
             const { describeUploadFailure } = await import('@/components/transfers/describeUploadFailure');
             const { t } = await import('@/text');
-            expect(modalAlertSpy).toHaveBeenCalledWith(t('common.error'), describeUploadFailure('unreachable', t('common.machine')));
+            expect(modalAlertSpy).toHaveBeenCalledWith(t('common.error'), describeUploadFailure('unreachable', 'happy-\u2060host'));
             expect(readComposerText(readInput())).toBe('Describe this image');
             // A retained pre-outage row cannot establish recovery; a new
             // activity observation must advance the Machine's presence clock.
@@ -4177,7 +4177,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             const retainedInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput', {});
             if (!retainedInput) throw new Error('Expected the pending editor to stay open');
             expect(readComposerText(retainedInput)).toBe('Keep this edited text');
-            expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'projects.checkouts.outOfReach');
+            expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'projects.checkouts.outOfReach(machine=happy-\u2060host)');
         } finally {
             act(() => {
                 tree?.unmount();

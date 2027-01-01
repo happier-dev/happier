@@ -334,7 +334,7 @@ describe('appendToSessionDraft', () => {
         if (result.ok || typeof result.reason === 'string') throw new Error('Expected the typed Browser refusal');
         const { Modal } = await import('@/modal');
         const { alertBrowserContextUnavailable } = await import('../browser/alertBrowserContextUnavailable');
-        alertBrowserContextUnavailable(result.reason);
+        alertBrowserContextUnavailable(result.reason, sessionTarget);
         expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toBe(t('errors.sessionRunnerUnavailable'));
         expect(readSessionAttachmentDrafts(attachmentScope)).toHaveLength(0);
         expect(readComposerPresentationSnapshot(ref)).toEqual(before);
