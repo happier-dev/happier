@@ -1756,6 +1756,10 @@ const ConnectedAccountServiceController = React.memo(
             transport?.kind === 'v4'
             || legacyMutationModeIds.size === 1
         );
+    // A pasted key whose write runs on a machine that has not answered for this account (none chosen, offline, not read
+    // yet) is still the owner's to replace: the Connect sheet asks for the machine, or says why there is none.
+    const keyReplacementAsksForMachine = machineRequired && (description === null || !focusedAccountHasMachineAugmentation)
+        && declaredAuthentication?.modes.some(mode => mode.id === focusedSavedAccount?.authenticationModeId && mode.kind === 'manual') === true;
 
     const configureAccount = React.useCallback((account: QualifiedConnectedAccountRef) => {
         const modeId = visibleAccounts.find(candidate => sameQualifiedConnectedAccountRef(candidate.ref, account))?.authenticationModeId;
@@ -2516,11 +2520,11 @@ const ConnectedAccountServiceController = React.memo(
                         });
                     } : undefined}
                     // A retired sign-in is not written again: its button only opens the ways that still work, whatever the machine can do.
-                    onBeginReconnect={credentialWriteAllowed || (focusedSavedAccount && isConnectedAccountSignInRetired(focusedSavedAccount)) ? (account, intent) => {
+                    onBeginReconnect={credentialWriteAllowed || keyReplacementAsksForMachine || (focusedSavedAccount && isConnectedAccountSignInRetired(focusedSavedAccount)) ? (account, intent) => {
                         if (busy) return;
-                        if (intent === 'reconnect' && 'scope' in accountLifetime
+                        if ('scope' in accountLifetime && (keyReplacementAsksForMachine || intent === 'reconnect'
                             && (isConnectedAccountSignInRetired(account)
-                                || resolveManualReconnectMethods(declaredAuthentication, account.authenticationModeId))) {
+                                || resolveManualReconnectMethods(declaredAuthentication, account.authenticationModeId)))) {
                             fireAndForget(presentConnectSheet({
                                 scope: accountLifetime.scope,
                                 service: account.ref.service,
@@ -2541,6 +2545,7 @@ const ConnectedAccountServiceController = React.memo(
                     canReconnectAccount={(account) => (
                         account.authenticationModeId !== null && accountModeIds?.includes(account.authenticationModeId) === true
                         || transport?.kind === 'v4'
+                        || keyReplacementAsksForMachine
                         || (
                             account.authenticationModeId !== null
                             && legacyMutationModeIds.has(

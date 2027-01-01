@@ -2252,6 +2252,62 @@ it('explains why Kilo credits need a Machine in a browser', () => withPortableSh
     } finally { await screen.unmount(); }
 }));
 
+it.each([
+    { machines: 'none', presence: false, relationship: 'owner' },
+    { machines: 'two online, none chosen', presence: 'online', relationship: 'owner' },
+    { machines: 'two online, none chosen', presence: 'online', relationship: 'recipient' },
+] as const)('offers Replace on an Anthropic API key account to its owner only ($machines, $relationship)', ({ presence, relationship }) => withPortableSheetBrowser(async () => {
+    const anthropic = { pluginId: claude.pluginId, localId: 'anthropic' };
+    const fixture = await restorePortableFixture(anthropic, false, undefined, presence);
+    const account = { service: anthropic, accountId: 'anthropic-2' };
+    const resourceId = 'held-anthropic-key';
+    const ref = formatSharedSavedSecretRefV1(resourceId);
+    const owned = relationship === 'owner';
+    const profile = QualifiedConnectedAccountProfileV4Schema.parse({
+        ref: account, authenticationModeId: 'api-key', accessMode: 'apiKey', revisionSemantics: 'revisioned', status: 'connected',
+        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true, configurationRevision: null,
+        savedSecretResourceIds: [resourceId],
+    });
+    homes.answer(fixture.serverId, '/v4/connect/qualified/accounts', { body: { service: anthropic, accounts: [profile] } });
+    homes.answer(fixture.serverId, '/v1/account/saved-secrets/resources', { body: { resources: [{
+        ref, source: 'shared_resource', relationship, name: 'Anthropic API key', kind: 'apiKey', encryptionMode: 'plain',
+        ownerAccountId: owned ? 'portable-controller' : 'someone-else', revision: 1, materialStatus: 'ready',
+        capabilities: { use: true, rename: owned, rotate: owned, manageAccess: owned, delete: owned },
+        audience: { accounts: [], teams: [], groups: [] },
+    }] } });
+    await publishPortableProfile(fixture.serverId, [profile]);
+    const { sync } = await import('@/sync/sync');
+    await sync.ensurePluginAccountAvailability();
+    const [{ captureActiveServerAccountScopeLifetime }, { refreshSavedSecretCatalog }, { ModalProvider }] = await Promise.all([
+        import('@/sync/domains/scope/activeServerAccountScope'), import('@/sync/engine/settings/savedSecretCatalogEngine'), import('@/modal'),
+    ]);
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected active Anthropic fixture Account');
+    await refreshSavedSecretCatalog(lifetime.scope, { includeMaterial: false });
+    route.params = { ...anthropic, accountId: account.accountId };
+    const screen = await renderScreen(<InjectedAuthProvider credentials={fixture.credentials}>
+        <AppShellPluginUiProjectionProvider><ModalProvider><ConnectedAccountServiceView /></ModalProvider></AppShellPluginUiProjectionProvider>
+    </InjectedAuthProvider>);
+    try {
+        const replace = 'qualified-account-detail:key:replace';
+        // The page's own machine line proves the sign-in's place is known before the button is judged.
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('connectedServicesSettings.accountMachineInvitationKey')));
+        expect(screen.findHostByTestId('qualified-account-detail:key:value')).not.toBeNull();
+        if (!owned) {
+            expect(screen.findHostByTestId(replace)).toBeNull();
+            return;
+        }
+        expect(screen.findHostByTestId(replace), screen.getTextContent()).not.toBeNull();
+        await screen.pressByTestIdAsync(replace);
+        const words = presence ? t('connectedServicesSettings.setupChooseMachine') : t('connectedServices.errors.browserSignInMachineUnavailable');
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(screen.getTextContent()).toContain(words);
+        }, { timeout: 10_000 });
+        expect(fixture.creates).toBe(0);
+    } finally { await screen.unmount(); }
+}));
+
 it('verifies Replace before rotating the held Vercel token and clearing needs sign-in', () => withPortableSheetBrowser(async () => {
     const invalidToken = 'fixture-vercel-invalid';
     const replacement = 'fixture-vercel-replacement';
