@@ -1103,9 +1103,16 @@ describe('session → Follow WorkerUpdate acceptance', () => {
             } } }),
             prepareQuestionTurnYield: (turnId: string) => async () => {
                 expect(state.requests['ancestor-question']?.turnId).toBe(turnId);
+                await db.sessionTurn.create({
+                    data: { sessionId: f.source.id, turnId, status: 'waiting', startedAt: 1n, updatedAt: 1n },
+                });
                 await db.session.update({ where: { id: f.source.id }, data: { latestTurnId: turnId, latestTurnStatus: 'waiting' } });
                 yieldedTurnId = turnId;
                 return true;
+            },
+            enqueueSessionTurnMutation: async (mutation: Parameters<typeof applySessionTurnMutation>[0]['mutation']) => {
+                await expect(applySessionTurnMutation({ actorUserId: f.account.id, authentication: f.authentication, mutation }))
+                    .resolves.toMatchObject({ ok: true, didApply: true });
             },
             getAgentStateSnapshot: () => state, getMetadataSnapshot: () => ({}),
             subscribeQuestionManagerChanged(listener: NonNullable<typeof observeManagerChange>) {
