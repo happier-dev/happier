@@ -601,7 +601,8 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
             expect(await place([machineId])).toEqual(unavailable);
             connected.add(machineId);
             await addActiveSession(otherAccountId);
-            expect(await place([machineId])).toEqual(unavailable);
+            // A person's own start goes ahead of a full group and says so; automatic steps wait on their own route.
+            expect(await place([machineId])).toEqual({ ...lead, overfull: true });
             expect(await place([machineId, fallbackMachineId])).toEqual(fallback);
             await db.session.updateMany({ where: { accountId: otherAccountId }, data: { active: false } });
             expect(await place([machineId])).toEqual(lead);
