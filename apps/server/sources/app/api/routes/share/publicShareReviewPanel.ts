@@ -195,11 +195,9 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     }
     on(text, 'input', () => {
         rootDraftChanged = true;
-        client.discardPostDraft();
         updatePost();
     });
     on(nameInput, 'input', updatePost);
-    on(emailInput, 'input', () => client.discardPostDraft());
     on(composer, 'submit', event => { event.preventDefault(); void submit(); });
     panel.replaceChildren(head, mode, list, footer, status);
 
@@ -383,7 +381,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         reacting = null;
         void act(async () => {
             const result = await client.react(comment.id, change);
-            if (!result.ok) { await failWrite(result.failure); return false; }
+            if (!result.ok) { await failWrite(result.failure, comment.id); return false; }
             comments = comments.map(entry => entry.id === comment.id ? { ...entry, reactions: result.value } : entry);
             return true;
         });
@@ -551,7 +549,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             if (canPost()) row.append(writeButton('Delete', () => {
                 void act(async () => {
                     const result = await client.remove(comment.id);
-                    if (!result.ok) { await failWrite(result.failure); return false; }
+                    if (!result.ok) { await failWrite(result.failure, comment.id); return false; }
                     comments = comments.filter(entry => entry.id !== comment.id);
                     discardEdit(comment.id);
                     keepWithdrawnReply(comment.id);
@@ -594,10 +592,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         const area = element('textarea', { rows: '2', 'data-comment-draft': 'reply', 'aria-label': 'Reply', placeholder: 'Reply…' });
         area.value = replyDrafts.get(comment.id)?.text ?? '';
         area.readOnly = !canPost();
-        if (!area.readOnly) onList(area, 'input', () => {
-            client.discardPostDraft(comment.id);
-            replyDrafts.set(comment.id, { text: area.value });
-        });
+        if (!area.readOnly) onList(area, 'input', () => { replyDrafts.set(comment.id, { text: area.value }); });
         const row = element('div', { 'data-comment-actions': '' });
         if (canPost()) row.append(writeButton('Reply', () => {
             const reply = area.value.trim();
@@ -865,19 +860,23 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     function refresh(replacePending = false, overlappingRows = comments) {
         const pending = refreshing;
         if (signal.aborted || (!replacePending && (pending || writing))) return;
+        async function readPage(beforeSeq?: number) {
+            const result = await client.list(beforeSeq);
+            // Let the write settle before deciding whether this read is still current.
+            if (writing) await Promise.allSettled([writing]);
+            return result;
+        }
         async function read(): Promise<void> {
             let previous = review;
             const isCurrent = () => !signal.aborted && !writing && review === previous && refreshing === current;
             const restart = (page: PublicShareReviewPage) => {
                 applyNarrowerAudience(page);
                 previous = review;
-                return client.list();
+                return readPage();
             };
-            const first = await client.list();
-            // An opening read must still settle if an overlapping write fails without changing the review.
-            if (!loaded && writing) await Promise.allSettled([writing]);
+            const first = await readPage();
             if (!isCurrent()) return;
-            const result = first.ok ? await readLoadedRange(first.value, previous, overlappingRows, isCurrent, restart) : first;
+            const result = first.ok ? await readLoadedRange(first.value, previous, overlappingRows, isCurrent, readPage, restart) : first;
             if (!result || !isCurrent()) return;
             if (!result.ok) {
                 loaded = true;
@@ -903,6 +902,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         previous: PublicShareReviewOpenV1 | null,
         overlappingRows: readonly PublicShareGuestComment[],
         isCurrent: () => boolean,
+        readPage: PublicShareReviewClient['list'],
         restart: (page: PublicShareReviewPage) => ReturnType<typeof client.list>,
     ) {
         const newestIds = new Set(newest.comments.map(comment => comment.id));
@@ -918,7 +918,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         // Home orders by sequence. Re-read through the previous cursor, taking the entire last page Home admits.
         const through = resumeEarlier ? resumeEarlier.nextBeforeSeq : nextBeforeSeq;
         while (cursor !== null && (through === null || cursor > through)) {
-            const earlier = await client.list(cursor);
+            const earlier = await readPage(cursor);
             if (!isCurrent()) return null;
             if (!earlier.ok) return earlier;
             if (!sameReviewPolicy(newest.review, earlier.value.review)) return restart(earlier.value);

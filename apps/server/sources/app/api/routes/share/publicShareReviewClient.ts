@@ -268,27 +268,29 @@ export function createPublicShareReviewClient(input: Readonly<{
         };
     }
 
-    async function content(text: string, name: string, pins: readonly PublicShareReviewPin[]) {
-        const message = { v: 1 as const, parts: [{ t: 'text' as const, text: text.normalize('NFC') }],
+    function messageFor(text: string, name: string, pins: readonly PublicShareReviewPin[]) {
+        return { v: 1 as const, parts: [{ t: 'text' as const, text: text.normalize('NFC') }],
             publicReview: buildDiscussionPublicReviewDisplayV1(name, pins) };
+    }
+
+    async function content(message: ReturnType<typeof messageFor>) {
         return key ? { t: 'encrypted' as const, c: encodeBase64(await sealSessionDataKeyBundleV0(message, key)) }
             : { t: 'plain' as const, v: message };
     }
 
-    async function email(value: string | undefined) {
-        const address = value?.trim();
+    async function email(address: string | undefined) {
         if (!address || review.email.mode === 'hidden') return undefined;
         if (review.email.mode === 'plain') return { t: 'plain' as const, v: address };
         return await sealPublicShareReviewEmailV1(address, review.email, input.randomBytes);
     }
 
-    async function preparePost(draft: PublicShareCommentDraft, pins: readonly PublicShareReviewPin[]) {
-        const sealedEmail = draft.replyTo ? undefined : await email(draft.email).catch(() => null);
+    async function preparePost(message: ReturnType<typeof messageFor>, replyTo: string | undefined, address: string | undefined) {
+        const sealedEmail = replyTo ? undefined : await email(address).catch(() => null);
         if (sealedEmail === null) return null;
         return {
             localId: globalThis.crypto.randomUUID(),
-            content: await content(draft.text, draft.name, pins),
-            ...(draft.replyTo ? { replyTo: draft.replyTo } : {}),
+            content: await content(message),
+            ...(replyTo ? { replyTo } : {}),
             ...(sealedEmail ? { email: sealedEmail } : {}),
         };
     }
@@ -312,9 +314,11 @@ export function createPublicShareReviewClient(input: Readonly<{
         async post(draft) {
             if (!readable) return { ok: false, failure: 'invalid' };
             const pins = draft.replyTo ? [] : draft.pins ?? [];
-            const draftKey = JSON.stringify([draft.name, draft.text, draft.replyTo, pins, draft.email?.trim()]);
+            const message = messageFor(draft.text.trim(), draft.name.trim(), pins);
+            const address = draft.email?.trim() || undefined;
+            const draftKey = JSON.stringify([message, draft.replyTo, address]);
             const previous = preparedPosts.get(draft.replyTo);
-            const prepared = previous?.key === draftKey ? previous : { key: draftKey, body: preparePost(draft, pins) };
+            const prepared = previous?.key === draftKey ? previous : { key: draftKey, body: preparePost(message, draft.replyTo, address) };
             preparedPosts.set(draft.replyTo, prepared);
             let releasePrepared = true;
             try {
@@ -337,7 +341,7 @@ export function createPublicShareReviewClient(input: Readonly<{
             if (!readable || !comment.opened) return { ok: false, failure: 'invalid' };
             const text = draftText.normalize('NFC');
             const response = await request('PATCH', `${base}/${encodeURIComponent(comment.id)}`, {},
-                { content: await content(text, comment.opened.name, comment.opened.pins) });
+                { content: await content(messageFor(text, comment.opened.name, comment.opened.pins)) });
             if (!response.ok) return response;
             if (!PublicShareReviewMutationResultV1Schema.safeParse(response.raw).success) return { ok: false, failure: 'invalid' };
             return { ok: true, value: { ...comment, opened: { name: comment.opened.name, pins: comment.opened.pins, text } } };

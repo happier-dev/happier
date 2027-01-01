@@ -23,9 +23,9 @@ function encryptedReview() {
         sealedDiscussionKey: sealPublicShareDataKeyV1({ dataKey: reviewKey, secret: fragmentSecret, randomBytes }),
         email: { mode: 'encrypted' as const, publicKey: encodeBase64(deriveBoxPublicKeyFromSeed(ownerSeed)) } };
 }
-function client(review: ReturnType<typeof encryptedReview> | Record<string, unknown>, fetch: BrowserFetch, encrypted = true) {
+function client(review: ReturnType<typeof encryptedReview> | Record<string, unknown>, fetch: BrowserFetch, encrypted = true, consent = true) {
     return createPublicShareReviewClient({ origin: 'https://share.example.test', lookupId: 'look up', guestSecret, fragmentSecret,
-        consent: true, encrypted, review: review as ReturnType<typeof encryptedReview>, fetch, randomBytes });
+        consent, encrypted, review: review as ReturnType<typeof encryptedReview>, fetch, randomBytes });
 }
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 
@@ -123,7 +123,7 @@ describe('public share guest review client', () => {
         expect(await client(review, fetch).list()).toMatchObject({ ok: true, value: { comments: [{ opened: edited }, { opened }] } });
     });
 
-    it('retries the same sealed reply after a gateway timeout without replacing the pending root', async () => {
+    it('retries equivalent sealed comments and replies after Continue', async () => {
         const sends: string[] = [];
         const fetch = vi.fn<BrowserFetch>(async (_url, init) => {
             sends.push(String(init?.body));
@@ -133,13 +133,18 @@ describe('public share guest review client', () => {
             return json({ comment: { id: 'guest-comment', ...(body.replyTo ? { replyTo: body.replyTo } : {}),
                 content: body.content, mine: true, createdAt: 1 } });
         });
-        const reviews = client(encryptedReview(), fetch);
-        const root = { text: 'Root', name: 'Ada', email: 'ada@example.test', pins: [pin] };
-        const reply = { text: 'Follow-up', name: 'Ada', replyTo: 'existing' };
+        const review = encryptedReview();
+        const reviews = client(review, fetch, true, false);
+        const root = { text: 'Café', name: 'Amélie', email: 'ada@example.test', pins: [pin] };
+        const reply = { text: 'Résumé', name: 'Amélie', replyTo: 'existing' };
         expect(await reviews.post(root)).toEqual({ ok: false, failure: 'network_error' });
         const timeout = await reviews.post(reply);
-        expect(await reviews.post(reply)).toMatchObject({ ok: true, value: { replyTo: 'existing' } });
-        expect(await reviews.post(root)).toMatchObject({ ok: true });
+        const resumed = reviews.afterConsent(review, true);
+        const postedReply = await resumed.post({ ...reply, text: 'Re\u0301sume\u0301 ', name: 'Ame\u0301lie ' });
+        const postedRoot = await resumed.post({ ...root, text: ' Cafe\u0301 ', name: ' Ame\u0301lie', email: ' ada@example.test ' });
+        expect(postedReply).toMatchObject({ ok: true, value: { replyTo: 'existing', opened: { text: reply.text, name: reply.name } } });
+        expect(postedRoot).toMatchObject({ ok: true, value: { opened: { text: root.text, name: root.name, pins: [pin] } } });
+        expect(fetch.mock.calls.map(([url]) => new URL(String(url)).searchParams.has('consent'))).toEqual([false, false, true, true]);
         expect(sends[3]).toBe(sends[0]);
         expect(sends[2]).toBe(sends[1]);
         expect(timeout).toEqual({ ok: false, failure: 'network_error' });

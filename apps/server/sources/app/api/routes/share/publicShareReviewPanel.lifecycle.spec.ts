@@ -865,7 +865,7 @@ function plainComment(id: string, text: string, createdAt: number) {
   };
 }
 
-function createPanelClient(fetch: typeof globalThis.fetch) {
+function createPanelClient(fetch: typeof globalThis.fetch, review: Parameters<typeof createPublicShareReviewClient>[0]["review"] = openReview) {
   return createPublicShareReviewClient({
     origin: "https://viewer.example.test",
     lookupId: "link",
@@ -873,7 +873,7 @@ function createPanelClient(fetch: typeof globalThis.fetch) {
     fragmentSecret: "",
     consent: false,
     encrypted: false,
-    review: openReview,
+    review,
     fetch,
     randomBytes: length => new Uint8Array(length),
   });
@@ -1732,6 +1732,53 @@ it.each([
   },
 );
 
+it.each(["React", "Delete"] as const)("keeps drafts copyable when %s reports a missing comment", async action => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  onTestFinished(() => controller.abort());
+  const target = plainComment("gone", "Withdrawn comment", 1);
+  const survivor = plainComment("other", "Other comment", 2);
+  const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+    if (init?.method !== "GET") return Response.json({ error: "discussion_not_found" }, { status: 404 });
+    if (fetch.mock.calls.length === 1) return Response.json({
+      ...openReview, guestActorId: "visitor", nextBeforeSeq: null, comments: [target, survivor],
+    });
+    return action === "React"
+      ? new Response(null, { status: 503 })
+      : Response.json({ ...openReview, nextBeforeSeq: 2, comments: [survivor] });
+  });
+  const row = () => panel.querySelector<HTMLElement>('[data-comment-thread="gone"]');
+  mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+    encrypted: false, storage: null, signal: controller.signal });
+  await vi.waitFor(() => expect(row()).not.toBeNull());
+  clickButton(row()!, "Edit");
+  typeIn(row()!, 'textarea[aria-label="Edit comment"]', "Keep this edit");
+  clickButton(threadFor(panel, "Other comment"), "Edit");
+  clickButton(row()!, "Reply");
+  typeIn(row()!, replyEditor, "Keep this reply");
+
+  if (action === "React") {
+    row()!.querySelector<HTMLButtonElement>("[data-comment-react]")!.click();
+    row()!.querySelector<HTMLButtonElement>("[data-reaction-add]")!.click();
+  } else {
+    clickButton(row()!, "Delete");
+    row()!.querySelector<HTMLButtonElement>("[data-danger]")!.click();
+  }
+
+  await vi.waitFor(() => {
+    if (action === "React") {
+      expect(panel.querySelector("[data-comments-status]")?.textContent).toContain("Try again");
+    } else {
+      expect(panel.querySelector<HTMLButtonElement>("[data-comments-more]")?.disabled).toBe(false);
+    }
+  });
+  const recovered = [...panel.querySelectorAll<HTMLTextAreaElement>('textarea[data-comment-draft^="withdrawn-"]')];
+  expect(recovered.map(area => [area.value, area.readOnly])).toEqual([["Keep this edit", true], ["Keep this reply", true]]);
+  expect(row()).toBeNull();
+  expect(panel.querySelector<HTMLTextAreaElement>('[data-comment-thread="other"] textarea')?.value).toBe("Other comment");
+  expect(fetch.mock.calls.map(([, options]) => options?.method)).toEqual(["GET", action === "React" ? "PUT" : "DELETE", "GET"]);
+});
+
 it("uses the same unavailable copy when a real next-action client receives public_share_unavailable", async () => {
   const fetch = vi.fn<typeof globalThis.fetch>()
     .mockResolvedValueOnce(Response.json({ ...openReview, nextBeforeSeq: null, comments: [] }))
@@ -1759,15 +1806,16 @@ it("uses the same unavailable copy when a real next-action client receives publi
   }
 });
 
-it.each(["retry the root", "add a trailing space before retrying the root", "cancel and reopen the reply"] as const)("keeps each guest post identity when they %s", async journey => {
+it.each(["retry the root", "add a trailing space to the root", "change and restore a reply", "change the email and restore it", "cancel and reopen the reply"] as const)("keeps each guest post identity when they %s", async journey => {
   const panel = document.createElement("aside");
   const controller = new AbortController();
   const existing = { ...plainComment("existing", "Earlier comment", 1), author: "guest" };
+  const review = { ...openReview, email: { mode: "plain" as const } };
   type Post = { localId: string; content: typeof existing.content; replyTo?: string };
   const posts: Post[] = [];
   const saved = new Map<string, typeof existing & { replyTo?: string }>();
   const finalRead = createDeferred<Response>();
-  const page = () => Response.json({ ...openReview, nextBeforeSeq: null, comments: [existing, ...saved.values()] });
+  const page = () => Response.json({ ...review, nextBeforeSeq: null, comments: [existing, ...saved.values()] });
   const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
     if (init?.method !== "POST") return posts.length === 3 ? finalRead.promise : page();
     const body: Post = JSON.parse(String(init.body));
@@ -1783,7 +1831,7 @@ it.each(["retry the root", "add a trailing space before retrying the root", "can
     return Response.json({ comment });
   });
   try {
-    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview, encrypted: false, storage: null, signal: controller.signal });
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch, review), review, encrypted: false, storage: null, signal: controller.signal });
     await vi.waitFor(() => expect(panel.textContent).toContain("Earlier comment"));
     const change = (field: HTMLTextAreaElement | HTMLInputElement, value: string) => {
       field.value = value;
@@ -1800,7 +1848,9 @@ it.each(["retry the root", "add a trailing space before retrying the root", "can
     };
     const submitReply = () => earlier().querySelector<HTMLButtonElement>("[data-primary]")!.click();
     const lostResponse = () => vi.waitFor(() => expect(panel.querySelector("[data-comments-status]")?.textContent).toContain("Try again"));
-    if (journey !== "cancel and reopen the reply") {
+    if (journey !== "cancel and reopen the reply" && journey !== "change and restore a reply") {
+      const email = panel.querySelector<HTMLInputElement>('input[autocomplete="email"]')!;
+      change(email, "guest@example.test");
       change(root, "New root");
       submitRoot();
       await lostResponse();
@@ -1809,23 +1859,37 @@ it.each(["retry the root", "add a trailing space before retrying the root", "can
       await vi.waitFor(() => expect(earlier().textContent).toContain("Follow-up"));
       expect(root.value).toBe("New root");
       await vi.waitFor(() => expect(panel.querySelectorAll('[data-comment-thread="saved-1"]')).toHaveLength(1));
-      if (journey === "add a trailing space before retrying the root") change(name, "Guest ");
+      if (journey === "add a trailing space to the root") change(root, "New root ");
+      if (journey === "change the email and restore it") {
+        change(email, "other@example.test");
+        change(email, "guest@example.test");
+      }
       submitRoot();
       await vi.waitFor(() => expect(root.value).toBe(""));
-      expect(posts[2]).toEqual(posts[0]);
       expect(saved.size).toBe(2);
+      expect(posts[2]).toEqual(posts[0]);
       expect(panel.querySelectorAll('[data-comment-thread="saved-1"]')).toHaveLength(1);
       finalRead.resolve(page());
     } else {
       openReply();
       submitReply();
       await lostResponse();
-      clickButton(earlier(), "Cancel");
-      openReply();
+      if (journey === "cancel and reopen the reply") {
+        clickButton(earlier(), "Cancel");
+        openReply();
+      } else {
+        typeIn(earlier(), replyEditor, "Different follow-up");
+        typeIn(earlier(), replyEditor, "Follow-up");
+      }
       submitReply();
       await vi.waitFor(() => expect(earlier().querySelector('textarea[aria-label="Reply"]')).toBeNull());
-      expect(posts[1]?.localId).not.toBe(posts[0]?.localId);
-      expect(saved.size).toBe(2);
+      if (journey === "cancel and reopen the reply") {
+        expect(saved.size).toBe(2);
+        expect(posts[1]?.localId).not.toBe(posts[0]?.localId);
+      } else {
+        expect(saved.size).toBe(1);
+        expect(posts[1]).toEqual(posts[0]);
+      }
     }
   } finally {
     controller.abort();
@@ -3228,4 +3292,46 @@ it.each(["Edit comment", "Reply"])("keeps an active %s draft selectable when com
   } finally {
     controller.abort();
   }
+});
+
+it("keeps the view-only tab read when an overlapping post fails", async () => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const newest = createDeferred<Response>();
+  const write = createDeferred<Response>();
+  const existing = plainComment("existing", "Earlier comment", 1);
+  const page = (commentMode: "open" | "view_only") =>
+    Response.json({ ...openReview, commentMode, comments: [existing], nextBeforeSeq: null });
+  onTestFinished(() => {
+    controller.abort();
+    newest.resolve(page("view_only"));
+    write.resolve(new Response(null, { status: 503 }));
+  });
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(page("open"))
+    .mockReturnValueOnce(newest.promise)
+    .mockReturnValueOnce(write.promise);
+  mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+    encrypted: false, storage: null, signal: controller.signal });
+  await vi.waitFor(() => expect(panel.textContent).toContain("Earlier comment"));
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.waitFor(() => expect(fetch.mock.calls).toHaveLength(2));
+  typeIn(panel, 'input[autocomplete="name"]', "Guest");
+  typeIn(panel, 'textarea[aria-label="Comment"]', "Draft for later");
+  const composer = panel.querySelector<HTMLFormElement>("form")!;
+  composer.dispatchEvent(new Event("submit", { cancelable: true }));
+  await vi.waitFor(() => expect(fetch.mock.calls.map(([, options]) => options?.method)).toEqual(["GET", "GET", "POST"]));
+
+  newest.resolve(page("view_only"));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  write.resolve(new Response(null, { status: 503 }));
+
+  await vi.waitFor(() => expect(panel.querySelector("[data-comments-composer]")).toBeNull());
+  expect(panel.querySelector("[data-comment-react]")).toBeNull();
+  expect(panel.textContent).toContain("Earlier comment");
+  const reopened = createDeferred<Response>();
+  fetch.mockReturnValueOnce(reopened.promise);
+  document.dispatchEvent(new Event("visibilitychange"));
+  reopened.resolve(page("open"));
+  await vi.waitFor(() => expect(panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')?.value).toBe("Draft for later"));
 });
