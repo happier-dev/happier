@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions';
 import { WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunUpdateRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { WorkflowRunRevisionRecordV1Schema, type WorkflowRunRevisionRecordV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WorkflowRunRevisionRangeV1Schema, WorkflowRunRevisionRecordV1Schema, type WorkflowRunRevisionRecordV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import {
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
     sealWorkflowCheckpointStoredEnvelopeV1,
@@ -269,10 +269,11 @@ describe('WorkflowRunStepsEditor', () => {
                     } };
                 }
                 if (operation.operation === 'run-revisions.read') {
-                    const { selector } = operation;
-                    return 'recordId' in selector
-                        ? { revisionRecord: records.find(record => record.id === selector.recordId) ?? null }
-                        : { revisionRecords: records.filter(record => record.revision > selector.afterRevision && record.revision <= selector.throughRevision) };
+                    const range = WorkflowRunRevisionRangeV1Schema.safeParse(operation.selector);
+                    if (range.success) return { revisionRecords: records.filter(({ revision }) =>
+                        revision > range.data.afterRevision && revision <= range.data.throughRevision) };
+                    const { recordId } = operation.selector as { recordId: string };
+                    return { revisionRecord: records.find(record => record.id === recordId) ?? null };
                 }
                 if (operation.operation === 'run-revisions.submit') {
                     const record = WorkflowRunRevisionRecordV1Schema.parse(operation.revisionRecord);
