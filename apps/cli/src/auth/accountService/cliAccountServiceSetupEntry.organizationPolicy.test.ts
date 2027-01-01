@@ -224,9 +224,8 @@ describe('organization Account Service setup admission', () => {
 
       replaced = true;
       await expect(runCliAccountServiceSetupEntry({ endpoint })).resolves.toEqual({ kind: 'cancelled' });
-      await expect(reopen().readSelection()).resolves.toEqual({
-        endpoint, serverIdentityId: observedIdentity(), canonicalServerUrl: observedCanonicalUrl(),
-      });
+      await expect(reopen().readSelection()).resolves.toEqual(saved);
+      await expect(reopen().hasDeliberateSignOut(saved)).resolves.toBe(true);
     });
   });
 

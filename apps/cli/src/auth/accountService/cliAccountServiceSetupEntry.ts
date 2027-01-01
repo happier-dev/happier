@@ -713,7 +713,6 @@ export async function runCliAccountServiceSetupEntry(
   }
   const service = discovery.service;
   const usesTargetDerivedService = context.kind !== 'none' && input.endpoint === undefined;
-  if (!usesTargetDerivedService) await session.selectService(service);
   const storedCredential = await session.readCredential(service);
   let existingAuthentication: Extract<
     CliAccountServiceAuthenticationOutcome,

@@ -257,6 +257,78 @@ it('uses the sign-in service chosen in another terminal while the setup menu is 
   });
 }, 60_000);
 
+it('keeps the previous service and sign-in until the replacement sign-in succeeds', async () => {
+  let refuseSignIn = false;
+  await withCertificateGateway({
+    replacementService: true,
+    action: 'provision',
+    refuse: path => refuseSignIn && path === '/v1/auth/mtls'
+      ? { status: 409, body: JSON.stringify({ error: 'identity-changed' }) }
+      : undefined,
+  }, async ({ origin, homeDir, replacementOrigin, replacementCalls }) => {
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const use = (endpoint: string, answer: string) => handleAuthServiceCommand(['use', endpoint], undefined, {
+      isInteractiveTerminal: () => true,
+      promptInput: async () => answer,
+    });
+    const reopen = () => createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
+    await use(origin, 'yes');
+    expect(output.mock.calls.flat().join('\n')).toContain(`Signed in to ${origin}.`);
+    const earlier = await reopen().readSelection();
+    if (!earlier) throw new Error('Expected the earlier service to be selected');
+    const earlierCredential = await reopen().readCredential(earlier);
+    expect(Boolean(earlierCredential)).toBe(true);
+
+    output.mockClear();
+    await use(replacementOrigin, 'x');
+    expect(output.mock.calls.flat().join('\n')).toContain('Sign-in was cancelled.');
+    expect(replacementCalls).not.toContain('/v1/auth/mtls');
+    output.mockClear();
+    await handleAuthServiceCommand(['status']);
+    expect(output.mock.calls.flat().join('\n')).toContain(`Endpoint: ${origin}`);
+    expect(await reopen().readSelection()).toEqual(earlier);
+    expect(await reopen().readCredential(earlier)).toEqual(earlierCredential);
+
+    refuseSignIn = true;
+    output.mockClear();
+    await use(replacementOrigin, 'yes');
+    expect(replacementCalls).toContain('/v1/auth/mtls');
+    expect(output.mock.calls.flat().join('\n')).toContain('answered with a different identity');
+    expect(await reopen().readSelection()).toEqual(earlier);
+    expect(await reopen().readCredential(earlier)).toEqual(earlierCredential);
+
+    refuseSignIn = false;
+    output.mockClear();
+    await use(replacementOrigin, 'yes');
+    expect(output.mock.calls.flat().join('\n')).toContain(`Signed in to ${replacementOrigin}.`);
+    const replacement = await reopen().readSelection();
+    expect(replacement?.endpoint).toBe(replacementOrigin);
+    expect(Boolean(replacement && await reopen().readCredential(replacement))).toBe(true);
+    await expect(reopen().readCredential(earlier)).resolves.toBeNull();
+
+    output.mockClear();
+    const unexpectedPrompt = vi.fn(async () => 'x');
+    await handleAuthServiceCommand(['use', replacementOrigin], undefined, {
+      isInteractiveTerminal: () => true, promptInput: unexpectedPrompt,
+    });
+    expect(output.mock.calls.flat().join('\n')).toContain(`Signed in to ${replacementOrigin}.`);
+    expect(unexpectedPrompt).not.toHaveBeenCalled();
+  });
+}, 60_000);
+
+it('leaves the first service unselected when sign-in is cancelled', async () => {
+  await withCertificateGateway({ action: 'provision' }, async ({ origin, homeDir, calls }) => {
+    await handleAuthServiceCommand(['use', origin], undefined, {
+      isInteractiveTerminal: () => true,
+      promptInput: async () => 'x',
+    });
+    expect(process.exitCode).toBe(1);
+    expect(calls.some(call => call.path === '/v1/auth/mtls')).toBe(false);
+    const session = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
+    await expect(session.readSelection()).resolves.toBeNull();
+  });
+}, 60_000);
+
 it.each(['login', 'provision'] as const)('uses the saved certificate files for a separate service %s', async action => {
   await withCertificateGateway({ action }, async ({ origin, homeDir, calls, tlsFailures }) => {
     // The control uses the same server and files through the established Home transport.

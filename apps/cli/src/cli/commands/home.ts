@@ -381,7 +381,7 @@ async function describeHomeLinkUnavailable(
     case 'account_service_credentials_unavailable':
       return operation === 'link'
         ? `Sign in first with \`${await signInCommand(selectedEndpoint)}\`, then run this command again.`
-        : `No sign-in service is selected on this computer. Select the service this Home is linked to with \`${readCliToolName()} auth service use <address>\`, then run this command again.`;
+        : `No sign-in service is selected on this computer. Sign in to the service this Home is linked to with \`${readCliToolName()} auth service use <address>\`, then run this command again.`;
     case 'home_profile_unavailable':
       return 'This computer has no verified connection to that Home. Connect to the Home first, then run this command again.';
     case 'home_credentials_unavailable':
