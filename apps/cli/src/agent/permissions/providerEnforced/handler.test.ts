@@ -677,10 +677,10 @@ describe('native Agent tool approval policy', () => {
       source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
       nativeChoices, buildNativeChoices,
       requireExplicitApproval: 'requirePerson' in scenario ? true : 'provider',
-      followsSessionPolicy: !('ceiling' in scenario),
+      ...(scenario.ceiling === undefined ? { followsSessionPolicy: true as const } : {}),
       causalPermissionAuthority: {
         kind: 'admittedSessionInputV1',
-        admittedPermissionCeiling: 'ceiling' in scenario ? scenario.ceiling : 'yolo',
+        admittedPermissionCeiling: scenario.ceiling ?? 'yolo',
       },
     });
     void pending.catch(() => {});
