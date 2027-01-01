@@ -337,6 +337,69 @@ it('preserves a known E2EE recovery action when its next HTTP read fails', async
     expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull();
 });
 
+it('says on the Account and Security pages that changed facts could not be read again, until a retry succeeds', async () => {
+    await prepare();
+    const path = '/v1/account/security';
+    const { AccountSignInSecuritySection } = await import('./AccountSignInSecuritySection');
+    const { useAccountSecurityProjectionReader } = await import('./useAccountSecurityProjection');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { ItemLoadStateRows } = await import('@/components/ui/lists/ItemLoadStateRows');
+    function Overview() {
+        const { state, retry } = useAccountSecurityProjectionReader();
+        return <AccountSignInSecuritySection homeName="Security Home" credentials={credentials}
+            profile={{ linkedProviders: [] }} applyProfile={() => {}} security={state} onRetrySecurity={retry} />;
+    }
+    const screen = await renderScreen(<AuthProvider initialCredentials={credentials}>
+        <Overview />
+        <AccountSecuritySettingsScreen />
+    </AuthProvider>);
+    const notices = () => screen.findAllByType(ItemLoadStateRows).filter(row => row.props.testID === 'settings-account-security-unavailable');
+    const shownEmails = (email: string) => screen.getTextContent().includes(email);
+    await vi.waitFor(() => expect(shownEmails('person@example.test')).toBe(true));
+    expect(notices()).toHaveLength(0);
+
+    const refusal = createDeferred<void>();
+    homes.answer(homeId, path, { status: 503, body: { error: 'unavailable' }, respondAfter: refusal.promise });
+    await act(async () => publishHomeAccountChange(homeId, ['self'], { changeKinds: ['account'] }));
+    await vi.waitFor(() => expect(homes.requestsFor(path)).toHaveLength(2));
+    expect(notices()).toHaveLength(0);
+    await act(async () => refusal.resolve());
+    await vi.waitFor(() => expect(notices()).toHaveLength(2));
+    expect(shownEmails('person@example.test')).toBe(true);
+
+    // A retry that fails too keeps both the values and the notice.
+    await act(async () => { await notices()[1]!.props.state.onRetry(); });
+    expect(notices()).toHaveLength(2);
+    expect(shownEmails('person@example.test')).toBe(true);
+
+    homes.answer(homeId, path, { body: projection('e2ee', 'updated@example.test') });
+    await act(async () => { await notices()[1]!.props.state.onRetry(); });
+    await vi.waitFor(() => expect(notices()).toHaveLength(0));
+    expect(shownEmails('updated@example.test')).toBe(true);
+    expect(shownEmails('person@example.test')).toBe(false);
+});
+
+it('asks for a password added elsewhere before showing the key a computer holds', async () => {
+    await prepare({ email: null, localSecret: true });
+    const path = '/v1/account/security';
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const screen = await renderSecurity();
+    await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
+    homes.answer(homeId, path, { status: 503, body: { error: 'unavailable' } });
+    await act(async () => publishHomeAccountChange(homeId, ['self'], { changeKinds: ['account'] }));
+    await vi.waitFor(() => expect(homes.requestsFor(path)).toHaveLength(2));
+
+    await screen.pressByTestIdAsync('settings-account-recovery-key-reveal');
+    await vi.waitFor(() => expect(modal.alert).toHaveBeenCalledWith(
+        'settingsAccount.secretKey', 'settingsAccount.nativePassword.securityFactUnavailable'));
+    expect(screen.getTextContent()).not.toContain(displayedLocalKey());
+
+    homes.answer(homeId, path, { body: projection() });
+    await screen.pressByTestIdAsync('settings-account-recovery-key-reveal');
+    await vi.waitFor(() => expect(modal.show.mock.lastCall?.[0]).toMatchObject({ props: { email: 'person@example.test' } }));
+    expect(screen.getTextContent()).not.toContain(displayedLocalKey());
+});
+
 it('holds a busy recovery-key placeholder while its real HTTP projection is pending', async () => {
     await prepare(); const pending = createDeferred<void>();
     homes.answer(homeId, '/v1/account/security', { body: projection(), respondAfter: pending.promise });

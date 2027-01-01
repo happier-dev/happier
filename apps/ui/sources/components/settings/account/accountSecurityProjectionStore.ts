@@ -45,6 +45,8 @@ type Entry = {
     scopeKey: string;
     projection: AccountSecurityGetResponseV1 | null;
     projectionCurrent: boolean;
+    /** The last refresh of a held answer failed; stays set until a later read succeeds. */
+    refreshFailed: boolean;
     projectionReaders: Set<() => void>;
     signIns: SignInsState | null;
     dispose(): void;
@@ -64,7 +66,7 @@ function openEntry(scopeKey: string): Entry {
     const serverId = serverIdFromScopeKey(scopeKey);
     const lifetime = captureActiveServerAccountScopeCurrentness();
     const current: Entry = {
-        scopeKey, projection: null, projectionCurrent: false, projectionReaders: new Set(),
+        scopeKey, projection: null, projectionCurrent: false, refreshFailed: false, projectionReaders: new Set(),
         signIns: null, inFlight: null, latest: 0,
         dispose() {
             stopChanges();
@@ -121,13 +123,22 @@ export function observeAccountSecurityProjection(scopeKey: string, refresh: () =
 
 /** Advisory confirmation copy requires the current projection for this exact scope. */
 export function readEncryptionOffSignInWarning(scope: Readonly<{ serverId: string; accountId: string }>): string | undefined {
-    const scopeKey = accountSecurityProjectionScopeKey(scope.serverId, scope.accountId);
-    return entry?.scopeKey === scopeKey && entry.projectionCurrent ? entry.projection?.encryptionOffSignInWarning : undefined;
+    return getCurrentAccountSecurityProjection(accountSecurityProjectionScopeKey(scope.serverId, scope.accountId))?.encryptionOffSignInWarning;
 }
 
 /** The last projection read for this exact scope, or null. */
 export function getLastKnownAccountSecurityProjection(scopeKey: string): AccountSecurityGetResponseV1 | null {
     return entry?.scopeKey === scopeKey ? entry.projection : null;
+}
+
+/** The same answer, or null once the Home reported a change that has not been read yet. */
+export function getCurrentAccountSecurityProjection(scopeKey: string): AccountSecurityGetResponseV1 | null {
+    return entry?.scopeKey === scopeKey && entry.projectionCurrent ? entry.projection : null;
+}
+
+/** Whether the last-known answer is only still shown because refreshing it failed. */
+export function hasAccountSecurityProjectionRefreshFailed(scopeKey: string): boolean {
+    return entry?.scopeKey === scopeKey && entry.refreshFailed;
 }
 
 /**
@@ -155,11 +166,18 @@ export function readAccountSecurityProjection(
         controller.abort();
     });
     const load = async () => {
-        const projection = await read(controller.signal);
+        const projection = await read(controller.signal).catch((error: unknown) => {
+            if (current.latest === sequence && current.projection) current.refreshFailed = true;
+            throw error;
+        });
         if (entry === current && lifetime.isCurrent()) {
             if (current.latest === sequence) {
+                const recovered = current.refreshFailed;
                 current.projection = projection;
                 current.projectionCurrent = true;
+                current.refreshFailed = false;
+                // Every view that said the refresh failed takes this answer, whoever asked for it.
+                if (recovered) for (const refresh of current.projectionReaders) refresh();
                 return projection;
             }
             if (current.inFlight) return current.inFlight;

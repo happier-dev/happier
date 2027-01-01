@@ -12,11 +12,12 @@ import { recordRecoveryKeyHandled } from '@/components/account/useRecoveryKeyRem
 import { Modal } from '@/modal';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
 import { t } from '@/text';
-import { captureActiveServerAccountScopeCurrentness, captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureActiveServerAccountScopeCurrentness, captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { resolveHomePasswordUnlockAddress, type PasswordUnlockAddress } from '@/auth/password/recoverPasswordEnvelopeSecret';
 import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
+import { accountSecurityProjectionScopeKey, getCurrentAccountSecurityProjection, getLastKnownAccountSecurityProjection } from './accountSecurityProjectionStore';
 import { unlockPhoneRecoveryKey } from './unlockPhoneRecoveryKey';
 
 /**
@@ -103,6 +104,14 @@ function showRecoveryKeyBackup(value: string | Uint8Array, target: RecoveryKeyRe
             onSaved: () => recordRecoveryKeyHandled(target),
         },
     });
+}
+
+/** The Home reported a change to this Account's security that this App has not read yet. */
+function isShownSecurityOld(): boolean {
+    const scope = getActiveServerAccountScope();
+    if (!scope) return false;
+    const scopeKey = accountSecurityProjectionScopeKey(scope.serverId, scope.accountId);
+    return getLastKnownAccountSecurityProjection(scopeKey) !== null && getCurrentAccountSecurityProjection(scopeKey) === null;
 }
 
 /** The signed-in Home Account's key after its one check: the Home's password when it has one, else this device's own. */
@@ -220,7 +229,20 @@ export function useRecoveryKeyDisclosure(
             });
             return;
         }
-        await withHomeRecoveryKey(credentials, recoveryEmail, triggerRef, use);
+        let unlockEmail = recoveryEmail;
+        // On a computer an old "no password" would open the key without the check a password added elsewhere asks for.
+        if (credentials && !unlockEmail && !usesPhoneUnlock() && isShownSecurityOld()) {
+            const lifetime = captureActiveServerAccountScopeCurrentness();
+            const check = await import('./openHomeRecoveryKey')
+                .then(({ readHomeRecoveryKeyCheck }) => readHomeRecoveryKeyCheck(credentials)).catch(() => null);
+            if (!lifetime.isCurrent()) return;
+            if (!check?.applicable) {
+                Modal.alert(t('settingsAccount.secretKey'), t('settingsAccount.nativePassword.securityFactUnavailable'));
+                return;
+            }
+            unlockEmail = check.unlockEmail;
+        }
+        await withHomeRecoveryKey(credentials, unlockEmail, triggerRef, use);
     }, [credentials, recoveryEmail, source, triggerRef]);
 
     return React.useMemo(() => ({ canDisclose, withRecoveryKey }), [canDisclose, withRecoveryKey]);

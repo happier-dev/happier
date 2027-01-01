@@ -10,7 +10,7 @@ import { confirmRemoveSavedHomeCertificate } from '@/sync/ops/home/confirmRemove
 import { presentActionApproval, readActionApprovalSubject, readActionApprovalRoleId, readGatewayApprovalMachine, readTeamSeatApprovalWithheld } from '@/components/approvals/actionApprovalPresentation';
 import { isMachineAccessApproval, readMachineAccessApprovalPrincipal } from '@/components/approvals/machineAccessApproval';
 import { readApprovalReferenceForConfirmation } from '@/components/approvals/approvalReferenceReading';
-import { accountSecurityProjectionScopeKey, getLastKnownAccountSecurityProjection } from '@/components/settings/account/accountSecurityProjectionStore';
+import { accountSecurityProjectionScopeKey, getCurrentAccountSecurityProjection } from '@/components/settings/account/accountSecurityProjectionStore';
 import { accountErasureFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { buildRoleCatalog } from '@/sync/domains/roles/roleCatalog';
 import { readMachineShareExecution } from '@/components/sharing/machines/machineShareTrust';
@@ -47,12 +47,12 @@ function presentReviewFailure(failure: ActionExecuteFailure) {
 
 /**
  * A sign-in with email and password brings a paired device's key back too, when this Account has a password on this Home
- * and the Home lets people sign in with one. Both are read from what the App already knows; unknown is never promised.
+ * and the Home lets people sign in with one. Both are read from what the App already knows; unknown or outdated is never promised.
  */
 function readKeyRemovedHere({ credentials, accountLifetime: { scope } }: LazyActionAccountContext) {
   const removed = readRemovedAccountKey([credentials]);
   if (removed !== 'device') return removed;
-  const enrolled = getLastKnownAccountSecurityProjection(accountSecurityProjectionScopeKey(scope.serverId, scope.accountId))
+  const enrolled = getCurrentAccountSecurityProjection(accountSecurityProjectionScopeKey(scope.serverId, scope.accountId))
     ?.password.status === 'enrolled';
   const home = enrolled ? getCachedServerFeaturesSnapshot({ serverId: scope.serverId }) : null;
   return home?.status === 'ready' && projectAuthenticationMethodCapabilities(home.features).authenticationActions

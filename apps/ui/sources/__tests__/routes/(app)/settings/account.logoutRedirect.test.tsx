@@ -83,7 +83,7 @@ async function mount(waiveDeletion = false, refuseDeletion = false,
     erase?: () => Promise<Response>, retireRoute = false,
     signOut?: () => Promise<Response>, signIns: readonly AccountSignIn[] = [],
     legacySignIns: LegacySignInsStatus = 'none', signedInWith: AuthCredentials = credentials,
-    password: Readonly<{ enrolled: boolean; signInEnabled: boolean }> | null = null,
+    password: { enrolled: boolean; signInEnabled: boolean; unreadable?: boolean } | null = null,
     renderBody?: (scope: Readonly<{ serverId: string; accountId: string }>) => React.ReactNode,
     disabledAction?: 'account.signOut' | 'account.credentials.forgetAll') {
     let remainingSignIns = signIns;
@@ -104,6 +104,7 @@ async function mount(waiveDeletion = false, refuseDeletion = false,
         if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse(password ? {
             capabilities: { auth: { methods: [{ id: 'email_password', actions: [{ id: 'login', enabled: password.signInEnabled, mode: 'either' }] }] } },
         } : undefined));
+        if (password?.unreadable && request.path === ACCOUNT_SECURITY_PATH_V1) return Response.json({ error: 'unavailable' }, { status: 503 });
         if (password && request.path === ACCOUNT_SECURITY_PATH_V1) return Response.json({ v: 1, encryptionMode: 'e2ee', nativeEmail: 'person@example.test',
             password: password.enrolled ? { status: 'enrolled', revision: 5 } : { status: 'not_enrolled', revision: null } });
         if (request.path === ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1) return Response.json({ signIns: remainingSignIns, legacySignIns });
@@ -356,6 +357,30 @@ describe('Settings → Account logout redirect', () => {
         // Leaving every Home names no password: it is one Home's own way back.
         expect(await said('settings-account-forget-all-credentials', 'account.credentials.forgetAll'))
             .toEqual(['settingsAccount.deviceSignIns.logoutRemovesDeviceKey']);
+    });
+
+    it('stops naming the password as a way back once the Account changed and could not be read again', async () => {
+        const { getLastKnownAccountSecurityProjection, accountSecurityProjectionScopeKey } = await import('@/components/settings/account/accountSecurityProjectionStore');
+        const { getCachedServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const password = { enrolled: true, signInEnabled: true, unreadable: false };
+        const { screen, homes } = await mount(false, false, undefined, false, undefined, [], 'none', pairedSignIn, password);
+        const serverId = homes.homes.focused!.id;
+        await waitForHomeGovernance(() => expect(getLastKnownAccountSecurityProjection(accountSecurityProjectionScopeKey(serverId, 'account-a'))).not.toBeNull());
+        await waitForHomeGovernance(() => expect(getCachedServerFeaturesSnapshot({ serverId })?.status).toBe('ready'));
+        password.unreadable = true;
+        const reads = () => homes.requests.filter(request => request.path === ACCOUNT_SECURITY_PATH_V1).length;
+        const before = reads();
+        await React.act(async () => publishHomeAccountChange(serverId, ['self'], { changeKinds: ['account'] }));
+        await waitForHomeGovernance(() => expect(reads()).toBeGreaterThan(before));
+
+        show.mockClear();
+        reviewAnswers.push(false);
+        await screen.pressByTestIdAsync('settings-account-logout');
+        await waitForHomeGovernance(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({
+            props: expect.objectContaining({ actionId: 'account.signOut' }) })));
+        const said = String((show.mock.lastCall![0] as { chrome?: { subtitle?: unknown } }).chrome?.subtitle ?? '');
+        expect(said.match(/settingsAccount\.deviceSignIns\.logoutRemoves\w+/g)).toEqual(['settingsAccount.deviceSignIns.logoutRemovesDeviceKey']);
     });
 
     it('completes local logout while reporting an unconfirmed Home sign-out', async () => {
