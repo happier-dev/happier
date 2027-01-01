@@ -7,6 +7,8 @@ import { admitSourceFacts, buildTriageEntryRouteSegmentV1, readTriageEntryRouteS
     isInternalTaskReferenceV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TriageTaskWriteResultV1Schema,
     triageTaskStatusCategoryV1, type TriageTaskWriteResultV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageEntryRefV1, TriageEntryLocatorV1, TriageGetInputV1 } from '@happier-dev/triage-protocol/v1';
+import { projectTriageSourceInvocationFailureV1 } from '@happier-dev/triage-sources/runtime';
+import { formatTriageEntrySessionTitle } from '../sessions/entrySessionLinks.js';
 import { reobserveTriageEntry, type TriageReobserveEntryResultV1 } from '../actions/reobserveEntry.js';
 import { TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, type TriageTransitionTaskActionInputV1 } from '../actions/tasksProtocol.js';
 import type { TriageReadSourceSessionLinksInputV1 } from '../actions/sessionLinksProtocol.js';
@@ -30,10 +32,13 @@ function isWorkSourcePiece(entryRef: TriageEntryRefV1, kind: Readonly<{ workflow
 
 type WorkSourceUnavailableReason = NonNullable<NonNullable<PluginWorkItemV1['source']>['reason']>;
 
-function readWorkSourceFailure(read: TriageReobserveEntryResultV1 | null): WorkSourceUnavailableReason {
-    const failure = read?.kind === 'unavailable' ? read.failure
-        : read?.kind === 'observed' && read.observation.outcome.kind === 'unresolved' ? read.observation.outcome.failure
+function readWorkSourceFailure(read: TriageReobserveEntryResultV1) {
+    return read.kind === 'unavailable' ? read.failure
+        : read.kind === 'observed' && read.observation.outcome.kind === 'unresolved' ? read.observation.outcome.failure
         : undefined;
+}
+
+function workSourceUnavailableReason(failure: ReturnType<typeof readWorkSourceFailure>): WorkSourceUnavailableReason {
     if (failure?.class === 'permission') return 'permission';
     if (failure?.class === 'transient' || failure?.class === 'rateLimit') return 'transient';
     return 'unavailable';
@@ -203,10 +208,10 @@ async function readWorkItems(
         }).catch((error: unknown) => {
             if (!task.sourcePiece) throw error;
             context.signal.throwIfAborted();
-            return null;
+            return { kind: 'unavailable', failure: projectTriageSourceInvocationFailureV1(error, 'workSourceReadFailed') } satisfies TriageReobserveEntryResultV1;
         })));
         const row = foldTriageListWindow({
-            observations: reads.flatMap(read => read?.kind === 'observed' ? [read.observation] : []),
+            observations: reads.flatMap(read => read.kind === 'observed' ? [read.observation] : []),
             lanes: [], configuredSourcesStatus: 'complete',
             activeSourceInstanceIds: instances.map(row => row.configured.instance.sourceInstanceId),
             lens: { ...TRIAGE_LIST_DEFAULT_LENS_V1, limit: 1 }, assembledAtMs: context.invokedAtMs,
@@ -217,12 +222,13 @@ async function readWorkItems(
         const tracker = task.source.descriptor.displayName;
         if (row?.selected.kind !== 'selected' || row.content === null) {
             if (task.sourcePiece && linkedSessions.length > 0) {
-                const reasons = reads.map(readWorkSourceFailure);
+                const reasons = reads.map(read => workSourceUnavailableReason(readWorkSourceFailure(read)));
                 const first = reasons[0];
                 const reason = instances.length === 0 && view.configured.status === 'complete' ? 'disconnected'
                     : first !== undefined && reasons.every(candidate => candidate === first) ? first : 'unavailable';
                 result.set(task.itemId, { item: {
-                    title: task.kind.displayName, category: null, linkedSessions, source: { tracker, unavailable: true, reason },
+                    title: linked.get(task)?.links[0]?.displayPath ?? task.kind.displayName, category: null, linkedSessions,
+                    source: { tracker, unavailable: true, reason },
                 } });
             }
             return;
@@ -287,7 +293,8 @@ async function readWorkItems(
                 } }),
                 ...(nativeRead?.group ? { group: nativeRead.group } : {}),
             } } : {}),
-            title: snapshot.title, category: triageTaskStatusCategoryV1(snapshot.state),
+            title: (task.sourcePiece ? formatTriageEntrySessionTitle(snapshot) : undefined) ?? snapshot.title,
+            category: triageTaskStatusCategoryV1(snapshot.state),
             ...(snapshot.state.nativeLabel === undefined ? {} : { categoryLabel: snapshot.state.nativeLabel }),
             ...(snapshot.relations?.parent === undefined ? {} : { parentItemId: buildTriageEntryRouteSegmentV1(snapshot.relations.parent) }),
             linkedSessions,

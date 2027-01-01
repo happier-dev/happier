@@ -1558,7 +1558,7 @@ describe('selecting several PRs & Issues rows', () => {
         expect(harness.spawnInputs).toEqual([expect.objectContaining({
             roleId: 'orchestrator',
             initialTriggers: [expect.objectContaining({
-                target: { kind: 'workflow', ref: 'builtin:plan-with-a-panel' },
+                target: { kind: 'inline', definition: expect.objectContaining({ version: 1 }) },
             })],
         })]);
         expect(harness.createdFolders).toEqual([]);

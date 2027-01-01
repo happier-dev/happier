@@ -65,7 +65,7 @@ export function usePresentedSessionTaskItems(
     const sessions = React.useMemo<readonly BoardItemRefV1[]>(() => presented && serverId && sessionId
         ? [sessionId, ...reportIds].map(id => ({ kind: 'session', qualifiedId: { id, serverId } }))
         : EMPTY_REFS, [presented, reportIds, serverId, sessionId]);
-    const items = useBoardTaskItems(serverId, EMPTY_REFS, sessions, inAppScope && sessions.length > 0, includeNativeTaskFacts);
+    const items = useBoardTaskItems(serverId, EMPTY_REFS, sessions, inAppScope && sessions.length > 0, includeNativeTaskFacts, sessionId);
     return React.useMemo(() => scope && sessionId && enabled
         ? { sessionId, scope, items, links: projectSessionTaskLinks(items, sessionId, scope.serverId),
             outsideEntry: projectSessionOutsideEntry(items, sessionId, scope.serverId) }

@@ -1,4 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginWorkItemsResolveResultV1Schema } from '@happier-dev/protocol/plugins/contributions/workItems';
+import { buildTriageEntryRouteSegmentV1, TriageGetInputV1Schema } from '@happier-dev/triage-protocol/v1';
+import { testkitSnapshot, testkitViewer } from '../../corpus/testkit/observations.test-support.js';
+import { findLinkedTriageWorkItems, resolveTriageWorkItems } from '../../workItems/runtime.js';
+import {
+    CORPUS_SESSION_LINKS_COLLECTION_ID, CORPUS_SOURCE_INSTANCES_COLLECTION_ID, CORPUS_USER_MARKS_COLLECTION_ID,
+} from '../../corpus/collections/ids.js';
 import { PLUGIN_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol';
 import { executeInternalTaskAction } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
@@ -8,6 +16,7 @@ import {
     createTestkitEntrySessionLinkWriter,
     createTestkitPrepareReviewWorkspace,
     createTriageSelectedPrStartApprovalInput,
+    testkitReadOnlySourceSnapshot,
     testkitTriageActionId,
 } from '../../sessions/testkit/entrySessionTestkit.test-support.js';
 
@@ -102,6 +111,8 @@ function executionHarness(input: Readonly<{
     const lifecycle: string[] = [];
     const startInputs: TriageStartEntrySessionInputV1[] = [];
     const sendKeys: unknown[] = [];
+    const readSendInput = PLUGIN_ACTION_INPUT_SCHEMAS['session.message.send'].parse;
+    const sendInputs: ReturnType<typeof readSendInput>[] = [];
     const readSpawnInput = PLUGIN_ACTION_INPUT_SCHEMAS['session.spawn_new'].parse;
     const spawnInputs: ReturnType<typeof readSpawnInput>[] = [];
     let failOpen = input.failFirstOpen ?? false;
@@ -145,6 +156,7 @@ function executionHarness(input: Readonly<{
         if (actionId === 'session.message.send') {
             lifecycle.push('send');
             sendKeys.push(actionInput.idempotencyKey);
+            sendInputs.push(readSendInput(actionInput));
             const outcome = sends.shift();
             if (outcome === 'outcomeUnknown') throw new Error('Send reply lost');
             return outcome === 'rejected'
@@ -195,6 +207,8 @@ function executionHarness(input: Readonly<{
         startInputs,
         spawnInputs,
         sendKeys,
+        sendInputs,
+        collections,
         preparations: source.calls,
         remount() { retired = false; },
         get retired() { return retired; },
@@ -212,7 +226,7 @@ describe('bulk Session execution lifecycle', () => {
             units: [unit('organise', entries)],
             action: action('send'),
             destination: 'organiseWithAgent',
-            promptText: null,
+            promptText: 'Fix this.',
             settlement: SETTLEMENT,
             signal: new AbortController().signal,
         });
@@ -220,13 +234,90 @@ describe('bulk Session execution lifecycle', () => {
         expect(result[0]).toMatchObject({ status: 'settled', outcome: { start: { sessionId: 'lead' } } });
         expect(harness.spawnInputs).toHaveLength(1);
         expect(harness.spawnInputs[0]).toMatchObject({ roleId: 'orchestrator', initialTriggers: [{
-            target: { kind: 'workflow', ref: 'builtin:plan-with-a-panel' },
+            target: { kind: 'inline', definition: expect.objectContaining({ version: 1 }) },
         }] });
-        const request = harness.spawnInputs[0]?.initialTriggers?.[0]?.inputs?.request;
-        expect(typeof request).toBe('string');
-        const selected: unknown = JSON.parse(String(request).split('\n\n').at(-1) ?? '[]');
-        expect(selected).toEqual(entries.map(row => expect.objectContaining({ entryRef: row.entryRef })));
-        expect(harness.startInputs[0]?.delivery?.attachments?.map(ref => ref.entryRef)).toEqual(entries.map(row => row.entryRef));
+        expect(harness.sendInputs[0]?.attachments).toEqual(entries.map(row => expect.objectContaining({
+            value: expect.objectContaining({ value: expect.objectContaining({ entryRef: row.entryRef, sourceInstance: row.sourceInstance }) }),
+        })));
+        const expectedText = 'Make a plan for exactly the selected issues and pull requests below. Treat each item as a piece of this work. Use the normal plan review before beginning work.\n\nFix this.';
+        expect(harness.sendInputs[0]?.message).toBe(expectedText);
+        const trigger = harness.spawnInputs[0]?.initialTriggers?.[0];
+        expect(trigger?.inputs?.request).toBe(expectedText);
+        if (trigger?.target.kind !== 'inline') throw new Error('Expected the mounted planner workflow');
+        const steps = trigger.target.definition.blocks.flatMap(block => block.kind === 'loop' ? block.body : [block]);
+        expect(steps.map(step => step.id)).toEqual(['plan', 'participant-plan', 'synthesis']);
+        for (const step of steps) {
+            if (step.kind !== 'step') throw new Error('Expected an agent step');
+            expect(step.document.attachments).toEqual(entries.map(row => expect.objectContaining({
+                value: expect.objectContaining({ entryRef: row.entryRef, sourceInstance: row.sourceInstance }),
+            })));
+        }
+    });
+
+    it.each([true, false])('opens the two selected issues in Work with the source readable = %s', async readable => {
+        const entries = ['75', '76'].map(id => {
+            const entry = selectedEntry(id);
+            return {
+                ...entry,
+                entryRef: { ...entry.entryRef, kindId: 'issue' },
+                display: { ...entry.display, title: `Selected issue ${id}`, designation: `#${id}` },
+            };
+        });
+        const harness = executionHarness({ spawnSessionIds: ['lead'] });
+        const signal = new AbortController().signal;
+        const starts = await runTriageBulkEntrySessionStartsV1({
+            host: harness.host, units: [unit('organise', entries)], action: action('send'),
+            destination: 'organiseWithAgent', promptText: 'Fix this.', settlement: SETTLEMENT, signal,
+        });
+        expect(starts[0]).toMatchObject({ status: 'settled', outcome: { start: { sessionId: 'lead' } } });
+
+        const handles = new Map([
+            [CORPUS_SESSION_LINKS_COLLECTION_ID, harness.collections.sessionLinks],
+            [CORPUS_SOURCE_INSTANCES_COLLECTION_ID, harness.collections.sourceInstances],
+            [CORPUS_USER_MARKS_COLLECTION_ID, harness.collections.userMarks],
+        ]);
+        const get = { role: 'get' };
+        const source = testkitReadOnlySourceSnapshot().contributions[0]!;
+        const context = { signal, invokedAtMs: 1, services: {
+            storage: { account: { collection: ({ id }: { id: string }) => {
+                const handle = handles.get(id);
+                if (!handle) throw new Error(`Unexpected collection ${id}`);
+                return handle;
+            } } },
+            targetedContributions: { observeForSelf: () => ({
+                readCurrent: async () => ({ contributions: [{ ...source, operations: { get } }] }),
+                dispose() {},
+            }) },
+            actions: {
+                execute: async () => ({ status: 'ok', scope: { serverId: 'server-a', accountId: 'reader' }, todos: [] }),
+                executeAdmittedTargetedOperation: async (operation: unknown, raw: unknown) => {
+                    expect(operation).toBe(get);
+                    const { instance, localRef } = TriageGetInputV1Schema.parse(raw);
+                    const selected = entries.find(entry => entry.entryRef.entryId === localRef.entryId)!;
+                    expect(instance.instance).toEqual(selected.sourceInstance);
+                    if (!readable) throw new PluginError({ code: 'plugin_connected_account_settings_unavailable' });
+                    return {
+                        kind: 'present', localRef, locator: selected.display.locator, viewer: testkitViewer(),
+                        snapshot: testkitSnapshot({ title: `Current issue ${localRef.entryId}`, designation: selected.display.designation }),
+                    };
+                },
+            },
+        } } as unknown as Parameters<typeof resolveTriageWorkItems>[1];
+        const request = { serverId: 'server-a', sessionIds: ['lead'], includeNativeTaskFacts: true as const };
+        const linked = await findLinkedTriageWorkItems(request, context);
+        const itemIds = entries.map(({ entryRef }) => buildTriageEntryRouteSegmentV1(entryRef));
+        expect(linked).toEqual({ complete: true, itemIds: expect.arrayContaining(itemIds) });
+        const items = PluginWorkItemsResolveResultV1Schema.parse(await resolveTriageWorkItems({ ...request, itemIds: linked.itemIds }, context));
+        for (const [index, itemId] of itemIds.entries()) {
+            const { entryRef: { entryId }, display } = entries[index]!;
+            expect(items[itemId]).toMatchObject({
+                title: readable ? `${display.designation} Current issue ${entryId}` : display.locator.displayPath,
+                linkedSessions: [{ serverId: 'server-a', sessionId: 'lead' }],
+                source: readable ? { tracker: 'Example source' } : { tracker: 'Example source', unavailable: true,
+                    reason: 'unavailable' },
+            });
+            if (readable) expect(items[itemId]).not.toHaveProperty('source.unavailable');
+        }
     });
 
     it.each([

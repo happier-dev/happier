@@ -60,8 +60,6 @@ export function projectTriageBulkEntrySessionStartInputV1(input: Readonly<{
         ? [
             'Make a plan for exactly the selected issues and pull requests below. Treat each item as a piece of this work. Use the normal plan review before beginning work.',
             input.promptText,
-            JSON.stringify(attachments.map(({ entryRef, sourceInstanceId, title, display }) =>
-                ({ entryRef, sourceInstanceId, title, url: display.locator.webUrl }))),
         ].filter(Boolean).join('\n\n')
         : input.promptText;
     if (text === null || text.trim().length === 0) throw new Error('triage:bulk:instructionRequired');

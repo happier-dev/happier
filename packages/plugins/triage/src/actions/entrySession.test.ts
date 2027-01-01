@@ -824,7 +824,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
         expect(spawns[0]?.input).toMatchObject({ ...recipe,
             organizationPlacement: { sectionId: null, tagIds: [] } });
         expect(spawns[0]?.input).toMatchObject({ roleId: 'orchestrator', initialTriggers: [{
-            target: { kind: 'workflow', ref: 'builtin:plan-with-a-panel' },
+            target: { kind: 'inline', definition: expect.objectContaining({ version: 1 }) },
             inputs: { request: input.delivery?.text }, onComplete: { kind: 'originating_session' },
         }] });
         expect(await readLinkRows(collections, 'session-a')).toEqual([expect.objectContaining({ entryRef })]);

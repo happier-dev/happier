@@ -16,7 +16,7 @@ export const BoardTaskRefreshContext = React.createContext<(() => void) | undefi
 
 /** Visit-local reads of the plugin's live owner, retired with the Account and exact registrations. */
 export function useBoardTaskItems(serverId: string | null, refs: readonly BoardItemRefV1[],
-    filtered: readonly BoardItemRefV1[] | null | undefined, enabled = true, includeNativeTaskFacts?: true): BoardTaskItems {
+    filtered: readonly BoardItemRefV1[] | null | undefined, enabled = true, includeNativeTaskFacts?: true, sessionId?: string): BoardTaskItems {
     const refreshCurrent = React.useRef<(() => Promise<void>) | null>(null);
     const refreshItems = React.useCallback(() => { void refreshCurrent.current?.(); }, []);
     const projection = useAppShellPluginUiProjection(view => ({ accountLifetime: view.accountLifetime,
@@ -49,7 +49,7 @@ export function useBoardTaskItems(serverId: string | null, refs: readonly BoardI
         (filtered ?? []).filter(ref => ref.kind === 'session').map(buildWorkBoardItemKeyV1)]);
     const accountLifetime = projection.accountLifetime;
     const unavailable = !projection.interactionEnabled || !accountLifetime?.isCurrent();
-    const scope = React.useMemo(() => ({}), [accountLifetime, demanded, includeNativeTaskFacts,
+    const scope = React.useMemo(() => ({}), [accountLifetime, demanded, includeNativeTaskFacts, sessionId,
         platform, registrations, serverId, sources, unavailable]);
     const sessions = React.useMemo(() => (filtered ?? []).flatMap(ref => ref.kind === 'session' && serverId !== null
         && areServerProfileIdentifiersEquivalent(ref.qualifiedId.serverId, serverId)
@@ -88,7 +88,7 @@ export function useBoardTaskItems(serverId: string | null, refs: readonly BoardI
         const controller = new AbortController();
         const retirement = accountLifetime.onRetire(() => controller.abort());
         const subscription = subscribeBoardTaskItems({ serverId, refs, sessions, sources: Object.values(sources),
-            platform, signal: controller.signal, accountLifetime, includeNativeTaskFacts }, value => {
+            platform, signal: controller.signal, accountLifetime, includeNativeTaskFacts, sessionId }, value => {
             if (controller.signal.aborted || !accountLifetime.isCurrent()) return;
             setState(current => current.scope !== scope || current.selectionKey !== selectionKey
                 || (current.replacing && !value.settled) ? current : { ...current, value, replacing: false });
@@ -100,7 +100,7 @@ export function useBoardTaskItems(serverId: string | null, refs: readonly BoardI
             retirement.dispose();
             subscription.stop();
         };
-    }, [accountLifetime, demanded, includeNativeTaskFacts, projection.interactionEnabled, platform, scope, selectionKey, serverId, sessions, sources]);
+    }, [accountLifetime, demanded, includeNativeTaskFacts, projection.interactionEnabled, platform, scope, selectionKey, serverId, sessionId, sessions, sources]);
     const value = !demanded ? EMPTY : state.scope === scope && !selectionChanged && !unavailable ? state.value : unanswered;
     return React.useMemo(() => demanded ? { ...value, refresh: refreshItems } : value, [demanded, refreshItems, value]);
 }

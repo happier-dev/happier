@@ -6,7 +6,7 @@ import type {
 } from '@happier-dev/plugin-sdk/actions';
 import { ActionFailureCauseV1Schema, isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { completeSessionInputLifecycleV1, runSessionInputDestinationV1, spawnSessionInputDestinationV1, projectSessionInputLifecycleFailureV1, projectSessionInputSpawnFailureV1, isSessionInputClearlyRefusedV1,
-    SessionServerStartSpawnDraftV1Schema, projectSessionSpawnNewActionInputV2, type SessionId, type SessionSpawnManagerV1 } from '@happier-dev/plugin-sdk/sessions';
+    bindPlanWithAPanelSubjectsV1, PortableComposerAttachmentV1Schema, SessionServerStartSpawnDraftV1Schema, projectSessionSpawnNewActionInputV2, type SessionId, type SessionSpawnManagerV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { canRetryTriageOutsideTakeV1, type TriageEntrySessionDeliveryFailureV1, type TriageStartEntrySessionInputV1,
     type TriageStartEntrySessionOpenPendingV1 } from '../actions/entrySessionProtocol.js';
@@ -14,11 +14,14 @@ import type { TriageOutsideTakeRefusalRowV1, TriageOutsideTaskTakeV1Schema } fro
 import type { TriageSessionDeliveryFailureDetailV1 } from '../actions/configuredActionRunProtocol.js';
 import type { TriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
 
+import { TRIAGE_DISPLAY_NAME } from '../displayName.js';
+import { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } from '../composer/attachmentValue.js';
 import { sameTriageEntryReference } from '../corpus/identity/components.js';
 import { triageEntryRowKey } from '../projection/listWindow.js';
 import { triageEntrySessionTitle, type TriageEntrySessionLinkDisplayV1 } from './entrySessionLinks.js';
 import {
     deliverEntrySessionInput,
+    planEntrySessionInput,
     type TriageEntrySessionDeliveryOutcomeV1,
     type TriageEntrySessionDeliveryRequestV1,
 } from './entrySessionDelivery.js';
@@ -840,14 +843,23 @@ function entrySpawnSelection(
         ...titleChoice,
     })), ...(fixCheckout ? { fixCheckout } : {}), ...managerField };
     if (orchestrate !== true || !('executionTarget' in selection)) return selection;
+    // Both creation paths admit the text and entry attachments before selecting a spawn.
+    const input = planEntrySessionInput(delivery!);
+    if (input.kind !== 'input') return selection;
+    const subjects = input.attachments.map(({ attachmentLocalId, value }, index) => PortableComposerAttachmentV1Schema.parse({
+        v: 1,
+        instanceId: String(index),
+        attachment: { pluginId: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1.pluginId, localId: attachmentLocalId },
+        ...value,
+        presentation: { ...value.presentation, typeLabel: TRIAGE_DISPLAY_NAME },
+    }));
     return {
         ...selection,
         roleId: 'orchestrator',
         initialTriggers: [{
-            target: { kind: 'workflow', ref: 'builtin:plan-with-a-panel' },
+            target: { kind: 'inline', definition: bindPlanWithAPanelSubjectsV1(subjects) },
             trigger: { kind: 'sessionLifecycle', enabled: true, events: ['sessionStarted'], policy: { kind: 'firstMatch' } },
-            // Both creation paths reject missing text/entry attachment before selecting a spawn.
-            inputs: { request: delivery!.text! },
+            inputs: { request: input.text },
             onComplete: { kind: 'originating_session' },
         }],
     };

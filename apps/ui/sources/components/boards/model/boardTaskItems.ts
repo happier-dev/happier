@@ -146,6 +146,8 @@ export function subscribeBoardTaskItems(input: Parameters<typeof readBoardTaskIt
 export async function readBoardTaskItems(input: Readonly<{
     serverId: string;
     includeNativeTaskFacts?: true;
+    /** The Session hosting this read, even when its Work also includes reports. */
+    sessionId?: string;
     refs: readonly BoardItemRefV1[];
     sessions: readonly Readonly<{ serverId: string; sessionId: string }>[];
     sources: readonly BoardTaskSource[];

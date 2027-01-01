@@ -1,4 +1,5 @@
 export { SessionListActionResultV1Schema } from './awareness.js';
+export { bindPlanWithAPanelSubjectsV1, PortableComposerAttachmentV1Schema } from './panelPlan.js';
 export { resolveDefaultSessionApprovalProfileIdForSource } from '../protocol/actionApproval.js';
 export {
     SESSION_MEDIA_IMAGE_MIME_TYPES_V1,

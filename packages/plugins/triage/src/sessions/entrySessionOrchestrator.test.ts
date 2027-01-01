@@ -288,7 +288,7 @@ describe('startEntrySession', () => {
         expect(invoker.callsFor('session.spawn_new')[0]?.input).toMatchObject({
             roleId: 'orchestrator',
             initialTriggers: [{
-                target: { kind: 'workflow', ref: 'builtin:plan-with-a-panel' },
+                target: { kind: 'inline', definition: expect.objectContaining({ version: 1 }) },
                 trigger: { kind: 'sessionLifecycle', enabled: true, events: ['sessionStarted'], policy: { kind: 'firstMatch' } },
                 inputs: { request: prompt },
                 onComplete: { kind: 'originating_session' },

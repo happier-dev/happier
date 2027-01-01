@@ -7,7 +7,7 @@ import { applyTodoSessionLinkV1, createTodoItemV1, resolveTodoSessionLinkInputV1
 import type { TaskResourceV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { describe, expect, it } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import type { PluginAccountApi, PluginServices } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginAccountApi, type PluginServices } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { InternalTaskActionIdSchema, InternalTaskCreateOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { executeInternalTaskAction, executeInternalTaskReorder, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
@@ -466,7 +466,7 @@ describe('internal task Work Items batch', () => {
     });
 });
 
-it.each(['permission', 'transient', 'thrown', 'disconnected'] as const)(
+it.each(['permission', 'transient', 'thrown', 'refused', 'disconnected'] as const)(
     're-reads selected links through the reader and preserves the unavailable source cause (%s)', async failure => {
         const { collections } = createTestkitCorpusCollections();
         const link = createTestkitEntrySessionLinkWriter(collections);
@@ -475,7 +475,7 @@ it.each(['permission', 'transient', 'thrown', 'disconnected'] as const)(
         const sourceInstanceId = testkitConfiguredInstance().instance.sourceInstanceId;
         for (const entryRef of selected) {
             expect(await link({ entryRef, sourceInstanceId, sessionId: 'lead',
-                display: { locator, scopeLabel: 'Historical path', title: 'Historical tracker title' },
+                display: { locator: testkitLocator({ displayPath: `example/repository #${entryRef.entryId}` }), scopeLabel: 'Historical path', title: 'Historical tracker title' },
             })).toEqual({ status: 'linked' });
         }
         let stillAvailable = true;
@@ -486,6 +486,7 @@ it.each(['permission', 'transient', 'thrown', 'disconnected'] as const)(
                 expect(operation).toBe(get);
                 const { localRef } = input as { localRef: Pick<(typeof selected)[number], 'kindId' | 'entryId' | 'collisionScope'> };
                 if (!stillAvailable) {
+                    if (failure === 'refused') throw new PluginError({ code: 'denied', effectAttempted: false });
                     if (failure === 'thrown' || failure === 'disconnected') throw new Error('Source unreachable');
                     return { kind: 'unresolved', localRef, failure: { class: failure, code: 'source_read_failed' } };
                 }
@@ -510,9 +511,9 @@ it.each(['permission', 'transient', 'thrown', 'disconnected'] as const)(
                     expect((await findLinkedTriageWorkItems(request, { ...context })).itemIds).toEqual(expect.arrayContaining(itemIds));
                 }
                 const denied = PluginWorkItemsResolveResultV1Schema.parse(await resolveTriageWorkItems({ ...request, itemIds }, { ...context }));
-                expect(itemIds.map(id => denied[id])).toEqual(['Pull request', 'Issue'].map(title => ({
+                expect(itemIds.map(id => denied[id])).toEqual(['example/repository #17', 'example/repository #42'].map(title => ({
                     title, category: null, linkedSessions: [{ serverId: 'home', sessionId: 'lead' }],
-                    source: { tracker: 'Example source', unavailable: true, reason: failure === 'thrown' ? 'unavailable' : failure },
+                    source: { tracker: 'Example source', unavailable: true, reason: failure === 'thrown' ? 'transient' : failure === 'refused' ? 'permission' : failure },
                 })));
             });
             await invoke();

@@ -51,8 +51,14 @@ export const PLAN_WITH_A_PANEL_WORKFLOW_V1: WorkflowDefinitionV1 = {
 export function bindPlanWithAPanelSubjectV1(
   subject: z.infer<typeof PortableComposerAttachmentV1Schema>,
 ): WorkflowDefinitionV1 {
+  return bindPlanWithAPanelSubjectsV1([subject]);
+}
+
+export function bindPlanWithAPanelSubjectsV1(
+  subjects: readonly z.infer<typeof PortableComposerAttachmentV1Schema>[],
+): WorkflowDefinitionV1 {
   const attach = (block: WorkflowDefinitionV1['blocks'][number]) => block.kind === 'step'
-    ? { ...block, document: { ...block.document, attachments: [...block.document.attachments, subject] } }
+    ? { ...block, document: { ...block.document, attachments: [...block.document.attachments, ...subjects] } }
     : block;
 
   const definition = PLAN_WITH_A_PANEL_WORKFLOW_V1;
@@ -61,6 +67,9 @@ export function bindPlanWithAPanelSubjectV1(
       return { ...block, body: block.body.map(step => step.kind === 'step'
         ? attach({ ...step, execution: { ...step.execution, executionTarget: { kind: 'detached_run' } } })
         : step) };
+    }
+    if (block.kind === 'loop' && block.id === 'planners') {
+      return { ...block, body: block.body.map(attach) };
     }
     return block.id === synthesisId ? attach(block) : block;
   }) };
