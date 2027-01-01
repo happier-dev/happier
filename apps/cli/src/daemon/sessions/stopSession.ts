@@ -134,11 +134,18 @@ async function forceKillTrackedRunner(params: Readonly<{
   try {
     if (params.expectedSession.startedBy === 'daemon' && params.expectedSession.childProcess?.pid === pid
       && !isTrackedChildStillLiveForPid(params.expectedSession, pid)) return false;
-    const result = await params.terminateTargets({ targets: [{ pid,
-      ...(processStartTimeMs === undefined ? {} : { start: { startTimeMs: processStartTimeMs } }) }], tree: params.tree, graceMs: 1 });
-    if (result.outcomes.some(outcome => outcome.outcome === 'refused' || outcome.outcome === 'survived')) return false;
+    // The runner's exit wait proves its death. Without a remainder owner, the
+    // terminator still has to verify descendant cleanup.
+    const result = await params.terminateTargets({
+      targets: [{ pid, ...(processStartTimeMs === undefined ? {} : { start: { startTimeMs: processStartTimeMs } }) }],
+      tree: params.tree,
+      ...(params.tree ? { graceMs: 1 } : { policy: 'kill', waitForExit: false }),
+    });
+    if (result.outcomes.some(outcome =>
+      outcome.outcome === 'refused' || (outcome.outcome === 'survived' && outcome.pid !== pid)
+    )) return false;
     logger.debug(
-      `[DAEMON RUN] Forced session runner termination for ${params.normalizedSessionId} (pid=${pid})`,
+      `[DAEMON RUN] Forced termination requested for session ${params.normalizedSessionId} (pid=${pid})`,
     );
     return true;
   } catch (error) {
