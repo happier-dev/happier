@@ -2,6 +2,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { resolveOrganizationPolicyFilePath } from '@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile';
 import { describe, expect, it, onTestFailed, onTestFinished } from 'vitest';
@@ -19,7 +20,7 @@ import { ActionOperationListV1ResponseSchema, type ActionOperationSnapshotV1 } f
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ANTHROPIC_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import { InternalTaskMutationOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
@@ -1707,6 +1708,212 @@ for await (const line of createInterface({ input: process.stdin })) {
   });
   // The computer kept it in memory only.
   expect(await filesContaining(machine.homeDir, [key])).toEqual([]);
+}, 900_000);
+
+it.each([
+  { mode: 'e2ee', guestMode: 'encrypted' },
+  { mode: 'plain', guestMode: 'plain' },
+] as const)('observes the settled $guestMode guest input after a Workflow wakes a stopped Session', async ({ mode }) => {
+  const shared = await shareComputer('echo-user-text', undefined, { mode });
+  const { fixture, owner, guest, agent, machine } = shared;
+  const { baseUrl } = fixture.server;
+  const message = 'Summarize the changes.';
+  const grant = { ...machine.target, level: 'view', principal: { kind: 'account', accountId: accountIdOf(guest) } };
+  const hasSignIn = async (sessionId: string) => (await readdir(join(machine.homeDir, 'requester-session-credentials'),
+    { recursive: true }).catch(() => [])).some(name => name.endsWith(`session-${encodeURIComponent(sessionId)}.json`));
+  const setAccess = async (accessClass: 'full' | 'restricted') => {
+    const request = bindMachineAccessActionHttpRequestV1('machines.access.grant.set', { ...grant, accessClass });
+    expect(await fetchJson(new URL(request.path, baseUrl).href, { method: request.method,
+      headers: { Authorization: `Bearer ${owner.auth.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(request.body) })).toMatchObject({ status: 200, data: { kind: 'saved' } });
+  };
+  const sessionId = await guest.withPersonActionClient(async execute => {
+    const { start, act } = guestCalls(execute, shared);
+    const id = await start({ permissionMode: 'default' });
+    const text = `Read this note ${randomUUID()}`;
+    expect(await act('session.message.send', { sessionId: id, message: text, reply: 'none' }))
+      .toMatchObject({ status: 'accepted' });
+    const answer = fakeClaudeEchoResponseText(await waitForFakeClaudeUserText(agent.logPath, value => value.includes(text)));
+    await waitFor(async () => JSON.stringify(await act('session.transcript.get', { sessionId: id })).includes(answer),
+      { timeoutMs: 65_000, context: 'the guest sees the original Session answer' });
+    if (mode === 'e2ee') expect(await hasSignIn(id)).toBe(true);
+    await setAccess('restricted');
+    await waitFor(async () => !(await fetchSessionV2(baseUrl, guest.auth.token, id)).active,
+      { timeoutMs: 65_000, context: 'the original Session ends after access changes' });
+    await waitFor(async () => !await hasSignIn(id),
+      { timeoutMs: 65_000, context: 'the old guest sign-in leaves the computer' });
+    return id;
+  });
+  await setAccess('full');
+  expect(await hasSignIn(sessionId)).toBe(false);
+
+  const db = new DatabaseSync(join(fixture.server.dataDir, 'happier-server-light.sqlite'), { readOnly: true });
+  try {
+    await guest.withPersonActionClient(async execute => {
+      const act = async (id: ActionId, input: unknown) => {
+        const result = await execute(id, input, {
+          executionRunTargetMachineId: machine.target.machineId,
+          externalActionTarget: { kind: 'machine', machineId: machine.target.machineId,
+            project: { machineId: machine.target.machineId, directory: machine.workspaceDir } },
+        });
+        if (!result.ok) throw new Error(`${id} refused: ${JSON.stringify(result)}`);
+        return result.result;
+      };
+      const { run } = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', {
+        runId: randomUUID(), executionTarget: { kind: 'session' }, source: { kind: 'inline', definition: {
+          version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'send-message',
+            actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: {
+              sessionId: { kind: 'literal', value: sessionId },
+              message: { kind: 'literal', value: message },
+              reply: { kind: 'literal', value: 'none' },
+            } }],
+        } },
+      }));
+      const finished = WorkflowRunWaitResultV1Schema.parse(await act('workflow.run.wait', {
+        runId: run.id, conditions: ['terminal', 'attention', 'paused'], timeoutSeconds: 120,
+      }));
+      const queued = db.prepare(`SELECT localId FROM SessionPendingMessage
+        WHERE sessionId = ? AND localId GLOB 'workflow-input-v2:*'`).get(sessionId);
+      const localId = queued?.localId;
+      if (typeof localId !== 'string') throw new Error('Home did not queue the Workflow message');
+      const listed = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
+        runId: run.id, includeContent: true,
+      }));
+      expect(listed.invocationDetails).toContainEqual(expect.objectContaining({
+        progress: expect.objectContaining({ result: expect.objectContaining({
+          status: 'failed', localId, errorDetail: expect.objectContaining({ kind: expect.any(String) }),
+        }) }),
+      }));
+      if (mode === 'e2ee') {
+        const session = await fetchSessionV2(baseUrl, guest.auth.token, sessionId);
+        expect(session.pendingActivationAuthorization).toMatchObject({ status: 'failed', requestId: localId });
+        expect(session.pendingActivationFailureDetails).toMatchObject({ reason: 'identity-unavailable' });
+        const queue = await listPendingQueueV2({ baseUrl, token: guest.auth.token, sessionId });
+        expect(queue.data.pending?.find(row => row.localId === localId)?.deliveryStatus)
+          .toMatchObject({ status: 'blocked', reason: 'session_input_target_unavailable' });
+      }
+      const transcript = db.prepare('SELECT 1 FROM SessionMessage WHERE sessionId = ? AND localId = ?').get(sessionId, localId);
+      expect(transcript).toBeUndefined();
+      expect(finished.run.state).toBe('interrupted');
+    });
+  } finally {
+    db.close();
+  }
+}, 900_000);
+
+it('shows a plain guest the exact ordinary Send refusal after Full returns', async () => {
+  const shared = await shareComputer('echo-user-text', undefined, { mode: 'plain' });
+  const { fixture, owner, guest, agent, machine } = shared;
+  const { baseUrl } = fixture.server;
+  const grant = { ...machine.target, level: 'view', principal: { kind: 'account', accountId: accountIdOf(guest) } };
+  const setAccess = async (enable: boolean) => {
+    const request = enable
+      ? bindMachineAccessActionHttpRequestV1('machines.access.grant.set', { ...grant, accessClass: 'full' })
+      : bindMachineAccessActionHttpRequestV1('machines.access.grant.remove',
+        { ...machine.target, principal: grant.principal });
+    expect(await fetchJson(new URL(request.path, baseUrl).href, { method: request.method,
+      headers: { Authorization: `Bearer ${owner.auth.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(request.body) })).toMatchObject({ status: 200, data: { kind: enable ? 'saved' : 'removed' } });
+  };
+  const message = `Retain this exact message ${randomUUID()}`;
+  await guest.withPersonActionClient(async (execute, compose) => {
+    const { start, act } = guestCalls(execute, shared);
+    const { crewId } = CrewActionOutputSchemasV1[CREW_CREATE_ACTION_ID_V1].parse(await act(CREW_CREATE_ACTION_ID_V1, {
+      crew: {
+        name: 'Check the release',
+        lead: { rowId: 'lead', as: 'session', roleId: 'builder', label: 'Lead', job: 'Coordinate the checks.' },
+        members: [{ rowId: 'helper', as: 'session', roleId: 'assistant', job: 'Run the check.' }],
+      },
+    }));
+    const sessionId = await start({ crewId, permissionMode: 'default' });
+    const text = `Before access withdrawal ${randomUUID()}`;
+    expect(await act('session.message.send', { sessionId, message: text, reply: 'none' }))
+      .toMatchObject({ status: 'accepted' });
+    const answer = fakeClaudeEchoResponseText(await waitForFakeClaudeUserText(agent.logPath, value => value.includes(text)));
+    await waitFor(async () => JSON.stringify(await act('session.transcript.get', { sessionId })).includes(answer),
+      { timeoutMs: 65_000, context: 'the original turn finishes before withdrawal' });
+    const readSession = () => fetchSessionV2(baseUrl, guest.auth.token, sessionId);
+    await act('session.stop', { sessionId });
+    await waitFor(async () => !(await readSession()).active,
+      { timeoutMs: 65_000, context: 'the person stopped the original Session before withdrawal' });
+    await setAccess(false);
+    await setAccess(true);
+    const submitted = await compose(sessionId, message);
+    expect(submitted).toMatchObject({ type: 'success', localId: expect.any(String) });
+    const { localId } = submitted;
+    if (!localId) throw new Error('The App did not return the identity of the submitted message');
+    await waitFor(async () => {
+      const session = await readSession();
+      return session.pendingActivationAuthorization?.requestId === localId
+        && session.pendingActivationFailureDetails?.reason === 'identity-unavailable';
+    }, { timeoutMs: 65_000, context: 'the Home explains the refused start for the exact App input' });
+    const { pending } = (await listPendingQueueV2({ baseUrl, token: guest.auth.token, sessionId })).data;
+    expect(pending?.find(row => row.localId === localId)?.deliveryStatus)
+      .toMatchObject({ status: 'blocked', reason: 'session_input_target_unavailable' });
+  });
+}, 300_000);
+
+it('settles the exact e2ee guest ordinary Send after Full returns', async () => {
+  const shared = await shareComputer('echo-user-text', undefined, { mode: 'e2ee' });
+  const { fixture, owner, guest, agent, machine } = shared;
+  const { baseUrl } = fixture.server;
+  const grant = { ...machine.target, level: 'view', principal: { kind: 'account', accountId: accountIdOf(guest) } };
+  const setAccess = async (enable: boolean) => {
+    const request = enable
+      ? bindMachineAccessActionHttpRequestV1('machines.access.grant.set', { ...grant, accessClass: 'full' })
+      : bindMachineAccessActionHttpRequestV1('machines.access.grant.remove',
+        { ...machine.target, principal: grant.principal });
+    expect(await fetchJson(new URL(request.path, baseUrl).href, { method: request.method,
+      headers: { Authorization: `Bearer ${owner.auth.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(request.body) })).toMatchObject({ status: 200, data: { kind: enable ? 'saved' : 'removed' } });
+  };
+  const message = `Retain this exact message ${randomUUID()}`;
+  await guest.withPersonActionClient(async (execute, compose, openSession) => {
+    const { start, act } = guestCalls(execute, shared);
+    const { crewId } = CrewActionOutputSchemasV1[CREW_CREATE_ACTION_ID_V1].parse(await act(CREW_CREATE_ACTION_ID_V1, {
+      crew: {
+        name: 'Check the release',
+        lead: { rowId: 'lead', as: 'session', roleId: 'builder', label: 'Lead', job: 'Coordinate the checks.' },
+        members: [{ rowId: 'helper', as: 'session', roleId: 'assistant', job: 'Run the check.' }],
+      },
+    }));
+    const sessionId = await start({ crewId, permissionMode: 'default' });
+    const text = `Before access withdrawal ${randomUUID()}`;
+    const page = await openSession(sessionId);
+    try {
+      expect(await compose(sessionId, text)).toMatchObject({ type: 'success' });
+      const answer = fakeClaudeEchoResponseText(await waitForFakeClaudeUserText(agent.logPath, value => value.includes(text)));
+      await waitFor(async () => page.text().includes(answer),
+        { timeoutMs: 65_000, context: 'the original turn finishes before withdrawal' });
+      const readSession = () => fetchSessionV2(baseUrl, guest.auth.token, sessionId);
+      const hasSignIn = async () => (await readdir(join(machine.homeDir, 'requester-session-credentials'),
+        { recursive: true }).catch(() => [])).some(name => name.endsWith(`session-${encodeURIComponent(sessionId)}.json`));
+      expect(await hasSignIn()).toBe(true);
+      await act('session.stop', { sessionId });
+      await waitFor(async () => !(await readSession()).active,
+        { timeoutMs: 65_000, context: 'the person stopped the original Session before withdrawal' });
+      await setAccess(false);
+      await waitFor(async () => !await hasSignIn(),
+        { timeoutMs: 65_000, context: 'withdrawal removes the original guest sign-in' });
+      await setAccess(true);
+      const submitted = await compose(sessionId, message);
+      expect(submitted).toMatchObject({ type: 'success', localId: expect.any(String) });
+      const { localId } = submitted;
+      if (!localId) throw new Error('The App did not return the identity of the submitted message');
+      const db = new DatabaseSync(join(fixture.server.dataDir, 'happier-server-light.sqlite'), { readOnly: true });
+      const delivered = () => db.prepare('SELECT localId FROM SessionMessage WHERE sessionId = ? AND localId = ?')
+        .get(sessionId, localId);
+      try {
+        const heard = await waitForFakeClaudeUserText(agent.logPath, value => value.includes(message));
+        await waitFor(async () => page.text().includes(fakeClaudeEchoResponseText(heard)),
+          { timeoutMs: 65_000, context: 'the guest sees the answer to the new App input' });
+        expect(delivered()).toMatchObject({ localId });
+        const logged = (await readFakeClaudeLogEvents(agent.logPath))
+          .filter(event => event.type === 'sdk_stdin' && (event.userText ?? event.userTextPreview ?? '').includes(message));
+        expect(logged).toHaveLength(1);
+      } finally { db.close(); }
+    } finally { page.close(); }
+  });
 }, 900_000);
 
 it("starts a guest Session with a saved secret in a Workflow Preset on a shared computer", async () => {

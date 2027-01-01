@@ -18,7 +18,9 @@ import { CoordinationMessageRefV1Schema } from '@happier-dev/protocol/discussion
 import { classifyWorkflowSessionInputResult } from '@/daemon/workflows/stepExecution';
 import { applyWorkflowInvocationFactV1, WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { createWorkflowInvocationRecoveryObserver } from '@/daemon/workflows/invocationRecoveryObserver';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { prepareWorkflowMessageDeliveryObservation, createWorkflowInvocationRecoveryObserver } from '@/daemon/workflows/invocationRecoveryObserver';
 import { SessionMessageReplyOutcomeV1Schema, type SessionMessageReplyOutcomeV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { createWorkflowSessionStepExecutor } from '@/daemon/workflows/sessionStepExecutor';
 import { createWorkflowCoordinator, WorkflowRuntimeInterruption } from '@/daemon/workflows/coordinator';
@@ -1281,4 +1283,93 @@ it.each([
     ? expect.objectContaining({ ok: true, result: { kind: 'fulfilled', outcome: { kind: 'cancelled' } } })
     : { ok: false, code: 'result_read_failed', failureCause: { phase: 'session.message.send', errorClass: 'Error',
         errorCode: home === 'closing' ? 'server_shutdown' : 'reply_wait_unsupported', httpStatus: null } });
+});
+
+it('rejoins a Workflow send across recovery and keeps the refusal of that exact start', async () => {
+  const sessionId = 'c' + 'a'.repeat(24);
+  const localId = 'workflow-message';
+  const machineId = 'machine';
+  let start: 'waiting' | 'refused' | 'failed probe' | 'another input' | 'held' | 'busy' | 'started' | 'usage limit' = 'waiting';
+  const quota = SessionRuntimeIssueV1Schema.parse({
+    v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 7,
+    usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' },
+  });
+  socketBoundary.create.mockReturnValue(Object.assign(new EventEmitter(), {
+    connected: false, connect: vi.fn(), disconnect: vi.fn(), close: vi.fn(),
+  }));
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
+    if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: {
+      ...createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}',
+        active: start === 'busy' || start === 'usage limit',
+        ...(start === 'busy' ? { latestTurnStatus: 'in_progress' } : {}),
+        ...(start === 'usage limit' ? { latestTurnStatus: 'failed', lastRuntimeIssue: quota } : {}) }),
+      ...(start === 'usage limit' ? {} : { pendingActivationAuthorization: {
+        ...(['refused', 'failed probe', 'another input', 'held'].includes(start)
+          ? { status: 'failed', failureCode: 'runtime_start_failed' } : { status: 'waiting' }),
+        requestId: start === 'another input' ? 'different-requester-message' : localId, requestedAt: 8,
+      } }),
+      ...(start === 'refused' || start === 'another input' ? { pendingActivationFailureDetails: { reason: 'identity-unavailable' } } : {}),
+      ...(start === 'held' ? { pendingActivationFailureDetails: { reason: 'ineligible', runtimeReason: 'held_by_person' } } : {}),
+      ...(start === 'failed probe' ? { pendingActivationFailureDetails: { reason: 'spawn-rejected', runtimeReason: 'rpc_failed' } } : {}),
+    } } };
+    if (url.endsWith('/pending?includeDiscarded=true')) return { status: 200, data: { pending: [{
+      localId, status: 'queued', deliveryStatus: { status: 'queued' },
+      ...(start === 'usage limit' ? {} : { activationHoldReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 }),
+    }] } };
+    if (url.includes('/messages/by-local-id/')) {
+      if (start === 'started') return { status: 200, data: { message: {
+        id: 'provider-input', localId, seq: 1, createdAt: 1, updatedAt: 1, turnStartWitnessId: 'turn-started',
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Work' } } },
+      } } };
+      throw Object.assign(new Error('Message not found'), {
+        isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } },
+      });
+    }
+    throw new Error(`unexpected_delivery_read:${url}`);
+  });
+  const retained = {
+    kind: 'happier.workflow-progress.v1', blockKind: 'action', invocationPath: { blockId: 'message', scope: [] },
+    attempt: '0', logicalInvocationRecordId: 'leaf', execution: {
+      kind: 'action', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, actionRequestId: 'workflow-action',
+      localInputId: localId, input: { sessionId, reply: 'none' }, output: { status: 'accepted', localId },
+    },
+  };
+  const progress = WorkflowProgressEnvelopeV1Schema.parse(retained);
+  if (progress.execution?.kind !== 'action') throw new Error('missing Action execution');
+  const credentials = { token: 'token', encryption: null };
+  const observe = prepareWorkflowMessageDeliveryObservation({ credentials, machineId, execution: progress.execution });
+  if (!observe) throw new Error('missing delivery observation');
+  await expect(observe({ snapshotAtMs: Date.now() })).resolves.toMatchObject({ kind: 'unresolved' });
+
+  const recover = createWorkflowInvocationRecoveryObserver({
+    credentials, machineId, actionExecutor: { execute: async () => { throw new Error('Already admitted'); } },
+  });
+  const reclaimed = await recover({ terminalParent: false, cancellationRequested: false,
+    run: { id: 'run', state: 'running' }, index: { id: 'leaf', lifecycle: 'running' }, progress,
+  });
+  expect(reclaimed).toMatchObject({ kind: 'unresolved', waitForCompletion: expect.any(Function) });
+  if (reclaimed.kind !== 'unresolved' || !reclaimed.waitForCompletion) throw new Error('Missing recovered wait');
+  start = 'refused';
+  await expect(reclaimed.waitForCompletion()).resolves.toMatchObject({
+    kind: 'failed', code: 'identity-unavailable', result: { status: 'failed', code: 'resume_failed', localId },
+  });
+  const recovered = prepareWorkflowMessageDeliveryObservation({ credentials, machineId, execution: progress.execution });
+  if (!recovered) throw new Error('missing recovered delivery observation');
+  for (const legitimateWait of ['failed probe', 'another input', 'held', 'busy'] as const) {
+    start = legitimateWait;
+    await expect(recovered({ snapshotAtMs: Date.now() }), legitimateWait).resolves.toMatchObject({
+      kind: 'completed', result: { status: 'accepted', localId },
+    });
+  }
+  start = 'usage limit';
+  await expect(recovered({ snapshotAtMs: Date.now() }), 'queued during the active Session’s usage limit').resolves.toMatchObject({
+    kind: 'completed', result: { status: 'accepted', localId },
+  });
+  start = 'started';
+  await expect(recovered({ snapshotAtMs: Date.now() })).resolves.toMatchObject({
+    kind: 'completed', result: { status: 'accepted', localId },
+  });
 });

@@ -43,6 +43,7 @@ describe('reopening a stopped Session of another person', () => {
   let answer: () => Readonly<{ status: number; body: unknown }>;
   /** The newest message of the Agent, which only the Session's own signed read gets. */
   let agentAnsweredAt: number | undefined;
+  let refuseAgentTranscript: boolean;
   /** What waits in the Session, which only its own signed read gets as well. */
   let pending: readonly unknown[];
   let reportAnswer: Readonly<{ status: number; body: unknown }>;
@@ -53,15 +54,18 @@ describe('reopening a stopped Session of another person', () => {
   let reportedDetails: unknown[];
   /** The Sessions whose waiting start this Machine gave back to the Home as its own answer. */
   let refusedStarts: string[];
+  let refusedRequests: unknown[];
 
   beforeEach(async () => {
     asked = [];
-    reportAnswer = { status: 200, body: { didFail: true } };
+    reportAnswer = { status: 200, body: { ok: true, didFail: true } };
     started = [];
     reported = [];
     reportedDetails = [];
     refusedStarts = [];
+    refusedRequests = [];
     agentAnsweredAt = undefined;
+    refuseAgentTranscript = false;
     pending = [];
     homeDir = await mkdtemp(join(tmpdir(), 'happier-scoped-reopen-'));
     process.env.HAPPIER_HOME_DIR = homeDir;
@@ -81,6 +85,11 @@ describe('reopening a stopped Session of another person', () => {
         }
         // The Home shows this Session only beside the start it signed.
         const signed = chunks.length > 0 && decodeExternalActionHttpBodyV1(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        if (signed && refuseAgentTranscript && pathname === `/v1/sessions/${sessionId}/messages`) {
+          response.writeHead(403, { 'content-type': 'application/json' });
+          response.end(JSON.stringify({ v: 1, error: 'credential_scope_denied', authorizationRefusal: 'principal' }));
+          return;
+        }
         const messages = signed && agentAnsweredAt !== undefined && pathname === `/v1/sessions/${sessionId}/messages`;
         const { status, body } = signed && pathname === `/v2/sessions/${sessionId}/pending` ? { status: 200, body: { pending } } : messages ? { status: 200, body: createReplayMessagesPage({ hasMore: true, messages: [{ seq: agentAnsweredAt, localId: null,
           sidechainId: null, messageRole: 'agent', createdAt: 1, updatedAt: 1, content: { t: 'encrypted', c: 'sealed' } }] }) } : signed ? answer() : { status: 404, body: { error: 'Session not found' } };
@@ -153,7 +162,10 @@ describe('reopening a stopped Session of another person', () => {
       serverHttpBaseUrl: `http://127.0.0.1:${(home.address() as AddressInfo).port}`,
       ...(activity ? { settleMessageSends: activity.settleMessageSends } : {}), deviceLocalSecretStorage,
       spawnSession: async (options: SpawnSessionOptions) => { started.push(options); activity?.onSpawn(); return result; },
-      refuseStart: async (id: string) => { refusedStarts.push(id); } };
+      refuseStart: async (id: string, request?: { requestId: string; requestedAt: number }) => {
+        refusedStarts.push(id);
+        refusedRequests.push(request && { requestId: request.requestId, requestedAt: request.requestedAt });
+      } };
     return { reconnect: () => reopening.reopenWaitingScopedSessions(host),
       ended: (startedFor?: Parameters<typeof reopening.reopenEndedScopedSession>[2]) => reopening.reopenEndedScopedSession(host, sessionId, startedFor),
       hint: (target: Parameters<typeof reopening.reopenScopedSessionAtHomeRequest>[1]['target']) =>
@@ -419,6 +431,18 @@ describe('reopening a stopped Session of another person', () => {
     expect(started[0]?.resume).toBe(resume);
   });
 
+  it('refuses the exact hinted start when Home rejects the kept signature during the recap read', async () => {
+    const { installationId } = await stopGuestSession({ movedAtSeq: 8 });
+    refuseAgentTranscript = true;
+    const target = { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId };
+    expect(await (await machine()).hint(target)).toBe(true);
+    expect(asked).toContain(`/v1/sessions/${sessionId}/messages`);
+    expect(started).toEqual([]);
+    expect(reported).toEqual([]);
+    expect(refusedStarts).toEqual([sessionId]);
+    expect(refusedRequests).toEqual([{ requestId: 'waiting-message', requestedAt: 5 }]);
+  });
+
   it.each([
     { label: "the Preset of its Crew row", profileId: undefined, row: true },
     { label: "the Preset of its Crew row beside its lead's", profileId: 'lead-preset', row: true },
@@ -581,6 +605,48 @@ describe('reopening a stopped Session of another person', () => {
     // Named exactly, so that the Home leaves a newer request alone.
     expect(reported).toEqual([{ requestId: 'waiting-message', requestedAt: 5, failureCode: 'runtime_start_failed' }]);
     expect(await readKeptText()).toContain(typedPresetValue);
+  });
+
+  it.each(['rejected spawn', 'thrown refusal', 'refused read', 'held', '503', '408', '429'] as const)(
+    'reports a definitive scoped start refusal for the exact request after %s',
+    async variant => {
+      const { installationId } = await stopGuestSession();
+      const target = { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId };
+      const request = { requestId: 'waiting-message', requestedAt: 5 };
+      const { HttpStatusError } = await import('@/api/client/httpStatusError');
+      const denied = { status: 403, body: { error: 'credential_scope_denied' } };
+      answer = () => denied;
+      reportAnswer = variant === '503' || variant === '408' || variant === '429'
+        ? { status: Number(variant), body: { error: 'unavailable' } }
+        : denied;
+      const result = variant === 'held' ? projectSpawnValidationFailure('held_by_person')
+        : { type: 'error' as const, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: 'refused' };
+      await (await machine(result, {
+        settleMessageSends: async () => variant === 'refused read',
+        onSpawn: () => {
+          if (variant === 'thrown refusal') throw new HttpStatusError(403, 'refused', 'credential_scope_denied');
+        },
+      })).hint(target);
+      expect(started).toHaveLength(variant === 'refused read' ? 0 : 1);
+      expect(reported).toEqual([{ ...request, failureCode: 'runtime_start_failed' }]);
+      expect(refusedRequests).toEqual(variant === 'rejected spawn' || variant === 'thrown refusal' || variant === 'refused read'
+        ? [request] : []);
+    },
+  );
+
+  it.each([
+    ['credential_scope_denied', false, true],
+    ['credential_scope_denied', true, false],
+    ['workspace_access_denied', false, false],
+  ] as const)('handles a %s start refusal when the signed report writes %s', async (code, didFail, shouldRefuse) => {
+    const { installationId } = await stopGuestSession();
+    const target = { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId };
+    const request = { requestId: 'waiting-message', requestedAt: 5 };
+    reportAnswer = { status: 200, body: { ok: true, didFail } };
+    await (await machine(projectSpawnValidationFailure(code))).hint(target);
+    expect(started).toHaveLength(1);
+    expect(reported).toEqual([{ ...request, failureCode: 'runtime_start_failed' }]);
+    expect(refusedRequests).toEqual(shouldRefuse ? [request] : []);
   });
 
   it('settles the exact Home request when reopening is refused because the person stopped the Session', async () => {

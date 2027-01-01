@@ -1,3 +1,5 @@
+import { isAxiosError } from 'axios';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
 import { resolvePermissionPrivilegeOrdinal } from '@happier-dev/protocol/actions/permissionPrivilege';
@@ -9,7 +11,8 @@ import {
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
-import { readHomeRefusalCode } from '@/api/client/httpStatusError';
+import { readHomeRefusalCode, readHttpStatus } from '@/api/client/httpStatusError';
+import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
@@ -51,7 +54,7 @@ type ScopedReopenHost = ScopedSessionHost & Readonly<{
 /** What the Home asked for: it checked the person's access when it accepted their request. */
 export type ScopedReopenRequest = Readonly<{ requestId: string; requestedAt: number }>;
 
-type ReopenInput = ScopedReopenRequest & Readonly<{ activation?: true }>;
+type ReopenInput = ScopedReopenRequest & Readonly<{ activation?: true; accessRefused?: true }>;
 
 type DetailProof = () => Promise<Readonly<Record<string, string>> | null>;
 
@@ -79,7 +82,11 @@ export async function reopenScopedSessionAtHomeRequest(host: ScopedReopenHost, i
     // A direct send can publish this hint before it finishes starting its Session with the sign-in it brought.
     const waitedForSend = await host.settleMessageSends?.(target.sessionId);
     if (!waitedForHandoff && !waitedForSend) return { ...request, activation: true };
-    const waiting = await readWaitingRequest(host, stopped, detailProof);
+    const waiting = await readWaitingRequest(host, stopped, detailProof).catch((error: unknown) => {
+      if (isKeptSignatureRefused(error)) return 'no_access' as const;
+      throw error;
+    });
+    if (waiting === 'no_access') return { ...request, activation: true, accessRefused: true };
     return waiting?.requestId === request.requestId && waiting.requestedAt === request.requestedAt ? waiting : null;
   }, { hintedRequest: request });
   return true;
@@ -117,7 +124,7 @@ export async function reportScopedSessionGivenUp(host: ScopedSessionHost, sessio
     if (!signed) return;
     const { authority } = signed;
     const request = await readWaitingRequest(host, stopped, () => readDetailProof(authority, sessionId));
-    if (request && (!onlyRequest || request.requestId === onlyRequest.requestId && request.requestedAt === onlyRequest.requestedAt)) {
+    if (request && request !== 'no_access' && (!onlyRequest || request.requestId === onlyRequest.requestId && request.requestedAt === onlyRequest.requestedAt)) {
       await reportFailedStart(host, authority, sessionId, request, { reason: 'ineligible' });
     }
   });
@@ -166,11 +173,12 @@ async function readAnsweredSinceMove(host: ScopedSessionHost, authority: ScopedS
 
 /** The person reads the reason beside their waiting message. */
 async function reportFailedStart(host: ScopedSessionHost, authority: ScopedSessionAuthority, sessionId: string, request: ScopedReopenRequest,
-  failureDetails: PendingActivationFailureDetailsV1): Promise<void> {
+  failureDetails: PendingActivationFailureDetailsV1): Promise<boolean> {
   const headers = await authority.authorizeRequest({ method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(sessionId) });
-  if (!headers) return;
-  await reportPendingSessionActivationFailure({ token: host.token, authorizationHeaders: headers, sessionId,
+  if (!headers) return false;
+  const { didFail } = await reportPendingSessionActivationFailure({ token: host.token, authorizationHeaders: headers, sessionId,
     requestId: request.requestId, requestedAt: request.requestedAt, failureCode: 'runtime_start_failed', failureDetails });
+  return didFail;
 }
 
 /**
@@ -181,7 +189,7 @@ export async function readScopedSessionHere(host: Pick<ScopedSessionHost, 'token
   const detail = await fetchRestrictedSessionAttachDetail({ token: host.token, sessionId,
     reason: 'manual-recovery', resolveAuthorizationHeaders: detailProof,
     signal: host.signal, waitForRateLimit }).catch((error: unknown) => {
-    if (readHomeRefusalCode(error) === 'credential_scope_denied') return 'no_access' as const;
+    if (isScopedStartAuthorityRefused(error) && !isKeptSignatureRefused(error)) return 'no_access' as const;
     throw error;
   });
   if (!detail) await forgetStoppedScopedSession(sessionId);
@@ -190,9 +198,10 @@ export async function readScopedSessionHere(host: Pick<ScopedSessionHost, 'token
 
 /** Reads the admitted start, or the input covered by this recovery trigger. */
 async function readWaitingRequest(host: ScopedSessionHost, stopped: StoppedScopedSession, detailProof: DetailProof,
-  untaken?: Readonly<{ authority: ScopedSessionAuthority; scope: UntakenMessageScope }>): Promise<ReopenInput | null> {
+  untaken?: Readonly<{ authority: ScopedSessionAuthority; scope: UntakenMessageScope }>): Promise<ReopenInput | 'no_access' | null> {
   const detail = await readScopedSessionHere(host, stopped, detailProof, host.signal);
-  if (!detail || detail === 'no_access') return null;
+  if (detail === 'no_access') return detail;
+  if (!detail) return null;
   const waiting = detail.session.pendingActivationAuthorization;
   const { machineId, installationId } = stopped.scopedSessionRequester.attribution;
   if (waiting?.status === 'waiting' && waiting.admittedTarget?.machineId === machineId
@@ -222,24 +231,46 @@ async function readUntakenMessage(host: ScopedSessionHost, authority: ScopedSess
   return null;
 }
 
+function isKeptSignatureRefused(error: unknown): boolean {
+  const status = readHttpStatus(error);
+  return (status === 401 || status === 403) && error instanceof SignedHomeAuthorizationHttpError
+    && (error.authorizationRefusal === 'principal' || error.authorizationRefusal === 'authorization_token'
+      || status === 401 && error.authorizationRefusal === undefined);
+}
+
+function isScopedStartAuthorityRefused(error: unknown): boolean {
+  if (isKeptSignatureRefused(error)) return true;
+  if (readHttpStatus(error) !== 403
+    || (readHomeRefusalCode(error) ?? readAxiosResponseErrorCode(error)) !== 'credential_scope_denied') return false;
+  const phase = error instanceof SignedHomeAuthorizationHttpError ? error.authorizationRefusal
+    : isAxiosError(error) ? readRecord(error.response?.data).authorizationRefusal : undefined;
+  return phase !== 'machine_admission';
+}
+
 async function reopenOnce(host: ScopedReopenHost, stopped: StoppedScopedSession,
-  readRequest: (detailProof: DetailProof, authority: ScopedSessionAuthority, waitedForHandoff: boolean) => Promise<ReopenInput | null>,
+  readRequest: (detailProof: DetailProof, authority: ScopedSessionAuthority, waitedForHandoff: boolean) => Promise<ReopenInput | 'no_access' | null>,
   options?: Readonly<{ logEmptyExit?: true; hintedRequest?: ScopedReopenRequest }>): Promise<void> {
   const { sessionId } = stopped;
   for (let running = reopening.get(sessionId); running; running = reopening.get(sessionId)) {
     if (await running) return;
   }
-  const work = runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => reopen(host, stopped, readRequest))
-    .catch(async (error: unknown) => {
-      // The signed start is no longer valid, so it can't carry the refusal either. Only the person's App can bring a sign-in again.
-      const refused = error instanceof SignedHomeAuthorizationHttpError
-        && (error.authorizationRefusal === 'principal'
-          || error.authorizationRefusal === 'authorization_token'
-          || error.response.status === 401 && error.authorizationRefusal === undefined);
+  let exactRequest = options?.hintedRequest;
+  let machineRefusalAttempted = false;
+  const refuseStart = async (request?: ScopedReopenRequest) => {
+    machineRefusalAttempted = true;
+    await host.refuseStart?.(sessionId, request);
+  };
+  const work = runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => reopen(host, stopped, async (...args) => {
+    const request = await readRequest(...args);
+    if (request && request !== 'no_access') exactRequest = request;
+    return request;
+  }, refuseStart)).catch(async (error: unknown) => {
+      // A refused kept signature can escape before the signed report is reached, even after the exact request was read.
+      const refused = !machineRefusalAttempted && isKeptSignatureRefused(error);
       logger.warn(`[DAEMON RUN] Scoped Session could not be reopened; its message ${refused ? 'is refused' : 'keeps waiting'}`, {
         sessionId, error: error instanceof Error ? error.message : String(error),
       });
-      if (refused) await host.refuseStart?.(sessionId, options?.hintedRequest);
+      if (refused) await refuseStart(exactRequest);
       return true;
     })
     .catch(error => {
@@ -255,7 +286,8 @@ async function reopenOnce(host: ScopedReopenHost, stopped: StoppedScopedSession,
   }
 }
 
-async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, readRequest: Parameters<typeof reopenOnce>[2]): Promise<boolean> {
+async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, readRequest: Parameters<typeof reopenOnce>[2],
+  refuseStart: (request: ScopedReopenRequest) => Promise<void>): Promise<boolean> {
   const { sessionId, scopedSessionRequester: requester, respawn, conversationId } = stopped;
   const handoff = await host.awaitSourceHandoff?.(sessionId);
   if (handoff === 'aborted' || handoff === 'unavailable') {
@@ -271,7 +303,20 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
   const { authorization, authority } = signed;
   const detailProof = () => readDetailProof(authority, sessionId);
   const request = await readRequest(detailProof, authority, handoff === 'released');
-  if (!request) return false;
+  if (!request || request === 'no_access') return false;
+  const report = async (failureDetails: PendingActivationFailureDetailsV1, authorityRefused = false) => {
+    try {
+      const didFail = await reportFailedStart(host, authority, sessionId, request, failureDetails);
+      if (didFail || !authorityRefused) return;
+    } catch (error) {
+      if (!isScopedStartAuthorityRefused(error)) throw error;
+    }
+    await refuseStart(request);
+  };
+  if (request.accessRefused) {
+    await report({ reason: 'identity-unavailable' }, true);
+    return true;
+  }
   await renewScopedSessionSignIn(host, stopped);
 
   // Stopped here before the Agent answered, a Session that began from a recap starts from it again.
@@ -318,13 +363,22 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
       ...(keptPresetId && keptPresetId !== restored.profileId
         ? { admittedPresetSecretBindingsV1: { presetId: keptPresetId, requirements: [], bindings: {} } } : {}) },
   };
-  let result = await host.spawnSession(options);
-  let outcome = classifyPendingActivationSpawnResult(result, sessionId);
-  if (outcome.status === 'not-needed' && outcome.reason === 'spawn-retryable' && await host.retryAfterEndpointPublication) {
-    result = await host.spawnSession(options);
-    outcome = classifyPendingActivationSpawnResult(result, sessionId);
-  }
-  if (outcome.status === 'activated') return true;
+  const spawn = async () => {
+    let result = await host.spawnSession(options);
+    let outcome = classifyPendingActivationSpawnResult(result, sessionId);
+    if (outcome.status === 'not-needed' && outcome.reason === 'spawn-retryable' && await host.retryAfterEndpointPublication) {
+      result = await host.spawnSession(options);
+      outcome = classifyPendingActivationSpawnResult(result, sessionId);
+    }
+    return { result, outcome };
+  };
+  const spawned = await spawn().catch(async (error: unknown) => {
+    if (!isScopedStartAuthorityRefused(error)) throw error;
+    await report({ reason: 'identity-unavailable' }, true);
+    return undefined;
+  });
+  if (!spawned || spawned.outcome.status === 'activated') return true;
+  const { result, outcome } = spawned;
   logger.warn(`[DAEMON RUN] Scoped Session ${sessionId} could not be reopened`, {
     ...(outcome.status === 'rejected' ? outcome.failureDetails : { reason: outcome.reason }),
     ...(result.type === 'error' ? { spawnErrorCode: result.errorCode,
@@ -335,7 +389,9 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
       && readSpawnSessionRefusalCode(result.errorDetail) === 'held_by_person') {
       await reportFailedStart(host, authority, sessionId, request, {
         reason: 'ineligible', spawnErrorCode: result.errorCode, runtimeReason: 'held_by_person',
-      });
+      }).catch(error => logger.warn('[DAEMON RUN] A held scoped Session could not be reported; its message keeps waiting', {
+        sessionId, error: error instanceof Error ? error.message : String(error),
+      }));
     }
     return true;
   }
@@ -343,6 +399,8 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
   await readScopedSessionHere(host, stopped, detailProof).catch(error => logger.warn('[DAEMON RUN] A refused scoped Session could not be looked up', {
     sessionId, error: error instanceof Error ? error.message : String(error),
   }));
-  await reportFailedStart(host, authority, sessionId, request, outcome.failureDetails);
+  const refusalCode = result.type === 'error'
+    ? readSpawnSessionRefusalCode(result.errorDetail) ?? result.runtimeFailureReason : undefined;
+  await report(outcome.failureDetails, refusalCode === 'credential_scope_denied');
   return true;
 }

@@ -546,6 +546,10 @@ export type WorkflowActionStepReview = Readonly<{
 }>;
 
 export type WorkflowActionExecutor = Readonly<{
+  observeMessageDelivery?: (
+    execution: Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'action' }>,
+    signal?: AbortSignal,
+  ) => ReturnType<typeof import('./invocationRecoveryObserver').prepareWorkflowMessageDeliveryObservation>;
   executor: Pick<ReturnType<typeof createActionExecutor>, 'prepare'>
     & Partial<Pick<ReturnType<typeof createActionExecutor>, 'requestApprovalForAdmittedInvocation'>>;
   resolveBrowserFill?: (input: Record<string, WorkflowJsonValue>, invocationRecordId: string, machineId: string) =>
@@ -5553,11 +5557,13 @@ async function executeActionBlock(
     ? { output: row.execution.output, ...(row.execution.awaitedRuns ? { awaitedRuns: row.execution.awaitedRuns } : {}),
       ...(row.execution.awaitedOperations ? { awaitedOperations: row.execution.awaitedOperations } : {}),
       ...(row.execution.awaitedWorkflows ? { awaitedWorkflows: row.execution.awaitedWorkflows } : {}) } : undefined;
+  let observeMessageDelivery = row.execution?.kind === 'action'
+    ? context.deps.action.observeMessageDelivery?.(row.execution, context.signal) : undefined;
   // Settling a Review round twice changes nothing: a finished round is returned as it is.
   const settlesRoundAgain = row.lifecycle === 'admitting' && row.execution?.kind === 'action'
     && row.execution.actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1 && row.execution.output === undefined;
   const replayRunNow = readReplayedCheckRunNow(leaf, row);
-  if (row.lifecycle !== 'pending' && row.lifecycle !== 'waiting_for_capacity' && !setupConsentHold && !completionState && !approvalHold && !settlesRoundAgain && !replayRunNow) {
+  if (row.lifecycle !== 'pending' && row.lifecycle !== 'waiting_for_capacity' && !setupConsentHold && !completionState && !observeMessageDelivery && !approvalHold && !settlesRoundAgain && !replayRunNow) {
     if (row.lifecycle === 'admitting' && row.execution?.kind === 'action' && row.execution.actionId === actionId
       && !frozen.actionContract.completion && isWorkflowInlineAccountReadWithoutResult(row.execution)) {
       // Losing the read's result leaves a failed leaf. Resume may offer an
@@ -5607,6 +5613,14 @@ async function executeActionBlock(
       completionState = phase.state;
       row = await context.deps.store.commitFact({ key: row!.key, lifecycle: 'running', execution: { ...row!.execution, ...completionState } });
     } else if (phase.kind !== 'awaiting') {
+      if (phase.kind === 'completed' && row!.execution?.kind === 'action') {
+        const execution = { ...row!.execution, output: phase.value };
+        observeMessageDelivery = context.deps.action!.observeMessageDelivery?.(execution, context.signal);
+        if (observeMessageDelivery) {
+          row = await context.deps.store.commitFact({ key: row!.key, lifecycle: 'running', execution });
+          return;
+        }
+      }
       completed = phase;
       noRunsLaunched = phase.kind === 'failed' && 'noRunsLaunched' in phase && phase.noRunsLaunched === true;
       // For a top-level failure, completion only marks noRunsLaunched when the effect was refused.
@@ -6376,6 +6390,28 @@ async function executeActionBlock(
     }) : undefined;
     await prepareCompletion(settlement.resultHeld ? { ok: false, errorCode: 'approval_result_held', error: 'approval_result_held' }
       : { ok: true, result: settlement.result }, completionContext?.serverId);
+  }
+  if (observeMessageDelivery) {
+    const observe = observeMessageDelivery;
+    const observed = await context.holds.track(async () => {
+      if (!stopsWorkflowOwnedWork(context.signal)) {
+        try {
+          return await exchangeAfterHomeReconnect(context.deps.homeReadConnection, context.signal, () => observe());
+        } catch (error) {
+          if (!stopsWorkflowOwnedWork(context.signal)) throw error;
+        }
+      }
+      return await observe({ cancel: true, snapshotAtMs: Date.now() });
+    });
+    if (observed.kind === 'completed' || observed.kind === 'failed' && observed.result !== undefined) {
+      // The Action's ordinary output reader applies the Workflow's failure rule.
+      completed = { kind: 'completed', value: observed.result ?? null };
+    } else if (observed.kind === 'cancelled') {
+      completed = { kind: 'cancelled', errorCode: 'cancelled' };
+    } else {
+      completed = { kind: 'observation_pending', errorCode: 'code' in observed && observed.code
+        ? observed.code : 'session_input_terminal_observation_unavailable' };
+    }
   }
   const stoppingBeforeObservation = stopsWorkflowOwnedWork(context.signal);
   const cleanupStep = context.cleanupStep;

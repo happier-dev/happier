@@ -644,6 +644,7 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
   workingDeadline?: import('./workflowDeadline').WorkflowObservationClock;
   /** Server-hosted Sessions offer their own reply wake instead of a Machine subscription. */
   observeThroughHomeReplyWait?: boolean;
+  workflowDeliveryMachineId?: string;
   /** Physical cancellation custody is independent of original reply publication. */
   observeReply?: boolean;
   /** Same-invocation Session target already authorized by the caller. */
@@ -673,7 +674,7 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
     ? params.timeoutAfterInputMs === undefined ? { kind: 'no_deadline' }
       : { kind: 'after_input', timeoutMs: params.timeoutAfterInputMs }
     : { kind: 'absolute_deadline', deadlineMs: params.deadlineMs };
-  const enrolled = signedStart ? undefined : await openEnrolledStepSession(params).catch((error: unknown) => {
+  const enrolled = signedStart || params.workflowDeliveryMachineId ? undefined : await openEnrolledStepSession(params).catch((error: unknown) => {
     if (timedOut()) return undefined;
     throw error;
   });
@@ -685,7 +686,8 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
     credentials: params.credentials,
     idOrPrefix: params.sessionId,
     localId: params.localId,
-    observeReply: params.observeReply !== false,
+    ...(params.workflowDeliveryMachineId ? { workflowDeliveryMachineId: params.workflowDeliveryMachineId, scope: 'user' as const } : {}),
+    observeReply: params.observeReply !== false && !params.workflowDeliveryMachineId,
     observePublisherLoss: params.observeReply !== false
       && (params.snapshotAtMs === undefined || params.observePublisherLoss === true),
     includeFirstAssistantText: true,

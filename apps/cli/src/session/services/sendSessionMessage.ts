@@ -1,5 +1,5 @@
 import { ActionFailureCauseV1AnswerSchema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
-import { isActionRefusedWithoutRequesterSignInV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isActionRefusedWithoutRequesterSignInV1, refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isRpcMachineAdmissionUnavailable, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SESSION_COMPUTER_OFFLINE_MESSAGE } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
@@ -9,6 +9,7 @@ import { createActionExecuteFailureError, parseActionExecuteFailure, projectActi
   type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { randomUUID } from 'node:crypto';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { isRetryableHomeOperationError } from '@/api/client/retryHomeOperation';
 import { isActiveLatestTurnStatus } from '@/api/session/sessionTurnStatusSnapshot';
 import { readSessionAgentState } from '@/session/actions/cliActionDeps/sessionStateReaders';
 import { isApiTokenGrantRestrictedV1, isModelRefGrantedByConstraintsV1, type CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -82,6 +83,7 @@ import {
   enqueuePendingQueueV2MessageViaHttp,
   enqueuePendingExecutionRunMessageViaHttp,
   listPendingQueueV2DeliveryStatusesFromServer,
+  readPendingQueueV2DeliveryEntryByLocalIdFromServer,
   readPendingQueueV2DeliveryStatusByLocalIdFromServer,
   settlePendingQueueV2ResumeFailure,
   type EarlierBlockedPendingMessage,
@@ -272,6 +274,7 @@ export type WaitForSessionInputResultParams = Readonly<{
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   /** Canonical ask waits on this original input's immutable fulfillment, not just text. */
   observeReply?: boolean;
+  workflowDeliveryMachineId?: string;
   /** Workflow report materialization may need the first answer of a failed turn. */
   includeFirstAssistantText?: true;
   observePublisherLoss?: boolean;
@@ -817,20 +820,27 @@ type CurrentPromptDeliveryObservationParams = Readonly<{
   resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
   beforeInputObservation?: () => Promise<void>;
   events?: SessionEventSource;
+  workflowDelivery?: Readonly<{ credentials: StoredCredentials; observerMachineId: string; targetMachineId: string | null }>;
 }>;
-function buildPromptDeliveryWatch(sessionId: string, localId: string, observePublisherLoss: boolean): SessionEventSourceWatch {
+function buildPromptDeliveryWatch(sessionId: string, localId: string, observePublisherLoss: boolean,
+  workflowDelivery?: CurrentPromptDeliveryObservationParams['workflowDelivery']): SessionEventSourceWatch {
   return {
-    sessionUpdates: observePublisherLoss ? body => body.active === false : false,
+    sessionUpdates: workflowDelivery ? true : observePublisherLoss ? body => body.active === false : false,
     pendingChanges: true,
     messages: body => body.message.localId === localId,
     ephemerals: event => event.type === 'session-message-reply-pending-v1'
-      && event.sessionId === sessionId && event.requestLocalId === localId,
+      && event.sessionId === sessionId && event.requestLocalId === localId
+      || !!workflowDelivery && (event.type === 'activity' && event.id === sessionId
+        || event.type === 'machine-activity' && !event.active
+          && event.id === workflowDelivery.targetMachineId),
   };
 }
 function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObservationParams & { readReply: () => Promise<OriginalReplyRead> }): Promise<CurrentPromptDeliveryOutcome | FulfilledReplyObservation>;
+function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObservationParams & { workflowDelivery: NonNullable<CurrentPromptDeliveryObservationParams['workflowDelivery']> }): Promise<CurrentPromptDeliveryOutcome | FulfilledReplyObservation>;
 function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObservationParams): Promise<CurrentPromptDeliveryOutcome>;
 async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObservationParams & { readReply?: () => Promise<OriginalReplyRead> }): Promise<CurrentPromptDeliveryOutcome | FulfilledReplyObservation> {
-  const watch = buildPromptDeliveryWatch(params.sessionId, params.localId, params.observePublisherLoss === true);
+  const { workflowDelivery } = params;
+  const watch = buildPromptDeliveryWatch(params.sessionId, params.localId, params.observePublisherLoss === true, workflowDelivery);
   const ownsEvents = !params.events;
   const events = params.events ?? openSessionEventSource({ ...params, watch });
   if (!ownsEvents) events.setWatch(watch);
@@ -870,7 +880,11 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
       let terminalReply = await readTerminalReply();
       // Read custody after reply progress so a concurrent pre-provider refusal
       // cannot be observed as a generic failed reply before its discard reason.
-      let deliveryStatus = await readPromptDeliveryStatus();
+      const entry = workflowDelivery && await readPendingQueueV2DeliveryEntryByLocalIdFromServer(params).catch((error: unknown) => {
+        if (!isRetryableHomeOperationError(error)) throw error;
+        return undefined;
+      });
+      let deliveryStatus = workflowDelivery ? entry?.deliveryStatus ?? null : await readPromptDeliveryStatus();
       params.signal?.throwIfAborted();
       // Home commits the refusal and the blocked state together. Read the
       // exact original after Pending so a newer blocked state cannot hide it.
@@ -916,6 +930,45 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
           ? { kind: 'materialized', message: materialized } : terminalReply.observation;
       }
       if (deliveryStatus?.status === 'discarded' && deliveryStatus.reason === 'session_input_cancelled') return { kind: 'cancelled' };
+      if (workflowDelivery) {
+        const session = await fetchSessionById({ ...params, reason: 'session-control' }).catch((error: unknown) => {
+          if (!isRetryableHomeOperationError(error)) throw error;
+          return undefined;
+        });
+        params.signal?.throwIfAborted();
+        const start = session?.pendingActivationAuthorization;
+        const failure = session?.pendingActivationFailureDetails;
+        const failedProbe = failure?.reason === 'spawn-rejected' && failure.runtimeReason === 'rpc_failed';
+        if (start?.status === 'failed' && start.requestId === params.localId && !failedProbe
+          && failure?.runtimeReason !== 'held_by_person') {
+          return { kind: 'resume_failed', issue: { v: 1, scope: 'primary_session', status: 'failed',
+            source: 'agent_session_error', code: failure?.runtimeReason ?? failure?.reason ?? start.failureCode,
+            occurredAt: start.requestedAt } };
+        }
+        if (materialized && (materialized.deliveryResolution?.kind === 'provider_accepted' || materialized.turnStartWitnessId)) {
+          return { kind: 'materialized', message: materialized };
+        }
+        if (session === null) return { kind: 'missing' };
+        if (session && entry !== undefined) {
+          const machineId = start?.admittedTarget?.machineId ?? workflowDelivery.targetMachineId;
+          const starting = start?.status === 'waiting' && start.requestId === params.localId;
+          const { credentials, observerMachineId } = workflowDelivery;
+          // A no-reply step hands off queued input unless this exact start is still in flight.
+          const hold = entry?.activationHoldReason;
+          if (!starting || hold && hold !== SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1
+            || deliveryStatus?.status === 'blocked'
+            || failure?.runtimeReason === 'held_by_person'
+            || session.active && isActiveLatestTurnStatus(session.latestTurnStatus)
+            || machineId && machineId !== observerMachineId
+              && await (await import('@/api/machine/resolveCurrentAccountMachineTarget')).describeOfflineSessionMachine({
+                credentials, machineId, signal: params.signal,
+              })) {
+            return { kind: 'fulfilled', outcome: { kind: 'pass' } };
+          }
+        }
+        if (!await events.waitForChange(revision, params)) break;
+        continue;
+      }
       if (deliveryStatus?.status === 'blocked') {
         const { reason, runtimeIssueV1 } = deliveryStatus;
         return { kind: 'blocked', reason, ...(inputDeliveryIssue ? { inputDeliveryIssue } : {}),
@@ -1604,7 +1657,18 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     }
 
     params.onResolvedSessionTarget?.(sessionTarget);
-    const usesHomeReplyWait = params.observeThroughHomeReplyWait || params.throughSignedStart;
+    const workflowDelivery = params.workflowDeliveryMachineId ? {
+      credentials: params.credentials,
+      observerMachineId: params.workflowDeliveryMachineId,
+      targetMachineId: resolveSessionInputTargetMachineId({
+        decryptedMetadata: readSessionMetadataViews({ credentials: params.credentials, rawSession: sessionTarget.rawSession,
+          accountEncryptionMode: sessionTarget.accountEncryptionCurrentness?.mode ?? sessionTarget.mode,
+          ...(sessionTarget.ctx ? { ctx: sessionTarget.ctx } : {}),
+        }).presentation.metadata,
+        rawSession: sessionTarget.rawSession,
+      }),
+    } : undefined;
+    const usesHomeReplyWait = !workflowDelivery && (params.observeThroughHomeReplyWait || params.throughSignedStart);
     const observePublisherLoss = params.observePublisherLoss === true;
     let heldReply: OriginalReplyRead | undefined;
     const readReply = () => heldReply ? Promise.resolve(heldReply) : readOriginalReply({ credentials: params.credentials,
@@ -1623,7 +1687,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
           ...(params.reconnectAfterHeldReply ? { openReconnectEvents: openEvents } : {}),
           ...(params.onAttentionRequired ? { onAttentionRequired: params.onAttentionRequired } : {}),
           ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) })
-      : openEvents(buildPromptDeliveryWatch(sessionTarget.sessionId, localId, observePublisherLoss));
+      : openEvents(buildPromptDeliveryWatch(sessionTarget.sessionId, localId, observePublisherLoss, workflowDelivery));
     const diagnosticTranscript = { token: params.credentials.token, sessionId: sessionTarget.sessionId, ctx: sessionTarget.ctx,
       signal, resolveAuthorizationHeaders: params.resolveAuthorizationHeaders };
     const notifyEarlierBlocked = params.observeEarlierBlocked;
@@ -1673,7 +1737,8 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     };
     const promptDelivery = params.observeReply
       ? await waitForCurrentPromptDelivery({ ...deliveryParams, readReply })
-      : await waitForCurrentPromptDelivery(deliveryParams);
+      : workflowDelivery ? await waitForCurrentPromptDelivery({ ...deliveryParams, workflowDelivery })
+        : await waitForCurrentPromptDelivery(deliveryParams);
     if (removed.signal.aborted) return { ok: false, code: 'session_not_found' };
     if (promptDelivery.kind === 'materialized') {
       inputMessageRef = SessionMessageRefV1Schema.parse({ kind: 'session',
@@ -1686,7 +1751,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     if (promptDelivery.kind === 'resume_failed') {
       const { result, sendResult } = projectResumeFailedPromptDelivery(promptDelivery.issue, localId);
       return { ok: true, sessionId: sessionTarget.sessionId, localId, result,
-        ...(params.observeReply ? { blockedSend: sendResult } : {}) };
+        ...(params.observeReply || workflowDelivery ? { blockedSend: sendResult } : {}) };
     }
     if (promptDelivery.kind === 'fulfilled') {
       await observeSettledWorkflowTurn();
@@ -1730,6 +1795,10 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       };
     }
 
+    if (workflowDelivery) {
+      return { ok: true, sessionId: sessionTarget.sessionId, localId, inputMessageRef,
+        result: { kind: 'fulfilled', outcome: { kind: 'pass' } } };
+    }
     const persistedDeadlineMs = await params.onInputMaterialized?.(promptDelivery.message.createdAt);
     const acceptedDeadlineMs = persistedDeadlineMs ?? (observation?.kind === 'after_input' && !params.throughSignedStart
       ? promptDelivery.message.createdAt + observation.timeoutMs : deadlineMs);

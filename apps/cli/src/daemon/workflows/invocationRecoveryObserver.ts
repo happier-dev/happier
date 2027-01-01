@@ -67,7 +67,7 @@ import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import { WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { isWorkflowExecutionRunStartAndWaitV1, readWorkflowActionOutputRefusalV1 } from '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1';
 import { readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
-import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { deriveWorkflowSessionInputLocalIdV2, SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isSessionStopConfirmed } from '@happier-dev/protocol/sessions/control/contract';
 import { readWorkflowSessionMachine } from './sessionInputRecoveryTransport';
 import { resolveWorkflowAuthorizedSession, type WorkflowAuthorizedSession, type WorkflowSessionAuthorizationHeaders } from './authorizedSession';
@@ -580,6 +580,73 @@ function workflowStartupSessionExecution(runId: string, invocationRecordId: stri
     purpose: 'invocation', runId, invocationRecordId }) };
 }
 
+function classifyWorkflowInputCancellation(
+  cancelled: Awaited<ReturnType<typeof cancelSessionInput>>,
+): Extract<WorkflowInvocationRecoveryObservation, { kind: 'cancelled' | 'unresolved' }> {
+  switch (cancelled.kind) {
+    case 'wait_cancelled':
+    case 'session_stopped': return { kind: 'cancelled', code: 'session_input_cancelled' };
+    case 'pending_retired': return { kind: 'cancelled', code: 'session_input_pending_retired' };
+    // Acknowledging a stop is not exact terminal evidence.
+    case 'turn_cancel_requested': return { kind: 'unresolved', code: 'session_input_turn_cancel_requested' };
+    case 'turn_cancel_refused':
+    case 'turn_cancel_unavailable': return { kind: 'unresolved', code: cancelled.code };
+  }
+}
+
+/** Observe the already admitted input without asking it for an answer. */
+export function prepareWorkflowMessageDeliveryObservation(params: Readonly<{
+  credentials: StoredCredentials;
+  machineId: string;
+  execution: Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'action' }>;
+  observeSession?: typeof observeWorkflowSessionInputResult;
+  cancelSession?: typeof cancelSessionInput;
+  signal?: AbortSignal;
+}>) {
+  const { execution } = params;
+  const { sessionId, reply, recipient, kind } = execution.input;
+  if (execution.actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 || typeof sessionId !== 'string'
+    || (reply !== undefined && reply !== 'none')
+    || (recipient !== undefined && readRecord(recipient).kind !== 'session')
+    || (kind !== undefined && kind !== 'userText')) return undefined;
+  const parsed = SessionMessageSendResultV1Schema.safeParse(execution.output);
+  if (!parsed.success || (parsed.data.status !== 'accepted' && parsed.data.status !== 'alreadyAccepted')) return undefined;
+  const receipt = parsed.data;
+  const { localId } = receipt;
+  const observeSession = params.observeSession ?? observeWorkflowSessionInputResult;
+  return async (options?: Readonly<{ snapshotAtMs?: number; cancel?: boolean }>): Promise<WorkflowInvocationRecoveryObservation> => {
+    if (options?.cancel) {
+      const cancel = params.cancelSession ?? cancelSessionInput;
+      try {
+        return classifyWorkflowInputCancellation(await cancel({
+          credentials: params.credentials, sessionId, localId, onlyIfUnshared: true,
+        }));
+      } catch {
+        return { kind: 'unresolved', code: 'session_input_cancel_unavailable' };
+      }
+    }
+    const observed = await observeSession({ credentials: params.credentials, sessionId, localId,
+      workflowDeliveryMachineId: params.machineId, signal: params.signal,
+      ...(options?.snapshotAtMs !== undefined ? { snapshotAtMs: options.snapshotAtMs } : {}) });
+    if (!observed.ok) {
+      if (params.signal?.aborted) params.signal.throwIfAborted();
+      return { kind: 'unresolved', code: observed.code };
+    }
+    const result = classifyWorkflowSessionInputResult(observed.result, observed.replyOutcome);
+    const settlement = observed.blockedSend?.settlementResult;
+    if (settlement?.status === 'failed' && settlement.code === 'resume_failed') {
+      const output = projectNativeJsonValueForTransport(settlement);
+      const refusal = readWorkflowActionOutputRefusalV1(execution.actionId, output, execution.input);
+      if (refusal) return { kind: 'failed', code: refusal.code, result: output, failureCause: refusal.failureCause };
+    }
+    if (result.kind === 'cancelled') {
+      return { kind: 'cancelled', code: 'session_input_turn_cancelled' };
+    }
+    if (result.kind === 'pending') return { kind: 'unresolved', code: 'session_input_terminal_observation_unavailable' };
+    return { kind: 'completed', result: projectNativeJsonValueForTransport(receipt) };
+  };
+}
+
 /** Exact observation/stop adapter. It never sends, starts, or resolves a provider handle. */
 export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
   credentials: StoredCredentials;
@@ -754,6 +821,14 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
     }
     if (execution.kind === 'session_ready') return { kind: 'completed', result: '' };
     if (execution.kind === 'action') {
+      const observeDelivery = prepareWorkflowMessageDeliveryObservation({ ...params, execution, signal: input.signal });
+      if (observeDelivery) {
+        const cancel = !input.observationOnly && (input.terminalParent || input.cancellationRequested);
+        const observed = await observeDelivery({ snapshotAtMs: now(), cancel });
+        return observed.kind !== 'unresolved' || input.observationOnly || cancel ? observed : {
+          ...observed, waitForCompletion: () => observeDelivery(),
+        };
+      }
       const id = ActionIdSchema.safeParse(execution.actionId);
       const isStartup = input.progress.blockKind === 'step' && execution.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
       const startupAddress = isStartup && execution.awaitedOperations?.find(operation => operation.key === 'startup');
@@ -1277,15 +1352,8 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
         } catch {
           return { kind: 'unresolved', code: 'session_input_cancel_unavailable', ...completion };
         }
-        switch (cancelled.kind) {
-          case 'wait_cancelled': return { kind: 'cancelled', code: 'session_input_cancelled' };
-          case 'session_stopped': return { kind: 'cancelled', code: 'session_input_cancelled' };
-          case 'pending_retired': return { kind: 'cancelled', code: 'session_input_pending_retired' };
-          // Acknowledging a stop is not exact terminal evidence.
-          case 'turn_cancel_requested': return { kind: 'unresolved', code: 'session_input_turn_cancel_requested', ...completion };
-          case 'turn_cancel_refused':
-          case 'turn_cancel_unavailable': return { kind: 'unresolved', code: cancelled.code, ...completion };
-        }
+        const outcome = classifyWorkflowInputCancellation(cancelled);
+        return outcome.kind === 'unresolved' ? { ...outcome, ...completion } : outcome;
       };
       let observed: Awaited<ReturnType<typeof observeSession>>;
       try {

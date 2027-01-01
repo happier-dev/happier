@@ -113,7 +113,7 @@ import {
 import {
   createWorkflowRunRecoveryReader,
 } from './recovery';
-import { createWorkflowInvocationRecoveryObserver, findCommittedWorkflowStartupSession, withEndedWorkflowRunUsage, resolveWorkflowSessionConversation } from './invocationRecoveryObserver';
+import { createWorkflowInvocationRecoveryObserver, prepareWorkflowMessageDeliveryObservation, findCommittedWorkflowStartupSession, withEndedWorkflowRunUsage, resolveWorkflowSessionConversation } from './invocationRecoveryObserver';
 import { resolveWorkflowAuthorizedSession } from './authorizedSession';
 import { createWorkflowHomeOriginInput, createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { observeForRunStart } from './missingAgentInstall';
@@ -884,6 +884,10 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         execution: {
           admitWorkflowCheckout: params.admitWorkflowCheckout,
           action: {
+            observeMessageDelivery: (execution, signal) => prepareWorkflowMessageDeliveryObservation({
+              credentials: params.credentials, machineId: input.machineId, execution, signal,
+              cancelSession: input.cancelWorkflowSessionInput,
+            }),
             executor: { requestApprovalForAdmittedInvocation: actionExecutor.requestApprovalForAdmittedInvocation,
               // Opening a Session starts an Agent, so a token's start is carried as for an Agent step. Code steps come here too.
               prepare: async (actionId, actionInput, context, options) => {

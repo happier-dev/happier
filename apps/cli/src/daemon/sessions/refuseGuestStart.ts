@@ -35,9 +35,7 @@ export async function reportGuestStartRefusal(ports: Readonly<{
       if (!await keepsNoScopedSession(sessionId)) return;
     } else if (await ports.isSessionAlreadyRunning(sessionId)) return;
     const refused = await ports.refuse({ sessionId, requestId, requestedAt });
-    if (cause === 'nothing-kept') {
-      logger.infoFile('[DAEMON RUN] Nothing is kept to start this Session for its person', { sessionId, requestId, refused });
-    }
+    logger.infoFile('[DAEMON RUN] Guest Session start refusal reported', { sessionId, requestId, requestedAt, cause, refused });
   } catch (error) {
     logger.warn('[DAEMON RUN] What is kept of a waiting Session could not be read; its message keeps waiting', {
       sessionId, error: error instanceof Error ? error.message : String(error) });

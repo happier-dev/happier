@@ -191,16 +191,17 @@ describe('a computer says that it cannot start a guest Session', () => {
         expect(await state(start)).toEqual(stillWaiting);
     });
 
-    it.each(['restricted', 'full'] as const)('reports missing local start with %s access without affecting another Session', async accessClass => {
-        const [owner, guest] = [await account(), await account()];
+    it.each(['restricted', 'full'] as const)('reports missing local start with %s access without affecting another requester', async accessClass => {
+        const [owner, guest, otherGuest] = await Promise.all([account(), account(), account()]);
         const place = await computer(owner.id, guest.id);
         const sessionId = await stoppedSession(guest.id, place);
-        const otherSessionId = await stoppedSession(guest.id, place);
-        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: place.id,
-            principal: { kind: 'account', accountId: guest.id }, level: 'view', accessClass }))).toMatchObject({ kind: 'saved' });
+        await changeAccess(owner.id, otherGuest.id, place.id, accessClass);
+        const otherSessionId = await stoppedSession(otherGuest.id, place);
+        await changeAccess(owner.id, guest.id, place.id, accessClass);
+        await changeAccess(owner.id, otherGuest.id, place.id, 'full');
         await send(guest.id, sessionId, place.id);
         const second = await send(guest.id, sessionId, place.id);
-        const other = await send(guest.id, otherSessionId, place.id);
+        const other = await send(otherGuest.id, otherSessionId, place.id);
         const reported = SessionPendingRequesterBootstrapResponseV1Schema.parse(await ask(owner.id, place, waiting));
         const current = 'waitingStarts' in reported && reported.waitingStarts.find(start => start.sessionId === sessionId);
         if (!current) throw new Error('Expected the waiting start for the stopped Session');
@@ -209,6 +210,7 @@ describe('a computer says that it cannot start a guest Session', () => {
         expect(await state(other)).toEqual(stillWaiting);
         const reportedMissing = await ask(owner.id, place, refuse({ requestId, requestedAt, sessionId }));
         expect(reportedMissing).toEqual({ v: 1, ok: true });
+        expect(await state(other)).toEqual(stillWaiting);
         expect(await state(current)).toEqual({
             start: 'failed',
             message: 'queued',
