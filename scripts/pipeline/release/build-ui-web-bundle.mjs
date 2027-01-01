@@ -35,6 +35,8 @@ export function resolveUiWebExportEnv({ baseEnv = process.env, channel }) {
     EXPO_UNSTABLE_WEB_MODAL: '1',
     EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL: channel,
     HAPPIER_CONTROLLER_BUILD_ORIGIN: 'official',
+    // The preparation writes the plugin pages here, and the export reads them from here.
+    HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: join(resolveRepoRoot(), 'apps/ui/.expo/hstack/plugin-ui-inputs/inventory.js'),
   });
 }
 
@@ -67,15 +69,12 @@ async function main() {
   let result;
   try {
     if (!skipBuild) {
+      const exportEnv = resolveUiWebExportEnv({ channel });
       // Metro resolves authored workspace exports. Prepare the source plugin-UI
       // byte inventory through the canonical UI owner before exporting.
       await execOrThrow(process.execPath, ['apps/ui/scripts/ensureWorkspacePackagesBuilt.mjs'], {
         cwd: repoRoot,
-        env: {
-          ...process.env,
-          CI: process.env.CI ?? '1',
-          EXPO_UNSTABLE_WEB_MODAL: '1',
-        },
+        env: exportEnv,
       });
 
       const pnpm = resolvePnpmCommand({});
@@ -84,7 +83,7 @@ async function main() {
         [...pnpm.args, '--dir', 'apps/ui', 'exec', 'expo', 'export', '--platform', 'web', '--output-dir', distDir],
         {
           cwd: repoRoot,
-          env: resolveUiWebExportEnv({ channel }),
+          env: exportEnv,
         },
       );
 
