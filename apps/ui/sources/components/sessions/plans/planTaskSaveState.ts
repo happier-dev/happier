@@ -1,18 +1,20 @@
 import type { PieceGroupInput, PiecePictureMark } from '@happier-dev/plugin-ui/presentation';
 
 /** One of the person's own Tasks about the issue a plan's Task is about. */
+import type { ClaimedTask } from '@/components/work/status/useClaimedTaskGroups';
+
 export type PlanTaskChoice = Readonly<{
     task: Readonly<{ ownerAccountId: string; taskId: string }>;
     title: string;
     /** What tells it from the others; missing where it couldn't be read. */
-    facts?: Readonly<{ state: NonNullable<PieceGroupInput['state']>; updatedAt: number; createdAt: number; sessionId?: string }>;
+    facts?: Readonly<{ state: NonNullable<PieceGroupInput['state']>; updatedAt: number; createdAt: number; sessionId?: string; claim?: Pick<ClaimedTask, 'sessionId' | 'readiness'> }>;
 }>;
 
 /** One phase of the job as it would stand. A job without phases has one without a title. */
 export type PlanVersionPhase = Readonly<{
     key: string;
     title: string;
-    tasks: readonly Readonly<{ id: string; title: string; state: PiecePictureMark['state'] }>[];
+    tasks: readonly Readonly<{ id: string; title: string; state: PiecePictureMark['state']; claim?: Pick<ClaimedTask, 'sessionId' | 'readiness'> }>[];
 }>;
 
 /** What using the new version would do to the saved job, in titles this person can read. */
@@ -21,7 +23,7 @@ export type PlanVersionChange = Readonly<{
     addedPhases: readonly string[];
     /** Nobody had begun these. */
     gone: readonly Readonly<{ id: string; title: string }>[];
-    /** Somebody works on these, and none of them changes. */
+    /** Work already begun that the change keeps. */
     goesOn: readonly Readonly<{ id: string; title: string }>[];
     /** Saved Tasks that get another order or phase. */
     rearranged: number;

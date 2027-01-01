@@ -1,6 +1,8 @@
 import { StyleSheet } from 'react-native';
 import { afterEach, expect, it, vi } from 'vitest';
-import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createSessionFixture, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { storage } from '@/sync/domains/state/storage';
+import { t } from '@/text';
 import { PlanTaskChoices } from './PlanTaskChoices';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -37,4 +39,22 @@ it('shows when each was created where two would read the same', async () => {
         { task: task(String(days)), title: 'Same title', facts: { state: 'unstarted' as const, updatedAt: now - DAY, createdAt: now - days * DAY } }))} />);
     const [first, second] = ['3', '5'].map(id => screen.findByTestId(`choice:${id}`)!.props.accessibilityLabel);
     expect(first).not.toBe(second);
+});
+
+it('shows a settled claim as Stopped and changes it when the same Session wakes', async () => {
+    const now = Date.now();
+    const publish = (seq: number, latestTurnStatus: 'completed' | 'in_progress') => {
+        storage.getState().applySessions([createSessionFixture({
+            id: 'claimer', serverId: 'home', seq, updatedAt: now + seq, active: true, activeAt: now + seq,
+            latestTurnStatus, latestTurnStatusObservedAt: now + seq,
+        })]);
+    };
+    await act(async () => publish(1, 'completed'));
+    const screen = await renderScreen(<PlanTaskChoices serverId="home" testID="choice" onChoose={() => {}} choices={[
+        { task: task('saved'), title: 'Saved task', facts: { state: 'started', claim: { sessionId: 'claimer' }, updatedAt: now, createdAt: now } },
+    ]} />);
+    const word = () => screen.findByTestId('choice:saved')!.props.accessibilityLabel;
+    expect(word()).toContain(t('workStatus.pieces.stopped'));
+    await act(async () => publish(2, 'in_progress'));
+    expect(word()).toContain('In progress');
 });

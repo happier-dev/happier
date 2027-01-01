@@ -174,7 +174,8 @@ export function projectSessionWorkTaskPiece(
         ...readTaskPause(address.taskId, state, readiness, accountId),
         ...(worker === undefined ? {} : worker.sessionId === sessionId && worker.runId
             ? { workerRunId: worker.runId }
-            : { workerKeys: [readWorkSessionKey(worker.sessionId)] }),
+            : { workerKeys: [readWorkSessionKey(worker.sessionId)],
+                ...(claim === undefined ? {} : { takenBySessionKey: readWorkSessionKey(claim.sessionId) }) }),
         ...(assigneeSessionId === undefined ? {} : { assignedKey: readWorkSessionKey(assigneeSessionId) }),
         ...(href === undefined ? {} : { href }),
     };

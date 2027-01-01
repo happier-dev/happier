@@ -183,7 +183,7 @@ it.each([
   } finally { await act(async () => { await fixture.dispose(); }); }
 });
 
-it('keeps a claimed piece out of review when its lead Session finishes a turn', async () => {
+it('stops a claimed piece after the Session turn settles and keeps working while helpers run', async () => {
   const scope = { serverId: 'home', accountId: 'owner' };
   const root = { id: 'job', title: 'Job', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, readiness: { ready: true } } as const;
   const taken = (id: string, sessionId: string) => ({ ...root, id, parentId: 'job', state: 'started' as const,
@@ -227,7 +227,7 @@ it('keeps a claimed piece out of review when its lead Session finishes a turn', 
   }); });
   try {
     expect(current!.model!.pieces.map(piece => [piece.ref.entryId, piece.group]))
-      .toEqual([['back', 'working'], ['leads', 'working'], ['away', 'working'], ['held', 'waiting'], ['told', 'stopped'], ['alone', 'stopped']]);
+      .toEqual([['back', 'stopped'], ['leads', 'working'], ['away', 'working'], ['held', 'waiting'], ['told', 'stopped'], ['alone', 'stopped']]);
   } finally { await act(async () => { await fixture.dispose(); }); }
 });
 

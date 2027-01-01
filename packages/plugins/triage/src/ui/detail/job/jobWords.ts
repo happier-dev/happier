@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { PieceGroup, PiecePictureMark } from '@happier-dev/plugin-ui/components';
 import { usePluginTranslation, useSurfaceContext, type TaskStatusCategory } from '@happier-dev/plugin-ui';
+import { describeTriageStoppedTask } from '../agentState.js';
 import { formatTriageDateTime } from '../../triageIntlCache.js';
 import { useTriagePluralCount, type TriagePluralCountV1 } from '../../pluralCount.js';
 import { triageTaskStatusCategoryV1 } from '@happier-dev/triage-protocol/v1';
@@ -126,7 +127,7 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
       waiting: text('plugins.triage.tasks.job.waiting', 'Waiting'),
       ready_for_review: text('plugins.triage.status.readyForReview', 'Ready for review'),
       done: text('plugins.triage.tasks.job.done', 'Done'),
-      stopped: text('plugins.triage.tasks.job.stopped', 'Stopped'),
+      stopped: describeTriageStoppedTask(undefined, text),
       canceled: text('plugins.triage.tasks.job.canceled', 'Canceled'),
     };
     const some: Record<(typeof NOW_ORDER)[number], (value: number) => string> = {

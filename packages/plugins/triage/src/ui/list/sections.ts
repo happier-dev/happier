@@ -20,7 +20,7 @@ import {
 } from '../marks/pinnedRows.js';
 import type { TriageEntryDisplayTextV1 } from '../window/entryDisplay.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
-import { readTriageEntryAgentStatusV1, readTriageJobAgentStatusV1, type TriageAgentStateV1, type TriageAgentStatusV1 } from '../detail/agentState.js';
+import { describeTriageStoppedTask, readTriageEntryAgentStatusV1, readTriageJobAgentStatusV1, type TriageAgentStateV1, type TriageAgentStatusV1 } from '../detail/agentState.js';
 import { INTERNAL_TASK_OWNERSHIP_SCOPE_V1, INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { internalTaskStateV1 } from '../../internalTasks/source.js';
 import { indexTriagePersonalTaskOrderV1, type InternalTaskListProjection } from '../../internalTasks/listProjection.js';
@@ -340,7 +340,7 @@ export function planTriageListItemsV1(input: Readonly<{
     if (input.tasks?.isGroupTask?.(row.key) === true
       || task.statusLabel !== internalTaskStateV1('started').nativeLabel) return { row, task };
     const attempt = input.readStartedTaskGroup?.(row.key, task.readiness);
-    const stoppedWord = attempt === 'stopped' ? agentStatesOf(row.key)[0]?.workerStopWord : undefined;
+    const stoppedWord = attempt === 'stopped' ? describeTriageStoppedTask(agentStatesOf(row.key)[0]?.workerStopWord, input.display?.text) : undefined;
     return { row, task: stoppedWord === undefined ? task : Object.freeze({ ...task, stoppedWord }) };
   };
   const items: TriageListItemV1[] = input.pins.filter((pin) => {

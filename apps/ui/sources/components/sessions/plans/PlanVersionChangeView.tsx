@@ -6,6 +6,7 @@ import { HappierPressable, PieceMark, PiecePicture, type PiecePictureGroup, type
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { useWorkTheme } from '@/components/work/workTheme';
+import { useClaimedTaskGroups } from '@/components/work/status/useClaimedTaskGroups';
 import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -36,6 +37,7 @@ function groupOf({ key, title, tasks }: PlanVersionPhase, several: boolean): Pie
 /** What the new version of a plan does to its saved job, laid over the job itself. */
 export function PlanVersionChangeView(props: Readonly<{
     change: PlanVersionChange;
+    serverId: string | null;
     onOpenTask: (taskId: string) => void;
     renderNewTaskAgent: (taskId: string) => React.ReactNode;
     testID: string;
@@ -43,9 +45,19 @@ export function PlanVersionChangeView(props: Readonly<{
     const styles = stylesheet;
     const theme = useWorkTheme();
     const { change, onOpenTask, testID } = props;
-    const { picture } = change;
+    const claims = React.useMemo(() => change.picture.flatMap(phase => phase.tasks.flatMap(({ id, claim }) =>
+        claim ? [{ id, ...claim }] : [])), [change.picture]);
+    const live = useClaimedTaskGroups(props.serverId, claims);
+    const picture = React.useMemo(() => change.picture.map(phase => ({
+        ...phase, tasks: phase.tasks.map(task => {
+            const group = task.claim ? live.get(task.id) : undefined;
+            return group === undefined ? task : { ...task, state: group };
+        }),
+    })), [change.picture, live]);
     const groups = React.useMemo(() => picture.map(phase => groupOf(phase, picture.length > 1)), [picture]);
     const tasks = React.useMemo(() => new Map(picture.flatMap(phase => phase.tasks.map(task => [task.id, task] as const))), [picture]);
+    const stopped = change.goesOn.filter(({ id }) => tasks.get(id)?.state === 'stopped').length;
+    const allStopped = stopped > 0 && stopped === change.goesOn.length;
     const describe = React.useCallback((key: string) => {
         const task = tasks.get(key)!;
         return { title: task.title, state: task.state === 'new' ? t('session.planOutput.versionMarkNew')
@@ -66,8 +78,9 @@ export function PlanVersionChangeView(props: Readonly<{
                     note={change.addedPhases.length === 0 && phases.size === 1 && only ? t('session.planOutput.versionAllIn', { name: only }) : undefined} />
                 <Part mark="gone" title={t('session.planOutput.versionGone', { count: change.gone.length })} tasks={change.gone} testID={`${testID}-gone`}
                     note={t('session.planOutput.versionNotBegun')} onOpen={onOpenTask} />
-                <Part mark="working" title={t('session.planOutput.versionStays', { count: change.goesOn.length })} tasks={change.goesOn} testID={`${testID}-stays`}
-                    note={t('session.planOutput.versionKept', { count: change.goesOn.length })} onOpen={onOpenTask} shown={SHOWN} />
+                <Part mark={allStopped ? 'stopped' : 'working'} title={t('session.planOutput.versionStays', { count: change.goesOn.length })}
+                    tasks={change.goesOn} testID={`${testID}-stays`} onOpen={onOpenTask} shown={SHOWN}
+                    note={allStopped ? describePieceGroup('stopped') : stopped === 0 ? t('session.planOutput.versionKept', { count: change.goesOn.length }) : undefined} />
             </View>
             {change.rearranged > 0 ? <Text style={styles.quiet}>{t('session.planOutput.versionRearranged', { count: change.rearranged })}</Text> : null}
         </View>

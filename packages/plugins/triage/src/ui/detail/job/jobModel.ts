@@ -7,7 +7,7 @@ import { internalTaskBlockerRef, internalTaskRef, internalTaskSessionLinks, orde
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
 
 type Task = TaskList['todos'][number];
-export type TriageJobActivity = Readonly<Pick<PieceGroupInput, 'running' | 'questionWaiting' | 'lastAttempt' | 'held'>>;
+export type TriageJobActivity = Readonly<Pick<PieceGroupInput, 'running' | 'questionWaiting' | 'lastAttempt' | 'held' | 'atRest'>>;
 export type TriageJobWait = Readonly<{ kind: 'outside'; ref: TriageEntryRefV1 }> | Readonly<{ kind: 'unreadable' }>;
 export type TriageJobTask = Readonly<{
   key: string;

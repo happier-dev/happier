@@ -1,4 +1,5 @@
 import type { InternalTaskListOutput, InternalTaskPlanCreateInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { readTodoClaimedSessionIdV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { resolvePieceGroup } from '@happier-dev/plugin-ui/presentation';
 
 import type { PlanVersionPhase } from './planTaskSaveState';
@@ -41,8 +42,10 @@ export function projectPlanVersionPicture(input: Readonly<{
         if (todo.group) continue;
         let parent = todo.parentId === undefined ? undefined : parents.get(todo.parentId);
         while (parent && !parent.group) parent = parent.parentId === undefined ? undefined : parents.get(parent.parentId);
+        const sessionId = todo.state === 'started' && !gone.has(todo.id) ? readTodoClaimedSessionIdV1(todo) : undefined;
         phase(parent?.id ?? '', parent?.title ?? '').tasks.push({ id: todo.id, title: todo.title,
-            state: gone.has(todo.id) ? 'gone' : resolvePieceGroup(todo) ?? 'waiting' });
+            state: gone.has(todo.id) ? 'gone' : resolvePieceGroup(todo) ?? 'waiting',
+            ...(sessionId === undefined ? {} : { claim: { sessionId, readiness: todo.readiness } }) });
     }
     const milestones = plan.milestones ?? [];
     const savedPhase = new Map([...phases.values()].map(({ key, title }) => [title, key]));

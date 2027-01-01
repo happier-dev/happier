@@ -6762,7 +6762,7 @@ describe.each([
     });
 });
 
-it('keeps the saved status on the Task page after its Session settles without returning', async () => {
+it('shows the stopped mark beside the saved status and keeps the held Task controls', async () => {
     const graph = await graphFixture();
     try {
         startGraphTaskWithPi(graph, 'old');
@@ -6772,6 +6772,16 @@ it('keeps the saved status on the Task page after its Session settles without re
         await expect(page.queryByRole('button', { name: 'Mark as done' })).resolves.toBeUndefined();
         await pressGraphButton(page, 'Change status, In progress');
         await expect(page.getByRole('menuitemradio', { name: 'In progress', state: { checked: true } })).resolves.toBeDefined();
+        await vi.waitFor(() => {
+            const properties = document.querySelector(`[data-testid="${TRIAGE_TASK_PROPERTIES_TEST_ID_V1}"]`);
+            expect(properties?.textContent).toContain('Stopped');
+        });
+        await expect(page.findByRole('button', { name: 'Open Pi work' })).resolves.toBeDefined();
+        await expect(page.findByRole('button', { name: 'Hand over…' })).resolves.toBeDefined();
+        await pressGraphButton(page, 'More actions');
+        await vi.waitFor(() => expect(document.querySelectorAll('[role="menuitem"]').length).toBeGreaterThan(0));
+        const controls = [...(await page.queryAllByRole('button')), ...(await page.queryAllByRole('menuitem'))];
+        expect(controls.some(control => control.name?.startsWith('Start'))).toBe(false);
         expect(graph.readStored('old').state).toBe('started');
     } finally { await graph.kit.dispose(); }
 });

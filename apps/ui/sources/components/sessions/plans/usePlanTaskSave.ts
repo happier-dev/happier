@@ -10,6 +10,7 @@ import {
     type InternalTaskPlanCreateInputSchema,
 } from '@happier-dev/protocol/actions/internalTaskActions';
 import { ActionInputIssueSchema } from '@happier-dev/protocol/actions/executor/actionInputValidation';
+import { readTodoClaimedSessionIdV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { INTERNAL_TASK_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { buildTriageEntryPageV1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
@@ -244,10 +245,12 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             return choices.map(choice => {
                 const todo = todos.get(JSON.stringify([choice.task.ownerAccountId, choice.task.taskId]));
                 if (!todo) return choice;
+                const claimed = todo.state === 'started' && !todo.group ? readTodoClaimedSessionIdV1(todo) : undefined;
                 const sessionId = todo.attemptBinding?.sessionId ?? todo.lastReturned?.by.sessionId
                     ?? (todo.assignee?.kind === 'session' ? todo.assignee.sessionId : undefined);
                 return { ...choice, facts: { state: todo.state, updatedAt: todo.updatedAt, createdAt: todo.createdAt,
-                    ...(sessionId === undefined ? {} : { sessionId }) } };
+                    ...(sessionId === undefined ? {} : { sessionId }),
+                    ...(claimed === undefined ? {} : { claim: { sessionId: claimed, readiness: todo.readiness } }) } };
             });
         } catch {
             // Their titles still let the person choose.

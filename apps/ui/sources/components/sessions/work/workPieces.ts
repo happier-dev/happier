@@ -43,6 +43,7 @@ export type WorkPieceSource = Readonly<{
     sourceUnavailable?: WorkPieceUnavailableSource;
     workerKeys?: readonly string[];
     workerRunId?: string;
+    takenBySessionKey?: string;
     /** Given to this worker, who has not taken it: a name on the piece that says nothing about its state. */
     assignedKey?: string;
     savedFrom?: Exclude<WorkPieceRef, { kind: 'task' }>;
@@ -152,16 +153,19 @@ const UNREAD_STATES: ReadonlySet<string> = new Set(['unread', 'finished_unseen']
 const isHeldWorker = (worker: WorkItem) => worker.stalled === true || worker.cause?.waits === true;
 
 /** What everybody on a piece says about it together: a question first, then work, then whether its workers are waiting or ended. */
-function readWorkersFacts(workers: readonly WorkItem[]): Pick<PieceGroupInput, 'questionWaiting' | 'running' | 'held' | 'lastAttempt'> {
+function readWorkersFacts(workers: readonly WorkItem[], takenBySessionKey?: string): Pick<PieceGroupInput, 'questionWaiting' | 'running' | 'held' | 'lastAttempt' | 'atRest'> {
     const inputs = workers.map(readWorkItemGroupInput);
     if (inputs.some(({ questionWaiting }) => questionWaiting)) return { questionWaiting: true };
     // Work words a usage limit that goes on by itself as a wait; for the piece it is the same limit.
     const facts = workers.map((worker) => isHeldWorker(worker) ? { held: true } : readPieceAgentFacts({
-        state: worker.usageLimit?.state === 'waiting' ? 'usage_limited' : worker.status.state, bucket: worker.status.bucket }));
+        state: worker.usageLimit?.state === 'waiting' ? 'usage_limited' : worker.status.state, bucket: worker.status.bucket,
+        settled: worker.key === takenBySessionKey ? worker.settled : undefined,
+    }));
     if (facts.some(({ running }) => running)) return { running: true };
     const attempts = inputs.flatMap(({ lastAttempt }) => lastAttempt ?? []);
     if (facts.some(({ held }) => held)) return { held: true };
-    return attempts.length === 0 ? {} : { lastAttempt: attempts.includes('failed') ? 'failed' : 'stopped' };
+    if (attempts.length > 0) return { lastAttempt: attempts.includes('failed') ? 'failed' : 'stopped' };
+    return { atRest: facts.some(({ atRest }, index) => atRest && workers[index]?.key === takenBySessionKey) };
 }
 
 /** Join only exact owner refs and admitted WorkItem keys. A saved Task inherits its explicit origin's assignments. */
@@ -219,7 +223,7 @@ export function projectWorkPieces(
             || (source.classification.state === undefined && group === 'waiting');
         const currentGroup = followsWorkers && finishedWorkers === workers.length ? 'done'
             : followsWorkers || followsStartedWork
-                ? resolvePieceGroup({ ...readWorkersFacts(workers), ...source.classification }) ?? group
+                ? resolvePieceGroup({ ...readWorkersFacts(workers, source.takenBySessionKey), ...source.classification }) ?? group
                 : group;
         const cause = readWorkersCause(currentGroup, workers, source.ref.kind === 'workflow_item' || origin?.ref.kind === 'workflow_item');
         const sourceUnavailable = source.sourceUnavailable ?? origin?.sourceUnavailable;

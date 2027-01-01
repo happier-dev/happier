@@ -157,7 +157,7 @@ export function useDiscussionWork(input: WorkTarget & Readonly<{ demanded?: bool
             const claimed = typeof claimedSessionId === 'string' ? admittedSessions.get(claimedSessionId) ?? null : claimedSessionId;
             const lead = savedJobLeadSessionId === undefined ? undefined : admittedSessions.get(savedJobLeadSessionId) ?? null;
             const statusSessionAddress = selectTodoStatusSessionsV1(claimed, () => sessions, hasEarlierWork, lead)[0]?.address ?? null;
-            return { ...task, resultKept: resultKept[index] === true, sessions, statusSessionAddress };
+            return { ...task, resultKept: resultKept[index] === true, sessions, statusSessionAddress, ...(claimed ? { claimedSessionId: claimed.address.sessionId } : {}) };
         });
     }, [addresses, linked.tasks, resultKept, titles]);
     return { tasks, status: linked.status, workflowRuns: enabled && discussion ? managedRuns.runs : [], managedRuns };

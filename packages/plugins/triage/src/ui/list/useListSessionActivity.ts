@@ -103,7 +103,7 @@ export function selectAgentState(state: SessionStateV1): AgentStateWithTaskFacts
     operational: state.operational,
     workStatus: { bucket: state.workStatus.bucket, tone: state.workStatus.tone },
     ...(workerStopWord === undefined ? {} : { workerStopWord }),
-    pieceFacts: readPieceAgentFacts(state.workStatus),
+    pieceFacts: readPieceAgentFacts({ ...state.workStatus, settled: state.settled }),
     ...(state.agent === undefined ? {} : { agent: state.agent }),
     ...(state.taskClaimFacts === undefined ? {} : { taskClaimFacts: state.taskClaimFacts }),
   };
@@ -119,8 +119,7 @@ export function readTriageStartedTaskGroup(
   return resolvePieceGroup({
     state: 'started',
     readiness,
-    held: taker.pieceFacts.held,
-    running: taker.pieceFacts.running,
+    ...taker.pieceFacts,
     questionWaiting: taker.taskClaimFacts?.questionPending === true
       || taker.operational === 'permission_required' || taker.operational === 'action_required',
     lastAttempt: failed ? 'failed' : stopped ? 'stopped' : undefined,
@@ -573,9 +572,10 @@ export function useTriageListSessionActivityV1(input: Readonly<{
     previousAgentStates.current = byEntry;
     return byEntry;
   }, [statusSessionIds, sessions]);
-  const readStartedTaskGroup = useCallback((key: string, readiness: PieceGroupInput['readiness']) =>
-    readTriageStartedTaskGroup(taskStatusFacts.get(key)?.takenBySessionId === undefined ? undefined : agentStates.get(key)?.[0], readiness),
-  [agentStates, taskStatusFacts]);
+  const readStartedTaskGroup = useCallback((key: string, readiness: PieceGroupInput['readiness']) => {
+    const takenBy = taskStatusFacts.get(key)?.takenBySessionId;
+    return readTriageStartedTaskGroup(takenBy === undefined ? undefined : sessions.get(takenBy)?.state ?? undefined, readiness);
+  }, [sessions, taskStatusFacts]);
   // Failed enumeration cannot establish that any listed row has a link. Only
   // known linked Sessions can have unreadable activity; empty rows stay quiet.
   const unavailable = currentRead.linkedReadFailed || displayedSessionIds.some((id) => {

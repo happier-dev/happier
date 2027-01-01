@@ -359,12 +359,27 @@ it.each(['none', 'transcript', 'metadata'] as const)('reads the newest offer thr
 
 it('changes nothing and says who began when the job moved on while the person was reading', async () => {
     const { home, saved, screen, words } = await openChange();
-    home.begin(saved.tasks[1]!.taskId);
+    home.finish(saved.tasks[0]!.taskId);
+    home.begin(saved.tasks[1]!.taskId, 'reviewer');
     await pressTestInstanceAsync(screen.findByTestId('plan-change-use')!);
     await vi.waitFor(() => expect(screen.findByTestId('plan-change-note')).toBeTruthy());
     expect(words()).toContain('Nothing was changed yet');
     expect(words()).toContain('“Review” began while you were looking');
-    expect(words()).toContain('Somebody works on it, and it doesn’t change');
+    const working = t('session.planOutput.versionKept', { count: 1 });
+    expect(words()).toContain(working);
+    const now = Date.now();
+    const publish = (seq: number, latestTurnStatus: 'completed' | 'in_progress') => {
+        storage.getState().applySessions([createSessionFixture({
+            id: 'reviewer', serverId: home.offer.serverId!, seq, updatedAt: now + seq, active: true, activeAt: now + seq,
+            latestTurnStatus, latestTurnStatusObservedAt: now + seq,
+        })]);
+    };
+    await act(async () => publish(1, 'completed'));
+    expect(words()).toContain(t('session.planOutput.versionStays', { count: 1 }));
+    expect(words()).toContain(t('workStatus.pieces.stopped'));
+    expect(words()).not.toContain(working);
+    await act(async () => publish(2, 'in_progress'));
+    expect(words()).toContain(working);
     expect(home.taskIds()).toContain(saved.tasks[1]!.taskId);
     expect(screen.findByTestId('plan-change-use')).toBeTruthy();
 });

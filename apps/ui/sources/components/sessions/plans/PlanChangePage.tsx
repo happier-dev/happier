@@ -109,7 +109,7 @@ function PlanChange({ sessionId, serverId, source, plan }: PlanChangePageProps &
             ] : undefined}
         >
             {choosing ? <PlanTaskSave flat state={state} count={plan.tasks.length} testID="plan-change-state" {...planTaskChoiceProps(save, serverId, 'plan-change-state')} /> : null}
-            {change ? <PlanVersionChangeView change={change} onOpenTask={openTask} renderNewTaskAgent={renderNewTaskAgent} testID="plan-change" />
+            {change ? <PlanVersionChangeView change={change} serverId={serverId} onOpenTask={openTask} renderNewTaskAgent={renderNewTaskAgent} testID="plan-change" />
                 : state.kind === 'unsaved' && save.known ? <View style={styles.unread}>
                     <Text style={styles.words}>{t('session.planOutput.changesUnavailable')}</Text>
                     <RoundButton testID="plan-change-again" size="small" display="secondary" title={t('common.retry')} action={compare} />

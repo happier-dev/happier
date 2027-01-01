@@ -146,10 +146,20 @@ export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = f
         batches, chatWrites, chatRows, chatLookups,
         discuss: (id: string) => { discussionTaskId = id; },
         /** Somebody starts it somewhere else. */
-        begin: (id: string) => {
+        begin: (id: string, sessionId?: string) => {
             const row = rows.get(`todo.${id}`)!;
             const envelope = readPlain(row);
-            rows.set(row.key, { ...row, version: row.version + 1, value: encodePlain({ ...envelope, v: { ...envelope.v, state: 'started' } }) });
+            const claim = sessionId === undefined ? {} : { claimedAt: 2, attemptBinding: { sessionId } };
+            rows.set(row.key, { ...row, version: row.version + 1, value: encodePlain({ ...envelope,
+                v: { ...envelope.v, state: 'started', ...claim },
+            }) });
+        },
+        finish: (id: string) => {
+            const row = rows.get(`todo.${id}`)!;
+            const envelope = readPlain(row);
+            rows.set(row.key, { ...row, version: row.version + 1, value: encodePlain({ ...envelope,
+                v: { ...envelope.v, state: 'completed', done: true },
+            }) });
         },
         editTitle: (id: string, title: string) => {
             const row = rows.get(`todo.${id}`)!;

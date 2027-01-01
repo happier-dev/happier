@@ -1,7 +1,12 @@
+import type { PluginTranslate } from '@happier-dev/plugin-ui';
 import type { SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 
 export function readTriageTaskWorkerStopWord(state: SessionStateV1): string | undefined {
   return state.workStatus.state === 'stopped' ? state.workStatus.word : state.archivedStopWord;
+}
+
+export function describeTriageStoppedTask(word: string | undefined, text?: PluginTranslate): string {
+  return word ?? text?.('plugins.triage.tasks.job.stopped', 'Stopped') ?? 'Stopped';
 }
 
 /** Only the host facts used by row status and grouping; detail labels remain full Session consumers. */

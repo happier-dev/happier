@@ -12,22 +12,28 @@ export type PieceGroupInput = Readonly<{
   lastAttempt?: 'stopped' | 'failed';
   /** Whoever took it really waits: for a usage limit, a place, or because it is paused or blocked. */
   held?: boolean;
+  /** The current Session claimant is at rest. The Task is still taken. */
+  atRest?: boolean;
 }>;
 
 /** What the agent on a piece says about it. Nothing where its state isn't known, so a missing answer never counts as a result. */
-export type PieceAgentFacts = Readonly<Pick<PieceGroupInput, 'running' | 'held'>>;
+export type PieceAgentFacts = Readonly<Pick<PieceGroupInput, 'running' | 'held' | 'atRest'>>;
 
 const HELD_STATES: ReadonlySet<string> = new Set(['usage_limited', 'waiting_for_startup_lock', 'waiting_for_capacity', 'queued', 'paused', 'blocked']);
 
 /** Live activity for the piece an agent took. The Task's return owns its review state. */
-export function readPieceAgentFacts(status: Readonly<{ state: string; bucket: string }>): PieceAgentFacts {
+export function readPieceAgentFacts(status: Readonly<{ state: string; bucket: string; settled?: boolean }>): PieceAgentFacts {
   if (HELD_STATES.has(status.state)) return { held: true };
   if (status.bucket === 'working') return { running: true };
+  if (status.state === 'stopped' || status.settled === true && (status.bucket === 'finished'
+    || status.state === 'ready' || status.state === 'unread' || status.state === 'mentioned')) {
+    return { atRest: true };
+  }
   return {};
 }
 
 export function resolvePieceGroup(input: PieceGroupInput): PieceGroup | null {
-  const { state, readiness, running, questionWaiting, lastAttempt, held } = input;
+  const { state, readiness, running, questionWaiting, lastAttempt, held, atRest } = input;
   if (readiness?.ready === false && readiness.reason === 'task_group') return null;
   if (state === 'canceled') return 'canceled';
   if (questionWaiting) return 'needs_you';
@@ -38,7 +44,7 @@ export function resolvePieceGroup(input: PieceGroupInput): PieceGroup | null {
   if (state === 'unstarted' && readiness?.ready === true) return 'can_start';
   if (state === 'started') {
     if (held || readiness?.ready === false && (readiness.reason === 'on_hold' || readiness.reason === 'blocker_not_terminal')) return 'waiting';
-    return 'working';
+    return atRest ? 'stopped' : 'working';
   }
   return 'waiting';
 }

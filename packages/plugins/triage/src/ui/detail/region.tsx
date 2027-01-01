@@ -161,7 +161,7 @@ import { TriageLinkedSessions, TriageLinkedSessionsAttention } from './linkedSes
 import { TriageDetailWholeBody, TriageSessionPanel } from './sessionPanel.js';
 import { TRIAGE_FOOT_ROOM_STYLE_V1, TriageDetailPageLeadProvider, TriageDetailPanelMount, TriageDetailTabbedBody, type TriageDetailActionsNavigationV1, type TriageDetailSourceMountV1, type TriageDetailTabSelectionV1 } from './body.js';
 import { TriageAgentStep, TriagePermissionCard, type TriageAgentEntryV1 } from './storyRail.js';
-import { describeTriageAgentStatusV1, readTriageTaskWorkerStopWord } from './agentState.js';
+import { describeTriageAgentStatusV1, describeTriageStoppedTask, readTriageTaskWorkerStopWord } from './agentState.js';
 import { readTriageActivityNextV1, readTriageActivitySessionEventsV1, TriageActivityNext } from './activityAgent.js';
 import { readTriageSessionTitle } from './sessionTitle.js';
 import { TriageFixPullRequests } from './fixPullRequests.js';
@@ -2722,7 +2722,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // story holds a second copy of its state.
   return (
     <TriageEditTaskScope key={`task-fields:${selected === null ? 'unavailable' : deriveTriageDetailMountInstanceKey(row.entryRef, selected.sourceInstanceId)}`}
-      stoppedWord={startedTaskGroup === 'stopped' && liveSession.state !== null ? readTriageTaskWorkerStopWord(liveSession.state) : undefined}
+      stoppedWord={startedTaskGroup === 'stopped' && liveSession.state !== null ? describeTriageStoppedTask(readTriageTaskWorkerStopWord(liveSession.state), text) : undefined}
       taskFields={taskFields}
       taskVersion={taskVersion}
       {...(!canWriteTask || personTaskRef === null || display === null || actionPresentation === null || selected === null ? {} : {

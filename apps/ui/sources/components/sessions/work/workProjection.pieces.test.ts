@@ -264,6 +264,16 @@ describe('outside selections in the lead’s Work', () => {
         expect(read([...issues, unrelated, saved('completed')], settled).summary.ready).toEqual({ done: 3, total: 4 });
     });
 
+    it('shows a taken Task as stopped after its Session settles and working when it wakes', () => {
+        const rows: readonly [string, PluginWorkItemV1][] = [['saved', {
+            title: 'Test the till', category: 'started', linkedSessions: [],
+            task: { address: { ownerAccountId: 'owner', taskId: 'saved' }, state: 'started',
+                claim: { sessionId: 'active' } },
+        }]];
+        expect(read(rows, settled).pieces[0]?.group).toBe('stopped');
+        expect(read(rows, working).pieces[0]?.group).toBe('working');
+    });
+
     it('saves the worker title and preserves the exact issue address when the tracker cannot be opened', () => {
         const [id, issue] = trackerEntry('8', 'issue', null, true);
         const projection = read([[id, { ...issue, title: 'Issue', source: { tracker: 'GitHub', unavailable: true } }]]);

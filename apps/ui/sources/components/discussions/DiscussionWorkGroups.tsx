@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import { readDiscussionReturnedTask, readDiscussionReturnedTaskWords } from '@happier-dev/protocol/discussions/content';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { buildTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
 import { resolvePieceGroup } from '@happier-dev/plugin-ui/presentation';
 import { firstMarkdownProse } from '@happier-dev/protocol/messages/markdownPlainText';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -18,6 +19,7 @@ import { Typography } from '@/constants/Typography';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import { useClaimedTaskGroups } from '@/components/work/status/useClaimedTaskGroups';
 import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
 import { describeWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
@@ -67,6 +69,9 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
     const agentIds = useSessionDisplayNameProjections(
         React.useMemo(() => workers.filter(address => address !== null), [workers]), useDiscussionSessionAgentIdProjection());
     const agentOf = (index: number) => workers[index] ? agentIds[workers.slice(0, index).filter(address => address !== null).length] ?? null : null;
+    const claims = React.useMemo(() => work.tasks.flatMap(task => task.state === 'started' && task.claimedSessionId
+        ? [{ id: buildTriageEntryRouteSegmentV1(task.entry), sessionId: task.claimedSessionId }] : []), [work.tasks]);
+    const taskGroups = useClaimedTaskGroups(serverId, claims);
     const methods = useDiscussionSavedWorkflows({
         discussion: React.useMemo(() => ({ serverId, discussionId }), [serverId, discussionId]),
         accountLifetime: props.accountLifetime, open: props.open,
@@ -84,7 +89,7 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
         {linked > 0 || work.status === 'unavailable' || methodsFailed ? <ItemGroup titleRole="label" titleStyle={titleStyle} title={t('session.collaboration.discussion.work.linked')}>
             {work.tasks.map((task, index) => {
                 const canOpen = Boolean(props.resolveTaskSource(task.entry)?.href);
-                const group = resolvePieceGroup(task);
+                const group = taskGroups.get(buildTriageEntryRouteSegmentV1(task.entry)) ?? resolvePieceGroup(task);
                 const agentId = agentOf(index);
                 const returned = results.some(result => result.entryId === task.entry.entryId);
                 return <Item key={task.entry.entryId} testID={`discussion-details-task-${task.entry.entryId}`} title={task.title} titleLines={2}
