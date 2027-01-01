@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 
 import type { ScmBranchListEntry} from '@happier-dev/protocol/scm/branches';
 import type { ScmStashEntry, ScmWorktreeMergeStatus } from '@happier-dev/protocol/scm';
@@ -8,6 +9,7 @@ import { t } from '@/text';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useItemSubtitleTextStyle } from '@/components/ui/lists/ItemSubtitleText';
 import { StartEllipsisText } from '@/components/ui/text/StartEllipsisText';
+import { Text } from '@/components/ui/text/Text';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { formatExactCount } from '@/components/ui/navigation/tabBadge/tabBadgeModel';
 import { formatScmTimelineWhen } from '@/scm/history/historyPresentation';
@@ -17,6 +19,17 @@ import { renderWorktreePatchMergeBadge } from '../worktrees/WorktreePatchMergeBa
 
 function WorktreePathSubtitle({ path }: Readonly<{ path: string }>) {
     return <StartEllipsisText style={useItemSubtitleTextStyle()}>{path}</StartEllipsisText>;
+}
+
+/** The merged mark under the row's own line: beside it, the pill takes half the menu and crushes the text. */
+function WorktreeMergedSubtitle({ badge, children }: Readonly<{ badge: React.ReactElement; children: React.ReactNode }>) {
+    const style = useItemSubtitleTextStyle();
+    return (
+        <View style={{ gap: 4 }}>
+            {typeof children === 'string' ? <Text style={style}>{children}</Text> : children}
+            <View style={{ flexDirection: 'row' }}>{badge}</View>
+        </View>
+    );
 }
 
 export type RepoWorktreeRow = Readonly<{
@@ -98,28 +111,37 @@ export function buildWorkspaceScmBranchPopoverItems(input: Readonly<{
 
     if (input.canLaunchWorktreeSession && input.worktreeRows.length > 0) {
         for (const worktree of input.worktreeRows) {
+            const mergeBadge = renderWorktreePatchMergeBadge(worktree);
             if (input.canOpenWorktree !== false) {
                 const title = worktree.branch ?? worktree.path;
+                const path = <WorktreePathSubtitle path={formatPathRelativeToHome(worktree.path, input.homeDir)} />;
                 worktreeItems.push({
                     id: `worktree:open:${worktree.path}`,
                     title,
                     subtitle: worktree.path,
-                    subtitleNode: <WorktreePathSubtitle path={formatPathRelativeToHome(worktree.path, input.homeDir)} />,
+                    subtitleNode: mergeBadge ? <WorktreeMergedSubtitle badge={mergeBadge}>{path}</WorktreeMergedSubtitle> : path,
                     accessibilityLabel: worktree.branch ? `${worktree.branch}, ${worktree.path}` : worktree.path,
                     category: t('sessionGitBranches.category.worktrees'),
                     left: glyph('git-branch'),
-                    right: renderWorktreePatchMergeBadge(worktree),
                     disabled: worktree.isCurrent === true,
                     checked: worktree.isCurrent === true,
                 });
             }
 
             if (input.canCreateWorktrees && worktree.isCurrent !== true && worktree.isMain !== true) {
+                const subtitle = waitsForMachine ?? t('files.branchMenu.worktrees.removeSubtitle', { target: worktree.branch ?? worktree.path });
                 worktreeItems.push({
                     id: `worktree:remove:${worktree.path}`,
                     title: t('files.branchMenu.worktrees.removeTitle'),
-                    subtitle: waitsForMachine ?? t('files.branchMenu.worktrees.removeSubtitle', { target: worktree.branch ?? worktree.path }),
+                    subtitle,
                     category: t('sessionGitBranches.category.worktrees'),
+                    // Without an Open row, this is the only row that can say the branch was merged.
+                    ...(input.canOpenWorktree === false && mergeBadge
+                        ? {
+                            subtitleNode: <WorktreeMergedSubtitle badge={mergeBadge}>{subtitle}</WorktreeMergedSubtitle>,
+                            accessibilityLabel: `${t('files.branchMenu.worktrees.removeTitle')}. ${subtitle}`,
+                        }
+                        : {}),
                     disabled: !input.hasMachineTarget,
                 });
             }

@@ -15,6 +15,7 @@ const fetchBranchesForMachinePathMock = vi.hoisted(() => vi.fn<(input: unknown) 
 const machineScmBranchCheckoutMock = vi.hoisted(() => vi.fn<(machineId: string, request: unknown, options?: unknown) => Promise<unknown>>(async () => ({ success: true })));
 const machineScmBranchCreateMock = vi.hoisted(() => vi.fn<(machineId: string, request: unknown, options?: unknown) => Promise<unknown>>(async () => ({ success: true })));
 const machineScmRemotePublishMock = vi.hoisted(() => vi.fn<(machineId: string, request: unknown) => Promise<unknown>>(async (_machineId, _request) => ({ success: true })));
+const runMachineScmRpcMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<unknown>>());
 const modalConfirmMock = vi.hoisted(() => vi.fn(async () => false));
 
 vi.mock('react-native', async () => {
@@ -80,6 +81,7 @@ vi.mock('@/sync/ops/scm/machineScm', () => ({
     machineScmBranchCheckout: (machineId: string, request: unknown, options?: unknown) => machineScmBranchCheckoutMock(machineId, request, options),
     machineScmBranchCreate: (machineId: string, request: unknown, options?: unknown) => machineScmBranchCreateMock(machineId, request, options),
     machineScmRemotePublish: (machineId: string, request: unknown) => machineScmRemotePublishMock(machineId, request),
+    runMachineScmRpc: (...args: unknown[]) => runMachineScmRpcMock(...args),
 }));
 
 function buildSnapshot() {
@@ -151,6 +153,8 @@ describe('WorkspaceSourceControlBranchMenu worktrees', () => {
         machineScmBranchCreateMock.mockClear();
         machineScmRemotePublishMock.mockClear();
         modalConfirmMock.mockClear();
+        runMachineScmRpcMock.mockReset();
+        runMachineScmRpcMock.mockResolvedValue({ success: true, worktrees: [] });
         readCachedBranchesForMachinePathMock.mockReturnValue([]);
         fetchBranchesForMachinePathMock.mockResolvedValue([]);
     });
@@ -288,6 +292,38 @@ describe('WorkspaceSourceControlBranchMenu worktrees', () => {
         });
 
         expect(onSelectRootPath).toHaveBeenCalledWith('/repo/.worktrees/feature-auth');
+    });
+
+    it.each([
+        { opens: true, row: 'worktree:open' },
+        { opens: false, row: 'worktree:remove' },
+    ])('says on the $row row that a sibling was already merged, once the menu is open', async ({ opens, row }) => {
+        runMachineScmRpcMock.mockResolvedValue({ success: true, worktrees: [
+            { path: '/repo/.worktrees/squashed', mergeStatus: 'merged_patch_id' },
+        ] });
+        const base = buildSnapshot();
+        const snapshot = { ...base, repo: { ...base.repo, worktrees: [
+            ...base.repo.worktrees,
+            { path: '/repo/.worktrees/squashed', branch: 'squashed', isCurrent: false },
+            { path: '/repo/.worktrees/gone', branch: 'gone', isCurrent: false, isPrunable: true },
+        ] } };
+        const { WorkspaceSourceControlBranchMenu } = await import('./WorkspaceSourceControlBranchMenu');
+        const screen = await renderScreen(<WorkspaceSourceControlBranchMenu
+            serverId="server-1" machineId="machine-1" rootPath="/repo" currentBranch="main" snapshot={snapshot as any}
+            onRefreshSnapshot={vi.fn(async () => {})} {...(opens ? { onSelectWorkspacePath: vi.fn() } : {})} />);
+        expect(runMachineScmRpcMock).not.toHaveBeenCalled();
+        await openWorktreesTab(screen);
+        expect(runMachineScmRpcMock.mock.calls.map(call => call[2])).toEqual([
+            { cwd: '/repo', worktreePaths: ['/repo/.worktrees/feature-auth', '/repo/.worktrees/squashed'] },
+        ]);
+        const marked: string[] = [];
+        for (const item of flattenResultItems(screen.tree.findByType('SelectableMenuResults' as never))) {
+            const subtitle = (item as { subtitleNode?: React.ReactElement }).subtitleNode;
+            if (!subtitle) continue;
+            const line = await renderScreen(subtitle);
+            if (line.findHostByTestId('workspace-worktree-merged-patch-id:/repo/.worktrees/squashed')) marked.push(item.id);
+        }
+        expect(marked).toEqual([`${row}:/repo/.worktrees/squashed`]);
     });
 
     it('keeps worktree management but omits Open when the Project cannot select another folder', async () => {

@@ -10,7 +10,6 @@ import { repoScmWorktreeService } from '@/scm/repository/repoScmWorktreeService'
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { runSessionScmMutation, type RunSessionScmMutationResult, type ScmMutationCall, type ScmMutationResponse } from '@/scm/operations/runSessionScmMutation';
 import { selectScmChangedFileCount } from '@/scm/scmStatusFiles';
-import { mergeWorktreesEnrichmentIntoSnapshot, scmRepositoryService } from '@/scm/scmRepositoryService';
 import { scmStatusSync } from '@/scm/scmStatusSync';
 import { sessionScmBranchCheckout, sessionScmBranchCreate, sessionScmStashCreate } from '@/sync/ops';
 import { storage, useSetting } from '@/sync/domains/state/storage';
@@ -28,7 +27,7 @@ import {
     buildWorkspaceScmBranchPopoverItems,
     GIT_BRANCH_MENU_ITEM_IDS,
 } from '@/components/workspaces/scm/branches/buildWorkspaceScmBranchPopoverItems';
-import { filterVisibleRepoWorktreeRows } from '@/components/workspaces/scm/worktrees/filterVisibleRepoWorktreeRows';
+import { useRepoWorktreeRows } from '@/components/workspaces/scm/worktrees/useRepoWorktreeRows';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { formatWorktreeIncludeSummary } from '@/components/workspaces/scm/worktrees/worktreeIncludePresentation';
 import { WorkspaceScmBranchPopover, type WorkspaceScmBranchPopoverProps } from '@/components/workspaces/scm/branches/WorkspaceScmBranchPopover';
@@ -123,39 +122,10 @@ export function GitBranchButton(props: GitBranchButtonProps): React.ReactElement
         refreshKey: `${currentBranch ?? ''}\u0000${snapshot?.stashCount ?? 0}`,
     });
 
-    const worktreeList = snapshot?.repo.worktrees;
-    const machineId = machineTarget?.machineId;
-    const worktreeEnrichmentRequest = React.useMemo(() => {
-        if (!open || !machineId || !targetServerId || !repoPath || !worktreeList) return null;
-        const worktreePaths = filterVisibleRepoWorktreeRows(worktreeList)
-            .filter(worktree => worktree.isCurrent !== true)
-            .map(worktree => worktree.path);
-        return worktreePaths.length > 0 ? { serverId: targetServerId, machineId, path: repoPath, worktreePaths } : null;
-    }, [machineId, open, repoPath, targetServerId, worktreeList]);
-    const [worktreeEnrichment, setWorktreeEnrichment] = React.useState<{
-        request: NonNullable<typeof worktreeEnrichmentRequest>;
-        entries: NonNullable<Awaited<ReturnType<typeof scmRepositoryService.fetchWorktreesEnrichment>>>;
-    } | null>(null);
-
-    React.useEffect(() => {
-        if (!worktreeEnrichmentRequest) return;
-        let cancelled = false;
-        void scmRepositoryService.fetchWorktreesEnrichment(worktreeEnrichmentRequest).then(entries => {
-            if (!cancelled && entries) setWorktreeEnrichment({ request: worktreeEnrichmentRequest, entries });
-        });
-        return () => { cancelled = true; };
-    }, [worktreeEnrichmentRequest]);
-
-    const worktreeRows = React.useMemo(() => {
-        const worktrees = snapshot && worktreeEnrichment?.request === worktreeEnrichmentRequest
-            ? mergeWorktreesEnrichmentIntoSnapshot(snapshot, worktreeEnrichment.entries).repo.worktrees
-            : worktreeList;
-        return filterVisibleRepoWorktreeRows(worktrees ?? []).sort((left, right) => {
-            if (left.isCurrent === true && right.isCurrent !== true) return -1;
-            if (left.isCurrent !== true && right.isCurrent === true) return 1;
-            return (left.branch ?? left.path).localeCompare(right.branch ?? right.path);
-        });
-    }, [snapshot, worktreeEnrichment, worktreeEnrichmentRequest, worktreeList]);
+    const worktreeRows = useRepoWorktreeRows({
+        snapshot, open, serverId: targetServerId, path: repoPath,
+        machineId: targetServerId ? machineTarget?.machineId ?? null : null,
+    });
 
     const openNewSessionForDirectory = React.useCallback((directory: string, preparedLifetime?: ActiveServerAccountScopeLifetime) => {
         const lifetime = preparedLifetime ?? captureActiveServerAccountScopeLifetime();

@@ -6,8 +6,7 @@ import { repoScmBranchService } from '@/scm/repository/repoScmBranchService';
 import { repoScmWorktreeService } from '@/scm/repository/repoScmWorktreeService';
 import { useRepoScmBranchList } from '@/scm/repository/useRepoScmBranchList';
 import { buildWorkspaceScmBranchPopoverItems } from '@/components/workspaces/scm/branches/buildWorkspaceScmBranchPopoverItems';
-import { filterVisibleRepoWorktreeRows } from '@/components/workspaces/scm/worktrees/filterVisibleRepoWorktreeRows';
-import { sortRepoWorktreeRows } from '@/components/workspaces/scm/worktrees/sortRepoWorktreeRows';
+import { useRepoWorktreeRows } from '@/components/workspaces/scm/worktrees/useRepoWorktreeRows';
 import {
     hasUncommittedChanges,
     isBranchStashAlreadyExistsError,
@@ -73,10 +72,10 @@ export function WorkspaceSourceControlBranchMenu(props: WorkspaceSourceControlBr
     });
     const [includeRemotes, setIncludeRemotes] = React.useState(false);
 
-    const worktreeRows = React.useMemo(() => {
-        const worktrees = snapshot?.repo.worktrees ?? [];
-        return sortRepoWorktreeRows(filterVisibleRepoWorktreeRows(worktrees));
-    }, [snapshot?.repo.worktrees]);
+    const worktreeRows = useRepoWorktreeRows({
+        snapshot, open, serverId, path: props.rootPath,
+        machineId: canLaunchWorktreeSession ? props.machineId : null,
+    });
 
     const selectWorkspacePath = React.useCallback((path: string) => {
         props.onSelectWorkspacePath?.(path);
