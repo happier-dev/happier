@@ -190,7 +190,8 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         adapter: { async start({ streamId, offerFrame, nowMs }) {
             offerFrame({ v: 1, streamId, sequence: 1, timestampMs: nowMs(), payloadKind: 'image_keyframe',
                 payloadEncoding: 'binary_base64', payloadBase64: 'AQID', payloadSizeBytes: 3 });
-            return { ok: true, session: { stop() {} } };
+            liveCaptures++;
+            return { ok: true, session: { stop() { liveCaptures--; } } };
         } } });
     let provider: ComputerProviderIdV1 = 'cua';
     const routes = createComputerRoutes({ machineId: SOURCE_MACHINE, registry, executablePath: '/managed/provider',
@@ -206,19 +207,26 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         return other;
     };
     let clips = 0;
+    let liveCaptures = 0;
+    let beforeEncoder = Promise.resolve();
+    let encoderEntered: (() => void) | undefined;
     const makeRecorder = (machineId: string) => createComputerRecording({ machineId, registry, options: {
         workingDirectory: directory, readTransferLifecycle: () => transfers,
-        encoderFactory: Object.assign(async () => ({
-            appendFrame() {},
-            async finish() {
-                const path = join(directory, `encoded-${++clips}.mp4`);
-                const bytes = clips === 1 ? mp4HeaderFixture : Buffer.concat([mp4HeaderFixture, Buffer.from([clips])]);
-                await writeFile(path, bytes);
-                return { source: { kind: 'local-file' as const, path, mimeType: 'video/mp4' as const },
-                    byteSize: bytes.length, cleanup: () => rm(path, { force: true }) };
-            },
-            async discard() {},
-        }), { resolveOutputMimeType: async () => 'video/mp4' as const }),
+        encoderFactory: Object.assign(async () => {
+            encoderEntered?.();
+            await beforeEncoder;
+            return {
+                appendFrame() {},
+                async finish() {
+                    const path = join(directory, `encoded-${++clips}.mp4`);
+                    const bytes = clips === 1 ? mp4HeaderFixture : Buffer.concat([mp4HeaderFixture, Buffer.from([clips])]);
+                    await writeFile(path, bytes);
+                    return { source: { kind: 'local-file' as const, path, mimeType: 'video/mp4' as const },
+                        byteSize: bytes.length, cleanup: () => rm(path, { force: true }) };
+                },
+                async discard() {},
+            };
+        }, { resolveOutputMimeType: async () => 'video/mp4' as const }),
     } });
     const recorder = makeRecorder(SOURCE_MACHINE);
     const machineStops: string[] = [];
@@ -553,6 +561,22 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         },
         /** What the Machine holds: the clip, and whether it still records. */
         recorded: () => recorder.service.listRecordingsForView({ sourceId: source.sourceId }),
+        liveCaptures: () => liveCaptures,
+        takeControlAtPublication() {
+            const unsubscribe = recorder.service.subscribeStorageChanges((_failure, id) => {
+                if (recorder.service.getRecordingStatus(id)?.status !== 'recording') return;
+                unsubscribe();
+                void source.inputControl.takeOver();
+            });
+            onTestFinished(unsubscribe);
+        },
+        holdEncoderStart() {
+            const entered = createDeferred<void>();
+            const release = createDeferred<void>();
+            encoderEntered = () => entered.resolve(undefined);
+            beforeEncoder = release.promise;
+            return { entered: entered.promise, release: () => release.resolve(undefined) };
+        },
         recordingStopped(recordingId: string) {
             const stopped = createDeferred<NonNullable<ReturnType<typeof feature.readComputerRecording>>>();
             const unsubscribe = feature.subscribeComputerControlResult(() => {
@@ -1792,6 +1816,43 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         release();
         expect(await starting).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
         await expectFinishedAndShown();
+    });
+
+    it('stops after hang-up when takeover lands as the Machine publishes the recording', async () => {
+        await begin();
+        const encoder = held.holdEncoderStart();
+        const starting = held.startsRecording();
+        try {
+            await encoder.entered;
+            held.takeControlAtPublication();
+            held.hangUp();
+        } finally {
+            encoder.release();
+        }
+        expect(await starting).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
+        await vi.waitFor(() => expect({ live: held.liveCaptures(), statuses: held.recorded().map(recording => recording.status) })
+            .toEqual({ live: 0, statuses: ['finalized'] }));
+        await expectFinishedAndShown();
+        expect(held.machineStops).toEqual([held.shown()?.recordingId]);
+    });
+
+    it('hangs up during a spoken Stop without sending a second Stop', async () => {
+        await begin();
+        const recordingId = idOf(await held.startsRecording());
+        const answer = held.holdStopAnswer();
+        const stopping = held.saysStop();
+        try {
+            await answer.received;
+            held.hangUp();
+            await new Promise<void>(resolve => setImmediate(resolve));
+        } finally {
+            answer.release();
+        }
+        await stopping;
+        await expectFinishedAndShown();
+        expect(held.liveCaptures()).toBe(0);
+        expect(held.machineStops).toEqual([]);
+        expect(held.shown()?.recordingId).toBe(recordingId);
     });
 
     it('answers with its id once the person approved it, so Voice can send it', async () => {

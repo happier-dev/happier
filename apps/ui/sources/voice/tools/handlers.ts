@@ -577,6 +577,8 @@ export function createVoiceToolHandlers(
       const requestId = resolveVoiceActionRequestId(ctx);
       const decisionTurn = { ledger: resolveDecisionLedger(), personTurnSeq: ctx?.personTurnSeq };
       const share = held.computer;
+      const stopsRecording = actionId === COMPUTER_RECORDING_ACTION_IDS_V1.stop;
+      const recording = stopsRecording ? feature.readComputerRecording(share ?? null) : null;
       const runComputer = (id: ComputerVoiceShareActionId, operands: Readonly<Record<string, unknown>>, refresh = false) => {
         const recordingStart = id === COMPUTER_RECORDING_ACTION_IDS_V1.start;
         const actionRequestId = requestId && refresh ? deriveActionChildRequestIdV1({
@@ -584,11 +586,15 @@ export function createVoiceToolHandlers(
         }) : requestId ?? (recordingStart ? randomUUID() : undefined);
         const run = (callSignal: AbortSignal | undefined, ask?: AskVoiceApproval, onAnswered = () => {}) =>
           feature.executeComputerAction(id, operands, scope, async (boundOperands, { account, machineId, signal }) => {
-            const result = await executeSpokenAction(invocationExecute, id, boundOperands, {
+            const dispatch = (dispatchSignal?: AbortSignal) => executeSpokenAction(invocationExecute, id, boundOperands, {
               surface: 'voice', voiceActionTransport: 'mounted_client', authority: 'account_automation',
               defaultSessionId: null, serverId: account.serverId, expectedAccountId: account.accountId,
-              externalActionTarget: { kind: 'machine', machineId }, actionRequestId, ...(ask && recordingStart ? {} : { signal }),
+              externalActionTarget: { kind: 'machine', machineId }, actionRequestId, signal: dispatchSignal,
             }, ctx?.turnOrigin, deps.playHostText, decisionTurn);
+            // Once sent, Stop belongs to the recording. A departing share joins its answer.
+            const result = id === COMPUTER_RECORDING_ACTION_IDS_V1.stop && recording && share
+              ? await feature.joinComputerRecordingStop(share, recording, dispatch)
+              : await dispatch(ask && recordingStart ? undefined : signal);
             if (!ask || !share || !actionRequestId) return result;
             // A start that was sent is always followed to its answer: a call that ended meanwhile still has a recording to stop.
             const [{ settleAskedAction }, { readSpokenApprovalQuestion }] = await Promise.all([
@@ -618,8 +624,6 @@ export function createVoiceToolHandlers(
             } })
           : run(ctx?.signal).then(settleInput);
       };
-      const stopsRecording = actionId === COMPUTER_RECORDING_ACTION_IDS_V1.stop;
-      const recording = stopsRecording ? feature.readComputerRecording(share ?? null) : null;
       if (stopsRecording && !recording) {
         return format({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' });
       }

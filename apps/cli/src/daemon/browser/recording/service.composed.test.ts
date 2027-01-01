@@ -453,10 +453,13 @@ describe('browser recording daemon service', () => {
     });
     const starting = service.startRecording({ ...confidentialStartInput, recordingId: 'canceled_start' });
     await entered.promise;
-    await service.cancelRecording({ recordingId: 'canceled_start', reason: 'user_canceled' });
+    const cancel = service.cancelRecording({ recordingId: 'canceled_start', reason: 'user_canceled' }).then(
+      result => result.status, () => 'shutdown failed',
+    );
     const hold = control.beginConfidentialityHold().then(() => true, () => false);
     release.resolve();
-    expect(await starting).toMatchObject({ status: 'unavailable' });
+    expect(await starting).toMatchObject({ status: 'unavailable', reason: { code: 'browser_recording_policy_denied' } });
+    expect(await cancel).toBe(completion === 'known' ? 'canceled' : 'shutdown failed');
     expect(await hold).toBe(completion === 'known');
     expect(capturing).toBe(completion === 'failed');
   });

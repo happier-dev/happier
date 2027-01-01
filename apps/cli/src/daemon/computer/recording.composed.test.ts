@@ -29,17 +29,22 @@ vi.mock('node:child_process', async importOriginal => {
 afterEach(() => { vi.restoreAllMocks(); });
 
 async function setup(encoder: 'available' | 'unavailable' | 'failed' | 'stop-failed' = 'available',
-  beforeEncoderFinish: () => Promise<void> = async () => {}, singleFrame = false, failSave = false) {
+  beforeEncoderFinish: () => Promise<void> = async () => {}, singleFrame = false, failSave = false,
+  holdEncoder?: (path: string) => Promise<void>) {
   const directory = await mkdtemp(join(tmpdir(), 'happier-computer-recording-'));
   const transfers = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
   const binary = encoder === 'unavailable' ? null : await writeH264EncoderProbeFixture(directory);
   const registry = createMachineLiveStreamCaptureRegistry();
   const source = createComputerCaptureSource({ sessionId: 'session', target, executablePath: '/managed/cua-driver' });
+  let liveCaptures = 0;
+  let captureStops = 0;
+  let encoderKills = 0;
   registry.register({ sourceId: source.sourceId, streamFamily: 'screen', computer: source,
     adapter: singleFrame ? { start: async input => {
       input.offerFrame({ v: 1, streamId: input.streamId, sequence: 1, timestampMs: input.nowMs(),
         payloadKind: 'image_keyframe', payloadEncoding: 'binary_base64', payloadBase64: 'AQID', payloadSizeBytes: 3 });
-      return { ok: true, session: { stop() {} } };
+      liveCaptures++;
+      return { ok: true, session: { stop() { liveCaptures--; captureStops++; } } };
     } } : source.adapter,
     capabilities: { v: 1, sourceId: source.sourceId, sourceKind: 'screen', supportedCodecs: ['image.frame.v1'],
       inputMode: 'shared', sidebands: [], health: { status: 'available' } } });
@@ -59,11 +64,13 @@ async function setup(encoder: 'available' | 'unavailable' | 'failed' | 'stop-fai
       const stdin = new Writable({ write(_chunk, _encoding, callback) { encodedFrames++; callback(); },
         final(callback) { void beforeEncoderFinish().then(() => writeFile(args.at(-1)!, mp4HeaderFixture))
           .then(() => { callback(); child.emit('close', encoder === 'stop-failed' ? 1 : 0, null); }, callback); } });
-      queueMicrotask(() => {
+      const spawn = () => {
         if (encoder === 'failed') { child.emit('error', new Error('synthetic launch failure')); child.emit('close', -2, null); }
         else child.emit('spawn');
-      });
-      return Object.assign(child, { stdin, kill: () => { child.emit('close', null, 'SIGKILL'); return true; } });
+      };
+      if (holdEncoder) void holdEncoder(args.at(-1)!).then(spawn);
+      else queueMicrotask(spawn);
+      return Object.assign(child, { stdin, kill: () => { encoderKills++; child.emit('close', null, 'SIGKILL'); return true; } });
     } });
   const routes = createComputerRoutes({ machineId: 'machine', registry, executablePath: '/managed/cua-driver', defaultDisplayId: target.displayId,
     recording: { workingDirectory: directory, encoderFactory,
@@ -81,11 +88,89 @@ async function setup(encoder: 'available' | 'unavailable' | 'failed' | 'stop-fai
     { machineId: 'machine', sourceId: source.sourceId, ...input }, agent
       ? { ...context, authority: 'account_automation', surface: 'agent', bypassApprovals: true } : context);
   return { routes, source, registry, encoderFactory, commits, directory, invoke, executor, runtimeActionExecute, transfers, frames: () => encodedFrames,
+    captureCounts: () => ({ liveCaptures, captureStops, encoderKills }),
     exitEncoder: () => encoderProcess?.emit('close', 1, null),
     async close() { await transfers.stop(); await routes.dispose(); await rm(directory, { recursive: true, force: true }); } };
 }
 
 describe('Computer recording through the real Action entry', () => {
+  it.each(['takeover', 'handback', 'cancel', 'stop', 'view close', 'hold', 'surface close', 'committed'] as const)(
+    'settles a held encoder start on %s without losing its stop handle', async interruption => {
+      const entered = Promise.withResolvers<string>();
+      const release = Promise.withResolvers<void>();
+      const fixture = await setup('available', undefined, true, false, async path => {
+        await writeFile(path, mp4HeaderFixture);
+        entered.resolve(path);
+        await release.promise;
+      });
+      const { source, registry, encoderFactory, directory } = fixture;
+      const owner = createComputerRecording({ machineId: 'machine', registry, options: {
+        encoderFactory, workingDirectory: directory, commitAttachment: async () => {},
+      } });
+      const { service } = owner;
+      const control = source.inputControl;
+      const starting = owner.start({ machineId: 'machine', sourceId: source.sourceId, retentionClass: 'preSend',
+        mediaTarget: { sessionId: 'session', messageLocalId: 'interrupted-start' } }, source);
+      try {
+        const path = await entered.promise;
+        const recordingId = service.getActiveRecordingForView(source)!.recordingId;
+        if (interruption === 'committed') {
+          const unsubscribe = service.subscribeStorageChanges(() => {
+            if (service.getRecordingStatus(recordingId)?.status === 'recording') void control.takeOver();
+          });
+          release.resolve();
+          const answer = await starting;
+          unsubscribe();
+          expect(answer).toMatchObject({ status: 'started', recording: { recordingId } });
+          expect(fixture.captureCounts()).toEqual({ liveCaptures: 1, captureStops: 0, encoderKills: 0 });
+          expect(await service.stopRecording({ recordingId })).toMatchObject({ status: 'finalized', recording: { recordingId } });
+          expect(fixture.captureCounts()).toEqual({ liveCaptures: 0, captureStops: 1, encoderKills: 0 });
+        } else {
+          let retirement: Promise<unknown> | undefined;
+          if (interruption === 'takeover' || interruption === 'handback') {
+            await control.takeOver();
+            if (interruption === 'handback') expect(control.handBack()).toBe(true);
+          } else if (interruption === 'cancel') {
+            retirement = service.cancelRecording({ recordingId, reason: 'user_canceled' });
+          } else if (interruption === 'stop') {
+            retirement = service.stopRecording({ recordingId });
+          } else if (interruption === 'view close') {
+            retirement = owner.closeSource(source.sourceId);
+          } else if (interruption === 'hold') {
+            retirement = control.beginConfidentialityHold();
+          } else {
+            retirement = control.close();
+          }
+          let settled = false;
+          void retirement?.then(() => { settled = true; });
+          await new Promise<void>(resolve => setImmediate(resolve));
+          const retiredBeforeCaptureSettled = settled;
+          release.resolve();
+          const answer = await starting;
+          await retirement;
+          const fileRemains = await stat(path).then(() => true, error => {
+            if (error.code !== 'ENOENT') throw error;
+            return false;
+          });
+          expect({ ...fixture.captureCounts(), fileRemains, retiredBeforeCaptureSettled }).toEqual({
+            liveCaptures: 0, captureStops: 1, encoderKills: 1, fileRemains: false,
+            retiredBeforeCaptureSettled: false,
+          });
+          expect(answer).toMatchObject({ status: 'unavailable', reason: {
+            code: interruption === 'cancel' || interruption === 'stop' || interruption === 'view close'
+              ? 'browser_recording_not_active' : 'browser_recording_policy_denied',
+          } });
+          expect(service.getActiveRecordingForView(source)).toBeNull();
+        }
+      } finally {
+        release.resolve();
+        await starting.catch(() => undefined);
+        await service.dispose();
+        await fixture.close();
+      }
+    },
+  );
+
   it('updates an already-open Computer viewer when the Agent starts and stops recording', async () => {
     const fixture = await setup();
     const statuses: Record<string, unknown>[] = [];

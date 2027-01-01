@@ -148,6 +148,8 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     readComputerRecording(selection?: VoiceVisualComputerBinding | null): ComputerRecordingSessionV1 | null;
     /** The person's own Stop, also pressed for them once nobody is left who asked for this recording. */
     stopComputerRecording(selection: VoiceVisualComputerBinding, recording: ComputerRecordingSessionV1): Promise<void>;
+    joinComputerRecordingStop(selection: VoiceVisualComputerBinding, recording: ComputerRecordingSessionV1,
+        dispatch: () => Promise<ActionExecuteResult>): Promise<ActionExecuteResult>;
     browserWatch: Readonly<{
         read(selection: VoiceVisualSelection): VoiceVisualWatchState | null;
         isActive(selection: VoiceVisualSelection): boolean;
@@ -934,13 +936,24 @@ export async function registerVoiceVisualFeature(
         computerRecording = next;
         for (const listener of computerControlListeners) listener();
     };
+    const recordingStops = new Map<string, Promise<ActionExecuteResult>>();
+    const joinComputerRecordingStop: RegisteredVoiceVisualFeature['joinComputerRecordingStop'] = (selection, recording, dispatch) => {
+        const { serverId, accountId } = selection.accountScope;
+        const key = JSON.stringify([serverId, accountId, recording.machineId, recording.sourceId, recording.recordingId]);
+        const pending = recordingStops.get(key);
+        if (pending) return pending;
+        const result = Promise.resolve().then(dispatch).finally(() => { recordingStops.delete(key); });
+        recordingStops.set(key, result);
+        return result;
+    };
     const stopComputerRecording: RegisteredVoiceVisualFeature['stopComputerRecording'] = async (selection, targetRecording) => {
         const { serverId, accountId } = selection.accountScope;
         const { machineId, sourceId, recordingId } = targetRecording;
-        const result = await executeSharedComputerAction(recordingIds.stop, { machineId, sourceId, recordingId }, {
-            surface: 'ui', authority: 'present_user', defaultSessionId: null, serverId, runtimeAccountId: accountId, expectedAccountId: accountId,
-            externalActionTarget: { kind: 'machine', machineId },
-        });
+        const result = await joinComputerRecordingStop(selection, targetRecording, () =>
+            executeSharedComputerAction(recordingIds.stop, { machineId, sourceId, recordingId }, {
+                surface: 'ui', authority: 'present_user', defaultSessionId: null, serverId, runtimeAccountId: accountId, expectedAccountId: accountId,
+                externalActionTarget: { kind: 'machine', machineId },
+            }));
         if (!result.ok) {
             return presentBrowserRecordingActionFailure('stop', result, () =>
                 fireAndForget(stopComputerRecording(selection, targetRecording), { tag: 'VoiceComputer.recording.stop' }));
@@ -1101,6 +1114,7 @@ export async function registerVoiceVisualFeature(
         readComputerRecording: selection => computerRecording
             && (selection === undefined || isSharedRecording(computerRecording, selection)) ? computerRecording : null,
         stopComputerRecording,
+        joinComputerRecordingStop,
         readSharedContext(mode) {
             const textOnly = mode === 'text_only';
             const draw = textOnly ? '' : ` ${buildPictureDrawingGuidance()}`;
