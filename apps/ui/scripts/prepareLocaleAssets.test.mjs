@@ -471,3 +471,84 @@ test('native locale packs exclude protocol schema runtime and zod closures', asy
     assert.equal(typeof module.exports.bundle.host.workflows.problem.preExecution.selectionUnavailable, 'string');
     assert.ok(module.exports.bundle.host.workflows.problem.preExecution.selectionUnavailable.length > 0);
 });
+
+test('locale preparation prunes sibling languages from shared multi-locale tables while preserving target and English fallback', async t => {
+    const fixture = await createTempFixture(t, { prefix: 'happier-locale-prune-' });
+    const uiPackageDir = fixture.path('apps/ui');
+    const put = async (path, contents) => { await mkdir(dirname(path), { recursive: true }); await writeFile(path, contents); };
+    await put(fixture.path('package.json'), '{"private":true,"type":"module"}');
+    await put(join(uiPackageDir, 'package.json'), '{"name":"@fixture/ui","type":"module"}');
+    await put(join(uiPackageDir, 'sources/text/_all.ts'),
+        "export const DEFAULT_LANGUAGE = 'en';\nexport const SUPPORTED_LANGUAGE_CODES = ['en', 'fr', 'de', 'zh-Hans', 'zh-Hant'];");
+    await put(join(uiPackageDir, 'sources/text/translations/sharedFeatureTranslations.ts'), `
+const defaultRequesterLabel = 'DEFAULT_REQUESTER_SENTINEL';
+const frCopy = {
+    title: 'FR_SHARED_KEEP_SENTINEL',
+    greet: ({ label = defaultRequesterLabel } = {}) => label,
+};
+const deCopy = {
+    title: 'DE_SHARED_PRUNE_SENTINEL',
+    greet: ({ label = defaultRequesterLabel } = {}) => label,
+};
+const zhHansCopy = { title: 'ZHHANS_SHARED_SENTINEL' };
+const zhHantCopy = { title: 'ZHHANT_SHARED_SENTINEL' };
+export const languageDisplayNames = {
+    en: 'English',
+    fr: 'Français',
+    de: 'Deutsch',
+};
+export const sharedFeatureTranslations = {
+    en: { title: 'EN_FALLBACK_KEEP_SENTINEL', onlyEnglish: 'EN_ONLY_SENTINEL' },
+    fr: frCopy,
+    de: deCopy /* comment before comma */,
+    'zh-Hans': zhHansCopy,
+    'zh-Hant': zhHantCopy,
+};
+`);
+    await put(join(uiPackageDir, 'sources/text/translations/fr.ts'),
+        "import { languageDisplayNames, sharedFeatureTranslations } from './sharedFeatureTranslations';\nexport const fr = { shared: sharedFeatureTranslations.fr, fallback: sharedFeatureTranslations.en.onlyEnglish, names: languageDisplayNames };");
+    await put(join(uiPackageDir, 'sources/text/translations/de.ts'),
+        "import { sharedFeatureTranslations } from './sharedFeatureTranslations';\nexport const de = { shared: sharedFeatureTranslations.de };");
+    await put(join(uiPackageDir, 'sources/text/translations/zh-Hans.ts'),
+        "import { sharedFeatureTranslations } from './sharedFeatureTranslations';\nexport const zhHans = { shared: sharedFeatureTranslations['zh-Hans'] };");
+    await put(join(uiPackageDir, 'sources/text/translations/zh-Hant.ts'),
+        "import { zhHans } from './zh-Hans';\nimport { sharedFeatureTranslations } from './sharedFeatureTranslations';\nexport const zhHant = { base: zhHans.shared.title, own: sharedFeatureTranslations['zh-Hant'].title };");
+    for (const lang of ['fr', 'de', 'zh-Hans', 'zh-Hant']) {
+        await put(join(uiPackageDir, `sources/text/bundledPluginTranslations/${lang}.generated.ts`),
+            'export const BUNDLED_PLUGIN_TRANSLATIONS = {};');
+    }
+    const outputDirectory = fixture.path('locales');
+    const outputPath = fixture.path('candidate.js');
+    const prepared = await prepareLocaleAssets({
+        uiPackageDir,
+        outputDirectory,
+        outputPath,
+        publicationPath: fixture.path('published.js'),
+        projection: 'native',
+    });
+    const map = await readFile(outputPath, 'utf8');
+    const readLocaleSource = async lang => {
+        const escaped = lang.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const match = new RegExp(`"${escaped}": require\\(("(?:[^"\\\\]|\\\\.)*")\\)`, 'u').exec(map);
+        assert.ok(match, `map contains ${lang}`);
+        return await readFile(join(dirname(outputPath), JSON.parse(match[1])), 'utf8');
+    };
+    const frSource = await readLocaleSource('fr');
+    const frMod = { exports: {} };
+    runInNewContext(frSource, { module: frMod, exports: frMod.exports });
+    assert.equal(frMod.exports.bundle.host.shared.title, 'FR_SHARED_KEEP_SENTINEL', 'French keeps French copy');
+    assert.equal(frMod.exports.bundle.host.shared.greet(), 'DEFAULT_REQUESTER_SENTINEL', 'destructured default helper stays alive');
+    assert.equal(frMod.exports.bundle.host.fallback, 'EN_ONLY_SENTINEL', 'missing French text still falls back to English');
+    assert.equal(frMod.exports.bundle.host.names.de, 'Deutsch', 'plain-text language name map stays intact');
+    assert.equal(frSource.includes('DE_SHARED_PRUNE_SENTINEL'), false, 'French excludes German copy');
+    assert.equal(frSource.includes('ZHHANS_SHARED_SENTINEL'), false, 'French excludes zh-Hans copy');
+
+    const zhHantSource = await readLocaleSource('zh-Hant');
+    const zhHantMod = { exports: {} };
+    runInNewContext(zhHantSource, { module: zhHantMod, exports: zhHantMod.exports });
+    assert.equal(zhHantMod.exports.bundle.host.base, 'ZHHANS_SHARED_SENTINEL', 'zh-Hant preserves zh-Hans base');
+    assert.equal(zhHantMod.exports.bundle.host.own, 'ZHHANT_SHARED_SENTINEL', 'zh-Hant preserves zh-Hant own copy');
+    assert.equal(zhHantSource.includes('DE_SHARED_PRUNE_SENTINEL'), false, 'zh-Hant excludes German copy');
+    assert.ok(prepared.inputPaths.some(p => p.endsWith('sharedFeatureTranslations.ts')),
+        'inputPaths retains shared multi-locale source path for cache invalidation');
+});

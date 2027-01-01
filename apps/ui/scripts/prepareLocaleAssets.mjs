@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { access, mkdir, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { hostname } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -9,7 +10,10 @@ import { withJsonOwnerFileLock } from '../../stack/scripts/utils/proc/jsonOwnerF
 import { isPidAlive, observePidLiveness } from '../../stack/scripts/utils/proc/pids.mjs';
 import { SOURCE_UI_ASSET_OUTPUT_PATHS, SOURCE_UI_ASSET_RECORD_FILENAME } from './sourceUiAssetPaths.mjs';
 import localeAssetPaths from './localeAssetPaths.cjs';
+import englishBootCopy from './englishBootCopy.cjs';
 const { localeStorePath, isLocaleBundleName } = localeAssetPaths;
+const requireHere = createRequire(import.meta.url);
+const ts = requireHere('typescript');
 
 async function writeChanged(path, contents) {
     if (await readFile(path, 'utf8').catch(error => { if (error.code !== 'ENOENT') throw error; }) === contents) return;
@@ -264,6 +268,211 @@ export async function prepareLocaleAssets(options = {}) {
     finally { await preparation.close(); }
 }
 
+/**
+ * Prunes sibling-locale branches from multi-locale translation maps using the
+ * same canonical rule as `englishBootCopy.cjs`, keeping `defaultLanguage` (for
+ * English fallback) plus the requested locale(s) (`zh-Hant` also retains `zh-Hans`).
+ * Each shared source file is parsed once and sliced per target locale.
+ */
+function createLocaleSourcePruner({ supportedCodes, defaultLanguage }) {
+    const spellingToCode = new Map();
+    for (const code of supportedCodes) {
+        for (const spelling of englishBootCopy.localeKeySpellings(code)) {
+            spellingToCode.set(spelling, code);
+        }
+    }
+    const excludedBasenames = new Set([...supportedCodes, 'zh-HantOverrides']);
+    const analysisCache = new Map();
+
+    const keyOfProperty = property => {
+        if (ts.isPropertyAssignment(property)) {
+            if (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) return property.name.text;
+        } else if (ts.isShorthandPropertyAssignment(property)) {
+            return property.name.text;
+        }
+        return null;
+    };
+    const isPlainTextNode = node => ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node);
+    const collapseSpans = spans => {
+        const sorted = [...spans].sort((a, b) => (a.start - b.start) || (b.end - a.end));
+        const out = [];
+        let maxEnd = -1;
+        for (const span of sorted) {
+            if (span.start >= maxEnd) {
+                out.push(span);
+                maxEnd = span.end;
+            }
+        }
+        return out;
+    };
+    const analyzeSource = (filePath, src) => {
+        const sf = ts.createSourceFile(filePath, src, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
+        const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, src);
+        const propSpans = [];
+        const visit = node => {
+            if (ts.isObjectLiteralExpression(node)) {
+                const props = node.properties;
+                const english = props.find(prop => keyOfProperty(prop) === defaultLanguage);
+                if (english && !(ts.isPropertyAssignment(english) && isPlainTextNode(english.initializer))) {
+                    const found = [];
+                    for (const prop of props) {
+                        const key = keyOfProperty(prop);
+                        const code = key ? spellingToCode.get(key) : undefined;
+                        if (code && code !== defaultLanguage) {
+                            scanner.setTextPos(prop.end);
+                            const end = scanner.scan() === ts.SyntaxKind.CommaToken ? scanner.getTextPos() : prop.end;
+                            found.push({
+                                code,
+                                start: prop.getStart(sf),
+                                end,
+                            });
+                        }
+                    }
+                    if (found.length > 0) propSpans.push(...found);
+                }
+            }
+            ts.forEachChild(node, visit);
+        };
+        visit(sf);
+        // Index unexported top-level single-declarator `const X = ...;` and `function X(...)`
+        // statements plus their exact AST identifier references so declarations only referenced
+        // by stripped sibling-locale properties (or by other pruned declarations) can be removed
+        // cleanly without regex false positives on comments, strings, types, or property names.
+        const unexportedDecls = new Map();
+        const stmtRefs = [];
+        if (propSpans.length > 0) {
+            const isInsideSpan = (start, end, spans) => spans.some(s => start >= s.start && end <= s.end);
+            const collectRefs = (node, out, skipSpans) => {
+                if (!node) return;
+                if (skipSpans && isInsideSpan(node.getStart(sf), node.end, skipSpans)) return;
+                if (ts.isTypeNode(node) || ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return;
+                if (ts.isIdentifier(node)) {
+                    out.add(node.text);
+                    return;
+                }
+                if (ts.isPropertyAccessExpression(node)) {
+                    collectRefs(node.expression, out, skipSpans);
+                    return;
+                }
+                if (ts.isPropertyAssignment(node)) {
+                    if (ts.isComputedPropertyName(node.name)) collectRefs(node.name.expression, out, skipSpans);
+                    collectRefs(node.initializer, out, skipSpans);
+                    return;
+                }
+                if (ts.isShorthandPropertyAssignment(node)) {
+                    out.add(node.name.text);
+                    if (node.objectAssignmentInitializer) collectRefs(node.objectAssignmentInitializer, out, skipSpans);
+                    return;
+                }
+                if (ts.isBindingElement(node)) {
+                    if (node.propertyName && ts.isComputedPropertyName(node.propertyName)) {
+                        collectRefs(node.propertyName.expression, out, skipSpans);
+                    }
+                    if (ts.isObjectBindingPattern(node.name) || ts.isArrayBindingPattern(node.name)) {
+                        collectRefs(node.name, out, skipSpans);
+                    }
+                    collectRefs(node.initializer, out, skipSpans);
+                    return;
+                }
+                if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
+                    if (ts.isObjectBindingPattern(node.name) || ts.isArrayBindingPattern(node.name)) {
+                        collectRefs(node.name, out, skipSpans);
+                    }
+                    collectRefs(node.initializer, out, skipSpans);
+                    return;
+                }
+                if (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node)) {
+                    for (const param of node.parameters) collectRefs(param, out, skipSpans);
+                    collectRefs(node.body, out, skipSpans);
+                    return;
+                }
+                if (ts.isImportDeclaration(node)) return;
+                ts.forEachChild(node, child => collectRefs(child, out, skipSpans));
+            };
+            for (const stmt of sf.statements) {
+                const start = stmt.getStart(sf);
+                const end = stmt.end;
+                let declName = null;
+                const isExported = stmt.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword);
+                if (!isExported && ts.isVariableStatement(stmt) && stmt.declarationList.declarations.length === 1) {
+                    const decl = stmt.declarationList.declarations[0];
+                    if (ts.isIdentifier(decl.name)) declName = decl.name.text;
+                } else if (!isExported && ts.isFunctionDeclaration(stmt) && stmt.name) {
+                    declName = stmt.name.text;
+                }
+                const entry = { name: declName, start, end, stmt };
+                if (declName) unexportedDecls.set(declName, entry);
+                stmtRefs.push(entry);
+            }
+            return { src, sf, propSpans, unexportedDecls, stmtRefs, collectRefs };
+        }
+        return { src, sf, propSpans, unexportedDecls, stmtRefs, collectRefs: null };
+    };
+
+    const getAnalysis = filePath => {
+        let pending = analysisCache.get(filePath);
+        if (!pending) {
+            pending = readFile(filePath, 'utf8').then(src => analyzeSource(filePath, src));
+            analysisCache.set(filePath, pending);
+        }
+        return pending;
+    };
+
+    return {
+        appliesTo(filePath) {
+            if (!englishBootCopy.appliesTo(filePath)) return false;
+            return !excludedBasenames.has(basename(filePath, '.ts'));
+        },
+        async transform(filePath, keepCodes) {
+            const { src, propSpans, unexportedDecls, stmtRefs, collectRefs } = await getAnalysis(filePath);
+            if (propSpans.length === 0) return src;
+            const keepSet = new Set(keepCodes);
+            const rawDropSpans = [];
+            for (const span of propSpans) {
+                if (!keepSet.has(span.code)) rawDropSpans.push(span);
+            }
+            if (rawDropSpans.length === 0) return src;
+            const dropSpans = collapseSpans(rawDropSpans);
+            const sliceWithout = spans => {
+                let out = '';
+                let pos = 0;
+                for (const span of spans) {
+                    out += src.slice(pos, span.start);
+                    pos = span.end;
+                }
+                return out + src.slice(pos);
+            };
+            const prunedDeclNames = new Set();
+            if (unexportedDecls.size > 0 && collectRefs) {
+                // Only prune declarations that were referenced BEFORE stripping (so initially-unreferenced
+                // declarations match englishBootCopy.cjs behavior and stay untouched).
+                const initialRefs = new Set();
+                for (const entry of stmtRefs) collectRefs(entry.stmt, initialRefs, null);
+                const eligible = new Set([...unexportedDecls.keys()].filter(name => initialRefs.has(name)));
+                for (;;) {
+                    const liveRefs = new Set();
+                    for (const entry of stmtRefs) {
+                        if (entry.name && prunedDeclNames.has(entry.name)) continue;
+                        collectRefs(entry.stmt, liveRefs, dropSpans);
+                    }
+                    let changed = false;
+                    for (const name of eligible) {
+                        if (prunedDeclNames.has(name)) continue;
+                        if (!liveRefs.has(name)) {
+                            prunedDeclNames.add(name);
+                            changed = true;
+                        }
+                    }
+                    if (!changed) break;
+                }
+            }
+            const extraSpans = [...prunedDeclNames].map(name => unexportedDecls.get(name));
+            if (extraSpans.length === 0) return sliceWithout(dropSpans);
+            return sliceWithout(collapseSpans([...dropSpans, ...extraSpans]));
+        },
+    };
+}
+
 async function compileLocaleAssets({ uiPackageDir,
     outputDirectory = localeStorePath(uiPackageDir),
     outputPath = resolve(uiPackageDir, SOURCE_UI_ASSET_OUTPUT_PATHS.locales),
@@ -274,46 +483,63 @@ async function compileLocaleAssets({ uiPackageDir,
     const { build } = await import('esbuild');
     const repoRoot = resolve(uiPackageDir, '../..');
     const languagePath = resolve(uiPackageDir, 'sources/text/_all.ts');
-    const { SUPPORTED_LANGUAGE_CODES } = await import(pathToFileURL(languagePath).href);
+    const { SUPPORTED_LANGUAGE_CODES, DEFAULT_LANGUAGE = 'en' } = await import(pathToFileURL(languagePath).href);
     const sourceOptions = await sourcePluginUiBuildOptions({ repoRoot });
+    const pruner = createLocaleSourcePruner({ supportedCodes: SUPPORTED_LANGUAGE_CODES, defaultLanguage: DEFAULT_LANGUAGE });
     const inputPaths = new Set([fileURLToPath(import.meta.url), fileURLToPath(new URL('./sourceUiAssetPaths.mjs', import.meta.url)),
-        fileURLToPath(new URL('./localeAssetPaths.cjs', import.meta.url)), languagePath]);
+        fileURLToPath(new URL('./localeAssetPaths.cjs', import.meta.url)),
+        fileURLToPath(new URL('./englishBootCopy.cjs', import.meta.url)), languagePath]);
     const assets = { native: [], web: [] };
     const assetPaths = [];
-    const languages = SUPPORTED_LANGUAGE_CODES.filter(language => language !== 'en');
+    const languages = SUPPORTED_LANGUAGE_CODES.filter(language => language !== DEFAULT_LANGUAGE);
     const platforms = projection ? [projection] : ['native', 'web'];
+    const decoder = new TextDecoder();
     for (const platform of platforms) {
-        // Share parsing across languages but keep each bundle independently loadable.
+        // Share parsing across languages while keeping each bundle independently loadable
+        // and pruned to its own language plus English fallback.
         // Web configures its own Zod copy before any translation imports validate schemas.
         const bootstrap = platform === 'web'
             ? `import ${JSON.stringify(fileURLToPath(new URL('../sources/boot/configureZodLocale.ts', import.meta.url)))};\n` : '';
-        const result = await build({
-            entryPoints: languages.map(language => ({ in: 'locale:' + language, out: language })),
-            outdir: outputDirectory, absWorkingDir: uiPackageDir, bundle: true, platform: 'browser',
-            format: platform === 'web' ? 'esm' : 'cjs',
-            target: ['es2020'], minify: true, charset: 'utf8', write: false, metafile: true,
-            plugins: [{ name: 'authored-workspace-source', setup(builder) {
-                builder.onResolve({ filter: /^locale:/ }, args => ({ namespace: 'locale', path: args.path.slice('locale:'.length) }));
-                builder.onLoad({ filter: /.*/, namespace: 'locale' }, ({ path: language }) => {
-                    const host = language === 'zh-Hans' ? 'zhHans' : language === 'zh-Hant' ? 'zhHant' : language;
-                    return {
-                        contents: `${bootstrap}import { ${host} } from './translations/${language}';\nimport { BUNDLED_PLUGIN_TRANSLATIONS } from './bundledPluginTranslations/${language}.generated';\nexport const bundle = { host: ${host}, plugins: BUNDLED_PLUGIN_TRANSLATIONS };`,
-                        loader: 'ts', resolveDir: resolve(uiPackageDir, 'sources/text'),
-                    };
-                });
-                builder.onResolve({ filter: /^@happier-dev\// }, args => {
-                    const path = sourceOptions.resolveSourceImport(args.path);
-                    return path ? { path } : undefined;
-                });
-            } }],
-        });
-        for (const input of Object.keys(result.metafile.inputs)) {
-            if (!input.startsWith('locale:')) inputPaths.add(resolve(uiPackageDir, input));
+        const built = await Promise.all(languages.map(async language => {
+            const keepCodes = language === 'zh-Hant' ? [DEFAULT_LANGUAGE, 'zh-Hant', 'zh-Hans'] : [DEFAULT_LANGUAGE, language];
+            const result = await build({
+                entryPoints: [{ in: 'locale:' + language, out: language }],
+                outdir: outputDirectory, absWorkingDir: uiPackageDir, bundle: true, platform: 'browser',
+                format: platform === 'web' ? 'esm' : 'cjs',
+                target: ['es2020'], minify: true, charset: 'utf8', write: false, metafile: true,
+                plugins: [{ name: 'authored-workspace-source', setup(builder) {
+                    builder.onResolve({ filter: /^locale:/ }, args => ({ namespace: 'locale', path: args.path.slice('locale:'.length) }));
+                    builder.onLoad({ filter: /.*/, namespace: 'locale' }, ({ path: lang }) => {
+                        const host = lang === 'zh-Hans' ? 'zhHans' : lang === 'zh-Hant' ? 'zhHant' : lang;
+                        return {
+                            contents: `${bootstrap}import { ${host} } from './translations/${lang}';\nimport { BUNDLED_PLUGIN_TRANSLATIONS } from './bundledPluginTranslations/${lang}.generated';\nexport const bundle = { host: ${host}, plugins: BUNDLED_PLUGIN_TRANSLATIONS };`,
+                            loader: 'ts', resolveDir: resolve(uiPackageDir, 'sources/text'),
+                        };
+                    });
+                    builder.onLoad({ filter: /[\\/]sources[\\/]text[\\/]translations[\\/][^\\/]+\.ts$/ }, async args => {
+                        if (!pruner.appliesTo(args.path)) return null;
+                        return {
+                            contents: await pruner.transform(args.path, keepCodes),
+                            loader: 'ts',
+                            resolveDir: dirname(args.path),
+                        };
+                    });
+                    builder.onResolve({ filter: /^@happier-dev\// }, args => {
+                        const path = sourceOptions.resolveSourceImport(args.path);
+                        return path ? { path } : undefined;
+                    });
+                } }],
+            });
+            return { language, result };
+        }));
+        const outputs = new Map();
+        for (const { language, result } of built) {
+            for (const input of Object.keys(result.metafile.inputs)) {
+                if (!input.startsWith('locale:')) inputPaths.add(resolve(uiPackageDir, input));
+            }
+            outputs.set(language, result.outputFiles[0].contents);
         }
-        // esbuild caches file.text. Decode one bundle at a time instead of retaining
-        // all decoded translations alongside their UTF-8 bytes.
-        const outputs = new Map(result.outputFiles.map(file => [basename(file.path, '.js'), file.contents]));
-        const decoder = new TextDecoder();
+        // Decode one bundle at a time instead of retaining all decoded translations alongside UTF-8 bytes.
         for (const language of languages) {
             const source = outputs.get(language);
             const digest = createHash('sha256').update(source).digest('hex');
