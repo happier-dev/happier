@@ -349,7 +349,9 @@ it('uses Devin message order when the follow-up prompt is delayed and an old rep
         await core.read();
         expect(core.projected.at(-1)).toMatchObject({ text: 'Current answer' });
         expect(core.terminal).toMatchObject([{ kind: 'turn-complete', turnId: 'second' }]);
-        expect(await session.cancel!({ turnId: 'second', reason: 'user' })).toEqual({ status: 'notRunning' });
+        expect(await session.cancel!({ turnId: 'second', reason: 'user' })).toEqual({
+            status: 'requested', turnId: 'second', outcomeReportedByRuntime: true,
+        });
         expect(sleeps).toEqual([]);
     } finally {
         vi.useRealTimers();

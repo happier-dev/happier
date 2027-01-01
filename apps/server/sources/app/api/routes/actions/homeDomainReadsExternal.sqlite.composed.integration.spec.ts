@@ -627,6 +627,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
         () => exerciseHomeCloudRuntime({ ...devinControl, answerSaveFails: true }), 300_000);
     it('saves and anchors a paged Droid answer after the first save fails',
         () => exerciseHomeCloudRuntime({ ...droidControl, droidAnswerSaveFails: true }), 300_000);
+    it('settles a Droid turn when Factory refuses history after the final answer save fails',
+        () => exerciseHomeCloudRuntime({ ...droidControl, droidAnswerSaveFails: 'refused' }), 300_000);
+    it('settles a Devin turn when Devin refuses history after the final answer save fails',
+        () => exerciseHomeCloudRuntime({ ...devinControl, answerSaveFails: 'refused' }), 300_000);
     for (const scenario of homeCloudRuntimeCases) {
         it(scenario.name, () => exerciseHomeCloudRuntime(scenario), 300_000);
     }
@@ -634,9 +638,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
     async function exerciseHomeCloudRuntime({
         agent, service, environment, origin, refusal, ...delivery
     }: (typeof homeCloudRuntimeCases)[number] | (typeof devinControl & (
-        { control: 'capability' | 'unsupported' | 'abort' | 'terminal stop' } | { answerSaveFails: true }
+        { control: 'capability' | 'unsupported' | 'abort' | 'terminal stop' } | { answerSaveFails: true | 'refused' }
     )) | (typeof droidControl & ({ heldStop: 'two clients' | 'resume' } | { control: 'abort' }
-        | { droidAnswerSaveFails: true }))) {
+        | { droidAnswerSaveFails: true | 'refused' }))) {
         const turnFailuresBefore = classifyCloudTurnFailure.mock.calls.length;
         const startAnswer = 'start' in delivery ? delivery.start : undefined;
         let historyRefusal = startAnswer && 'historyRefusal' in startAnswer ? startAnswer.historyRefusal : undefined;
@@ -654,12 +658,16 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const queuedWorkflowStop = workflowStop === 'waiting' || workflowStop === 'another person' || workflowStop === 'fail-stop waiting';
         const firstFollowUp = 'followUp' in delivery ? delivery.followUp : undefined;
         const replyCase = 'replyCase' in delivery ? delivery.replyCase : undefined;
+        const devinSaveThenRefused = 'answerSaveFails' in delivery && delivery.answerSaveFails === 'refused';
         const answerSaveFails = 'answerSaveFails' in delivery;
         const readsDevinTurn = modelGrant === 'send' || answerSaveFails || replyCase || firstFollowUp || restartingDevin
             || (stopReopen !== undefined && agent === 'devin');
         const heldStop = 'heldStop' in delivery ? delivery.heldStop : undefined;
         const droidAbort = agent === 'droid' && 'control' in delivery && delivery.control === 'abort';
         const droidAnswerSaveFails = 'droidAnswerSaveFails' in delivery;
+        const droidSaveThenRefused = droidAnswerSaveFails && delivery.droidAnswerSaveFails === 'refused';
+        const keptDroidReply = 'The first reply was already saved';
+        let droidHistoryStatus: 403 | 503 | undefined;
         const droidMessageCursors: (string | null)[] = [];
         const readsDroidTurn = droidAnswerSaveFails || restartingDroid || heldStop !== undefined || droidAbort || (stopReopen !== undefined && agent === 'droid');
         const releaseVendorStop = Promise.withResolvers<void>();
@@ -709,8 +717,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return [
                     { id: `prompt-${index + 1}`, role: 'user', createdAt, updatedAt: createdAt,
                         content: [{ type: 'text', text: index === 0 ? 'first prompt' : 'next prompt' }] },
-                    ...(reply === undefined ? [] : [{ id: `droid-reply-${index + 1}`, role: 'assistant', createdAt: createdAt + 1,
-                        updatedAt: createdAt + 1, content: [{ type: 'text', text: reply }] }]),
+                    ...(droidSaveThenRefused && index === 0 ? [{ id: 'droid-reply-kept', role: 'assistant' as const,
+                        createdAt: createdAt + 1, updatedAt: createdAt + 1, content: [{ type: 'text' as const, text: keptDroidReply }] }] : []),
+                    ...(reply === undefined ? [] : [{ id: `droid-reply-${index + 1}`, role: 'assistant', createdAt: createdAt + 2,
+                        updatedAt: createdAt + 2, content: [{ type: 'text', text: reply }] }]),
                     ...(homeRestart === 'droid_without_answer' && droidStatus === 'idle' && index === 0 ? [{ id: 'factory-ended', role: 'user', visibility: 'llm_only',
                         createdAt: 11, updatedAt: 11, content: [{ type: 'text', text: 'Request interrupted by user' }] }] : []),
                 ];
@@ -819,6 +829,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return Response.json({ sessionId: vendorId, computerId: 'factory-computer', status: droidStatus });
             }
             if (readsDroidTurn && url.pathname === vendorPath + '/messages') {
+                if (droidHistoryStatus !== undefined) return new Response(null, { status: droidHistoryStatus });
                 const messages = droidTranscript();
                 if (droidAnswerSaveFails && messages.length > 0) {
                     const cursor = url.searchParams.get('cursor');
@@ -1474,6 +1485,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 await vi.waitFor(async () => expect(await readTurns()).toEqual(['in_progress']), { timeout: 30_000 });
                 await refresh();
                 expect(droidMessageCursors.slice(0, 2)).toEqual([null, '1']);
+                const keptAnswers = await readAnswers();
+                expect(keptAnswers).toHaveLength(droidSaveThenRefused ? 1 : 0);
+                if (droidSaveThenRefused) expect(JSON.stringify(keptAnswers[0].content)).toContain(keptDroidReply);
                 await db.$executeRawUnsafe(`CREATE TRIGGER reject_droid_answer BEFORE INSERT ON "SessionMessage"
                     WHEN NEW."sessionId" = '${sessionId}' AND NEW."localId" = 'droid-reply-1'
                     BEGIN SELECT RAISE(ABORT, 'fixture Droid answer write failed'); END`);
@@ -1483,36 +1497,60 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     droidStatus = 'idle';
                     await refresh({ status: 'unavailable', code: 'target_unavailable' });
                     expect(droidMessageCursors.slice(beforeRefusal)).toEqual(['1']);
-                    expect(await readAnswers()).toEqual([]);
+                    expect(await readAnswers()).toEqual(keptAnswers);
                     expect(await readTurns()).toEqual(['in_progress']);
                 } finally {
                     await db.$executeRawUnsafe('DROP TRIGGER reject_droid_answer');
                 }
 
-                const beforeRetry = droidMessageCursors.length;
-                await refresh();
-                expect(droidMessageCursors.slice(beforeRetry)).toEqual(['1']);
-                await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed']), { timeout: 30_000 });
+                const firstStatus = droidSaveThenRefused ? 'failed' : 'completed';
+                if (droidSaveThenRefused) {
+                    droidHistoryStatus = 403;
+                    const refusal = { status: 'unavailable', code: 'cloud_task_not_allowed' };
+                    await refresh(refusal);
+                    await refresh(refusal);
+                    await vi.waitFor(async () => expect(await readTurns()).toEqual(['failed']));
+                    expect(classifyCloudTurnFailure.mock.calls.slice(turnFailuresBefore).map(([event]) => event.diagnostic?.code))
+                        .toEqual(['cloud_task_not_allowed']);
+                    expect(await readAnswers()).toEqual(keptAnswers);
+                } else {
+                    droidHistoryStatus = 503;
+                    await refresh({ status: 'unavailable', code: 'factory_cloud_http_503' });
+                    expect(await readTurns()).toEqual(['in_progress']);
+                    droidHistoryStatus = undefined;
+                    const beforeRetry = droidMessageCursors.length;
+                    await refresh();
+                    expect(droidMessageCursors.slice(beforeRetry)).toEqual(['1']);
+                    await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed']), { timeout: 30_000 });
+                }
 
+                droidHistoryStatus = undefined;
                 droidStatus = 'running';
                 await send('next prompt');
-                await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed', 'in_progress']), { timeout: 30_000 });
+                await vi.waitFor(async () => expect(await readTurns()).toEqual([firstStatus, 'in_progress']), { timeout: 30_000 });
                 droidSays('Answer to the next prompt');
                 droidStatus = 'idle';
                 await refresh();
-                await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed', 'completed']), { timeout: 30_000 });
+                await vi.waitFor(async () => expect(await readTurns()).toEqual([firstStatus, 'completed']), { timeout: 30_000 });
                 await refresh();
 
                 const answers = await readAnswers();
-                expect(answers.map(answer => answer.localId)).toEqual(['droid-reply-1', 'droid-reply-2']);
-                expect(JSON.stringify(answers[0].content)).toContain('Answer to the first prompt');
-                expect(JSON.stringify(answers[1].content)).toContain('Answer to the next prompt');
+                expect(answers.map(answer => answer.localId)).toEqual([
+                    ...(droidSaveThenRefused ? ['droid-reply-kept', 'droid-reply-1'] : ['droid-reply-1']),
+                    'droid-reply-2',
+                ]);
+                expect(JSON.stringify(answers.at(-2)?.content)).toContain('Answer to the first prompt');
+                if (droidSaveThenRefused) expect(answers[0]).toEqual(keptAnswers[0]);
+                const nextAnswer = answers.at(-1)!;
+                expect(JSON.stringify(nextAnswer.content)).toContain('Answer to the next prompt');
                 const turns = await db.sessionTurn.findMany({
                     where: { sessionId, terminalAt: { not: null } }, orderBy: { startedAt: 'asc' },
                     select: { status: true, transcriptAnchorsJson: true },
                 });
-                expect(turns.map(turn => [turn.status, JSON.parse(turn.transcriptAnchorsJson ?? '{}').finalAssistantMessageSeq]))
-                    .toEqual([['completed', answers[0].seq], ['completed', answers[1].seq]]);
+                const finalAnswerSeq = (turn: (typeof turns)[number]) =>
+                    JSON.parse(turn.transcriptAnchorsJson ?? '{}').finalAssistantMessageSeq;
+                if (!droidSaveThenRefused) expect(finalAnswerSeq(turns[0])).toBe(answers[0].seq);
+                expect(finalAnswerSeq(turns[1])).toBe(nextAnswer.seq);
                 expect(submissions).toMatchObject([{ prompt: 'first prompt' }, { prompt: 'next prompt' }]);
                 return;
             }
@@ -1527,19 +1565,46 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     } },
                     select: { content: true },
                 });
+                const rejectedReply = devinSaveThenRefused ? 'reply-0-1' : 'reply-0';
                 await db.$executeRawUnsafe(`CREATE TRIGGER reject_devin_answer BEFORE INSERT ON "SessionMessage"
-                    WHEN NEW."sessionId" = '${sessionId}' AND NEW."localId" = 'reply-0'
+                    WHEN NEW."sessionId" = '${sessionId}' AND NEW."localId" = '${rejectedReply}'
                     BEGIN SELECT RAISE(ABORT, 'fixture Devin answer write failed'); END`);
                 try {
                     devinSays('Answer to the first prompt');
+                    if (devinSaveThenRefused) devinSays('The extended answer');
                     devinState = { status: 'running', status_detail: 'finished' };
                     await refresh({ status: 'unavailable', code: 'target_unavailable' });
                     expect(await readTurns()).toEqual(['in_progress']);
-                    expect(await readAnswers()).toEqual([]);
+                    expect(await readAnswers()).toHaveLength(devinSaveThenRefused ? 1 : 0);
                     expect(await readPullRequest()).toBeNull();
                     expect(submissions).toEqual([{ prompt: 'first prompt', repos: ['owner/repo'] }]);
                 } finally {
                     await db.$executeRawUnsafe('DROP TRIGGER reject_devin_answer');
+                }
+
+                if (devinSaveThenRefused) {
+                    const kept = await readAnswers();
+                    historyRefusal = 403;
+                    await refresh({ status: 'unavailable', code: 'cloud_task_not_allowed' });
+                    await vi.waitFor(async () => expect(await readTurns()).toEqual(['failed']));
+                    expect(classifyCloudTurnFailure.mock.calls.slice(turnFailuresBefore).map(([event]) => event.diagnostic?.code))
+                        .toEqual(['cloud_task_not_allowed']);
+                    expect(await readAnswers()).toEqual(kept);
+
+                    historyRefusal = undefined;
+                    devinState = { status: 'running', status_detail: 'working' };
+                    await send('next prompt');
+                    await vi.waitFor(async () => expect(await readTurns()).toEqual(['failed', 'in_progress']));
+                    devinSays('Answer to the next prompt');
+                    devinState = { status: 'running', status_detail: 'finished' };
+                    await refresh();
+                    await vi.waitFor(async () => expect(await readTurns()).toEqual(['failed', 'completed']));
+                    const next = await db.sessionMessage.findUnique({
+                        where: { sessionId_localId: { sessionId, localId: 'reply-1' } }, select: { content: true },
+                    });
+                    expect(JSON.stringify(next)).toContain('Answer to the next prompt');
+                    expect(await readAnswers()).toEqual(kept);
+                    return;
                 }
 
                 await refresh();
@@ -2446,6 +2511,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
     ] as const;
     const cursorPublicationFailureCases = [
         { name: 'recovers the Cursor answer on reopen after only its pull request was saved', branch: 'answer_reopen' },
+        { name: 'recovers a Cursor pull request as the only answer on two reopens', branch: 'answer_reopen_pull_request' },
+        { name: 'preserves a kept Cursor result when recovering the cut answer is refused', branch: 'answer_reopen_refused' },
         { name: 'recovers the only Cursor answer on reopen after Home restarts', branch: 'answer_reopen_restart' },
         { name: 'recovers the Cursor answer on refresh for an encrypted Account', branch: 'answer_refresh_encrypted' },
         { name: 'drains waiting Cursor inputs after the first answer save fails', branch: 'answer_queue' },
@@ -2588,7 +2655,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const losesFirst = branch === 'pictures_send_as_new' || branch === 'lost_first' || branch === 'lost_first_encrypted' || branch === 'interrupted_first';
         const answersQueued = branch === 'answer_queue';
         const refreshEncryptedAnswer = branch === 'answer_refresh_encrypted';
-        const reopenLostAnswer = branch === 'answer_reopen' || branch === 'answer_reopen_restart' || refreshEncryptedAnswer;
+        const recoverPullRequestOnly = branch === 'answer_reopen_pull_request';
+        const refuseRecoveredAnswer = branch === 'answer_reopen_refused';
+        const reopenLostAnswer = branch === 'answer_reopen' || branch === 'answer_reopen_restart'
+            || recoverPullRequestOnly || refuseRecoveredAnswer || refreshEncryptedAnswer;
         const otherRowFails = branch === 'other_row_write';
         const streamedAnswerFails = branch === 'streamed_answer_write';
         const streamedToolFails = branch === 'streamed_tool_write';
@@ -2598,9 +2668,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const lostRun = answersQueued ? 'run-2' : 'run-1';
         const pullRequestUrl = 'https://example.test/repo/pull/42';
         const pullRequestOnly = branch === 'pull_request_only';
-        const savesPullRequest = branch === 'answer_reopen' || branch === 'answer_and_pull_request' || pullRequestOnly;
+        const savesPullRequest = branch === 'answer_reopen' || branch === 'answer_and_pull_request' || pullRequestOnly
+            || recoverPullRequestOnly || refuseRecoveredAnswer;
         const pullRequestGit = { branches: [{ prUrl: pullRequestUrl }, { prUrl: pullRequestUrl }] };
         const pullRequestLocalId = 'cursor-pull-request:' + createHash('sha256').update(pullRequestUrl).digest('hex');
+        const lostReplyId = recoverPullRequestOnly ? pullRequestLocalId + ':' + lostRun : lostRun;
         const publicationWriteFailure = streamsFirstAnswer ? {
             target: 'INSERT ON "SessionMessage"',
             match: streamedAnswerFails
@@ -2613,7 +2685,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             target: 'INSERT ON "SessionMessage"',
             match: otherRowFails
                 ? `instr(json_extract(NEW."content", '$.v.content.data.message'), '${pullRequestUrl}') > 0`
-                : `NEW."localId" = '${lostRun}'`,
+                : `NEW."localId" = '${lostReplyId}'`,
             sessionId: 'NEW."sessionId"',
         } : branch === 'turn_begin_write' ? {
             target: 'INSERT ON "SessionTurn"', match: `NEW."status" = 'in_progress'`, sessionId: 'NEW."sessionId"',
@@ -2808,7 +2880,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     } : { status: 'RUNNING' }) });
             }
             if ((reopenLostAnswer || otherRowFails) && url.pathname === agentPath + '/runs/run-1') {
-                return Response.json({ id: 'run-1', agentId: vendorAgentId, status: 'FINISHED', result: 'reply from run-1',
+                if (runReadStatus !== 200) return new Response(null, { status: runReadStatus });
+                return Response.json({ id: 'run-1', agentId: vendorAgentId, status: 'FINISHED',
+                    ...(!recoverPullRequestOnly ? { result: 'reply from run-1' } : {}),
                     ...(otherRowFails || savesPullRequest ? { git: pullRequestGit } : {}) });
             }
             if (pullRequestOnly && url.pathname === agentPath + '/runs/run-2') {
@@ -2947,7 +3021,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 const canary = branch === 'renewed' && stream[1] === 'run-2' ? rotatedVendorCanary : syntheticVendorCanary;
                 const frame = JSON.stringify({
                     runId: stream[1], status: 'FINISHED',
-                    ...(!pullRequestOnly ? { text: `reply from ${stream[1]} and ${canary}` } : {}),
+                    ...(!pullRequestOnly && !(recoverPullRequestOnly && stream[1] === 'run-1')
+                        ? { text: `reply from ${stream[1]} and ${canary}` } : {}),
                     ...(savesPullRequest && stream[1] === 'run-1' ? { git: pullRequestGit } : {}),
                 });
                 return new Response(`event: result\ndata: ${frame}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
@@ -4333,7 +4408,15 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(turns.find(turn => turn.agentTurnId === lostRun)?.lastRuntimeIssue).not.toHaveProperty('failureCause');
                 }
                 if (reopenLostAnswer) {
-                    const savedResultIds = savesPullRequest ? [pullRequestLocalId] : [];
+                    const savedResultIds = savesPullRequest && !recoverPullRequestOnly ? [pullRequestLocalId] : [];
+                    const sendAndReadNext = async () => {
+                        const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1,
+                            { sessionId, message: 'follow-up prompt' }, startHeaders, targetApp);
+                        expect(sent.json()).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                        await waitForReply('reply from run-2');
+                        await vi.waitFor(async () => expect(await readTurns()).toEqual([failedAnswer,
+                            expect.objectContaining({ agentTurnId: 'run-2', status: 'completed' })]));
+                    };
                     expect(await readReplyIds()).toEqual(savedResultIds);
                     expect(vendorSubmissions).toHaveLength(1);
                     const beforeRecovery = projectTranscriptTurnEnds(await readTurns());
@@ -4350,6 +4433,19 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     } else {
                         await stop();
                     }
+                    if (refuseRecoveredAnswer) {
+                        runReadStatus = 404;
+                        await reopen();
+                        expect(await observeTranscript()).toEqual({
+                            ok: true, result: { status: 'unavailable', code: 'cursor_cloud_target_unavailable' },
+                        });
+                        expect(await readTurns()).toEqual([failedAnswer]);
+                        expect(await readReplyIds()).toEqual(savedResultIds);
+                        await sendAndReadNext();
+                        expect(await readReplyIds()).toEqual([...savedResultIds, 'run-2']);
+                        return;
+                    }
+                    const expectedReply = recoverPullRequestOnly ? expect.stringContaining(pullRequestUrl) : `reply from ${lostRun}`;
                     for (const attempt of [1, 2]) {
                         if (attempt === 2) await stop();
                         const beforeReopen = vendorRequests.length;
@@ -4382,12 +4478,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
                         expect.soft(vendorRequests.slice(beforeReopen).filter(path => path === agentPath + '/runs/' + lostRun))
                             .toHaveLength(1);
                         const rows = await readReplyMessages();
-                        expect.soft(rows.map(row => row.localId).sort()).toEqual([...savedResultIds, lostRun]);
+                        expect.soft(rows.map(row => row.localId).sort()).toEqual([...savedResultIds, lostReplyId]);
                         const turns = await readTurns();
                         expect.soft(turns).toContainEqual(failedAnswer);
                         expect(vendorSubmissions).toHaveLength(1);
 
-                        const row = rows.find(message => message.localId === lostRun);
+                        const row = rows.find(message => message.localId === lostReplyId);
                         if (!row) throw new Error('Expected the saved cloud answer on the transcript page');
                         expect(row).toMatchObject({
                             transcriptObservationProvenance: { kind: 'non_dependent', source: 'external' },
@@ -4402,7 +4498,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                         if (!normalized) throw new Error('Expected a readable cloud answer');
                         const { messages } = reducer(createReducer(), [normalized], undefined, [row]);
                         expect(messages).toContainEqual(expect.objectContaining({
-                            kind: 'agent-text', text: `reply from ${lostRun}`, localId: lostRun, seq: row.seq,
+                            kind: 'agent-text', text: expectedReply, localId: lostReplyId, seq: row.seq,
                             transcriptObservationProvenance: row.transcriptObservationProvenance,
                         }));
                         const recovered = projectRecoveredTranscriptTurnIds(turns, messages.map(message => message.id),
@@ -4410,6 +4506,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
                         expect.soft(projectTranscriptTurnEnds(turns, recovered).find(
                             fact => fact.cutOff?.code === SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE,
                         )).toBeUndefined();
+                    }
+                    if (recoverPullRequestOnly) {
+                        await sendAndReadNext();
+                        expect(await readReplyIds()).toEqual([lostReplyId, 'run-2']);
                     }
                     return;
                 }

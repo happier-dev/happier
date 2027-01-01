@@ -20,7 +20,8 @@ import type { HttpResponse } from '@happier-dev/plugin-sdk/http';
 import { FACTORY_CLOUD_ORIGIN, FACTORY_CLOUD_PURPOSE, readFactoryWorkspace } from '../../connectedAccounts/cloudIdentity.js';
 
 type Target = { kind: 'environment'; environmentId: string } | { kind: 'computer'; computerId: string } | { kind: 'session'; sessionId: string };
-type TerminalTurn = Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' | 'turn-failed' | 'turn-cancelled' }>;
+type TerminalTurn<Event = Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' | 'turn-failed' | 'turn-cancelled' }>> =
+  Event extends AgentSessionRuntimeEvent ? Omit<Event, 'sequence' | 'sessionId' | 'emittedAtMs'> : never;
 
 function issue(code: string, message: string): PluginDiagnosticData {
   return { code, message, severity: 'error' };
@@ -399,37 +400,40 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
           if (held) unfinishedTurn.ran = false;
           else if (status.status !== 'idle') unfinishedTurn.ran = true;
           else if (unfinishedTurn.stopAccepted) {
-            unfinishedTurn.terminalTurn = stamp({ kind: 'turn-cancelled', cause: 'user', turnId: unfinishedTurn.turnId } as const);
+            unfinishedTurn.terminalTurn = { kind: 'turn-cancelled', cause: 'user', turnId: unfinishedTurn.turnId };
           } else if (history.some(message => message.role === 'assistant' && ownsReply(message.createdAt))) {
-            // Keep the proof available if the host retries required durable transcript publication.
-            unfinishedTurn.terminalTurn = stamp({ kind: 'turn-complete', turnId: unfinishedTurn.turnId } as const);
+            unfinishedTurn.terminalTurn = { kind: 'turn-complete', turnId: unfinishedTurn.turnId };
           } else if (promptTime !== undefined && (
             unfinishedTurn.ran
             // A turn that nobody saw run: Factory notes its end without an answer in a row of its own after the prompt.
             || hasLaterPrompt
           )) {
             const diagnostic = issue('factory_cloud_turn_without_answer', 'Factory ended this turn without an answer. Open Factory to see why.');
-            unfinishedTurn.terminalTurn = stamp({ kind: 'turn-failed', turnId: unfinishedTurn.turnId,
+            unfinishedTurn.terminalTurn = { kind: 'turn-failed', turnId: unfinishedTurn.turnId,
               diagnostic: { ...diagnostic, details: { failureCause: {
                 code: diagnostic.code, phase: 'turn', failureReason: 'unclassified_provider_error',
-              } } } } as const);
+              } } } };
           }
         }
-        return { status: 'replay', events, nextCursor, ...(turn === active && turn?.terminalTurn ? { terminalTurn: turn.terminalTurn } : {}) };
+        // The host may have observed retry progress since the vendor first ended this turn.
+        const terminal = observedTurn?.terminalTurn;
+        return { status: 'replay', events, nextCursor, ...(terminal ? { terminalTurn: stamp(terminal) } : {}) };
       } catch (error) {
+        // Vendor completion still needs a history read until the host keeps the answer.
+        const awaitingHistory = turn && (!turn.terminalTurn || turn.terminalTurn.kind === 'turn-complete') ? turn : null;
         const mismatch = describeAccountMismatch(error, account, true);
-        if (mismatch && turn && turn === active && !turn.terminalTurn) {
-          turn.terminalTurn = stamp({ kind: 'turn-failed', turnId: turn.turnId, diagnostic: mismatch } as const);
-          return { status: 'replay', events: [], nextCursor: after, terminalTurn: turn.terminalTurn };
+        if (mismatch && awaitingHistory && awaitingHistory === active) {
+          awaitingHistory.terminalTurn = { kind: 'turn-failed', turnId: awaitingHistory.turnId, diagnostic: mismatch };
+          return { status: 'replay', events: [], nextCursor: after, terminalTurn: stamp(awaitingHistory.terminalTurn) };
         }
         const { left } = await leaveRefusedAccount(error, account, signal, true);
         return cloudTurn.readingFailed(error, left
           ? issue('connected_account_refused', 'Factory declined this account. The next reading uses the current account of the pool.')
           : issue(!isPluginError(error) ? 'factory_cloud_unreachable'
             : error.code === 'factory_cloud_http_401' ? 'credential_unavailable' : error.code, 'Factory history is unavailable.'),
-          turn && turn === active && !turn.terminalTurn ? {
-            turnId: turn.turnId,
-            agentTurnId: turn.messageId,
+          awaitingHistory && awaitingHistory === active ? {
+            turnId: awaitingHistory.turnId,
+            agentTurnId: awaitingHistory.messageId,
             taskMayBePending: mayStillAppear,
             finish: () => { active = null; },
           } : undefined, signal);

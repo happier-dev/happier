@@ -518,7 +518,8 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         if (text) messages.unshift({ messageId: target.id, text });
         // Leave the record repeatable for the host's durable, message-ID keyed replay.
         return { status: 'replay', events: messages.map(message =>
-          stamp({ kind: 'transcript-message-committed', role: 'assistant', ...message } as const)), nextCursor: after };
+          stamp({ kind: 'transcript-message-committed', role: 'assistant', ...message,
+            ...(pullRequestIsResult ? { turnId: target.turnId } : {}) } as const)), nextCursor: after };
       } catch (error) {
         const failure = diagnostic(error, historyUnavailable);
         if (failure.code === 'connected_account_refused') return { status: 'unavailable', diagnostic: failure };

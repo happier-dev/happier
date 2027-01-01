@@ -82,13 +82,14 @@ export function projectRecoveredTranscriptTurnIds(
 ): ReadonlySet<string> | undefined {
   if (!turns) return;
   let hasUsageFailure = false;
-  let cloudFailures: Map<string, string> | undefined;
+  let cloudFailures: { byRunId: Map<string, string>; turnIds: Set<string> } | undefined;
   for (const turn of turns) {
     if (failedWithUsageLimit(turn)) hasUsageFailure = true;
     if (turn.status === 'failed' && turn.rollback?.state !== 'rolled_back' && turn.agentTurnId
       && turn.lastRuntimeIssue?.code === SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE) {
-      cloudFailures ??= new Map();
-      cloudFailures.set(turn.agentTurnId, turn.turnId);
+      cloudFailures ??= { byRunId: new Map(), turnIds: new Set() };
+      cloudFailures.byRunId.set(turn.agentTurnId, turn.turnId);
+      cloudFailures.turnIds.add(turn.turnId);
     }
   }
   if (!hasUsageFailure && !cloudFailures) return;
@@ -103,8 +104,11 @@ export function projectRecoveredTranscriptTurnIds(
     if (cloudFailures && message?.kind === 'agent-text' && !message.isThinking && message.localId
       && message.seq !== undefined
       && (message.transcriptObservationProvenance?.source === 'external' || message.transcriptObservationProvenance?.source === 'history')) {
-      const turnId = cloudFailures.get(message.localId);
+      const turnId = cloudFailures.byRunId.get(message.localId);
+      const recoveredTurnId = message.meta?.runtimeTurnId;
       if (turnId) recovered.add(turnId);
+      else if (recoveredTurnId && !message.peer && message.meta?.phase !== 'commentary'
+        && cloudFailures.turnIds.has(recoveredTurnId)) recovered.add(recoveredTurnId);
     }
     if (!hasUsageFailure || message?.seq === undefined) continue;
     if (message.kind === 'user-text') {

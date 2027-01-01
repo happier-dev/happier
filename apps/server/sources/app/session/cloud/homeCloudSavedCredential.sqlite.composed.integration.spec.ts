@@ -1,5 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
+import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { Server, type Socket } from 'socket.io';
+
 import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
 import { SharedHostedCredentialListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -34,6 +38,9 @@ import { registerSessionPatchRoute } from '@/app/api/routes/session/registerSess
 import { registerSessionReadBatchRoute } from '@/app/api/routes/session/registerSessionReadBatchRoute';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRpcHandlers';
+import { createAuthenticatedFakeSocket, triggerSocketHandler } from '@/app/api/testkit/socketHarness';
+import { evaluateAccountStoredContentSocketCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { retireSessionConsumptionAfterAccessChange } from '@/app/api/socket/sessionConsumption';
 import { eventRouter } from '@/app/events/eventRouter';
 import { readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
@@ -64,6 +71,8 @@ it.each([
     ...providers.flatMap(provider => (['empty', 'text', 'pull-request', 'stop'] as const).map(ending => ({
         ...provider, accountMode: 'plain' as const, retry: null, replaceKey: false, ending,
     }))),
+    { ...providers[0], accountMode: 'plain' as const, retry: null, replaceKey: false, ending: 'accepted-stop' as const },
+    { ...providers[1], accountMode: 'plain' as const, retry: null, replaceKey: false, ending: 'fast-stop' as const },
     { ...providers[1], accountMode: 'plain' as const, retry: null, replaceKey: false, ending: 'restart' as const },
     ...providers.map(provider => ({ ...provider, accountMode: 'e2ee' as const, retry: null, replaceKey: false })),
     { ...providers[0], accountMode: 'e2ee' as const, retry: 'restarted', replaceKey: false },
@@ -114,6 +123,9 @@ it.each([
     const emptyAnswer = 'The agent finished without returning an answer.';
     let vendorState: 'running' | 'finished' | 'stopped' = 'running';
     let vendorText: string | undefined;
+    let historyAvailable = provider.ending !== 'fast-stop';
+    let devinFollowup = false;
+    let devinFollowupAnswer = false;
     const vendorSecond = Math.floor(Date.now() / 1000);
     const followupPath = `/v1/agents/${vendorId}/runs`;
     const levelJourney = provider.retry === 'level-default' || provider.retry === 'level-model-change'
@@ -167,7 +179,8 @@ it.each([
             });
             if (provider.agent === 'droid') return Response.json({ sessionId: vendorId, computerId: 'fixture-computer', messageId: 'prompt-1' }, { status: 202 });
             return Response.json({ session_id: vendorId, org_id: 'org-fixture', url: `https://app.devin.ai/sessions/${vendorId}`,
-                status: 'running', tags: [], acus_consumed: 0, pull_requests: [], created_at: 1700000000, updated_at: 1700000010 });
+                status: provider.ending === 'fast-stop' ? 'exit' : 'running',
+                tags: [], acus_consumed: 0, pull_requests: [], created_at: 1700000000, updated_at: 1700000010 });
         }
         if (provider.ending) {
             const stopped = vendorState === 'stopped';
@@ -186,14 +199,24 @@ it.each([
                     vendorState = 'stopped';
                     return Response.json(session());
                 }
+                if (provider.ending === 'fast-stop' && method === 'POST' && url.pathname === sessionPath + '/messages') {
+                    devinFollowup = true;
+                    vendorState = 'running';
+                    return Response.json(session());
+                }
                 if (url.pathname === sessionPath) return Response.json(session());
-                if (url.pathname === sessionPath + '/messages') return Response.json({
-                    items: [
-                        { event_id: 'prompt-1', source: 'user', origin: 'api', message: 'Start on this Home', created_at: vendorSecond },
-                        ...(vendorText ? [{ event_id: 'answer-1', source: 'devin', message: vendorText, created_at: vendorSecond + 1 }] : []),
-                    ],
-                    has_next_page: false, end_cursor: null,
-                });
+                if (url.pathname === sessionPath + '/messages') {
+                    if (!historyAvailable) return new Response(null, { status: 503 });
+                    return Response.json({
+                        items: [
+                            { event_id: 'prompt-1', source: 'user', origin: 'api', message: 'Start on this Home', created_at: vendorSecond },
+                            ...(vendorText ? [{ event_id: 'answer-1', source: 'devin', message: vendorText, created_at: vendorSecond + 1 }] : []),
+                            ...(devinFollowup ? [{ event_id: 'prompt-2', source: 'user', origin: 'api', message: 'Go on', created_at: vendorSecond + 2 }] : []),
+                            ...(devinFollowupAnswer ? [{ event_id: 'answer-2', source: 'devin', message: 'Recovered reply', created_at: vendorSecond + 3 }] : []),
+                        ],
+                        has_next_page: false, end_cursor: null,
+                    });
+                }
             }
             if (provider.agent === 'droid') {
                 const sessionPath = `/api/v0/sessions/${vendorId}`;
@@ -219,8 +242,10 @@ it.each([
             if (provider.agent === 'cursor') {
                 const runPath = followupPath + '/run-1';
                 if (method === 'POST' && url.pathname === runPath + '/cancel') {
-                    vendorState = 'stopped';
-                    terminal.resolve();
+                    if (provider.ending !== 'accepted-stop') {
+                        vendorState = 'stopped';
+                        terminal.resolve();
+                    }
                     return Response.json({ id: 'run-1' });
                 }
                 if (url.pathname === runPath) return Response.json({
@@ -279,7 +304,8 @@ it.each([
     const warn = vi.spyOn(logging, 'warn');
     const log = vi.spyOn(logging, 'log');
     const app = createAuthenticatedTestApp({ authentication: 'real' });
-    let publisher = startHomeCloudPublisherHost(app, createSessionPublisherPresence());
+    const publisherPresence = createSessionPublisherPresence();
+    let publisher = startHomeCloudPublisherHost(app, publisherPresence);
     let device: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
     try {
         registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Expected to start on the Home'); } });
@@ -559,6 +585,35 @@ it.each([
                     publisher = startHomeCloudPublisherHost(app, createSessionPublisherPresence());
                     await vi.waitFor(async () => expect(await observe()).toMatchObject({ status: 'observed' }), { timeout: 5000 });
                 }
+                const foregroundStop = provider.ending === 'accepted-stop' || provider.ending === 'fast-stop';
+                if (foregroundStop) {
+                    const readFirstTurn = () => db.sessionTurn.findFirstOrThrow({ where: { sessionId } });
+                    await vi.waitFor(async () => expect((await readFirstTurn()).status).toBe('in_progress'), { timeout: 5000 });
+                    if (provider.ending === 'fast-stop') await observe();
+                    const compatibility = evaluateAccountStoredContentSocketCompatibility(
+                        buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+                    ).evaluation;
+                    const socket = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
+                        clientType: 'user-scoped', accountStoredContentCompatibility: compatibility,
+                    } }), { handshake: { auth: { token } } });
+                    registerSocketRpcHandlers({
+                        userId: accountId, socket: socket as unknown as Socket, io: new Server(),
+                        sessionPublisherPresence: publisherPresence, cancelHomeCloudTurn: publisher.cancelAdmittedTurn,
+                    });
+                    const acknowledge = vi.fn();
+                    await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method: `${sessionId}:abort`, params: {} }, acknowledge);
+                    expect(acknowledge).toHaveBeenCalledExactlyOnceWith({ ok: true, result: { requested: true } });
+                    if (provider.ending === 'accepted-stop') {
+                        await vi.waitFor(() => expect(requests).toContainEqual({
+                            method: 'POST', path: followupPath + '/run-1/cancel', authenticated: true,
+                        }));
+                    } else {
+                        expect(requests).toContainEqual({ method: 'GET', path: provider.post + '/' + vendorId + '/messages', authenticated: true });
+                        expect(requests.some(request => request.path.endsWith('/sleep'))).toBe(false);
+                    }
+                    expect((await readFirstTurn()).status).toBe('in_progress');
+                    historyAvailable = true;
+                }
                 if (provider.ending === 'stop') {
                     const stopped = await executeAccountHomeCloudAction({
                         account, actionId: SESSION_STOP_ACTION_ID_V1, requestId: randomUUID(), sessionEncryptionMode: 'plain',
@@ -566,7 +621,7 @@ it.each([
                     });
                     expect(stopped).toMatchObject({ ok: true });
                 } else {
-                    vendorText = provider.ending === 'text' ? reply : undefined;
+                    vendorText = provider.ending === 'text' || foregroundStop ? reply : undefined;
                     vendorState = 'finished';
                     terminal.resolve();
                 }
@@ -590,6 +645,29 @@ it.each([
                     if (provider.ending === 'text' || provider.ending === 'restart') expect(transcript).toContain(reply);
                     if (provider.ending === 'pull-request') expect(transcript).toContain(pullRequest);
                 }, { timeout: 6000 });
+                if (foregroundStop) {
+                    expect((await readTranscript()).split(reply)).toHaveLength(2);
+                    refuseFollowup = false;
+                    const localId = 'message-after-stop';
+                    const next = await executeAccountHomeCloudAction({
+                        account, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, requestId: localId, sessionEncryptionMode: 'plain',
+                        input: { sessionId, localId, message: 'Go on', requestedAction: { v: 1, kind: 'send_now' } },
+                        context: { surface: 'ui', authority: 'present_user' },
+                    });
+                    expect(next).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
+                    if (provider.agent === 'devin') {
+                        await vi.waitFor(() => expect(devinFollowup).toBe(true));
+                        devinFollowupAnswer = true;
+                        vendorState = 'finished';
+                    }
+                    await vi.waitFor(async () => {
+                        if (provider.agent === 'devin') await observe();
+                        expect(await db.sessionTurn.count({ where: { sessionId, status: 'completed' } })).toBe(2);
+                        const transcript = await readTranscript();
+                        expect(transcript.split(reply)).toHaveLength(2);
+                        expect(transcript.split('Recovered reply')).toHaveLength(2);
+                    }, { timeout: 6000 });
+                }
                 return;
             }
             if (provider.agent === 'cursor' && !provider.retry) {

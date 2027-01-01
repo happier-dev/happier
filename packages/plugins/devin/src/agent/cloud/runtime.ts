@@ -312,7 +312,12 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                 async cancel({ turnId, reason }, options) {
                     if (reason !== 'user') return { status: 'unsupported' };
                     const stopped = activeTurn;
-                    if (!stopped || stopped.end || stopped.id !== turnId || !providerSessionId) return { status: 'notRunning' };
+                    if (!stopped || stopped.id !== turnId || !providerSessionId) return { status: 'notRunning' };
+                    if (stopped.end?.outcome === 'complete') {
+                        // The observer commits the completed turn after it can read the reply.
+                        return { status: 'requested', turnId, outcomeReportedByRuntime: true };
+                    }
+                    if (stopped.end) return { status: 'notRunning' };
                     const signal = turn.signalFor(options?.signal);
                     let account: ConnectedAccountRef | undefined;
                     try {

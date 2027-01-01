@@ -93,7 +93,7 @@ it('finishes the Home turn and stops the runner while the daemon start marker is
   }
 });
 
-it.each(['immediate', 'host fallback', 'observer outcome'] as const)('settles a retried Stop through %s', async settlement => {
+it.each(['immediate', 'accepted Stop', 'observer outcome'] as const)('settles a retried Stop through %s', async settlement => {
   const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
   const base = createLifecycleParams({ runPermissionModePromptLoopFn: runPermissionModePromptLoop });
   const sessionId = base.session.sessionId;
@@ -131,7 +131,7 @@ it.each(['immediate', 'host fallback', 'observer outcome'] as const)('settles a 
       return {
         status: 'requested', turnId,
         ...(settlement === 'observer outcome' ? { outcomeReportedByRuntime: true as const }
-          : settlement === 'host fallback' ? { providerStopAccepted: true as const } : {}),
+          : settlement === 'accepted Stop' ? { providerStopAccepted: true as const } : {}),
       };
     } },
     configuration: { declared: false }, compaction: { capability: null },
@@ -166,7 +166,7 @@ it.each(['immediate', 'host fallback', 'observer outcome'] as const)('settles a 
 
     rejectInterrupt = false;
     expect(await abort()).toBeUndefined();
-    if (settlement === 'observer outcome') {
+    if (settlement !== 'immediate') {
       expect(session.settleExplicitStopTurn).not.toHaveBeenCalled();
       expect(cancellations()).toEqual([]);
       emit({ kind: 'turn-failed', turnId, diagnostic: {
@@ -176,10 +176,9 @@ it.each(['immediate', 'host fallback', 'observer outcome'] as const)('settles a 
       expect(cancellations()).toEqual([]);
     } else {
       expect(session.settleExplicitStopTurn).toHaveBeenCalledWith(turnId, expect.any(Number));
-      if (settlement === 'host fallback') expect(cancellations()).toEqual([]);
-      else await vi.waitFor(() => expect(cancellations()).toEqual([expect.objectContaining({ turnId })]));
+      await vi.waitFor(() => expect(cancellations()).toEqual([expect.objectContaining({ turnId })]));
     }
-    if (settlement !== 'host fallback') expect(runtime.canStartNewTurn?.()).toBe(true);
+    expect(runtime.canStartNewTurn?.()).toBe(true);
   } finally {
     termination?.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
     await run;

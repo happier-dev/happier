@@ -1438,7 +1438,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         if (result.status === 'requested') {
             if (result.providerStopAccepted === true) await params.onProviderStopAccepted?.(turnId);
             if (result.outcomeReportedByRuntime === true) return 'runtime_reports_outcome';
-            if (!result.providerStopAccepted || !options?.settleOnProviderAcceptance) return;
+            if (!result.providerStopAccepted) return;
+            if (!options?.settleOnProviderAcceptance) return 'runtime_reports_outcome';
         } else if (result.status === 'notRunning') {
             if (disposeStarted || invariant.read().runtimeEnded) return;
             if (!started) {

@@ -735,7 +735,7 @@ export function projectRuntimeTranscriptEvent(params: Readonly<{
   /** Native replay identity, carried by the host follow adapter without filtering source evidence. */
   sourceReplayLocalId?: string;
   historicalSource?: true;
-  replayCloudTranscript?: true;
+  replayCloudTranscript?: true | Readonly<{ recoveredTurnId: string }>;
   normalizedToolTurnChangeTracker?: NormalizedToolTurnChangeTracker;
   /** Foreground checkpoint finalization joins native evidence before publishing the single card. */
   publishTurnChangeSet?: (publication: RuntimeTurnChangeSetPublication) => Promise<void>;
@@ -1547,6 +1547,8 @@ async function projectRuntimeTranscriptEventContent(
         return { persisted: true, delivered: true, committedSequence };
       }
     }
+    const runtimeTurnId = event.turnId
+      ?? (typeof params.replayCloudTranscript === 'object' ? params.replayCloudTranscript.recoveredTurnId : undefined);
     const result = await commitRequiredRuntimeTranscriptMessage({
       session: params.session,
       provider,
@@ -1558,7 +1560,7 @@ async function projectRuntimeTranscriptEventContent(
       meta: {
         source: 'runtime',
         runtimeEventKind: event.kind,
-        ...(event.turnId ? { runtimeTurnId: event.turnId } : {}),
+        ...(runtimeTurnId ? { runtimeTurnId } : {}),
         ...(event.phase === 'commentary' ? { phase: event.phase } : {}),
         ...(event.sidechainAssistantModelId ? { sidechainAssistantModelId: event.sidechainAssistantModelId } : {}),
       },

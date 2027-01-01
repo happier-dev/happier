@@ -51,7 +51,7 @@ function waitForNextReading(gapMs: number | null, signal: AbortSignal, onLook: (
 
 export function createCloudTranscriptObservation(input: Readonly<{
     committedLocalIds: Set<string>;
-    projectReplayEvent: (event: AgentSessionRuntimeEvent, signal: AbortSignal) => Promise<boolean>;
+    projectReplayEvent: (event: AgentSessionRuntimeEvent, signal: AbortSignal, recoveredTurnId?: string) => Promise<boolean>;
     readCloudTranscript: NonNullable<AgentSessionRuntime['readCloudTranscript']>;
     readTurns?: (signal: AbortSignal) => Promise<CloudRecoveryTurnProjection | null>;
     loadCommittedLocalIds?: (options: Readonly<{ signal: AbortSignal }>) => Promise<CommittedTranscriptLocalIdBaseline>;
@@ -115,9 +115,11 @@ export function createCloudTranscriptObservation(input: Readonly<{
             }
             for (const event of result.events) {
                 const { turnId, ...historical } = event;
-                const exactReply = input.keepActiveReplyScope && turnId !== undefined && turnId === input.readActiveTurnId?.()
-                    && event.kind === 'transcript-message-committed' && event.role === 'assistant';
-                if (!await input.projectReplayEvent(exactReply ? event : historical, signal)) return unavailable;
+                const assistantReply = event.kind === 'transcript-message-committed' && event.role === 'assistant';
+                const exactReply = assistantReply && input.keepActiveReplyScope && turnId !== undefined && turnId === input.readActiveTurnId?.();
+                // A recovered reply can name its settled turn without participating in live settlement.
+                const recoveredTurnId = assistantReply && !exactReply && turnId === retainedTurn?.turnId ? turnId : undefined;
+                if (!await input.projectReplayEvent(exactReply ? event : historical, signal, recoveredTurnId)) return unavailable;
             }
             if (signal.aborted) return unavailable;
             if (result.terminalTurn) input.observeTerminalTurn(result.terminalTurn);
@@ -183,10 +185,11 @@ export function prepareCloudTranscriptProjection(input: CloudTranscriptProjectio
     return {
         ...(input.onReplyCommitted ? { keepActiveReplyScope: true as const } : {}),
         committedLocalIds: getSessionCommittedTranscriptLocalIds(input.session),
-        projectReplayEvent: async (event, signal) => {
+        projectReplayEvent: async (event, signal, recoveredTurnId) => {
             const projection = await projectRuntimeTranscriptEvent({
                 session: input.session, provider: input.provider, event,
-                replayCloudTranscript: true, admission: { signal, requireDelivery: true },
+                replayCloudTranscript: recoveredTurnId === undefined ? true : { recoveredTurnId },
+                admission: { signal, requireDelivery: true },
             });
             if (event.kind === 'transcript-message-committed' && event.turnId
                 && projection.projected && projection.finalAssistantMessageSeq !== undefined) {
