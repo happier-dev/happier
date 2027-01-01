@@ -577,11 +577,10 @@ describe('createBuiltinVoiceAdapterAssembly', () => {
       }) ?? null
     );
 
-    const mismatchedAuthority = await createAuthority({
+    await expect(createAuthority({
       pluginId: 'happier.agent.claude',
       localId: 'claude',
-    });
-    expect(mismatchedAuthority).toBeNull();
+    })).rejects.toMatchObject({ code: 'feature_unavailable' });
     expect(sessionRpcBoundary.sessionRpc).not.toHaveBeenCalled();
     const matchingAuthority = await createAuthority({
       pluginId: 'happier.agent.codex',
@@ -726,7 +725,9 @@ describe('createBuiltinVoiceAdapterAssembly', () => {
       }
       projection.resolve(undefined);
 
-      await expect(pendingAuthority).resolves.toBeNull();
+      // A Session that changed says why; an attempt that is over has nobody left to tell.
+      if (invalidation.startsWith('session ')) await expect(pendingAuthority).rejects.toMatchObject({ code: 'session_unavailable' });
+      else await expect(pendingAuthority).resolves.toBeNull();
       expect(sessionRpcBoundary.sessionRpc).not.toHaveBeenCalled();
 
       await assembly.dispose();

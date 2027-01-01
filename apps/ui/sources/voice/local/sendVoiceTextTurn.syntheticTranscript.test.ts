@@ -351,8 +351,12 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     const serverId = account.homes.voice!.id;
     // Sync hydrated the HTTP Machine row, including its Plain transport mode.
     // Replacing it with an unadmitted local seed loses that mode at Resume.
-    const machine = storage.getState().machineListByServerId[serverId]?.find(row => row.id === 'machine-1');
-    if (!machine) throw new Error('The Voice fixture did not hydrate its Machine');
+    // The Machine list arrives on its own; resume doesn't wait for it.
+    const machine = await vi.waitFor(() => {
+      const row = storage.getState().machineListByServerId[serverId]?.find(candidate => candidate.id === 'machine-1');
+      if (!row) throw new Error('The Voice fixture did not hydrate its Machine');
+      return row;
+    });
     const target = createSessionFixture({ id: 's1', serverId, active: true, presence: 'online', pendingVersion: 0, pendingCount: 0, metadata: {
       machineId: machine.id, path: '/workspace/s1', host: 'voice.test', flavor: 'claude',
       agentRuntimeCapabilitiesV1: { localControl: { supported: true } },
@@ -944,9 +948,9 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     storage.getState().applySessions([target]);
     sessionMetadata.replaceSession(target.id);
     const input = { sessionTitle: 'Harbour', message: 'What failed?', reply: 'wait' as const };
-    const disposition = outcome === 'delivered' ? t('session.askRecord.sent')
-      : outcome === 'already queued' ? t('voiceSurface.sessionSendAlreadyQueued', {})
-        : t('voiceSurface.sessionSendQueued', {});
+    const disposition = outcome === 'delivered' ? `${t('session.askRecord.sentTo')} Harbour`
+      : outcome === 'already queued' ? t('voiceSurface.sessionSendAlreadyQueued', { title: 'Harbour' })
+        : t('voiceSurface.sessionSendQueued', { title: 'Harbour' });
     const blockedReason = outcome === 'blocked' ? `${t('voiceSurface.sessionSendBehindBlockedMessage')} ` : '';
     const pending = `${disposition}. ${blockedReason}${t('session.askRecord.noAnswerYet')}`;
     const failure = { ok: false, errorCode: 'session_reply_timeout',
