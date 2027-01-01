@@ -136,7 +136,7 @@ export const listSharedFolderPeople = (people: readonly ArtifactSharedFolderPers
 const showSharedFolderPeople = (people: readonly ArtifactSharedFolderPersonV1[] = [], detail?: string) =>
   people.map(person => ({ id: person.accountId, name: nameSharedFolderPerson(person), ...(detail ? { detail } : {}) }));
 /** Names the people the Home lists for a folder although the owner hasn't shared it with them. */
-export const explainWaitingPeople = (people: readonly ArtifactSharedFolderPersonV1[] = []): string[] =>
+const explainWaitingPeople = (people: readonly ArtifactSharedFolderPersonV1[] = []): string[] =>
   people.length ? [t('shareSheet.folders.errors.keysWaitingFor', { people: listSharedFolderPeople(people) })] : [];
 
 export function confirmSharedFolderAccessChange(
@@ -159,7 +159,8 @@ export function confirmSharedFolderAccessChange(
   const retained = preview.accessRetained?.filter(person => !losses.some(loss => loss.id === person.accountId)) ?? [];
   return Modal.confirm(
     previousName ? t('shareSheet.folders.moveOut.title', { name: previousName }) : t('shareSheet.folders.moveOut.titleHidden'),
-    [t('shareSheet.folders.moveOut.message'), ...explainWaitingPeople(preview.accessWaiting)].join(' '),
+    // Who can't open it at the new place yet is said there after the move, where the item can be shared with them.
+    t('shareSheet.folders.moveOut.message'),
     {
       destructive: true,
       confirmText: t('shareSheet.folders.moveOut.confirm'),

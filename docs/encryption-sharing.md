@@ -286,13 +286,17 @@ chosen Accounts, Teams and Groups. The kinds so far are `saved_secret`,
 - **Placing an item or moving a folder in one's own folders** records the link and nobody else.
   The record already names whom the owner shared the folder with. `splitFolderAudienceV1`
   leaves those in `accessGained` and puts everybody else the Home lists into
-  `accessWaiting`: they get no key, and the App, the CLI and Action results name them. A
-  preview reads the record for the same answer and saves nothing. Sharing the item or the
+  `accessWaiting`: they get no key, and the App, the CLI and Action results name them. After
+  a folder move, that is only whoever gains an item there: somebody who already has access to every
+  item through its own share isn't named, also if their key was missing before. The App names them after the move, not in its
+  question before it. A preview reads the record for the same answer and saves nothing. Sharing the item or the
   folder with such a person records them, also when the Home already lists them.
 - **Below somebody else's folder** the press records, besides the link, exactly the people it
   names as new (`shown` in the entry). The Home says so with `insideOthersFolder`, which
   covers parent folders the person can't see. The preview and move result both list the newly
-  eligible people the mover can see in `accessGained`. People who get in only through a
+  eligible people the mover can see in `accessGained`. Whoever may see an item's people, such
+  as its owner, sees all of them when the item moves, also those of a folder they can't open;
+  that folder itself isn't named. When a folder moves, people who get in only through a
   parent folder the mover can't see are not named and not recorded; they get their key when
   somebody who can see them shares the item or folder with them. The App names the listed people
   in its question before a move that takes access away, otherwise in the notice after the

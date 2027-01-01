@@ -478,17 +478,25 @@ describe('recording whom a document is shared with', () => {
 
 describe('whom a folder brings along', () => {
   const [bob, eve] = ['bob', 'eve'].map(accountId => ({ accountId, displayName: accountId }));
-  const answer = { prepare: [], accessGained: [bob!, eve!] };
+  const prepare = [{ artifactId: 'doc', recipientAccountIds: ['bob', 'eve'] }];
+  const answer = { prepare, accessGained: [bob!, eve!] };
   const recorded = { ...empty, items: [{ id: 'doc', folderId: 'sub', audience: audience() }] };
   const byPerson: ItemSharesV1 = { ...recorded, folders: [{ id: 'sub', parentId: 'top', audience: audience() }, { id: 'top', audience: audience(['bob']) }] };
   const place = { artifactId: 'doc', folderId: 'sub' };
 
   it('is only who the record names in the owner\'s own folder; the others wait', () => {
-    const split = { prepare: [], accessGained: [bob], accessWaiting: [eve] };
+    const split = { prepare, accessGained: [bob], accessWaiting: [eve] };
     expect(splitFolderAudienceV1(answer, place, byPerson)).toEqual(split);
     expect(splitFolderAudienceV1(answer, { folderId: 'sub', parentId: 'top' }, byPerson)).toEqual(split);
     // A Team in the record stands for everybody the Home names for it.
     expect(splitFolderAudienceV1(answer, place, { ...recorded, folders: [{ id: 'sub', audience: audience([], ['team']) }] })).toEqual(answer);
+  });
+
+  it('names nobody as waiting who already has access to every item of the moved folder', () => {
+    const opensAll = [{ artifactId: 'doc', recipientAccountIds: ['bob'] }];
+    expect(splitFolderAudienceV1({ ...answer, prepare: opensAll }, { folderId: 'sub', parentId: 'top' }, byPerson)).toEqual({ prepare: opensAll, accessGained: [bob] });
+    // A preview comes before the Home prepares anything.
+    expect(splitFolderAudienceV1({ accessGained: [bob!, eve!] }, place, byPerson)).toEqual({ accessGained: [bob], accessWaiting: [eve] });
   });
 
   it('is the Home\'s answer below somebody else\'s folder and where no record is kept', () => {

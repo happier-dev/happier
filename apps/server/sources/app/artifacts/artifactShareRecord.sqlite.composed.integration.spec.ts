@@ -166,6 +166,20 @@ describe("the record of a shared Artifact (SQLite integration)", () => {
             const opened = (await jointKeys()).find(key => key.recipientAccountId === unchosen.accountId)!.encryptedDataKey;
             expect(openEncryptedDataKeyEnvelopeV1({ envelope: new Uint8Array(opened), recipient: unchosen.currentRecipient, purpose: "artifact", kem: await loadXWingDraft11() }))
                 .toEqual((await readHeader(joint)).dataKey);
+            // Moving a folder there: somebody who opens its Document through the Document's own share waits for nothing.
+            for (const sharedItself of [true, false]) {
+                const moving = await db.artifactSharedFolder.create({ data: { accountId: ownerId, name: "Moving" } });
+                const nested = await createUnnamed("Nested");
+                expect(await press("artifact.folders.shared.placement.set", { artifactId: nested, folderId: moving.id })).toMatchObject({ ok: true });
+                if (sharedItself) expect(await press("artifact.access.grants.set", { artifactId: nested,
+                    principal: { kind: "account", accountId: unchosen.accountId }, accessLevel: "view" })).toMatchObject({ ok: true });
+                const moved = await press("artifact.folders.shared.reparent", { folderId: moving.id, parentId: team.id });
+                expect(moved, JSON.stringify({ moved, kvRequests })).toMatchObject({ ok: true, result: { accessGained: people.accessGained } });
+                expect((moved as { result: { accessWaiting?: unknown } }).result.accessWaiting).toEqual(sharedItself ? undefined
+                    : [expect.objectContaining({ accountId: unchosen.accountId })]);
+                expect((await db.artifactKeyEnvelope.findMany({ where: { artifactId: nested } })).map(key => key.recipientAccountId).sort())
+                    .toEqual([chosen.accountId, ...(sharedItself ? [unchosen.accountId] : [])].sort());
+            }
             expect(kvRequests.every(entry => entry.endsWith(":true"))).toBe(true);
 
             // The same press step for a Task: the Home alone lists one person, the owner chooses another.

@@ -814,7 +814,7 @@ describe('DocumentSharedFolderSection', () => {
           currentFolder = body.folderId === 'folder-2' ? folder2 : body.folderId === 'folder-3' ? folder3 : null;
           return Response.json({
             folder: currentFolder,
-            prepare: [{ artifactId: 'art-1', recipientAccountIds: ['acct-bob'] }], accessGained, insideOthersFolder,
+            prepare: [{ artifactId: 'art-1', recipientAccountIds: accessGained.map(person => person.accountId) }], accessGained, insideOthersFolder,
           });
         }
         if (request.path === '/v1/user/search' && request.home === 'home') {
@@ -855,7 +855,7 @@ describe('DocumentSharedFolderSection', () => {
           parentWrites += 1;
           const { parentId } = request.body as { parentId: string | null };
           folder3 = { ...folder3, parentId };
-          return Response.json({ folder: folder3, prepare: [{ artifactId: 'art-reparented', recipientAccountIds: ['acct-bob'] }], accessGained, insideOthersFolder });
+          return Response.json({ folder: folder3, prepare: [{ artifactId: 'art-reparented', recipientAccountIds: accessGained.map(person => person.accountId) }], accessGained, insideOthersFolder });
         }
         const censusArtifactId = /^\/v1\/artifacts\/(art-1|art-granted|art-granted-ready|art-reparented)\/access\/recipients$/u.exec(request.path)?.[1];
         if (censusArtifactId && request.method === 'GET') {
@@ -1023,7 +1023,7 @@ describe('DocumentSharedFolderSection', () => {
       expect(recipientReads['art-reparented']).toBe(2);
       expect(committed.at(-1)).toMatchObject({ home: 'home', accountId, body: { artifactId: 'art-reparented' } });
 
-      // In the owner's own folder, somebody only the Home lists there is named as waiting: before the move when it asks, and after it.
+      // In the owner's own folder, somebody only the Home lists there is named as waiting after the move. The question before it is about the folder it leaves.
       insideOthersFolder = undefined;
       accessGained = [{ accountId: 'acct-dana', displayName: 'Dana Fox' }];
       accessLost = [{ accountId: 'acct-bob', displayName: 'Bob Rivera' }];
@@ -1034,7 +1034,9 @@ describe('DocumentSharedFolderSection', () => {
       expect(screen.findByTestId('shared-folder-share.parent.gained')).toBeNull();
       await screen.pressByTestIdAsync('document-shared-folder.option.folder-2');
       await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.keys-pending')).not.toBeNull());
-      expect(modal.lastBody).toContain(waiting);
+      expect(modal.lastBody).toContain('Bob Rivera');
+      expect(modal.lastBody).not.toContain(waiting);
+      expect(screen.getTextContent()).toContain(waiting);
       expect(modal.lastPeople.map(group => group.label)).not.toContain(t('shareSheet.folders.moveOut.gains'));
       expect(screen.getTextContent()).not.toContain(t('shareSheet.folders.gained', { people: 'Dana Fox' }));
     } finally {

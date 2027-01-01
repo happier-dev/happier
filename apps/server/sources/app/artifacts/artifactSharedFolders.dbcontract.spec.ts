@@ -404,8 +404,8 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
         await db.artifactGrant.create({ data: { artifactId: template.id, principalKind: 'account', accountId: admin!.id,
             accessLevel: 'admin', createdByAccountId: owner!.id } });
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
-            const preview = async (actor: { id: string }) => {
-                const response = await app.inject({ method: 'POST', url: `/v1/artifacts/${template.id}/folder/preview?includeAccessDowngrade=1`,
+            const preview = async (actor: { id: string }, artifactId = template.id) => {
+                const response = await app.inject({ method: 'POST', url: `/v1/artifacts/${artifactId}/folder/preview?includeAccessDowngrade=1`,
                     headers: { 'x-test-user-id': actor.id, 'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) },
                     payload: { folderId: null } });
                 expect(response.statusCode, response.body).toBe(200);
@@ -417,6 +417,13 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             expect(JSON.stringify(hidden)).not.toContain(reader!.id);
             const named = { losesAccess: true, accessLost: [{ accountId: reader!.id, displayName: null }] };
             expect(await preview(owner!)).toMatchObject(named);
+            // The owner of an item learns who reads it, also through a folder they can't open, but not which folder that is.
+            const { id: _id, transcriptVisualPublication: _visual, ...content } = template;
+            const own = await db.artifact.create({ data: { ...content, id: randomUUID(), accountId: admin!.id } });
+            const ofOwnItem = await preview(admin!, own.id);
+            expect(ofOwnItem.accessLost.map(person => person.accountId)).toEqual([owner!.id, reader!.id].sort());
+            expect(ofOwnItem).not.toHaveProperty('currentFolderId');
+            expect(JSON.stringify(ofOwnItem)).not.toContain(folder.id);
             // Somebody who can open the folder already sees who is in it.
             await db.artifactSharedFolderGrant.create({ data: { folderId: folder.id, principalKind: 'account', accountId: admin!.id,
                 accessLevel: 'view', createdByAccountId: owner!.id } });
