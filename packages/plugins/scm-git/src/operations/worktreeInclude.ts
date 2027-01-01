@@ -243,20 +243,21 @@ export async function copyWorktreeIncludeFiles(input: Readonly<{
             refusedPaths.push({ path: raw, reason: 'outside_repo_root' });
             continue;
         }
-        const trimmedLeading = slashNormalized.replace(/^\.\/+/u, '').replace(/\/+$/u, '');
-        const segments = trimmedLeading.split('/');
+        const segments = slashNormalized.split('/').filter((segment) => segment !== '' && segment !== '.');
         if (segments.some((segment) => segment === '..')) {
             refusedPaths.push({ path: raw, reason: 'path_traversal' });
             continue;
         }
-        if (!trimmedLeading || trimmedLeading === '.') {
+        // Git lists paths without `.` or empty parts, so both literal and glob entries compare in that form.
+        const normalized = segments.join('/');
+        if (!normalized) {
             refusedPaths.push({ path: raw, reason: 'invalid_path' });
             continue;
         }
-        if (GLOB_META_RE.test(trimmedLeading)) {
-            globEntries.push({ raw, pattern: trimmedLeading, matcher: compileGlobToRegExp(trimmedLeading) });
+        if (GLOB_META_RE.test(normalized)) {
+            globEntries.push({ raw, pattern: normalized, matcher: compileGlobToRegExp(normalized) });
         } else {
-            literalEntries.push({ raw, normalized: trimmedLeading });
+            literalEntries.push({ raw, normalized });
         }
     }
 

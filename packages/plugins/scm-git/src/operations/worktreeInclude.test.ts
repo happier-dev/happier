@@ -104,6 +104,24 @@ describe('.worktreeinclude safe copy on worktree creation', () => {
         await expect(access(join(worktreePath, file))).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
+    it.each([
+        { name: 'a lone path', lines: ['build/./report.local'] },
+        { name: 'the same path beside an unrelated glob', lines: ['build/./report.local', 'logs/*.txt'] },
+        { name: 'a glob', lines: ['./build/.//report*'] },
+    ])('copies $name written with a harmless ./ inside', async ({ lines }) => {
+        const { root, repo } = await createRepoFixture();
+        const worktreePath = join(root, 'wt-dot-segments');
+        git(repo, 'worktree', 'add', '-b', 'dot-segments', worktreePath);
+        await mkdir(join(repo, 'build'), { recursive: true });
+        await writeFile(join(repo, 'build', 'report.local'), 'local report\n');
+        await writeFile(join(repo, '.gitignore'), 'build/\nlogs/\n');
+        await writeFile(join(worktreePath, '.gitignore'), 'build/\nlogs/\n');
+        await writeFile(join(repo, '.worktreeinclude'), `${lines.join('\n')}\n`);
+        const result = await runWithRealGitScmRuntime(() => copyWorktreeIncludeFiles({ repoRoot: repo, worktreePath }));
+        expect(result).toEqual({ copiedPaths: ['build/report.local'], skippedPaths: [], refusedPaths: [] });
+        await expect(readFile(join(worktreePath, 'build', 'report.local'), 'utf8')).resolves.toBe('local report\n');
+    });
+
     it('copies gitignored entries and globs, refuses traversal and symlinks, and never overwrites existing files', async () => {
         const { root, repo } = await createRepoFixture();
 
