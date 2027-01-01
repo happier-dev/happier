@@ -16,6 +16,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/f
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { AgentStateRequestStore } from './agentStateRequestStore';
 import { createDeferred } from '@/testkit/async/deferred';
+import type { SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { readAgentQuestionAnswerRefusalV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 
@@ -26,6 +27,8 @@ class QuestionSession {
     yielded: string[] = [];
     waitingTurnId: string | null = null;
     stoppedQuestionTurnIds: string[] = [];
+    turnMutations: SessionTurnMutationV1[] = [];
+    async enqueueSessionTurnMutation(mutation: SessionTurnMutationV1) { this.turnMutations.push(mutation); }
     requestStore!: AgentStateRequestStore;
     bindAgentStateRequestStore(store: AgentStateRequestStore) { this.requestStore = store; }
     private readonly archiveEvents = new EventEmitter();
@@ -255,6 +258,9 @@ describe('needs-you at the registered question owner', () => {
         const secretRefused = outcome === 'secret answer refused after yield';
         if (outcome === 'canceled') {
             await expect(session.call({ requestId, withdraw: 'Already resolved' }, origin)).resolves.toMatchObject({ ok: true });
+            expect(session.turnMutations).toMatchObject([{
+                sessionId: session.sessionId, turnId: request.turnId, action: 'cancel', reason: 'question_withdrawn',
+            }]);
         } else {
             const answers = { revision: [privateAnswer], ...(secretRefused ? { secret: [privateValue] } : {}) };
             const response = await answer({ ...occurrence, approved: true, answers }, owner);

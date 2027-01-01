@@ -17,7 +17,7 @@ import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/
 import { type UsageTimingBoundsV1, type UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { nextSessionUsageTiming } from './metadata/sessionUsageTiming';
 import { normalizeSessionMessageContentForStorage, stripUnboundHomePictureCustody } from "@/app/session/normalizeSessionMessageContentForStorage";
-import { projectSessionInputRepliesFromTurnInTx } from './messages/sessionMessageReply';
+import { addWaitingSessionTurnAncestorsInTx, projectSessionInputRepliesFromTurnInTx } from './messages/sessionMessageReply';
 import * as z from 'zod/mini';
 import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, readRetainedSessionMachineBinding, readStoredSessionInputAdmissionReceipt, SessionInputPermissionModesDisjointError } from "./messages/sessionInputAdmission";
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
@@ -4230,12 +4230,18 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
             latestTurnId: session.latestTurnId, terminalStatus: requestedTerminalStatus,
             readCurrentTurnIssue: () => sessionTurnRowRuntimeIssue(currentTurn),
             archiveWaitingTurn: params.archiveWaitingTurn,
-            loadLatestTurnStatus: async turnId => {
+            loadLatestTurn: async turnId => {
                 const latest = await tx.sessionTurn.findUnique({
                     where: { sessionId_turnId: { sessionId, turnId } },
-                    select: { status: true },
+                    select: { status: true, transcriptAnchorsJson: true },
                 });
-                return latest?.status ?? null;
+                return latest ? { status: latest.status,
+                    continuesTurnId: parseStoredSessionTurnTranscriptAnchors(latest.transcriptAnchorsJson)?.continuesTurnId } : null;
+            },
+            readWaitingAncestors: async continuesTurnId => {
+                const waitingTurns = new Map<string, readonly number[]>();
+                await addWaitingSessionTurnAncestorsInTx(tx, sessionId, continuesTurnId, waitingTurns);
+                return waitingTurns;
             },
         });
         if (!transition.ok) {

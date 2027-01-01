@@ -1411,17 +1411,7 @@ export async function projectSessionInputRepliesFromTurnInTx(tx: Tx, turn: Reado
     const anchors = parseStoredSessionTurnTranscriptAnchors(turn.transcriptAnchorsJson);
     const sourceTurns = new Map<string, readonly number[]>([[turn.turnId, anchors?.userMessageSeqs ?? []]]);
     // Only the final turn settles the reply. A waiting continuation carries the link forward.
-    let previousTurnId = terminal ? anchors?.continuesTurnId : undefined;
-    while (previousTurnId !== undefined && !sourceTurns.has(previousTurnId)) {
-        const previous = await tx.sessionTurn.findUnique({
-            where: { sessionId_turnId: { sessionId: turn.sessionId, turnId: previousTurnId } },
-            select: { status: true, transcriptAnchorsJson: true },
-        });
-        if (previous?.status !== 'waiting') break;
-        const previousAnchors = parseStoredSessionTurnTranscriptAnchors(previous.transcriptAnchorsJson);
-        sourceTurns.set(previousTurnId, previousAnchors?.userMessageSeqs ?? []);
-        previousTurnId = previousAnchors?.continuesTurnId;
-    }
+    if (terminal) await addWaitingSessionTurnAncestorsInTx(tx, turn.sessionId, anchors?.continuesTurnId, sourceTurns);
 
     const inputSources = new Map<string, Set<string>>();
     const rememberInput = (localId: string, turnId: string) => {
@@ -1523,6 +1513,21 @@ export async function projectSessionInputRepliesFromTurnInTx(tx: Tx, turn: Reado
         for (const sourceTurnId of sourceTurns.keys()) {
             await releaseSessionInputReplyObserversForSourceInTx(tx, turn.sessionId, sourceTurnId);
         }
+    }
+}
+
+export async function addWaitingSessionTurnAncestorsInTx(
+    tx: Tx, sessionId: string, previousTurnId: string | undefined, waitingTurns: Map<string, readonly number[]>,
+): Promise<void> {
+    while (previousTurnId !== undefined && !waitingTurns.has(previousTurnId)) {
+        const previous = await tx.sessionTurn.findUnique({
+            where: { sessionId_turnId: { sessionId, turnId: previousTurnId } },
+            select: { status: true, transcriptAnchorsJson: true },
+        });
+        if (previous?.status !== 'waiting') break;
+        const anchors = parseStoredSessionTurnTranscriptAnchors(previous.transcriptAnchorsJson);
+        waitingTurns.set(previousTurnId, anchors?.userMessageSeqs ?? []);
+        previousTurnId = anchors?.continuesTurnId;
     }
 }
 

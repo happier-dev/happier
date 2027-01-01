@@ -15,7 +15,8 @@ import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/pro
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SessionNeedsYouRaiseOutputV1Schema } from '@happier-dev/protocol/sessions/permissions/questionV1';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ArtifactAccessGrantMutationResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { InternalTaskMutationOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
@@ -1360,6 +1361,88 @@ it.each(modes)('runs a kept guest schedule on a Restricted computer and reopens 
     expect((await filesContaining(machine.homeDir, keys)).filter(path => path.endsWith('.log'))).toEqual([]);
   } finally { database.close(); }
 }, 600_000);
+
+it('cancels the original reply when its Agent withdraws the question in an unrelated turn', async () => {
+  const account = people.encrypted.owner;
+  const agent = await createIsolatedFakeClaudeControlShim({
+    testDir: join(testDir, 'agent-withdraw'),
+    captureEnvironmentKeys: [],
+    logFullStdin: true,
+  });
+  const machine = await fixture.enrollDaemon(account, { env: { ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
+  const { sessionId } = await fixture.assertKnownGoodSessionControl(account, machine, { permissionMode: 'default' });
+  const execute = await fixture.resolveSessionControlExecute(account, machine);
+  const mcp = (marker: string, input: unknown) =>
+    'SESSION_MCP_ACTION_JSON:' + JSON.stringify({ requestId: marker, actionId: 'session.needs_you.raise', input });
+  const mcpResult = async (marker: string) => {
+    let result: unknown;
+    await waitFor(async () => {
+      const row = (await readFakeClaudeLogEvents(agent.logPath)).find(
+        event => event.type === 'session_mcp_action_result' && event.requestId === marker,
+      );
+      if (!row) return false;
+      result = row.result;
+      return true;
+    }, { timeoutMs: 65_000, context: `Agent Action ${marker}` });
+    const parsed = ActionExecuteResultSchema.parse(result);
+    if (!parsed.ok) throw new Error(JSON.stringify(parsed));
+    return SessionNeedsYouRaiseOutputV1Schema.parse(parsed.result);
+  };
+  const questionMarker = `ask-${randomUUID()}`;
+  const send = (message: string, reply: 'wait' | 'none') =>
+    execute('session.message.send', { sessionId, message, reply, ...(reply === 'wait' ? { timeoutSeconds: 30 } : {}) },
+      { defaultSessionId: sessionId, presentUserConfirmation: { actionId: 'session.message.send' } });
+  const originalReply = send(mcp(questionMarker, {
+    sessionId, mode: 'wait', type: 'decision', lasting: false, title: 'Release',
+    questions: [{ id: 'release', type: 'text', prompt: 'Which release?' }],
+  }), 'wait').then(result => ({ result }), (error: unknown) => ({ error }));
+  const db = new DatabaseSync(join(fixture.server.dataDir, 'happier-server-light.sqlite'));
+  const latestTurn = db.prepare('SELECT latestTurnStatus, latestTurnId FROM Session WHERE id = ?');
+  const session = () => latestTurn.get(sessionId);
+  try {
+    const raised = await mcpResult(questionMarker);
+    if ('withdrawn' in raised) throw new Error('The question was not created');
+    await waitFor(async () => session()?.latestTurnStatus === 'waiting',
+      { timeoutMs: 65_000, context: 'the original turn is waiting' });
+    const waitingTurnId = session()?.latestTurnId;
+    if (typeof waitingTurnId !== 'string') throw new Error('The waiting turn has no identity');
+    const findOriginal = db.prepare(`SELECT localId FROM SessionPendingMessage
+      WHERE sessionId = ? AND json_extract(replyProgress, '$.acceptedTurnId') = ?
+      UNION SELECT localId FROM SessionMessage WHERE sessionId = ? AND acceptedTurnId = ?
+        AND replyDisposition IS NOT NULL`);
+    const original = findOriginal.get(sessionId, waitingTurnId, sessionId, waitingTurnId);
+    const originalLocalId = original?.localId;
+    if (typeof originalLocalId !== 'string') throw new Error('The original input has no reply custody');
+    const readProgress = db.prepare(`SELECT COALESCE(
+      (SELECT json(replyProgress) FROM SessionPendingMessage WHERE sessionId = ? AND localId = ?),
+      (SELECT json(replyProgress) FROM SessionMessage WHERE sessionId = ? AND localId = ?)
+    ) AS progress`);
+    const progress = () => {
+      const row = readProgress.get(sessionId, originalLocalId, sessionId, originalLocalId);
+      if (typeof row?.progress !== 'string') throw new Error('The original input has no reply progress');
+      return JSON.parse(row.progress) as { acceptedTurnId: string; outcome?: { kind: string } };
+    };
+    expect(progress()).toMatchObject({ acceptedTurnId: waitingTurnId });
+    expect(progress().outcome).toBeUndefined();
+    const withdrawMarker = `withdraw-${randomUUID()}`;
+    const unrelated = await send(mcp(withdrawMarker, {
+      sessionId, requestId: raised.requestId, withdraw: 'Obsolete question',
+    }), 'none');
+    expect(unrelated.ok, JSON.stringify(unrelated)).toBe(true);
+    expect(await mcpResult(withdrawMarker)).toMatchObject({ withdrawn: true, requestId: raised.requestId });
+    await waitFor(() => {
+      const latest = session();
+      return latest?.latestTurnId !== waitingTurnId && latest?.latestTurnStatus === 'completed';
+    }, { timeoutMs: 65_000, context: 'the unrelated turn that withdrew the question completes' });
+    const turn = db.prepare('SELECT status FROM SessionTurn WHERE sessionId = ? AND turnId = ?').get(sessionId, waitingTurnId);
+    expect({ turn, reply: progress() }).toMatchObject({
+      turn: { status: 'cancelled' }, reply: { outcome: { kind: 'cancelled' } },
+    });
+  } finally {
+    db.close();
+    await originalReply;
+  }
+}, 240_000);
 
 it('uses the Plain guest sign-in when a message reopens a kept Workflow child after the Run settles', async () => {
   const { guest, machine, act, namedAccount, keysOf, signedInWith, schedule, database, makeDue } =

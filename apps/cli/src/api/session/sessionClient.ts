@@ -6318,6 +6318,14 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     enqueueSessionTurnMutation(mutation: RuntimeSessionTurnMutationV1): Promise<void> {
+        // Withdrawing a waiting question never ends the host's foreground turn.
+        // Home applies the exact old turn and publishes the resulting Session state.
+        if (mutation.action === 'cancel' && mutation.reason === 'question_withdrawn') {
+            const update = this.durableMutationOutbox.enqueueSessionTurnMutation(mutation)
+                .then(() => this.durableMutationOutbox.flush('flush'));
+            this.trackPendingUpdate(this.pendingSessionTurnMutationUpdates, update);
+            return update;
+        }
         const observed = this.observeSessionTurnMutationForCachedTurnStatus(mutation);
         if (observed.isTerminal) {
             if (mutation.action === 'complete' || mutation.action === 'wait'

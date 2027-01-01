@@ -44,7 +44,8 @@ export async function decideSessionTurnMutation(params: Readonly<{
     terminalStatus: PrimaryTurnStatusV1 | null;
     /** Home Archive settles lifecycle only; this is never selected by a client mutation. */
     archiveWaitingTurn?: true;
-    loadLatestTurnStatus: (turnId: string) => Promise<string | null>;
+    loadLatestTurn: (turnId: string) => Promise<Readonly<{ status: string; continuesTurnId?: string }> | null>;
+    readWaitingAncestors: (continuesTurnId: string) => Promise<ReadonlyMap<string, readonly number[]>>;
 }>): Promise<Refusal | Readonly<{ ok: true; updatesRollbackFacet: boolean; cancelsCurrentRefusal: boolean }>> {
     const { mutation, currentTurn, targetTurnId, requestedTurnId, latestTurnId, terminalStatus } = params;
     const terminal = (): Refusal => ({ ok: false, reason: 'terminal-turn', decision: 'stale-terminal' });
@@ -57,6 +58,8 @@ export async function decideSessionTurnMutation(params: Readonly<{
     const isExitSettlement = mutation.action === 'end_session'
         || (mutation.action === 'fail' && isExactSessionTurnEndMutationV1(mutation));
     const isExplicitStop = mutation.action === 'cancel' && mutation.reason === 'explicit_stop';
+    const withdrawsQuestion = mutation.action === 'cancel' && mutation.reason === 'question_withdrawn';
+    if (withdrawsQuestion && currentTurn?.status !== 'waiting') return terminal();
     // A delayed exit or Stop cannot settle a turn begun after the request.
     if (currentTurn && ((isExitSettlement && currentTurn.status === 'in_progress') || isExplicitStop)) {
         const startedAt = typeof currentTurn.startedAt === 'bigint'
@@ -66,7 +69,7 @@ export async function decideSessionTurnMutation(params: Readonly<{
     const updatesRollbackFacet = mutation.action === 'mark_rollback_eligible' || mutation.action === 'mark_rolled_back';
     const cancelsWaitingTurn = currentTurn?.status === 'waiting'
         && mutation.action === 'cancel'
-        && (isExplicitStop || params.archiveWaitingTurn === true);
+        && (isExplicitStop || withdrawsQuestion || params.archiveWaitingTurn === true);
     // A refusal and a person's Stop can reach Home in either order. The Stop
     // settles the exact current turn, so a late refusal cannot make it current again.
     const currentRefusal = isExplicitStop && currentTurn?.status === 'failed' && targetTurnId === latestTurnId
@@ -80,8 +83,12 @@ export async function decideSessionTurnMutation(params: Readonly<{
             && requestedTurnId === targetTurnId && latestTurnId === targetTurnId
                 ? 'duplicate-terminal' : 'stale-terminal' };
     }
-    if (!params.archiveWaitingTurn && terminalStatus && requestedTurnId && latestTurnId && requestedTurnId !== latestTurnId
-        && await params.loadLatestTurnStatus(latestTurnId) === 'in_progress') return terminal();
+    if (!params.archiveWaitingTurn && terminalStatus && requestedTurnId && latestTurnId && requestedTurnId !== latestTurnId) {
+        const latest = await params.loadLatestTurn(latestTurnId);
+        if (latest?.status === 'in_progress' && (!withdrawsQuestion || (
+            latest.continuesTurnId !== undefined && (await params.readWaitingAncestors(latest.continuesTurnId)).has(targetTurnId)
+        ))) return terminal();
+    }
     if (mutation.action === 'touch_active' && latestTurnId && targetTurnId !== latestTurnId) return terminal();
     const rollbackTargetStatus = currentTurn?.status;
     const marksInterruptedTurn = mutation.action === 'mark_rolled_back'

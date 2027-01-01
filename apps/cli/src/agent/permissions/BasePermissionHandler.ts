@@ -1856,7 +1856,15 @@ export abstract class BasePermissionHandler {
                 }
                 const withdrawn = await this.requestStore.completeRequest({ requestId: data.requestId,
                     status: 'canceled', decision: 'abort', reason: data.withdraw });
-                if (withdrawn) this.requestCoordinator.cancelRequest(data.requestId, data.withdraw);
+                if (withdrawn) {
+                    this.requestCoordinator.cancelRequest(data.requestId, data.withdraw);
+                    if (request.questionV1?.mode === 'wait' && request.turnId) {
+                        await this.session.enqueueSessionTurnMutation({
+                            v: 1, sessionId: this.session.sessionId, turnId: request.turnId,
+                            action: 'cancel', reason: 'question_withdrawn', observedAt: Date.now(), mutationId: randomUUID(),
+                        });
+                    }
+                }
                 return withdrawn
                     ? { ok: true, requestId: data.requestId, withdrawn: true } as const
                     : { ok: false, errorCode: 'permission_request_not_found', requestId: data.requestId } as const;

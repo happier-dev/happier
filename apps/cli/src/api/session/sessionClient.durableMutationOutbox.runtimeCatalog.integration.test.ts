@@ -2488,6 +2488,27 @@ describe('ApiSessionClient durable mutation outbox', () => {
     userSocketStub?.close();
   });
 
+  it('keeps the active local turn when withdrawing a previous question', async () => {
+    sessionSocketStub = createApiSessionSocketStub({ connected: false });
+    userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+    const client = createTestApiSessionClient(ApiSessionClient, 'tok', createPlainSessionFixture({ id: 's1' }));
+    try {
+      await client.enqueueSessionTurnMutation({
+        v: 1, sessionId: 's1', action: 'begin', mutationId: 'begin-current', turnId: 'current', observedAt: 100,
+      });
+      expect(client.getActiveTurnStartedAtMs()).toBe(100);
+      await client.enqueueSessionTurnMutation({
+        v: 1, sessionId: 's1', action: 'cancel', mutationId: 'withdraw-previous', turnId: 'previous',
+        reason: 'question_withdrawn', observedAt: 200,
+      });
+      expect(client.getActiveTurnStartedAtMs()).toBe(100);
+    } finally {
+      await client.close();
+      sessionSocketStub?.close();
+      userSocketStub?.close();
+    }
+  });
+
   it('runs terminal turn pending drain even when the durable flush rejects', async () => {
     const flushFailure = new Error('durable flush failed');
 
