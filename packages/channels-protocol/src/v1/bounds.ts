@@ -7,15 +7,20 @@ import {
     CONVERSATION_DELIVERY_ARCHIVE_RECOVERY_KINDS_V1,
     CONVERSATION_CORE_PLUGIN_ID_V1,
 } from '@happier-dev/plugin-sdk/protocol';
+
+import { CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1 } from './actionIds.js';
+
+export {
+    CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1,
+    CHANNEL_INGRESS_SUPERVISOR_ID_V1,
+    CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
+} from './actionIds.js';
 export { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1 } from '@happier-dev/plugin-sdk/protocol';
 
 /** Stable identity of the one target-owned Channels provider point. */
 export const CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_ID_V1 = 'providers';
 export const CONVERSATION_PROVIDERS_CONTRIBUTION_PROTOCOL_ID_V1 = 'happier.channels/providers';
 export const CONVERSATION_PROVIDERS_CONTRIBUTION_PROTOCOL_VERSION_V1 = 1;
-
-export const CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1 = 'bound-session';
-export const CHANNEL_INGRESS_SUPERVISOR_ID_V1 = 'ingress-supervisor';
 
 export const CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1 = 'connections-invalidated-v1';
 
@@ -37,16 +42,6 @@ export const CONVERSATION_NON_ADMISSION_REASONS_V1 = [
     'routeNotMatched',
     ...AUTOMATION_CONVERSATION_ADMIT_REFUSAL_REASONS_V1,
 ] as const;
-
-/** Stable Channels core Action ids for provider callers. */
-export const CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1 = Object.freeze({
-    observationIngest: 'provider/observation-ingest-v1',
-    connectionsList: 'provider/connections-list-v1',
-    connectionRead: 'provider/connection-read-v1',
-    transportFactReport: 'provider/transport-fact-report-v1',
-    automationResultDeliver: 'automation/result-deliver-v1',
-    permissionMediationSourceCurrentness: 'permission-mediation/source-currentness-v1',
-});
 
 /**
  * Channels' own Automation result-delivery target. The host accepts any

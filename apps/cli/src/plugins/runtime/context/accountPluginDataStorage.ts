@@ -89,7 +89,7 @@ import { configuration } from '@/configuration';
 import { openResourceDataKey, readOwnAccountXWingPublicKey, ResourceDataKeyUnavailableError, sealOwnResourceDataKey, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { CHANNEL_STATE_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
-import { CHANNEL_STATE_INGRESS_SELECTOR_V1 } from '@happier-dev/channels-protocol/v1';
+import { CHANNEL_STATE_INGRESS_SELECTOR_V1 } from '@happier-dev/channels-protocol/v1/action-ids';
 import { openItemShareRecordForPress } from '@/api/client/readShareRecord';
 import {
     getActiveAccountSettingsSnapshot,

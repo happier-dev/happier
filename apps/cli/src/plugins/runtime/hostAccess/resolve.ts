@@ -1,9 +1,9 @@
 import {
     CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1,
     CHANNEL_INGRESS_SUPERVISOR_ID_V1,
-    CONVERSATION_CORE_PLUGIN_ID_V1,
     CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
-} from '@happier-dev/channels-protocol/v1';
+} from '@happier-dev/channels-protocol/v1/action-ids';
+import { CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
 import type { PluginHostAccessRequestV2 } from '@happier-dev/protocol';
 import { projectConnectedAccountHostAccessScopes } from '@happier-dev/cli-common/connectedAccounts';
 export { qualifyHostAccessContributionReference } from '@happier-dev/cli-common/connectedAccounts';

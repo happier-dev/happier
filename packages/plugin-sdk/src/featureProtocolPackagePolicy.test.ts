@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { build } from 'esbuild';
 import { afterAll, describe, expect, it } from 'vitest';
 import ts from 'typescript';
 import { collectBundledPrepublicationAuthorPackageNames } from '@happier-dev/cli-common/workspaceRuntimeDependencies';
@@ -115,10 +116,14 @@ const FEATURE_PROTOCOL_PROTOCOL_AUTHORING_IMPORT_AUDIENCE = Object.freeze({
     FileDownloadDestinationV1ProtocolSchema: 'feature-protocol',
     FileDownloadResultV1ProtocolSchema: 'feature-protocol',
     DiscussionAddressV1ProtocolSchema: 'feature-protocol',
+    InternalTaskPlanCreateInputV1ProtocolSchema: 'feature-protocol',
     TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1: 'feature-protocol',
     TriageSourceInstanceIdV1Schema: 'feature-protocol',
     TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1: 'feature-protocol',
+    TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1: 'feature-protocol',
     TriageSourceInstanceIdV1: 'feature-protocol',
+    TriageSourceScopeUnitIdV1Schema: 'feature-protocol',
+    TriageTaskCreationDestinationV1Fields: 'feature-protocol',
     ProtocolWorkspaceAddressV1Schema: 'feature-protocol',
     ProjectExecutionOperationRefV1ProtocolSchema: 'feature-protocol',
     ProtocolServiceHealthNoticeSourceV1Schema: 'feature-protocol',
@@ -130,6 +135,7 @@ const FEATURE_PROTOCOL_PROTOCOL_AUTHORING_IMPORT_AUDIENCE = Object.freeze({
     decodeBase64: 'feature-protocol',
     MAX_TRIAGE_COLLISION_SCOPE_UTF8_BYTES_V1: 'feature-protocol',
     MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1: 'feature-protocol',
+    MAX_TRIAGE_SOURCE_INSTANCE_FIELD_UTF8_BYTES_V1: 'feature-protocol',
     TRIAGE_COMPOSITE_IDENTIFIER_PATTERN_V1: 'feature-protocol',
     TRIAGE_SINGLE_LINE_STRING_PATTERN_V1: 'feature-protocol',
     TriageCollisionScopeV1ProtocolSchema: 'feature-protocol',
@@ -660,7 +666,12 @@ const FEATURE_PROTOCOL_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, ReadonlySet
     [`${SDK_PACKAGE_NAME}/events`]: new Set([
         'AutomationDatabaseFindingSubjectV1',
         'AutomationDatabaseFindingSubjectV1ProtocolSchema',
+        'DATABASE_FINDING_EVENT_REF',
+        'DATABASE_FINDING_SOURCE_CONTRACT_VERSION',
+        'DatabaseFindingEventSourceV1',
+        'DatabaseFindingEventSourceV1Schema',
         'automationSubjectKeyV1',
+        'databaseFindingEventSourceInstanceId',
     ]),
     [`${SDK_PACKAGE_NAME}/resources`]: new Set([
         'ANALYTICS_VIEWS_PLUGIN_ID',
@@ -1405,11 +1416,15 @@ function assertFeatureProtocolPackageBoundary(fixture: FeatureProtocolPackageFix
     }
 }
 
+const CHANNELS_ACTION_IDENTITIES_ENTRY = '@happier-dev/channels-protocol/v1/action-ids';
+
 function assertGenericHostDoesNotImportFeatureProtocol(
     sources: Readonly<Record<string, string>>,
 ): void {
     for (const [sourcePath, source] of Object.entries(sources)) {
         for (const reference of readStaticModuleReferences(sourcePath, source)) {
+            // The built-in Channels identity leaf carries ids for the host's dispatch and custody checks.
+            if (reference.specifier === CHANNELS_ACTION_IDENTITIES_ENTRY && reference.kind === 'named') continue;
             const importedPackageName = packageNameForSpecifier(reference.specifier);
             if (importedPackageName && isFeatureProtocolPackageName(importedPackageName)) {
                 throw new Error(`generic host imports feature protocol ${importedPackageName} from ${sourcePath}`);
@@ -2306,6 +2321,7 @@ describe('feature-protocol package policy', () => {
     it('rejects generic hosts that import a feature protocol instead of consuming the generic SDK seam', async () => {
         for (const specifier of [
             '@happier-dev/example-protocol/v1',
+            '@happier-dev/channels-protocol/v1',
             '@acme/issues-protocol/v1',
             'issues-protocol/v1',
         ]) {
@@ -2316,6 +2332,8 @@ describe('feature-protocol package policy', () => {
         expect(() => assertGenericHostDoesNotImportFeatureProtocol({
             'src/catalog.ts': "import { defineContributionPoint } from '@happier-dev/plugin-sdk/contributions';\nvoid defineContributionPoint;\n",
         })).not.toThrow();
+        const channelsSource = await readFile(new URL('../../channels-protocol/src/v1/actionIds.ts', import.meta.url), 'utf8');
+        expect(readStaticModuleReferences('actionIds.ts', channelsSource)).toEqual([]);
         await expect(readGenericHostSources().then(assertGenericHostDoesNotImportFeatureProtocol)).resolves.toBeUndefined();
     }, 60_000);
 
@@ -2334,6 +2352,48 @@ describe('feature-protocol package policy', () => {
             expect(isPublicFeatureProtocolPackageManifest(fixture.packageJson)).toBe(true);
             assertFeatureProtocolPackageBoundary(fixture);
         }
+    });
+
+    it('allows bundlers to tree-shake all channel JSON Schema builders when only static constants are imported', async () => {
+        const resolveDir = fileURLToPath(new URL('../../channels-protocol/src/v1/', import.meta.url));
+        const result = await build({
+            stdin: {
+                contents: [
+                    'import {',
+                    '  CHANNELS_PLUGIN_ID,',
+                    '  SEND_CHANNEL_ANSWER_ACTION_REF,',
+                    '  CHANNEL_STATE_INGRESS_SELECTOR_V1,',
+                    '  CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1,',
+                    '  CHANNEL_INGRESS_SUPERVISOR_ID_V1,',
+                    '  CONVERSATION_CORE_PLUGIN_ID_V1,',
+                    '  CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,',
+                    '  CONVERSATION_MANAGEMENT_ACTION_IDS_V1,',
+                    "} from './index.ts';",
+                    'export const used = {',
+                    '  CHANNELS_PLUGIN_ID,',
+                    '  SEND_CHANNEL_ANSWER_ACTION_REF,',
+                    '  CHANNEL_STATE_INGRESS_SELECTOR_V1,',
+                    '  CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1,',
+                    '  CHANNEL_INGRESS_SUPERVISOR_ID_V1,',
+                    '  CONVERSATION_CORE_PLUGIN_ID_V1,',
+                    '  CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,',
+                    '  CONVERSATION_MANAGEMENT_ACTION_IDS_V1,',
+                    '};',
+                ].join('\n'),
+                resolveDir,
+                loader: 'ts',
+            },
+            bundle: true,
+            format: 'esm',
+            treeShaking: true,
+            write: false,
+            external: ['@happier-dev/plugin-sdk', '@happier-dev/plugin-sdk/*'],
+        });
+        const code = result.outputFiles[0]?.text ?? '';
+        expect(result.warnings).toEqual([]);
+        expect(code).toContain('happier.channels');
+        expect(code).not.toContain('.jsonSchema');
+        expect(code).not.toContain('defineProtocolObject');
     });
 
     it('prebuilds and exchanges serialized V1 values across separately installed real SDK closures', async () => {

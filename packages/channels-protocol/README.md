@@ -81,8 +81,8 @@ import {
 ```
 
 Use `@happier-dev/channels-protocol/v1/action-ids` when you only need the
-Channels plugin ID or its Action IDs and refs. The same values remain available
-through `/v1`.
+Channels plugin ID, Action IDs and refs, or its ingress selector, host access,
+and supervisor identifiers. The same values remain available through `/v1`.
 
 The package root is an explicit projection of `/v1`. There are no
 `latest`, `current`, `default`, or legacy aliases.
