@@ -96,7 +96,7 @@ function isPresented(nodes: readonly ReactTestInstance[]): boolean {
     });
 }
 
-it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-file', 'chat-reopen', 'message-link', 'file-chat-file', 'split-files', 'resize-file-draft', 'board-retained-files', 'board-explicit-files', 'wide-reload-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
+it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-file', 'chat-reopen', 'message-link', 'file-chat-file', 'split-files', 'resize-file-draft', 'retained-file-draft', 'board-retained-files', 'board-explicit-files', 'wide-reload-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
     const { Platform } = await import('react-native');
     const platform = Platform.OS;
     Object.assign(Platform, { OS: 'web' });
@@ -111,7 +111,8 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
     const rootPath = '/tmp/repo';
     const fromChat = entry === 'chat-file' || entry === 'chat-reopen';
     const resize = entry === 'split-files';
-    const resizeDraft = entry === 'resize-file-draft';
+    const retainedFileDraft = entry === 'retained-file-draft';
+    const resizeDraft = entry === 'resize-file-draft' || retainedFileDraft;
     const reloadFromWide = entry === 'wide-reload-files';
     const fromBoard = entry === 'board-retained-files' || entry === 'board-explicit-files';
     const retainedSurface = entry === 'board-retained-files' ? 'browse' : 'chat';
@@ -393,6 +394,65 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
         await typeDraft('First wide edit');
         await typeDraft(wideDraft);
         await expectDraft(wideDraft);
+
+        if (retainedFileDraft) {
+            const expectRetainedWords = async (after: string) => {
+                await vi.waitFor(() => {
+                    expect(editor()?.props.editorRef.current?.getValue(), after).toBe(wideDraft);
+                    expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current, after).toBe(true);
+                });
+            };
+            const { invokeWorkspaceAction } = await import('@/components/appShell/workspace/workspaceActionRuntime');
+            const { DetailsTabStrip } = await import('@/components/appShell/panes/details/workspace/DetailsTabStrip');
+            const tabId = workspace.state.groups[workspace.state.focusedGroupId].activeTabId;
+            const target = { kind: 'session' as const, sessionId: 's1', serverId: fixture.home.id };
+            const secondFile = 'note-b.txt';
+            const prompt = vi.mocked(Modal.alert);
+            prompt.mockClear();
+            let opened: ReturnType<typeof invokeWorkspaceAction> | undefined;
+            await act(async () => {
+                opened = invokeWorkspaceAction({ actionId: 'workspace.tabs.open', input: {
+                    file: { target, path: secondFile }, mode: 'preview',
+                } });
+            });
+            await vi.waitFor(() => expect(
+                prompt.mock.calls.length > 0 || new URL(window.location.href).searchParams.get('path') === secondFile,
+            ).toBe(true));
+            expect(prompt).not.toHaveBeenCalled();
+            expect(await opened).toEqual({ ok: true });
+            await settle();
+            await vi.waitFor(() => {
+                expect(fileHeaders().map(header => header.props.fileName)).toContain(secondFile);
+                const strip = screen.findAllByType(DetailsTabStrip).find(node => isPresented([node]));
+                expect(strip?.props.group.tabKeys).toEqual([`file:${filePath}`, `file:${secondFile}`]);
+                expect(strip?.props.group.tabs.find((tab: { key: string }) => tab.key === `file:${filePath}`)?.isPinned).toBe(true);
+            });
+
+            await act(async () => workspace.back());
+            await settle();
+            await vi.waitFor(() => expect(new URL(window.location.href).searchParams.get('path')).toBe(filePath));
+            await expectRetainedWords('returning to the first file');
+            expect(prompt).not.toHaveBeenCalled();
+
+            await act(async () => workspace.navigationForTab(tabId).push(`/session/s1?serverId=${fixture.home.id}&details=commit&sha=abc1234`));
+            await vi.waitFor(() => expect(
+                prompt.mock.calls.length > 0 || new URL(window.location.href).searchParams.get('details') === 'commit',
+            ).toBe(true));
+            expect(prompt).not.toHaveBeenCalled();
+            await settle();
+            await act(async () => workspace.back());
+            await settle();
+            await vi.waitFor(() => expect(new URL(window.location.href).searchParams.get('path')).toBe(filePath));
+            await expectRetainedWords('returning from a commit');
+
+            await act(async () => workspace.navigationForTab(tabId).push(`/session/s2?${params}`));
+            await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+            expect(workspace.state.tabs[tabId]?.target.params.id).toBe('s1');
+            const keepEditing = () => act(async () => { prompt.mock.calls[0][2]?.find(button => button.style === 'cancel')?.onPress?.(); });
+            await keepEditing();
+            await expectRetainedWords('keeping the draft in its Session');
+            return;
+        }
 
         await act(async () => { setViewportWidth(390); });
         await settle();

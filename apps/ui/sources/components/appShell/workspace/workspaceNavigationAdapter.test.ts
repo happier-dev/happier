@@ -6,7 +6,7 @@ import {
 } from '../destinations/compactAppDestinationCatalog';
 import { createWorkspaceState, reduceWorkspaceState, selectWorkspaceVisibleGroup } from './workspaceState';
 import { loadSyncTuning } from '@/sync/runtime/syncTuning';
-import { createWorkspaceNavigationAdapter } from './workspaceNavigationAdapter';
+import { createWorkspaceNavigationAdapter, workspaceMoveTabOutcome, type WorkspaceMove } from './workspaceNavigationAdapter';
 import { createWorkspaceSplit } from './workspaceSplit';
 import { installPanelCommonModuleMocks } from '@/components/ui/panels/panelTestHelpers';
 import { normalizeWorkspaceSingletonTabs } from './workspaceDestinationPolicy';
@@ -82,7 +82,7 @@ function harness(
   }> = [];
   const publications: Array<typeof state> = [];
   let id = 0;
-  const adapter = createWorkspaceNavigationAdapter({
+  const input = {
     getState: () => state,
     getCatalog: () => catalog,
     dispatch: (action) => {
@@ -99,11 +99,13 @@ function harness(
     ...(scope ? { getScope: () => scope } : {}),
     ...(recentSessionPreviewKeepCount === undefined ? {}
       : { getRecentSessionPreviewKeepCount: () => recentSessionPreviewKeepCount }),
-  });
+  } satisfies Parameters<typeof createWorkspaceNavigationAdapter>[0];
+  const adapter = createWorkspaceNavigationAdapter(input);
   const active = () =>
     state.tabs[state.groups[state.focusedGroupId].activeTabId];
   return {
     adapter,
+    moveTabOutcome: (tabId: string, move: WorkspaceMove) => workspaceMoveTabOutcome(input, tabId, move),
     catalog,
     commits,
     publications,
@@ -1221,6 +1223,17 @@ describe('workspace navigation adapter', () => {
         (tab) => tab.target.kind === 'project',
       ),
     ).toHaveLength(3);
+  });
+  it('keeps the Project Details strip for another file selection on the same page', () => {
+    const h = harness([], { serverId: 'home-a', accountId: 'account-a' });
+    h.adapter.openHref('/projects/wr_1/code?serverId=home-a&initialFile=src%2Fa.ts', { mode: 'newTab' });
+    const tabId = h.active().id;
+    const outcome = (href: string) => h.moveTabOutcome(tabId, navigation =>
+      navigation.openHref(href, { tabId }) !== false);
+
+    expect(outcome('/projects/wr_1/code?serverId=home-a&initialFile=src%2Fb.ts')).toBe('kept');
+    expect(outcome('/projects/wr_1/changes?serverId=home-a&initialFile=src%2Fb.ts')).toBe('departed');
+    expect(outcome('/projects/wr_2/code?serverId=home-a&initialFile=src%2Fb.ts')).toBe('departed');
   });
   it('shows the addressed page on a cold open although the Project is open elsewhere on another page', () => {
     const h = harness([], { serverId: 'home-a', accountId: 'account-a' });

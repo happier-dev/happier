@@ -11,6 +11,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { SETTINGS_ROUTES, settingsRoutePathname } from '@/components/settings/catalog/routes';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { matchWorkspaceDestinationRoute } from './workspaceRoutes';
+import { readProjectFileRouteTarget, readProjectPaneRouteTarget } from '@/components/projects/detail/projectRouteState';
 import { parseSessionPaneUrlState, serializeSessionPaneUrlState, SESSION_PANE_URL_PARAM_KEYS } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { isSessionDetailsWorkspacePath, resolveSessionCockpitRouteFromPathname } from '@/components/workspaceCockpit/session/sessionCockpitState';
 
@@ -152,6 +153,22 @@ type WorkspaceNavigationAdapterInput = Readonly<{
 /** One navigation, run on the workspace or on a copy of it. `false`: it did not happen. */
 export type WorkspaceMove = (navigation: ReturnType<typeof createWorkspaceNavigationAdapter>, getState: () => WorkspaceState) => boolean | void;
 
+/** Opening something else in the same Details strip keeps its pinned tabs, an edited file among them. */
+function keepsDetailsStrip(previous: DestinationRef, next: DestinationRef, scope?: ServerAccountScope | null): boolean {
+    const opensInStrip = (target: DestinationRef): boolean => {
+        if (target.kind === 'session') {
+            const details = target.params.workspacePathname === undefined ? parseSessionPaneUrlState(target.params)?.details : undefined;
+            return details !== undefined && details.kind !== 'terminal';
+        }
+        return target.kind === 'project' && readProjectPaneRouteTarget(target.params)?.kind !== 'terminal'
+            && readProjectFileRouteTarget(target.params) !== null;
+    };
+    if (previous.kind !== next.kind || previous.params.pageId !== next.params.pageId
+        || !opensInStrip(previous) || !opensInStrip(next)) return false;
+    const resource = workspaceRestoredResourceKey(previous, scope);
+    return resource !== null && resource === workspaceRestoredResourceKey(next, scope);
+}
+
 /** Predict a tab's fate using the real navigation rules, with that tab kept if possible. */
 export function workspaceMoveTabOutcome(input: WorkspaceNavigationAdapterInput, tabId: string, move: WorkspaceMove): 'kept' | 'departed' | 'unavailable' {
     const before = input.getState();
@@ -165,7 +182,7 @@ export function workspaceMoveTabOutcome(input: WorkspaceNavigationAdapterInput, 
     const kept = state.tabs[tabId];
     if (!kept) return 'departed';
     const previous = before.tabs[tabId].target;
-    if (sameDestinationRef(kept.target, previous)) return 'kept';
+    if (sameDestinationRef(kept.target, previous) || keepsDetailsStrip(previous, kept.target, input.getScope?.())) return 'kept';
     // The report keeps its composer in this tab when its diagnostic target changes.
     if (previous.kind === 'settings' && kept.target.kind === 'settings') {
         const catalog = input.getCatalog();
