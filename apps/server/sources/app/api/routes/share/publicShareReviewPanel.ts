@@ -75,6 +75,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     let comments: readonly PublicShareGuestComment[] = [];
     let nextBeforeSeq: number | null = null;
     let loaded = false;
+    /** Home has answered with these rows; until then the list is unknown, not empty. */
+    let listRead = false;
     let anchors: ArtifactReviewAnchorsV1 | null = null;
     let selected: string | null = null;
     let picked: readonly PickedPin[] = input.draft?.picked ?? [];
@@ -148,6 +150,10 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     const statusText = element('span');
     const retry = button('Try again', () => { void refresh(); });
     status.append(statusText);
+    // Takes the list's place while its comments are unread. The line under the composer stays for actions.
+    const listStatus = element('p', { 'data-comments-status': '', role: 'status' });
+    const listStatusText = element('span');
+    listStatus.append(listStatusText);
     const footer = element('div', { 'data-comments-footer': '' });
     const withdrawnDrafts = element('div', { 'aria-live': 'polite' });
     const composerSlot = element('div');
@@ -278,6 +284,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         closeReactorList();
         review = null;
         comments = [];
+        listRead = false;
         nextBeforeSeq = null;
         selected = null;
         setPicked([]);
@@ -635,9 +642,21 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         });
         area.value = saved;
         const actions = element('div', { 'data-comment-actions': '' });
-        const cancel = element('button', { type: 'button' }, 'Cancel');
-        cancel.addEventListener('click', () => recovery.remove(), { once: true, signal });
-        actions.append(cancel);
+        const copy = button('Copy', () => {
+            void (async () => {
+                try {
+                    await navigator.clipboard.writeText(saved);
+                    copy.textContent = 'Copied';
+                } catch {
+                    // Without clipboard access, leave the text selected for the browser's own copy.
+                    area.focus();
+                    area.select();
+                }
+            })();
+        });
+        const discard = element('button', { type: 'button' }, 'Discard');
+        discard.addEventListener('click', () => recovery.remove(), { once: true, signal });
+        actions.append(copy, discard);
         recovery.append(element('p', { 'data-comments-note': '' }, FAILURE_COPY.comment_missing), area, actions);
         withdrawnDrafts.append(recovery);
         if (hadFocus) area.focus();
@@ -670,13 +689,13 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         listRenderAbort = new AbortController();
         const now = Date.now();
         const all = threads();
-        count.textContent = String(all.length);
+        count.textContent = listRead ? String(all.length) : '';
         mode.textContent = review ? modeLine(review) : '';
         shortMode.textContent = review ? modeLabel(review) : '';
         list.setAttribute('aria-busy', String(!loaded));
         const reactorName = indexReactorNames();
         list.replaceChildren(...(!loaded && all.length === 0 ? [element('p', { 'data-comments-empty': '' }, 'Loading comments…')]
-            : all.length === 0 ? [element('p', { 'data-comments-empty': '' }, canPost() ? 'No comments yet. Add the first one.' : 'No comments yet.')]
+            : all.length === 0 ? !listRead ? [] : [element('p', { 'data-comments-empty': '' }, canPost() ? 'No comments yet. Add the first one.' : 'No comments yet.')]
             : all.map(({ root, number, replies }) => {
                 const item = element('div', { role: 'listitem', 'data-comment-thread': root.id, tabindex: '0' });
                 if (root.id === selected) item.setAttribute('aria-current', 'true');
@@ -719,11 +738,18 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         const copy = typeof notice === 'string' ? notice : notice?.earlierPage;
         const retryHint = copy === FAILURE_COPY.network_error || copy === FAILURE_COPY.invalid || copy === FAILURE_COPY.rate_limited;
         const readCopy = newestReadFailure && FAILURE_COPY[newestReadFailure];
-        const actionCopy = copy && copy !== readCopy ? copy + (retryHint ? ' Try again.' : '') : '';
-        statusText.textContent = [actionCopy, readCopy && `${readCopy} `].filter(Boolean).join(' ');
-        if (newestReadFailure && retry.parentNode !== status) status.append(retry);
-        else if (!newestReadFailure && retry.parentNode === status) retry.remove();
-        status.hidden = !copy && !newestReadFailure;
+        const separate = !listRead && review !== null;
+        const actionCopy = copy && (separate || copy !== readCopy) ? copy + (retryHint ? ' Try again.' : '') : '';
+        const readText = readCopy ? `${readCopy} ` : '';
+        const together = [actionCopy, readText].filter(Boolean).join(' ');
+        listStatusText.textContent = listRead ? '' : separate ? readText : together;
+        statusText.textContent = listRead ? together : separate ? actionCopy : '';
+        status.hidden = !statusText.textContent;
+        if (listStatusText.textContent && !listStatus.parentNode) list.before(listStatus);
+        else if (!listStatusText.textContent && listStatus.parentNode) listStatus.remove();
+        const readStatus = listRead ? status : listStatus;
+        if (newestReadFailure && retry.parentNode !== readStatus) readStatus.append(retry);
+        else if (!newestReadFailure && retry.parentNode) retry.remove();
         updatePost();
         publishPins(all);
     }
@@ -805,6 +831,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         const previouslyVisible = comments;
         comments = newest.comments;
         loaded = true;
+        listRead = true;
         const visibilityChanged = previous?.commentVisibility !== newest.review.commentVisibility;
         reconcileReactorList(previouslyVisible, visibilityChanged || previous?.commentMode !== newest.review.commentMode);
         nextBeforeSeq = newest.nextBeforeSeq;

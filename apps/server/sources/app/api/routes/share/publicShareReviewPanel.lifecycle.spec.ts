@@ -1000,7 +1000,7 @@ it.each(["read first", "write first", "newer draft", "write refused"] as const)(
   },
 );
 
-it("keeps copyable withdrawn drafts through Continue and respects Cancel", async () => {
+it("keeps copyable withdrawn drafts through Continue and respects Discard", async () => {
   const edit = plainComment("edit", "Owned comment", 1);
   const reply = plainComment("reply", "Reply target", 2);
   const cancel = plainComment("cancel", "Cancel target", 3);
@@ -1024,7 +1024,7 @@ it("keeps copyable withdrawn drafts through Continue and respects Cancel", async
   const recovery = (kind: string) => [...root.querySelectorAll<HTMLTextAreaElement>(`[data-comment-draft="withdrawn-${kind}"]`)];
   await vi.waitFor(() => expect(recovery("reply")).toHaveLength(2));
   expect(recovery("edit")[0]?.value).toBe("Copy my edit");
-  clickButton(recovery("reply").find(area => area.value === "Discard this reply")!.parentElement!, "Cancel");
+  clickButton(recovery("reply").find(area => area.value === "Discard this reply")!.parentElement!, "Discard");
 
   required = true;
   document.dispatchEvent(new Event("visibilitychange"));
@@ -1458,7 +1458,7 @@ it.each(["refused edit", "untouched edit"] as const)(
       clickButton(removedThread()!, "Edit");
       expect(removedThread()!.querySelector("textarea")?.value).toBe("Original comment");
       if (change !== "untouched edit") {
-        clickButton(recovered()!.parentElement!, "Cancel");
+        clickButton(recovered()!.parentElement!, "Discard");
         expect(recovered()).toBeNull();
       }
     } finally {
@@ -1517,7 +1517,7 @@ it("keeps a withdrawn reply draft without offering another send to its parent", 
     const shown = (node: Element | null): boolean => node === null || (getComputedStyle(node).display !== "none" && shown(node.parentElement));
     expect(shown(recovered)).toBe(true);
     expect(shown(rootDraft)).toBe(false);
-    clickButton(recovered.parentElement!, "Cancel");
+    clickButton(recovered.parentElement!, "Discard");
     expect(shown(rootDraft)).toBe(true);
     expect(rootDraft.value).toBe("Unsent comment");
     clickButton(replyTo("Second topic"), "Reply");
@@ -2095,15 +2095,95 @@ it("retries the first comments read without clearing the guest's draft", async (
     const text = panel.querySelector<HTMLTextAreaElement>("[data-comments-composer] textarea")!;
     text.value = "My first draft";
     text.dispatchEvent(new Event("input", { bubbles: true }));
+    const count = () => panel.querySelector("[data-comments-head] em")?.textContent;
+    expect(count()).toBe("");
     firstRead.resolve(new Response(null, { status: 503 }));
     await vi.waitFor(() => expect(panel.querySelector("[data-comments-status]")?.textContent).toContain("Try again"));
+    // Nothing was read, so the list neither claims to be empty nor counts; the failure stands in its place.
+    expect(panel.textContent).not.toContain("No comments yet");
+    expect(count()).toBe("");
+    const failure = panel.querySelector("[data-comments-status]")!;
+    expect(failure.nextElementSibling).toBe(panel.querySelector("[data-comments-list]"));
 
     clickButton(panel, "Try again");
     await vi.waitFor(() => expect(panel.textContent).toContain("Recovered comment"));
+    expect(count()).toBe("1");
+    expect(failure.isConnected).toBe(false);
     expect(panel.querySelector<HTMLTextAreaElement>("[data-comments-composer] textarea")?.value).toBe("My first draft");
   } finally {
     controller.abort();
   }
+});
+
+it("shows a failed post beside the composer while the comments are still unread", async () => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  onTestFinished(() => controller.abort());
+  const fetch: typeof globalThis.fetch = async () => new Response(null, { status: 503 });
+  mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+    encrypted: false, storage: null, signal: controller.signal });
+  const lines = () => [...panel.querySelectorAll<HTMLElement>("[data-comments-status]")]
+    .filter(node => !node.hidden).map(node => node.textContent);
+  await vi.waitFor(() => expect(lines()).toHaveLength(1));
+  typeIn(panel, 'input[autocomplete="name"]', "Guest");
+  typeIn(panel, 'textarea[aria-label="Comment"]', "Keep this draft");
+  panel.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+  await vi.waitFor(() => expect(lines()).toHaveLength(2));
+  expect(panel.lastElementChild?.textContent).toContain("Happier could not be reached.");
+  expect(panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')?.value).toBe("Keep this draft");
+});
+
+it("says in the list's place that the link ended instead of calling the list empty", async () => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  onTestFinished(() => controller.abort());
+  const fetch: typeof globalThis.fetch = async () => Response.json({ error: "public_share_unavailable" }, { status: 404 });
+  mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+    encrypted: false, storage: null, signal: controller.signal });
+  await vi.waitFor(() => expect(panel.querySelector("[data-comments-status]")?.textContent).toBe("This link is no longer available."));
+  expect(panel.textContent).not.toContain("No comments yet");
+  expect(panel.querySelector("[data-comments-head] em")?.textContent).toBe("");
+  expect(panel.querySelector("[data-comments-status]")?.nextElementSibling).toBe(panel.querySelector("[data-comments-list]"));
+});
+
+it.each(["allowed", "refused"] as const)("lets a guest take a withdrawn reply along with clipboard access %s", async access => {
+  const panel = document.body.appendChild(document.createElement("aside"));
+  const controller = new AbortController();
+  const writeText = vi.fn(async (_text: string) => { if (access === "refused") throw new Error("Clipboard refused"); });
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  onTestFinished(() => {
+    controller.abort();
+    panel.remove();
+    Reflect.deleteProperty(navigator, "clipboard");
+  });
+  let comments = [plainComment("target", "Reply target", 1)];
+  const fetch: typeof globalThis.fetch = async () => Response.json({ ...openReview, nextBeforeSeq: null, comments });
+  mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+    encrypted: false, storage: null, signal: controller.signal });
+  await vi.waitFor(() => expect(panel.textContent).toContain("Reply target"));
+  clickButton(threadFor(panel, "Reply target"), "Reply");
+  typeIn(panel, replyEditor, "Take this along");
+  comments = [];
+  document.dispatchEvent(new Event("visibilitychange"));
+  const kept = () => panel.querySelector<HTMLTextAreaElement>('[data-comment-draft="withdrawn-reply"]');
+  await vi.waitFor(() => expect(kept()).not.toBeNull());
+  const area = kept()!;
+  const labels = () => [...area.parentElement!.querySelectorAll("button")].map(button => button.textContent);
+  expect(labels()).toEqual(["Copy", "Discard"]);
+
+  clickButton(area.parentElement!, "Copy");
+  expect(writeText).toHaveBeenCalledWith("Take this along");
+  if (access === "allowed") {
+    await vi.waitFor(() => expect(labels()).toEqual(["Copied", "Discard"]));
+  } else {
+    // The text is selected, ready for the browser's own copy.
+    await vi.waitFor(() => expect(document.activeElement).toBe(area));
+    expect([area.selectionStart, area.selectionEnd]).toEqual([0, area.value.length]);
+    expect(labels()).toEqual(["Copy", "Discard"]);
+  }
+  expect(kept()?.value).toBe("Take this along");
+  clickButton(area.parentElement!, "Discard");
+  expect(kept()).toBeNull();
 });
 
 it("keeps a failed reply notice across a successful reread until the same reply is retried", async () => {
