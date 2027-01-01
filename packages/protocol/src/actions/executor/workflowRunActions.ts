@@ -809,16 +809,23 @@ function projectAcceptedContext(accepted: WorkflowRunAcceptedContentV1, runOwner
   });
 }
 
+function assertRunMachineRestriction(
+  context: Pick<RunArgs['context'], 'externalActionTarget'>,
+  machineId: string | null,
+): void {
+  const target = context.externalActionTarget;
+  if (target && (target.kind !== 'machine' || target.machineId !== machineId)) throw workflowError('target_unavailable',
+    { code: 'target_unavailable', reason: 'target_binding_mismatch' });
+}
+
 function assertRunResourceRestriction(
   context: Pick<RunArgs['context'], 'externalActionTarget'>,
   resource: Readonly<{ machineId: string | null; project?: NonNullable<WorkflowMachineTarget['project']> }>,
   normalizeAbsolutePath: WorkflowAccountRunActionDeps['normalizeAbsolutePath'],
 ): void {
+  assertRunMachineRestriction(context, resource.machineId);
   const target = context.externalActionTarget;
-  if (target === undefined) return;
-  if (target.kind !== 'machine' || target.machineId !== resource.machineId) throw workflowError('target_unavailable',
-    { code: 'target_unavailable', reason: 'target_binding_mismatch' });
-  if (target.project) {
+  if (target?.kind === 'machine' && target.project) {
     const requestedProject = normalizeProjectTargetForComparison(target.project, normalizeAbsolutePath);
     const acceptedProject = resource.project && normalizeProjectTargetForComparison(resource.project, normalizeAbsolutePath);
     if (!requestedProject || !acceptedProject || !sameStrictJsonValue(requestedProject, acceptedProject)) {
@@ -1983,8 +1990,27 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     const replaySource = fullReplay
       ? await readAccepted(fullReplay.runId, args.context.signal, undefined, undefined, { readReplaySource: true }) : undefined;
-    const seededSource = seedAddress && fromOccurrencePath
-      ? await readAccepted(seedAddress.seededFromRunId, args.context.signal, undefined, undefined, { readReplaySource: true }) : undefined;
+    const visibleTeamId = occurrenceReplay ? undefined : testStep ? null : replaySource ? replaySource.snapshot.keyCensus.visibleTeamId
+      : inputSource.kind === 'saved' || inputSource.kind === 'inline' ? inputSource.visibleTeamId : undefined;
+    const readStartAccount = () => Promise.all([
+      encryption(args.context.signal),
+      deps.resolveAccountId(args.context.signal),
+    ]);
+    const seedSnapshot = seedAddress && fromOccurrencePath ? await getSnapshot(seedAddress.seededFromRunId, args.context.signal) : undefined;
+    if (seedSnapshot) {
+      if (rawSource.kind !== 'inline' || seedSnapshot.run.sourceArtifactId !== rawSource.sourceArtifactId) throw workflowError('invalid_input');
+      assertRunMachineRestriction(args.context, seedSnapshot.run.machineId);
+    }
+    const seedAccount = seedSnapshot ? await readStartAccount() : undefined;
+    const seedDestination = seedAccount && await readStartDestination(seedAccount[0],
+      testStep ? seedSnapshot?.run.machineId ?? undefined : requestedTarget?.machineId);
+    const seededSource = seedSnapshot && seedAddress
+      ? await readAccepted(seedAddress.seededFromRunId, args.context.signal, undefined, seedSnapshot, { readReplaySource: true }) : undefined;
+    // The Home row can reject the wrong Machine early. Check the sealed placement before using the source.
+    if (seededSource) {
+      assertRunResourceRestriction(args.context, { machineId: seededSource.accepted.machineId,
+        project: seededSource.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
+    }
     const readRecordedTestEvent = async () => {
       if (eventSourceRunId === undefined) return undefined;
       const source = await readAccepted(eventSourceRunId, args.context.signal, undefined, undefined, { readReplaySource: true });
@@ -1994,16 +2020,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     };
     let eventRead: ReturnType<typeof readRecordedTestEvent> | undefined;
     const recordedTestEvent = () => eventRead ??= readRecordedTestEvent();
-    if (seededSource && (rawSource.kind !== 'inline' || seededSource.snapshot.run.sourceArtifactId !== rawSource.sourceArtifactId)) {
-      throw workflowError('invalid_input');
-    }
     if (replaySource && fullReplay?.intent === undefined) assertWorkflowFullReplayAvailable(replaySource);
     const previous = replaySource ?? seededSource;
     const previousOrigin = previous?.accepted.origin;
     const roleOverrides = replaySource?.accepted.roleOverrides ?? readWorkflowOccurrenceReplayRoleOverridesV1(
       input.roleOverrides, occurrenceReplay ? seededSource?.accepted.roleOverrides : undefined);
-    const visibleTeamId = occurrenceReplay ? undefined : testStep ? null : replaySource ? replaySource.snapshot.keyCensus.visibleTeamId
-      : inputSource.kind === 'saved' || inputSource.kind === 'inline' ? inputSource.visibleTeamId : undefined;
     if (replaySource && 'executionSeed' in replaySource.accepted && replaySource.accepted.executionSeed) {
       if (replaySource.accepted.executionSeed.kind === 'test_step') throw workflowError('invalid_input');
     }
@@ -2024,10 +2045,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if ((input.roleOverrides !== undefined && !sameStrictJsonValue(input.roleOverrides, replaySource.accepted.roleOverrides ?? []))
         || (input.executionTarget !== undefined && !sameStrictJsonValue(input.executionTarget, replaySource.accepted.executionTarget))
         || (input.metadata !== undefined && !sameStrictJsonValue(input.metadata, replaySource.accepted.metadata))) throw workflowError('invalid_input');
-    }
-    if (seededSource) {
-      assertRunResourceRestriction(args.context, { machineId: seededSource.accepted.machineId,
-        project: seededSource.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
     }
     if (replaySource && replayRequest?.reviewerIds
       && !(await import('../../workflows/builtins/reviewAndConverge.js'))
@@ -2426,14 +2443,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         return result;
       } };
     }
-    // Resolve the independent Account reads together and reuse this invocation's
-    // mode witness for preparation, sealing and admission.
-    const [enc, accountId] = await Promise.all([
-      encryption(args.context.signal),
-      deps.resolveAccountId(args.context.signal),
-    ]);
-    let admissionCensus: WorkflowRunRecipientCensusResponseV1 | undefined;
-    if (!replaySource) {
+    async function readStartDestination(enc: WorkflowRunAccountEncryptionV1, publisherMachineId?: string): Promise<Readonly<{
+      census?: WorkflowRunRecipientCensusResponseV1;
+      existing?: ReturnType<typeof parseSnapshot>;
+    }> | undefined> {
       if (enc.witness.mode === 'e2ee' && (inputSource.kind === 'inline' || inputSource.kind === 'saved')) {
         // These sources already name the final audience. Return either the exact
         // accepted Run or its admission census without a second network round.
@@ -2445,17 +2458,26 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               ...(visibleTeamId !== undefined ? { visibleTeamId } : {}),
               ...(executionAdmission ? { executionAdmission } : {}) },
           }, { ...(args.context.signal ? { signal: args.context.signal } : {}),
-            ...(admittedTarget?.machineId ? { publisherMachineId: admittedTarget.machineId } : {}) });
+            ...(publisherMachineId ? { publisherMachineId } : {}) });
         } catch (error) { translateStorageError(error); }
         const preparation = readWorkflowAdmissionPreparation.safeParse(raw);
-        if (preparation.success) admissionCensus = preparation.data.keyCensus;
-        else return await projectExisting(parseSnapshot(raw));
-      } else if (executionAdmission || enc.witness.mode !== 'plain'
-        || (reviewedRoot?.actionId !== REVIEW_START_ACTION_ID_V1 && reviewContinuationSourceRunId === undefined)) {
-        try { return await projectExisting(); }
-        catch (error) { if (!isNotFound(error)) throw error; }
+        return preparation.success ? { census: preparation.data.keyCensus } : { existing: parseSnapshot(raw) };
       }
+      if (executionAdmission || enc.witness.mode !== 'plain'
+        || (reviewedRoot?.actionId !== REVIEW_START_ACTION_ID_V1 && reviewContinuationSourceRunId === undefined)) {
+        try {
+          return { existing: await getSnapshot(input.runId, args.context.signal,
+            reviewContinuationSourceRunId === undefined ? publisherMachineId : undefined) };
+        } catch (error) { if (!isNotFound(error)) throw error; }
+      }
+      return undefined;
     }
+    // Reuse the same destination read and Account witness for preparation, sealing and admission.
+    const [enc, accountId] = seedAccount ?? await readStartAccount();
+    const destination = seedAccount ? seedDestination
+      : !replaySource ? await readStartDestination(enc, admittedTarget?.machineId) : undefined;
+    if (destination?.existing) return await projectExisting(destination.existing);
+    const admissionCensus = destination?.census;
     // A Code Test may open the source Event only once its destination has been checked.
     const recordedTriggerEventValues = await recordedTestEvent();
     let openedSeed: WorkflowRunExecutionSeedV1['source'];

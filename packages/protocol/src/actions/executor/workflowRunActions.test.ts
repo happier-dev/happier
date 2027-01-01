@@ -64,6 +64,7 @@ import { bindWorkflowLeafInputsV1, materializeWorkflowAcceptedSnapshotV1 } from 
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunWaitRequestV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema, WorkflowRunSummariesRequestV1Schema, projectWorkflowRunMembershipV1 } from '../../workflows/actionsV1.js';
 import { sealWorkflowRunAcceptedEnvelopesV1, projectWorkflowRunDisplaySummaryV1, sealWorkflowRunDisplaySummaryStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFilmV1Schema, type WorkflowRunInvocationIndexV1 } from '../../workflows/workflowProgressV1.js';
+import * as workflowStoredContent from '../../workflows/workflowStoredContentV1.js';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowResultRecipientStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowInvocationFilmStoredEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '../../account/settings/sessionAgentStartAllowListsV1.js';
@@ -7838,12 +7839,18 @@ definition:
   });
 
   it.each([
-    ['replay', true], ['replay', false], ['test_step', true], ['test_step', false],
-  ] as const)('starts %s on a shared Machine only with source access (%s)', async (kind, canReadSource) => {
+    ['replay', 'allowed'], ['replay', 'source_denied'], ['replay', 'machine_mismatch'], ['replay', 'artifact_mismatch'],
+    ['replay', 'destination_denied'], ['replay', 'sealed_machine_mismatch'],
+    ['test_step', 'allowed'], ['test_step', 'source_denied'], ['test_step', 'sealed_machine_mismatch'],
+  ] as const)('starts %s on a shared Machine only with source and destination access (%s)', async (kind, scenario) => {
+    const canReadSource = scenario !== 'source_denied';
     const { encryption: ownerEncryption, census: ownerCensus } = await currentE2eeRunAccountFixture();
     const ownerAccountId = ownerCensus.ownerAccountId;
     const requesterAccountId = 'team-editor';
-    const target = { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } as const;
+    const machineId = scenario === 'machine_mismatch' ? 'machine-b' : 'machine-a';
+    const sealedMachineId = scenario === 'sealed_machine_mismatch' ? 'machine-b' : 'machine-a';
+    const target = { kind: 'machine', machineId,
+      ...(scenario === 'sealed_machine_mismatch' ? {} : { project: { machineId, directory: '/repo' } }) } as const;
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-workflow-start',
       binding: { serverIdentityId: runFixtureHomeId, accountId: requesterAccountId, custodianAccountId: 'machine-owner',
         authentication: { kind: 'account', tokenEpoch: 0 }, machineId: target.machineId, installationId: 'installed-machine',
@@ -7867,7 +7874,9 @@ definition:
     ] });
     if (!sourceDefinition) throw new Error('source_definition_fixture_unavailable');
     const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition: sourceDefinition,
-      context: { ...acceptedSnapshotResult.snapshot, machineId: target.machineId }, admission: { kind: 'user' },
+      context: { ...acceptedSnapshotResult.snapshot, machineId: sealedMachineId,
+        workspaceTarget: { project: { ...acceptedSnapshotResult.snapshot.workspaceTarget.project, machineId: sealedMachineId } } },
+      admission: { kind: 'user' },
       effects: { resolveTargetAvailability: async () => true },
     });
     if (!materialized.ok) throw new Error(`source_fixture_materialization:${materialized.error.code}`);
@@ -7900,14 +7909,14 @@ definition:
     const nextRunId = '99999999-9999-4999-8999-999999999999';
     const targetRevision = { headerVersion: 2, bodyVersion: 2 };
     const input = WorkflowRunStartRequestV1Schema.parse({
-      runId: nextRunId, source: { kind: 'inline', sourceArtifactId: 'def-1', definition: sourceDefinition,
-        ...(kind === 'replay'
+      runId: nextRunId, source: { kind: 'inline', sourceArtifactId: scenario === 'artifact_mismatch' ? 'other-def' : 'def-1',
+        definition: sourceDefinition, ...(kind === 'replay'
           ? { replay: { runId, intent: 'from_occurrence', fromOccurrencePath, sourceAttemptId: earlier.index.id, targetRevision } }
           : { testStep: { fromOccurrencePath, seed: { seededFromRunId: runId, sourceAttemptId: earlier.index.id } } }),
       },
     });
     const replaySource = canReadSource ? await prepareWorkflowReplaySourceV1({
-      runId, targetMachineId: target.machineId, request: input, encryption: requesterEncryption, storage: { execute: async () => source },
+      runId, targetMachineId: sealedMachineId, encryption: requesterEncryption, storage: { execute: async () => source },
     }) : undefined;
     if (canReadSource && !replaySource) throw new Error('authorized_source_fixture_unavailable');
     const destinationKey = retainedRunKeyFixture(requesterEncryption);
@@ -7928,7 +7937,10 @@ definition:
           if (!canReadSource) throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
           return source;
         }
-        if (operation.runId === nextRunId && operation.prepareAdmission) return { run: null, keyCensus: destinationCensus };
+        if (operation.runId === nextRunId && operation.prepareAdmission) {
+          if (scenario === 'destination_denied') throw Object.assign(new Error('run_access_denied'), { code: 'run_access_denied' });
+          return { run: null, keyCensus: destinationCensus };
+        }
       }
       if (operation.operation === 'run-key.census') return destinationCensus;
       if (operation.operation === 'invocations.list') {
@@ -7950,20 +7962,31 @@ definition:
       prepareWorkspace: async () => ({ ok: true, workspaceTarget: materialized.snapshot.workspaceTarget }),
       resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
     });
-    const start = owner.execute({ actionId: 'workflow.run.start', input,
-      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
-        externalActionTarget: target, externalActionExecutionAuthorization: authorization } });
-    if (canReadSource) {
-      await expect(start).resolves.toMatchObject({ admission: 'created', run: { id: nextRunId, ownerAccountId: requesterAccountId } });
-      if (kind === 'test_step') {
+    const openAccepted = vi.spyOn(workflowStoredContent, 'openWorkflowRunAcceptedContentStoredEnvelopeV1');
+    try {
+      const start = owner.execute({ actionId: 'workflow.run.start', input,
+        context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+          externalActionTarget: target, externalActionExecutionAuthorization: authorization } });
+      if (scenario === 'allowed') {
+        await expect(start).resolves.toMatchObject({ admission: 'created', run: { id: nextRunId, ownerAccountId: requesterAccountId } });
         const admitted = executeStorage.mock.calls.find(([operation]) => operation.operation === 'admit')?.[0];
-        expect(admitted).toMatchObject({
-          visibleTeamId: null, executionAdmission: { kind: 'test_step', seed: { seededFromRunId: runId, sourceAttemptId: earlier.index.id } },
-        });
+        if (kind === 'test_step') {
+          expect(admitted).toMatchObject({
+            visibleTeamId: null, executionAdmission: { kind: 'test_step', seed: { seededFromRunId: runId, sourceAttemptId: earlier.index.id } },
+          });
+        }
+      } else {
+        const code = { source_denied: 'run_not_found', machine_mismatch: 'target_unavailable',
+          artifact_mismatch: 'invalid_input', destination_denied: 'run_access_denied',
+          sealed_machine_mismatch: 'target_unavailable' }[scenario];
+        await expect(start).rejects.toMatchObject({ code,
+          ...(scenario === 'sealed_machine_mismatch' ? { details: { reason: 'target_binding_mismatch' } } : {}) });
+        if (scenario === 'source_denied') expect(executeStorage.mock.calls.map(([operation]) => operation.operation)).toEqual(['get']);
       }
-    } else {
-      await expect(start).rejects.toMatchObject({ code: 'run_not_found' });
-      expect(executeStorage.mock.calls.map(([operation]) => operation.operation)).toEqual(['get']);
+      const sourceOpens = openAccepted.mock.calls.filter(([params]) => params.binding.runId === runId);
+      expect(sourceOpens).toHaveLength(scenario === 'allowed' || scenario === 'sealed_machine_mismatch' ? 1 : 0);
+    } finally {
+      openAccepted.mockRestore();
     }
   });
 
