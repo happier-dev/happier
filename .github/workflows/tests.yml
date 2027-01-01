@@ -2414,6 +2414,12 @@ jobs:
           pnpm --dir apps/server run test:prepare
           pnpm --dir apps/server run generate:providers
 
+      - name: Start the built light Home and check /health
+        if: matrix.part == 1
+        run: >-
+          node --conditions=happier-source --import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs
+          --import=./packages/cli-common/registerSourceRuntime.mjs apps/stack/scripts/build/smoke_source_home.mjs
+
       - name: Build the native programs of the computers in the tests
         # A composed test runs a real computer, which changes a synced file through its native helper.
         run: >-
