@@ -1565,11 +1565,20 @@ export async function writeCredentialsTokenOnlyForServerId(
 export async function writeStoredCredentialsForServerId(
   serverIdRaw: string,
   credentials: StoredCredentials,
-): Promise<void> {
+  compareBeforeSignIn?: Readonly<{ expected: StoredCredentials | null; signal?: AbortSignal }>,
+): Promise<boolean> {
   const serverId = String(serverIdRaw ?? '').trim();
   const token = String(credentials.token ?? '').trim();
   if (!token) throw new Error('Invalid server credential target.');
-  await withProfileCredentialMutation(serverId, (path) => writeProfileCredentialFile(serverId, path, { ...credentials, token }, { forSignIn: true }));
+  return await withProfileCredentialMutation(serverId, async (path) => {
+    if (compareBeforeSignIn) {
+      const current = await readStoredProfileCredentialFile(serverId, path, 'custody', true);
+      const { expected, signal } = compareBeforeSignIn;
+      if (signal?.aborted || (expected === null ? current !== null : !sameStoredCredentials(expected, current))) return false;
+    }
+    await writeProfileCredentialFile(serverId, path, { ...credentials, token }, { forSignIn: true });
+    return true;
+  });
 }
 
 /** Rotate one stored sign-in only while its exact token and refresh credential still match. */
