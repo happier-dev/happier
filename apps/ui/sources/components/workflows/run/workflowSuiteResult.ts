@@ -349,6 +349,7 @@ const PUBLICATION_REASONS: Readonly<Record<string, TranslationKeyNoParams>> = {
     head_advanced: 'workflowSuites.publication.newerCommit',
     state_changed: 'workflowSuites.publication.closed',
     pull_request_approval_replay_unavailable: 'workflowSuites.publication.otherComputer',
+    plugin_action_unavailable: 'workflowSuites.publication.turnedOff',
 };
 
 export function describeWorkflowSuiteBasis(basis: WorkflowSuiteBasis, tests: readonly WorkflowSuiteTest[]): readonly RecordFact[] {

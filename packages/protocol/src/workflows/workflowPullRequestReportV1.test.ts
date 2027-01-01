@@ -1,12 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { WORKFLOW_NOT_SET_UP, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_NOT_SET_UP, WORKFLOW_TESTS_FAILED } from './workflowProgressV1.js';
 
-import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
+import type { JsonValue } from '../json/strictJsonValue.js';
+import type { WorkflowBlock } from './workflowV1.js';
 
-import type { WorkflowCoordinatorInvocation } from './coordinator';
-import { collectWorkflowPullRequestTests, projectWorkflowPullRequestReport, renderWorkflowPullRequestComment } from './workflowPullRequestReport';
+import { collectWorkflowPullRequestTests, projectWorkflowPullRequestReport, renderWorkflowPullRequestComment, type WorkflowPullRequestRecordV1 } from './workflowPullRequestReportV1.js';
 
 const link = 'https://app.example.test/workflows/runs/run-1';
 
@@ -95,10 +94,9 @@ describe('Workflow pull request report', () => {
       execution: 'parallel', failurePolicy: 'collect_outcomes' }, body,
   });
   const iteration = (blockId: string, index = 0) => ({ kind: 'iteration' as const, blockId, index });
-  const failedComment = (block: WorkflowBlock, scopes: WorkflowCoordinatorInvocation['path']['scope'][]) => {
-    const records: WorkflowCoordinatorInvocation[] = scopes.map((scope, index) => ({
-      key: `pay-${index}`, recordId: `pay-record-${index}`, runId: 'run-1', blockId: 'pay', blockKind: 'workflow',
-      path: { blockId: 'pay', scope }, attempt: 0, acceptedAtMs: 1, lifecycle: 'failed', reason: WORKFLOW_TESTS_FAILED,
+  const failedComment = (block: WorkflowBlock, scopes: WorkflowPullRequestRecordV1['path']['scope'][]) => {
+    const records: WorkflowPullRequestRecordV1[] = scopes.map((scope, index) => ({
+      recordId: `pay-record-${index}`, blockId: 'pay', blockKind: 'workflow', path: { scope }, lifecycle: 'failed', reason: WORKFLOW_TESTS_FAILED,
     }));
     const tests = collectWorkflowPullRequestTests(records, { blocks: [block] });
     return renderWorkflowPullRequestComment(

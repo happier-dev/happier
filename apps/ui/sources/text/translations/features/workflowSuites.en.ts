@@ -75,6 +75,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     settings: {
         onPullRequest: 'On the pull request', comment: 'Comment with the result', commentNever: 'Never', commentOnFailure: 'When something fails', commentAlways: 'Always', statusOnly: 'The pull request still shows whether the tests passed.',
         pictures: 'Pictures', picturesAll: 'All', picturesFailed: 'Failed only', picturesNone: 'None', picturesNote: 'People with access to the repository can see the pictures. In a public repository, that’s everybody. They are posted through your own GitHub connection.',
+        preview: 'Preview', previewFrom: ({ when }) => `From the run: ${when}`, previewNoRun: 'No finished run yet', previewNoRunNote: 'Run the suite once to see what it would post here.', previewPassed: 'Nothing failed, so this run posts no new comment. One that is already on the pull request changes to this text.', previewNoComment: 'A run that ended like this one posts no comment.', previewNever: 'No comment is posted.', previewNothing: 'Nothing is posted on the pull request.',
+        previewAuthor: 'Comment from your GitHub account', previewReaders: 'Everybody who can open the pull request can read this. In a public repository, that’s everybody.', previewStatus: 'Status on the commit', previewPassedPictures: 'Passed tests show a picture only in the posted comment: their recordings aren’t kept after the run.', previewPictureUnread: 'This picture couldn’t be loaded',
         repair: 'Look for repairs', repairNote: 'When a test can’t find a control on the page, looks for the one that replaced it. You decide whether to use it. Runs for a pull request from a fork don’t do this by themselves. A Run started with an API token needs one with full access.',
         repairAgent: 'Agent for repairs', repairAgentTest: 'The test’s own Agent', repairAgentTestNote: 'The Agent the failed test uses. If it has none, your default Agent.', repairAgentStep: 'Agent of a step or test',
         repairAgentWho: ({ section }) => `Uses the Agent chosen under “${section}”. If none is chosen there, that of a step or of the failed test, otherwise your default Agent.`,
@@ -84,6 +86,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         label: 'Result on GitHub', notPosted: 'Not posted', unclear: 'Couldn’t be confirmed',
         notConnected: 'GitHub isn’t connected for this repository.', newerCommit: 'The pull request has a newer commit.',
         closed: 'The pull request is no longer open.', otherComputer: 'The computer belongs to someone else, so it can’t post on GitHub for this run.',
+        turnedOff: 'Posting on GitHub is off or not available in your settings.',
         notReached: 'Happier couldn’t open the pull request on GitHub.',
         startUnconfirmed: 'GitHub didn’t confirm the update at the start. The pull request shows whether the final result arrived.',
     },

@@ -10,16 +10,19 @@ import { useControlledWorkflowEditorDraftStore } from '@/components/workflows/ed
 import type { WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { WorkflowEditorBody, type WorkflowEditorView } from '@/components/workflows/screens/WorkflowEditorBody';
 import { WorkflowSuiteLastRuns } from '@/components/workflows/suite/WorkflowSuiteLastRuns';
+import { createWorkflowPullRequestPreviewSource } from '@/components/workflows/suite/workflowPullRequestPreviewSource';
+import { WorkflowSuitePullRequestSection } from '@/components/workflows/suite/WorkflowSuitePullRequestSection';
 import { WorkflowSuiteTests } from '@/components/workflows/suite/WorkflowSuiteTests';
 import { formatTriggerSetSentence } from '@/components/workflows/triggers/formatTriggerSummary';
 import { WorkflowTriggerSection } from '@/components/workflows/triggers/WorkflowTriggerSection';
 import { EMPTY_WORKFLOW_TRIGGER_DRAFT, type WorkflowTriggerDraft } from '@/components/workflows/triggers/workflowTriggerDraft';
 import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowSuiteRunFixture } from '@/dev/testkit/fixtures/workflowSuiteRunFixtures';
+import { answerWorkflowSuiteRunReads, KEPT_TEST_FILM, SUITE_RUN_LIFETIME } from '@/dev/testkit/fixtures/workflowSuiteRunReadsFixture';
 import { createWorkflowEditorDraft, type WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { setWorkflowSuiteBrowserSizes } from '@/sync/domains/workflows/workflowSuiteDraft';
 
-const SCENES = ['nightly', 'new', 'readonly', 'ended', 'dates', 'sixty', 'loop', 'broken', 'runs', 'sizes'] as const;
+const SCENES = ['nightly', 'new', 'readonly', 'ended', 'dates', 'sixty', 'loop', 'broken', 'runs', 'sizes', 'preview-failed', 'preview-passed', 'preview-none'] as const;
 type Scene = (typeof SCENES)[number];
 export const isWorkflowSuitePageScene = (scene: string | undefined): scene is Scene => SCENES.some((known) => known === scene);
 
@@ -97,9 +100,43 @@ function RunsScene() {
     );
 }
 
+/** "On the pull request" and its preview, over Runs the specimen answers itself. A film's bytes come from an address no Home answers: a capture answers it. */
+function PreviewScene({ scene }: Readonly<{ scene: 'preview-failed' | 'preview-passed' | 'preview-none' }>) {
+    const [draft, setDraft] = React.useState(() => ({ ...createWorkflowEditorDraft({ draftId: scene, name: 'Shop tests', blocks: blocksOf('nightly') }), purpose: 'suite' as const }));
+    const draftStore = useControlledWorkflowEditorDraftStore(draft);
+    const { runs, createSource } = React.useMemo(() => {
+        const red = scene === 'preview-failed';
+        const suite = createWorkflowSuiteRunFixture({ id: 'run-last', state: red ? 'failed' : 'succeeded', ...(red ? { errorCode: 'workflow_tests_failed' } : {}),
+            tests: NAMES.map((name, at) => ({ id: `t${at}`, name, outcome: !red ? 'passed' : at === 4 || at === 12 ? 'failed' : at === 5 ? 'flaky' : 'passed' })) });
+        const createdAt = new Date(Date.now() - 2 * HOUR).toISOString();
+        const actions = answerWorkflowSuiteRunReads(suite, { title: 'Shop tests', film: (id) => id === 'test-t4' ? KEPT_TEST_FILM
+            : id === 'test-t12' ? { status: 'not_kept', reason: 'quota_exceeded' } : { status: 'dropped', reason: 'passed' } });
+        return {
+            runs: { rows: scene === 'preview-none' ? [] : [{ id: suite.run.id, summary: { ...suite.run, createdAt }, automation: null }], status: 'loaded', hasMore: false, loadingMore: false,
+                retry: async () => undefined, serverId: 'home', accountLifetime: SUITE_RUN_LIFETIME } as unknown as WorkflowRunWindow,
+            createSource: (input: Parameters<typeof createWorkflowPullRequestPreviewSource>[0]) => createWorkflowPullRequestPreviewSource({ ...input, actions,
+                readFile: async (_reference, signal) => new Uint8Array(await (await fetch('/dev/specimen-film.mp4', { signal })).arrayBuffer()) }),
+        };
+    }, [scene]);
+    return (
+        <ScrollView contentContainerStyle={{ padding: 24 }}>
+            <View testID="workflow-editor-suite" style={{ width: '100%', maxWidth: 760, alignSelf: 'center' }}>
+                <ListPresentationProvider value="page" pageInsets="contained">
+                    <WorkflowSuiteLastRuns runs={runs} results={NO_RESULTS} expanded={false} onChangeExpanded={() => {}} testIDPrefix="suite" />
+                    <WorkflowSuitePullRequestSection draftStore={draftStore} onChange={(next) => setDraft(next as never)} editable runs={runs} createSource={createSource} onRunNow={() => {}}
+                        testIDPrefix="suite-pull-request" />
+                </ListPresentationProvider>
+            </View>
+        </ScrollView>
+    );
+}
+const NO_RESULTS: ReadonlyMap<string, readonly WorkflowSuiteMemberResultV1[]> = new Map();
+
 /** Dev-only: a suite as its editor opens it. No RPC is issued, so a suite here has no Runs of its own. */
 export function WorkflowSuitePageSpecimen(props: Readonly<{ scene: Scene }>) {
-    return props.scene === 'runs' ? <RunsScene /> : <EditorScene key={props.scene} scene={props.scene} />;
+    const { scene } = props;
+    if (scene === 'preview-failed' || scene === 'preview-passed' || scene === 'preview-none') return <PreviewScene key={scene} scene={scene} />;
+    return scene === 'runs' ? <RunsScene /> : <EditorScene key={scene} scene={scene} />;
 }
 
 function EditorScene({ scene }: Readonly<{ scene: Scene }>) {

@@ -2501,6 +2501,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 startingPlace={navigationScope && props.projectTarget?.machineId && typeof props.projectTarget.directory === 'string'
                     ? { serverId: navigationScope.serverId, machineId: props.projectTarget.machineId, directory: props.projectTarget.directory } : null}
                 triggers={props.triggersSentence ?? props.triggersSection}
+                {...(onRunNow === undefined || createsSuite ? {} : { onRunNow: submitRun })}
                 testIDPrefix={testIDPrefix}
             />
         </View>

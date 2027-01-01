@@ -10,11 +10,11 @@ import type { WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows
 import { WorkflowPullRequestPublicationDiagnosticV1Schema, type WorkflowPullRequestPublicationDiagnosticV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readWorkflowPullRequestPolicyV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { createWorkflowRunRoute } from '@happier-dev/protocol/workflows/workflowRunRouteV1';
+import { collectWorkflowPullRequestTests, listWorkflowPullRequestPictures, projectWorkflowPullRequestReport, renderWorkflowPullRequestComment } from '@happier-dev/protocol/workflows/workflowPullRequestReportV1';
 import { TRIAGE_RESOLVE_RESOURCE_ACTION_REF_V1, TriageResolveResourceActionResultV1Schema } from '@happier-dev/triage-protocol/v1';
 
 import { invokeWorkflowPullRequestPublication } from './workflowApprovedOperation';
 import type { WorkflowCoordinatorInvocation, WorkflowCoordinatorResult } from './coordinator';
-import { collectWorkflowPullRequestTests, listWorkflowPullRequestPictures, projectWorkflowPullRequestReport, renderWorkflowPullRequestComment } from './workflowPullRequestReport';
 
 export type WorkflowPullRequestPublication = Readonly<{
   run: WorkflowRunSummaryV1;
@@ -90,6 +90,7 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
       diagnostic = parsed.success ? parsed.data : { phase, code: 'pull_request_publication_unavailable' };
     };
     const prepareSource = async () => {
+      if (!readWorkflowPullRequestPolicyV1(accepted.definition.pullRequests).posts) return;
       if (onOtherComputer && deps.restricted) {
         record('source', 'pull_request_approval_replay_unavailable');
         return;

@@ -89,16 +89,19 @@ export function useTryItComparison(input: Readonly<{
 export type TryItComparison = ReturnType<typeof useTryItComparison>;
 
 /** The film's own frame at a moment. */
-type Still = Readonly<{ uri: string; atMs: number; picture: string | null }>;
+type Still = Readonly<{ uri: string; atMs: number; picture: string | null; size?: Readonly<{ width: number; height: number }> }>;
 
 /** One full picture of a recording, read by a decoder of its own; the one before it leaves the screen with its moment. */
-function useStill(uri: string | null, atMs: number | null): Still | null {
+export function useStill(uri: string | null, atMs: number | null): Still | null {
   const [still, setStill] = React.useState<Still | null>(null);
   React.useEffect(() => {
     if (uri === null || atMs === null) return;
     const lifetime = new AbortController();
-    const settle = (picture: string | null) => { if (!lifetime.signal.aborted) setStill({ uri, atMs, picture }); };
-    withVideoFrameSource(uri, async controls => { settle((await controls.readFrame({ timeSeconds: atMs / 1000, signal: lifetime.signal })).uri); }, lifetime.signal)
+    const settle = (picture: string | null, size?: Still['size']) => { if (!lifetime.signal.aborted) setStill({ uri, atMs, picture, ...(size ? { size } : {}) }); };
+    withVideoFrameSource(uri, async controls => {
+      const frame = await controls.readFrame({ timeSeconds: atMs / 1000, signal: lifetime.signal });
+      settle(frame.uri, { width: frame.width, height: frame.height });
+    }, lifetime.signal)
       .catch(() => settle(null));
     return () => lifetime.abort();
   }, [atMs, uri]);

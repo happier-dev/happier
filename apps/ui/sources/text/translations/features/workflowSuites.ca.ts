@@ -75,6 +75,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     settings: {
         onPullRequest: 'A la pull request', comment: 'Comenta-hi el resultat', commentNever: 'Mai', commentOnFailure: 'Quan alguna cosa falla', commentAlways: 'Sempre', statusOnly: 'La pull request continua mostrant si les proves s’han superat.',
         pictures: 'Imatges', picturesAll: 'Totes', picturesFailed: 'Només les fallides', picturesNone: 'Cap', picturesNote: 'Qui té accés al repositori pot veure les imatges. Si el repositori és públic, les pot veure tothom. Es publiquen amb la teva pròpia connexió de GitHub.',
+        preview: 'Vista prèvia', previewFrom: ({ when }) => `De l’execució: ${when}`, previewNoRun: 'Encara no hi ha cap execució acabada', previewNoRunNote: 'Executa la suite un cop per veure què publicaria aquí.', previewPassed: 'No ha fallat res, així que aquesta execució no publica cap comentari nou. Si ja n’hi ha un a la pull request, passa a tenir aquest text.', previewNoComment: 'Una execució que acaba així no publica cap comentari.', previewNever: 'No es publica cap comentari.', previewNothing: 'No es publica res a la pull request.',
+        previewAuthor: 'Comentari del teu compte de GitHub', previewReaders: 'Qualsevol persona que pugui obrir la pull request pot llegir això. En un repositori públic, és tothom.', previewStatus: 'Estat al commit', previewPassedPictures: 'Les proves superades només mostren la imatge al comentari publicat: els seus enregistraments no es conserven després de l’execució.', previewPictureUnread: 'No s’ha pogut carregar aquesta imatge',
         repair: 'Cerca reparacions', repairNote: 'Quan una prova no troba un control de la pàgina, cerca el que l’ha substituït. Tu decideixes si es fa servir. Les execucions d’una pull request d’un fork no ho fan soles. Una execució iniciada amb un token d’API en necessita un amb accés complet.',
         repairAgent: 'Agent per a les reparacions', repairAgentTest: 'L’agent de la prova', repairAgentTestNote: 'L’agent que fa servir la prova fallida. Si no en té cap, el teu agent predeterminat.', repairAgentStep: 'Agent d’un pas o d’una prova',
         repairAgentWho: ({ section }) => `Fa servir l’agent triat a «${section}». Si no n’hi ha cap de triat, el d’un pas o el de la prova fallida; si no, el teu agent predeterminat.`,
@@ -84,6 +86,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         label: 'Resultat a GitHub', notPosted: 'No publicat', unclear: 'Sense confirmar',
         notConnected: 'GitHub no està connectat per a aquest repositori.', newerCommit: 'La pull request té un commit més recent.',
         closed: 'La pull request ja no està oberta.', otherComputer: 'L’ordinador és d’una altra persona i no pot publicar a GitHub per a aquesta execució.',
+        turnedOff: 'Publicar a GitHub està desactivat o no està disponible a la teva configuració.',
         notReached: 'Happier no ha pogut obrir la pull request a GitHub.',
         startUnconfirmed: 'GitHub no ha confirmat l’actualització de l’inici. La pull request mostra si ha arribat el resultat final.',
     },

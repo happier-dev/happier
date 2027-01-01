@@ -1,29 +1,40 @@
+import { isWorkflowNotSetUpCodeV1, WORKFLOW_TESTS_FAILED } from './workflowOperationErrorCodeV1.js';
+import type { WorkflowInvocationPathV1 } from './workflowInvocationPathV1.js';
 import {
-  isWorkflowNotSetUpCodeV1,
   projectWorkflowLoopItemDisplayLabelV1,
   readWorkflowTestOutcomeV1,
-  WORKFLOW_TESTS_FAILED,
+  type WorkflowProgressEnvelopeV1,
   type WorkflowTestOutcomeV1,
-} from '@happier-dev/protocol/workflows/workflowProgressV1';
+} from './workflowProgressV1.js';
 import {
   isWorkflowBrowserSizeItemBindingV1,
   readWorkflowBrowserSizeItemV1,
   WORKFLOW_BROWSER_SIZE_INPUT_V1,
-} from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
-import { workflowBlockReferenceLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
-import { readWorkflowPullRequestPolicyV1, walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-
-import { workflowInvocationKey, type WorkflowCoordinatorInvocation, type WorkflowCoordinatorResult } from './coordinator';
+} from './workflowReviewCaptureV1.js';
+import type { WorkflowRunStateV1 } from './workflowRunStateV1.js';
+import type { WorkflowSkippedReasonV1 } from './workflowSkippedReasonV1.js';
+import { workflowBlockReferenceLabel } from './workflowStepLabel.js';
+import { readWorkflowPullRequestPolicyV1, walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from './workflowV1.js';
 
 type TestAttempt = Parameters<typeof readWorkflowTestOutcomeV1>[0][number];
 type TestFact = Readonly<{ testId: string; title?: string; row?: number; rowLabel?: string; outcome: WorkflowTestOutcomeV1; setupReason?: string;
   /** The attempt this outcome comes from. */
   recordId?: string }>;
+/** What the report reads of a Run's record, from the computer that ran it or from the Run's kept history. */
+export type WorkflowPullRequestRecordV1 = Readonly<{
+  recordId: string;
+  logicalInvocationRecordId?: string;
+  blockId: string;
+  blockKind?: WorkflowProgressEnvelopeV1['blockKind'];
+  path: Readonly<{ scope: WorkflowInvocationPathV1['scope'] }>;
+  lifecycle: TestAttempt['index']['lifecycle'];
+  reason?: string;
+}>;
 type ReportOutcome = 'passed' | 'failed' | 'not_set_up' | 'no_matching_tests' | 'cancelled' | 'interrupted' | 'skipped';
 type ReportTests = readonly (Pick<TestFact, 'testId' | 'title' | 'row' | 'rowLabel'> & Readonly<{
   attempts: readonly (TestAttempt & Readonly<{ recordId?: string }>)[] }>)[];
 
-type PullRequestReport = Readonly<{
+export type WorkflowPullRequestReportV1 = Readonly<{
   /** The suite's or test's own name. */
   name: string;
   purpose: NonNullable<WorkflowDefinitionV1['purpose']>;
@@ -40,7 +51,7 @@ type PullRequestReport = Readonly<{
 const terminalStatus = {
   passed: 'success', failed: 'failure', not_set_up: 'error',
   cancelled: 'error', interrupted: 'error', skipped: 'error',
-} as const satisfies Record<Exclude<ReportOutcome, 'no_matching_tests'>, PullRequestReport['status']>;
+} as const satisfies Record<Exclude<ReportOutcome, 'no_matching_tests'>, WorkflowPullRequestReportV1['status']>;
 
 /** GitHub refuses a longer status description. */
 const STATUS_DESCRIPTION_MAX_LENGTH = 140;
@@ -53,19 +64,17 @@ const setupCauses: Readonly<Record<string, string>> = {
   test_inbox_service_unavailable: 'The test mailbox couldn’t be reached.',
 };
 
-export function collectWorkflowPullRequestTests(records: readonly WorkflowCoordinatorInvocation[],
+export function collectWorkflowPullRequestTests(records: readonly WorkflowPullRequestRecordV1[],
   definition: Parameters<typeof workflowDefinitionInvocationBlocksV1>[0]): ReportTests {
   const blocks = new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))
     .map(block => [block.id, block]));
   const tests = new Map<string, ReportTests[number] & { attempts: ReportTests[number]['attempts'][number][] }>();
   for (const record of records) {
     if (record.blockKind !== 'workflow' || record.path.scope.some(marker => marker.kind === 'workflow')) continue;
-    const key = record.logicalInvocationRecordId ?? workflowInvocationKey({
-      runId: record.runId, blockId: record.blockId, scope: record.path.scope, attempt: 0,
-    });
+    const key = record.logicalInvocationRecordId ?? JSON.stringify([record.blockId, record.path.scope]);
     const block = blocks.get(record.blockId);
     const title = block && workflowBlockReferenceLabel(block);
-    const iteration = record.path.scope.findLast(marker => marker.kind === 'iteration');
+    const iteration = [...record.path.scope].reverse().find(marker => marker.kind === 'iteration');
     const loop = iteration && blocks.get(iteration.blockId);
     // The innermost iteration owns the item binding. Comments may be public, so only name a bound browser size.
     const items = loop?.kind === 'loop' && loop.repetition.kind === 'items' ? loop.repetition.items : undefined;
@@ -84,9 +93,12 @@ export function collectWorkflowPullRequestTests(records: readonly WorkflowCoordi
 }
 
 export function projectWorkflowPullRequestReport(input: Readonly<
-  Pick<WorkflowCoordinatorResult, 'state' | 'reason' | 'skippedReason'> & {
+  {
+    state: WorkflowRunStateV1 | 'paused' | 'waiting_for_review';
+    reason?: string;
+    skippedReason?: WorkflowSkippedReasonV1;
     name: string;
-    purpose: PullRequestReport['purpose'];
+    purpose: WorkflowPullRequestReportV1['purpose'];
     policy?: WorkflowDefinitionV1['pullRequests'];
     changedFilesIncomplete: boolean;
     /** The pull request may still say that this Run is running. */
@@ -94,7 +106,7 @@ export function projectWorkflowPullRequestReport(input: Readonly<
     link: string;
     tests: ReportTests;
   }
->): PullRequestReport | null {
+>): WorkflowPullRequestReportV1 | null {
   const { name, purpose, state, reason, skippedReason, policy, changedFilesIncomplete, pendingPosted, link } = input;
   const setupReason = state === 'cancelled' ? 'cancelled' : isWorkflowNotSetUpCodeV1(reason) ? reason : undefined;
   const outcome = state === 'succeeded' ? 'passed'
@@ -131,7 +143,7 @@ export function projectWorkflowPullRequestReport(input: Readonly<
     status: postsStatus ? status : null, comment, changedFilesIncomplete, link };
 }
 
-type ReportFacts = Pick<PullRequestReport, 'name' | 'purpose' | 'outcome' | 'setupReason' | 'tests'>;
+type ReportFacts = Pick<WorkflowPullRequestReportV1, 'name' | 'purpose' | 'outcome' | 'setupReason' | 'tests'>;
 
 /** What happened, in the words of the Run page's headline; the name stands before it. */
 function describeResult({ purpose, outcome, setupReason, tests }: ReportFacts): string {
@@ -186,7 +198,7 @@ const testTitle = (test: Pick<TestFact, 'testId' | 'title' | 'row' | 'rowLabel'>
     + (test.rowLabel !== undefined ? `, ${plainMarkdown(test.rowLabel)}` : test.row === undefined ? '' : `, row ${test.row + 1}`);
 
 /** The tests whose picture the suite lets the pull request show. A test's own Run is that test. */
-export function listWorkflowPullRequestPictures(report: PullRequestReport, policy: WorkflowDefinitionV1['pullRequests']):
+export function listWorkflowPullRequestPictures(report: WorkflowPullRequestReportV1, policy: WorkflowDefinitionV1['pullRequests']):
 readonly Readonly<{ title: string; recordId?: string }>[] {
   const { pictures } = readWorkflowPullRequestPolicyV1(policy);
   if (pictures === 'none' || !report.comment) return [];
@@ -195,7 +207,7 @@ readonly Readonly<{ title: string; recordId?: string }>[] {
     ? [{ title: testTitle(test), recordId: test.recordId }] : []);
 }
 
-export function renderWorkflowPullRequestComment(report: PullRequestReport): string {
+export function renderWorkflowPullRequestComment(report: WorkflowPullRequestReportV1): string {
   const cause = (reason?: string) => reason && Object.hasOwn(setupCauses, reason) ? setupCauses[reason] : undefined;
   const count = (outcome: WorkflowTestOutcomeV1) => report.tests.filter(test => test.outcome === outcome).length;
   const lines = attention.flatMap(outcome => report.tests.filter(test => test.outcome === outcome).map(test => {

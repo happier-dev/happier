@@ -171,6 +171,7 @@ it.each([
     ['pending', 'head_advanced', 'notPosted', 'newerCommit'],
     ['pending', 'state_changed', 'notPosted', 'closed'],
     ['source', 'pull_request_approval_replay_unavailable', 'notPosted', 'otherComputer'],
+    ['pending', 'plugin_action_unavailable', 'notPosted', 'turnedOff'],
     ['source', 'something_new', 'notPosted', 'notReached'],
     // Only the first update is known to have failed; the final one may have arrived.
     ['pending', 'pull_request_publication_uncertain', 'unclear', 'startUnconfirmed'],

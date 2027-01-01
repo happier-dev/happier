@@ -75,6 +75,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     settings: {
         onPullRequest: '在拉取請求上', comment: '留言告知結果', commentNever: '永不', commentOnFailure: '有失敗時', commentAlways: '一律', statusOnly: '拉取請求上仍會顯示測試是否通過。',
         pictures: '圖片', picturesAll: '全部', picturesFailed: '僅失敗的', picturesNone: '無', picturesNote: '有權存取該儲存庫的人都能看到這些圖片。若是公開儲存庫，所有人都能看到。圖片會透過你自己的 GitHub 連線發佈。',
+        preview: '預覽', previewFrom: ({ when }) => `來自執行：${when}`, previewNoRun: '還沒有已完成的執行', previewNoRunNote: '執行一次套件，即可查看它會在這裡發佈什麼。', previewPassed: '沒有測試失敗，因此這次執行不會發佈新留言。如果拉取請求上已有留言，其內容會改為這段文字。', previewNoComment: '以這種方式結束的執行不會發佈留言。', previewNever: '不會發佈留言。', previewNothing: '不會在拉取請求上發佈任何內容。',
+        previewAuthor: '來自你的 GitHub 帳戶的留言', previewReaders: '所有能開啟該拉取請求的人都能閱讀此內容。在公開儲存庫中，即所有人。', previewStatus: '提交狀態', previewPassedPictures: '通過的測試只在已發佈的留言中顯示圖片：它們的錄製內容在執行後不會保留。', previewPictureUnread: '無法載入此圖片',
         repair: '尋找修復', repairNote: '當測試在頁面上找不到某個控制項時，會尋找取代它的控制項。是否採用由你決定。來自分支複本的拉取請求的執行不會自動這樣做。以 API 權杖啟動的執行需要具有完整存取權的權杖。',
         repairAgent: '用於修復的代理', repairAgentTest: '測試自己的代理', repairAgentTestNote: '失敗的測試所用的代理。如果測試沒有指定，則使用你的預設代理。', repairAgentStep: '步驟或測試的代理',
         repairAgentWho: ({ section }) => `使用在「${section}」中選擇的代理。如果那裡沒有選擇，則使用步驟或失敗測試的代理，否則使用你的預設代理。`,
@@ -84,6 +86,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         label: 'GitHub 上的結果', notPosted: '未發佈', unclear: '無法確認',
         notConnected: '此儲存庫尚未連接 GitHub。', newerCommit: '拉取請求有較新的提交。',
         closed: '拉取請求已不再開啟。', otherComputer: '這台電腦屬於其他人，無法為本次執行在 GitHub 上發佈。',
+        turnedOff: '在 GitHub 上發佈的功能已在你的設定中關閉或無法使用。',
         notReached: 'Happier 無法開啟 GitHub 上的拉取請求。',
         startUnconfirmed: 'GitHub 沒有確認開始時的更新。最終結果是否送達，可在拉取請求中查看。',
     },

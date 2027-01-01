@@ -75,6 +75,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     settings: {
         onPullRequest: 'Sur la pull request', comment: 'Commenter avec le résultat', commentNever: 'Jamais', commentOnFailure: 'En cas d’échec', commentAlways: 'Toujours', statusOnly: 'La pull request indique toujours si les tests ont réussi.',
         pictures: 'Images', picturesAll: 'Toutes', picturesFailed: 'Échecs seulement', picturesNone: 'Aucune', picturesNote: 'Les personnes ayant accès au dépôt peuvent voir les images. Si le dépôt est public, tout le monde le peut. Elles sont publiées avec votre propre connexion GitHub.',
+        preview: 'Aperçu', previewFrom: ({ when }) => `D’après l’exécution : ${when}`, previewNoRun: 'Aucune exécution terminée', previewNoRunNote: 'Exécutez la suite une fois pour voir ce qu’elle publierait ici.', previewPassed: 'Rien n’a échoué, cette exécution ne publie donc pas de nouveau commentaire. S’il y en a déjà un sur la pull request, il prend ce texte.', previewNoComment: 'Une exécution qui se termine ainsi ne publie pas de commentaire.', previewNever: 'Aucun commentaire n’est publié.', previewNothing: 'Rien n’est publié sur la pull request.',
+        previewAuthor: 'Commentaire de votre compte GitHub', previewReaders: 'Toute personne qui peut ouvrir la pull request peut lire ceci. Dans un dépôt public, c’est tout le monde.', previewStatus: 'Statut sur le commit', previewPassedPictures: 'Les tests réussis ne montrent leur image que dans le commentaire publié : leurs enregistrements ne sont pas conservés après l’exécution.', previewPictureUnread: 'Impossible de charger cette image',
         repair: 'Chercher une réparation', repairNote: 'Quand un test ne trouve plus un élément de la page, cherche celui qui l’a remplacé. Vous décidez de l’utiliser ou non. Les exécutions pour une pull request venant d’un fork ne le font pas d’elles-mêmes. Une exécution lancée avec un jeton d’API a besoin d’un jeton à accès complet.',
         repairAgent: 'Agent pour les réparations', repairAgentTest: 'L’agent du test', repairAgentTestNote: 'L’agent utilisé par le test en échec. S’il n’en a pas, votre agent par défaut.', repairAgentStep: 'Agent d’une étape ou d’un test',
         repairAgentWho: ({ section }) => `Utilise l’agent choisi sous « ${section} ». Si aucun n’y est choisi, celui d’une étape ou du test en échec, sinon votre agent par défaut.`,
@@ -84,6 +86,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         label: 'Résultat sur GitHub', notPosted: 'Non publié', unclear: 'Non confirmé',
         notConnected: 'GitHub n’est pas connecté pour ce dépôt.', newerCommit: 'La pull request a un commit plus récent.',
         closed: 'La pull request n’est plus ouverte.', otherComputer: 'L’ordinateur appartient à quelqu’un d’autre et ne peut rien publier sur GitHub pour cette exécution.',
+        turnedOff: 'La publication sur GitHub est désactivée ou indisponible dans tes réglages.',
         notReached: 'Happier n’a pas pu ouvrir la pull request sur GitHub.',
         startUnconfirmed: 'GitHub n’a pas confirmé la mise à jour du début. La pull request montre si le résultat final est arrivé.',
     },

@@ -75,6 +75,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     settings: {
         onPullRequest: 'プルリクエスト上', comment: '結果をコメント', commentNever: 'しない', commentOnFailure: '失敗したとき', commentAlways: '常に', statusOnly: 'テストに合格したかどうかは、引き続きプルリクエストに表示されます。',
         pictures: '画像', picturesAll: 'すべて', picturesFailed: '失敗のみ', picturesNone: 'なし', picturesNote: 'リポジトリにアクセスできる人は画像を見られます。公開リポジトリでは誰でも見られます。画像はあなた自身のGitHub接続を使って投稿されます。',
+        preview: 'プレビュー', previewFrom: ({ when }) => `実行: ${when}`, previewNoRun: '完了した実行はまだありません', previewNoRunNote: 'スイートを一度実行すると、ここに投稿される内容を確認できます。', previewPassed: '失敗がなかったため、この実行は新しいコメントを投稿しません。プルリクエストにすでにコメントがある場合は、この内容に変わります。', previewNoComment: 'このように終わった実行はコメントを投稿しません。', previewNever: 'コメントは投稿されません。', previewNothing: 'プルリクエストには何も投稿されません。',
+        previewAuthor: 'あなたの GitHub アカウントからのコメント', previewReaders: 'プルリクエストを開ける人は誰でもこれを読めます。公開リポジトリの場合は、すべての人が読めます。', previewStatus: 'コミットのステータス', previewPassedPictures: '成功したテストの画像は、投稿されたコメントにのみ表示されます。録画は実行後に保持されません。', previewPictureUnread: 'この画像を読み込めませんでした',
         repair: '修復を探す', repairNote: 'テストがページの操作部品を見つけられないとき、代わりのものを探します。使うかどうかはあなたが決めます。フォークからのプルリクエストの実行では、自動では行いません。APIトークンで開始した実行では、フルアクセスのトークンが必要です。',
         repairAgent: '修復に使うエージェント', repairAgentTest: 'テストのエージェント', repairAgentTestNote: '失敗したテストが使うエージェントです。テストにない場合は、既定のエージェントを使います。', repairAgentStep: 'ステップまたはテストのエージェント',
         repairAgentWho: ({ section }) => `「${section}」で選んだエージェントを使います。選ばれていない場合は、ステップまたは失敗したテストのエージェント、それもなければ既定のエージェントを使います。`,
@@ -84,6 +86,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         label: 'GitHubへの結果', notPosted: '未投稿', unclear: '確認できません',
         notConnected: 'このリポジトリ用のGitHubが接続されていません。', newerCommit: 'プルリクエストに新しいコミットがあります。',
         closed: 'プルリクエストはもう開いていません。', otherComputer: 'コンピューターが他の人のものなので、この実行の結果をGitHubに投稿できません。',
+        turnedOff: 'GitHubへの投稿は、設定でオフになっているか利用できません。',
         notReached: 'GitHubのプルリクエストを開けませんでした。',
         startUnconfirmed: '開始時の更新をGitHubが確認しませんでした。最終結果が届いたかどうかはプルリクエストで確認できます。',
     },

@@ -38,7 +38,9 @@ const SHEET_PX: Readonly<Record<SuiteSheetWidth, number>> = { list: 560, questio
 
 const chromeOf = (head: SuiteSheetHead, testID: string, footer?: React.ReactNode): CustomModalChromeCardConfig => ({
     kind: 'card', header: 'question', title: head.title, subtitle: head.subtitle, testID, screenKey: testID, phonePresentation: 'sheet',
-    scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: head.width === 'rows' ? 'lg' : 'md', width: SHEET_PX[head.width] }, ...(footer ? { footer } : {}),
+    scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: head.width === 'rows' ? 'lg' : 'md', width: SHEET_PX[head.width] },
+    // Null takes an earlier footer away again; left out, the card would keep it.
+    footer: footer ?? null,
 });
 
 /** One question of a suite: the App's flow sheet, a bottom sheet on a phone. */

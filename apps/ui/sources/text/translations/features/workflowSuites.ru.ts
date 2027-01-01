@@ -75,6 +75,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     settings: {
         onPullRequest: 'В pull request', comment: 'Комментарий с результатом', commentNever: 'Никогда', commentOnFailure: 'При ошибке', commentAlways: 'Всегда', statusOnly: 'В pull request по-прежнему видно, пройдены ли тесты.',
         pictures: 'Снимки', picturesAll: 'Все', picturesFailed: 'Только с ошибкой', picturesNone: 'Без снимков', picturesNote: 'Снимки видят все, у кого есть доступ к репозиторию. Если репозиторий открытый, их увидит любой. Они публикуются через ваше собственное подключение к GitHub.',
+        preview: 'Предпросмотр', previewFrom: ({ when }) => `Из запуска: ${when}`, previewNoRun: 'Завершённых запусков пока нет', previewNoRunNote: 'Запустите набор один раз, чтобы увидеть, что он здесь опубликует.', previewPassed: 'Ошибок не было, поэтому этот запуск не публикует новый комментарий. Если в pull request уже есть комментарий, его текст сменится на этот.', previewNoComment: 'Запуск с таким исходом не публикует комментарий.', previewNever: 'Комментарий не публикуется.', previewNothing: 'В pull request ничего не публикуется.',
+        previewAuthor: 'Комментарий от вашего аккаунта GitHub', previewReaders: 'Это могут прочитать все, кто может открыть pull request. Если репозиторий открытый, это прочитает любой.', previewStatus: 'Статус коммита', previewPassedPictures: 'У пройденных тестов изображение есть только в опубликованном комментарии: их записи не хранятся после запуска.', previewPictureUnread: 'Не удалось загрузить это изображение',
         repair: 'Искать исправления', repairNote: 'Если тест не находит элемент на странице, ищет тот, что его заменил. Использовать ли его, решаете вы. Запуски для pull request из форка не делают этого сами. Запуску, начатому с токеном API, нужен токен с полным доступом.',
         repairAgent: 'Агент для исправлений', repairAgentTest: 'Агент теста', repairAgentTestNote: 'Агент, которого использует упавший тест. Если его нет, ваш агент по умолчанию.', repairAgentStep: 'Агент шага или теста',
         repairAgentWho: ({ section }) => `Используется агент, выбранный в разделе «${section}». Если он там не выбран, агент шага или упавшего теста, иначе ваш агент по умолчанию.`,
@@ -84,6 +86,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         label: 'Результат на GitHub', notPosted: 'Не опубликован', unclear: 'Не подтверждён',
         notConnected: 'GitHub не подключён для этого репозитория.', newerCommit: 'В pull request есть более новый коммит.',
         closed: 'Pull request больше не открыт.', otherComputer: 'Компьютер принадлежит другому человеку и не может публиковать на GitHub для этого запуска.',
+        turnedOff: 'Публикация на GitHub отключена или недоступна в твоих настройках.',
         notReached: 'Happier не смог открыть pull request на GitHub.',
         startUnconfirmed: 'GitHub не подтвердил обновление в начале. В pull request видно, дошёл ли итоговый результат.',
     },

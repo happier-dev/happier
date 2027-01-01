@@ -75,6 +75,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     settings: {
         onPullRequest: 'Am Pull Request', comment: 'Ergebnis kommentieren', commentNever: 'Nie', commentOnFailure: 'Wenn etwas fehlschlägt', commentAlways: 'Immer', statusOnly: 'Am Pull Request steht weiterhin, ob die Tests bestanden sind.',
         pictures: 'Bilder', picturesAll: 'Alle', picturesFailed: 'Nur fehlgeschlagene', picturesNone: 'Keine', picturesNote: 'Wer Zugriff auf das Repository hat, kann die Bilder sehen. Bei einem öffentlichen Repository sind das alle. Gepostet werden sie über deine eigene GitHub-Verbindung.',
+        preview: 'Vorschau', previewFrom: ({ when }) => `Aus dem Lauf: ${when}`, previewNoRun: 'Noch kein abgeschlossener Lauf', previewNoRunNote: 'Führe die Suite einmal aus, um zu sehen, was sie hier posten würde.', previewPassed: 'Nichts ist fehlgeschlagen, deshalb postet dieser Lauf keinen neuen Kommentar. Steht schon einer am Pull Request, bekommt er diesen Text.', previewNoComment: 'Ein Lauf, der so endet, postet keinen Kommentar.', previewNever: 'Es wird kein Kommentar gepostet.', previewNothing: 'Am Pull Request wird nichts gepostet.',
+        previewAuthor: 'Kommentar von deinem GitHub-Konto', previewReaders: 'Alle, die den Pull Request öffnen können, können das lesen. Bei einem öffentlichen Repository sind das alle.', previewStatus: 'Status am Commit', previewPassedPictures: 'Bestandene Tests zeigen ihr Bild nur im geposteten Kommentar: Ihre Aufnahmen werden nach dem Lauf nicht behalten.', previewPictureUnread: 'Dieses Bild konnte nicht geladen werden',
         repair: 'Reparatur suchen', repairNote: 'Findet ein Test ein Bedienelement nicht mehr, wird das neue dafür gesucht. Ob es übernommen wird, entscheidest du. Bei Läufen für einen Pull Request aus einem Fork geschieht das nicht von selbst. Ein mit API-Token gestarteter Lauf braucht dafür ein Token mit Vollzugriff.',
         repairAgent: 'Agent für Reparaturen', repairAgentTest: 'Agent des Tests', repairAgentTestNote: 'Der Agent, den der fehlgeschlagene Test verwendet. Hat er keinen, dein Standard-Agent.', repairAgentStep: 'Agent eines Schritts oder Tests',
         repairAgentWho: ({ section }) => `Verwendet den Agent, der unter „${section}“ gewählt ist. Ist dort keiner gewählt, den eines Schritts oder des fehlgeschlagenen Tests, sonst deinen Standard-Agent.`,
@@ -84,6 +86,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         label: 'Ergebnis auf GitHub', notPosted: 'Nicht veröffentlicht', unclear: 'Nicht bestätigt',
         notConnected: 'GitHub ist für dieses Repository nicht verbunden.', newerCommit: 'Der Pull Request hat einen neueren Commit.',
         closed: 'Der Pull Request ist nicht mehr offen.', otherComputer: 'Der Computer gehört jemand anderem und kann für diesen Lauf nichts auf GitHub veröffentlichen.',
+        turnedOff: 'Das Veröffentlichen auf GitHub ist in deinen Einstellungen ausgeschaltet oder nicht verfügbar.',
         notReached: 'Happier konnte den Pull Request auf GitHub nicht öffnen.',
         startUnconfirmed: 'GitHub hat die Meldung zu Beginn nicht bestätigt. Ob das Endergebnis ankam, siehst du am Pull Request.',
     },

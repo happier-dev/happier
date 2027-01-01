@@ -76,6 +76,8 @@ export type WorkflowSuiteCopy = Readonly<{
     settings: Readonly<{
         onPullRequest: string; comment: string; commentNever: string; commentOnFailure: string; commentAlways: string; statusOnly: string;
         pictures: string; picturesAll: string; picturesFailed: string; picturesNone: string; picturesNote: string;
+        preview: string; previewFrom: (params: Readonly<{ when: string }>) => string; previewNoRun: string; previewNoRunNote: string; previewPassed: string; previewNoComment: string;
+        previewNever: string; previewNothing: string; previewAuthor: string; previewReaders: string; previewStatus: string; previewPassedPictures: string; previewPictureUnread: string;
         repair: string; repairNote: string;
         repairAgent: string; repairAgentTest: string; repairAgentTestNote: string; repairAgentStep: string;
         repairAgentWho: (params: Readonly<{ section: string }>) => string;
@@ -112,7 +114,7 @@ export type WorkflowSuiteCopy = Readonly<{
     publication: Readonly<{
         label: string; notPosted: string; unclear: string;
         /** Why, one sentence each. */
-        notConnected: string; newerCommit: string; closed: string; otherComputer: string; notReached: string; startUnconfirmed: string;
+        notConnected: string; newerCommit: string; closed: string; otherComputer: string; turnedOff: string; notReached: string; startUnconfirmed: string;
     }>;
     /** The browser sizes a suite runs its tests at, and the one size a single test is started with. */
     sizes: Readonly<{

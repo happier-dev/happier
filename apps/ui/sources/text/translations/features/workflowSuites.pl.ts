@@ -75,6 +75,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     settings: {
         onPullRequest: 'W pull requeście', comment: 'Komentarz z wynikiem', commentNever: 'Nigdy', commentOnFailure: 'Gdy coś się nie powiedzie', commentAlways: 'Zawsze', statusOnly: 'Pull request nadal pokazuje, czy testy zostały zaliczone.',
         pictures: 'Obrazy', picturesAll: 'Wszystkie', picturesFailed: 'Tylko niezaliczone', picturesNone: 'Żadne', picturesNote: 'Obrazy widzą osoby z dostępem do repozytorium. W publicznym repozytorium widzą je wszyscy. Są publikowane przez twoje własne połączenie z GitHubem.',
+        preview: 'Podgląd', previewFrom: ({ when }) => `Z uruchomienia: ${when}`, previewNoRun: 'Nie ma jeszcze zakończonego uruchomienia', previewNoRunNote: 'Uruchom zestaw raz, aby zobaczyć, co by tu opublikował.', previewPassed: 'Nic nie zakończyło się błędem, więc to uruchomienie nie publikuje nowego komentarza. Jeśli w pull requeście jest już komentarz, otrzyma ten tekst.', previewNoComment: 'Uruchomienie, które kończy się w ten sposób, nie publikuje komentarza.', previewNever: 'Żaden komentarz nie jest publikowany.', previewNothing: 'W pull requeście nic nie jest publikowane.',
+        previewAuthor: 'Komentarz z Twojego konta GitHub', previewReaders: 'Może to przeczytać każdy, kto może otworzyć pull request. W publicznym repozytorium są to wszyscy.', previewStatus: 'Status przy commicie', previewPassedPictures: 'Zaliczone testy pokazują obraz tylko w opublikowanym komentarzu: ich nagrania nie są zachowywane po uruchomieniu.', previewPictureUnread: 'Nie udało się wczytać tego obrazu',
         repair: 'Szukaj napraw', repairNote: 'Gdy test nie może znaleźć elementu strony, szuka tego, który go zastąpił. Ty decydujesz, czy go użyć. Uruchomienia dla pull requesta z forka nie robią tego same. Uruchomienie rozpoczęte tokenem API wymaga tokenu z pełnym dostępem.',
         repairAgent: 'Agent do poprawek', repairAgentTest: 'Agent testu', repairAgentTestNote: 'Agent używany przez nieudany test. Jeśli test go nie ma, Twój domyślny Agent.', repairAgentStep: 'Agent kroku lub testu',
         repairAgentWho: ({ section }) => `Używa Agenta wybranego w sekcji „${section}”. Jeśli nie wybrano go tam, Agenta kroku lub nieudanego testu, a w pozostałych przypadkach Twojego domyślnego Agenta.`,
@@ -84,6 +86,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         label: 'Wynik na GitHubie', notPosted: 'Nie opublikowano', unclear: 'Bez potwierdzenia',
         notConnected: 'GitHub nie jest połączony dla tego repozytorium.', newerCommit: 'Pull request ma nowszy commit.',
         closed: 'Pull request nie jest już otwarty.', otherComputer: 'Komputer należy do kogoś innego i nie może publikować na GitHubie dla tego uruchomienia.',
+        turnedOff: 'Publikowanie na GitHubie jest wyłączone lub niedostępne w twoich ustawieniach.',
         notReached: 'Happier nie mógł otworzyć pull requesta na GitHubie.',
         startUnconfirmed: 'GitHub nie potwierdził aktualizacji na początku. Pull request pokazuje, czy wynik końcowy dotarł.',
     },

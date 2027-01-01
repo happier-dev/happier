@@ -75,6 +75,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     settings: {
         onPullRequest: 'Sulla pull request', comment: 'Commenta con il risultato', commentNever: 'Mai', commentOnFailure: 'Quando qualcosa fallisce', commentAlways: 'Sempre', statusOnly: 'La pull request mostra comunque se i test sono stati superati.',
         pictures: 'Immagini', picturesAll: 'Tutte', picturesFailed: 'Solo test falliti', picturesNone: 'Nessuna', picturesNote: 'Chi ha accesso al repository può vedere le immagini. Se il repository è pubblico, può vederle chiunque. Vengono pubblicate con la tua connessione GitHub.',
+        preview: 'Anteprima', previewFrom: ({ when }) => `Dall’esecuzione: ${when}`, previewNoRun: 'Ancora nessuna esecuzione terminata', previewNoRunNote: 'Esegui la suite una volta per vedere che cosa pubblicherebbe qui.', previewPassed: 'Non è fallito nulla, quindi questa esecuzione non pubblica un nuovo commento. Se ce n’è già uno nella pull request, prende questo testo.', previewNoComment: 'Un’esecuzione finita così non pubblica commenti.', previewNever: 'Non viene pubblicato alcun commento.', previewNothing: 'Non viene pubblicato nulla nella pull request.',
+        previewAuthor: 'Commento dal tuo account GitHub', previewReaders: 'Chiunque possa aprire la pull request può leggerlo. In un repository pubblico, chiunque.', previewStatus: 'Stato sul commit', previewPassedPictures: 'I test superati mostrano l’immagine solo nel commento pubblicato: le loro registrazioni non vengono conservate dopo l’esecuzione.', previewPictureUnread: 'Impossibile caricare questa immagine',
         repair: 'Cerca riparazioni', repairNote: 'Quando un test non trova più un controllo della pagina, cerca quello che lo ha sostituito. Decidi tu se usarlo. Le esecuzioni per una pull request da un fork non lo fanno da sole. Un’esecuzione avviata con un token API ne richiede uno con accesso completo.',
         repairAgent: 'Agente per le riparazioni', repairAgentTest: 'L’agente del test', repairAgentTestNote: 'L’agente usato dal test non riuscito. Se non ne ha uno, il tuo agente predefinito.', repairAgentStep: 'Agente di un passaggio o test',
         repairAgentWho: ({ section }) => `Usa l’agente scelto in «${section}». Se lì non ne è scelto uno, quello di un passaggio o del test non riuscito, altrimenti il tuo agente predefinito.`,
@@ -84,6 +86,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         label: 'Risultato su GitHub', notPosted: 'Non pubblicato', unclear: 'Non confermato',
         notConnected: 'GitHub non è collegato per questo repository.', newerCommit: 'La pull request ha un commit più recente.',
         closed: 'La pull request non è più aperta.', otherComputer: 'Il computer è di un’altra persona e non può pubblicare su GitHub per questa esecuzione.',
+        turnedOff: 'La pubblicazione su GitHub è disattivata o non disponibile nelle tue impostazioni.',
         notReached: 'Happier non è riuscito ad aprire la pull request su GitHub.',
         startUnconfirmed: 'GitHub non ha confermato l’aggiornamento iniziale. La pull request mostra se il risultato finale è arrivato.',
     },

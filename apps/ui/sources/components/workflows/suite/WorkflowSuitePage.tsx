@@ -72,9 +72,11 @@ export function WorkflowSuitePage(props: Readonly<{
     /** The computer and folder what it starts from is read on; `null` until somebody chose them. */
     startingPlace: SuitePlace | null;
     triggers: React.ReactNode;
+    /** Absent while this suite can't be run from here. */
+    onRunNow?: () => void;
     testIDPrefix: string;
 }>): React.ReactElement {
-    const { accountLifetime, currentWorkflowRef, draftStore, editable, onChange, readValidation, revealIssues } = props;
+    const { accountLifetime, currentWorkflowRef, draftStore, editable, onChange, onRunNow, readValidation, revealIssues } = props;
     const prefix = `${props.testIDPrefix}-suite`;
     const readsOwnRuns = props.repositoryRuns === null && currentWorkflowRef != null;
     const ownRuns = useWorkflowRunWindow(readsOwnRuns ? `source:${currentWorkflowRef}` : 'all',
@@ -84,8 +86,8 @@ export function WorkflowSuitePage(props: Readonly<{
     const finished = React.useMemo(() => (runs?.rows ?? []).flatMap(({ id, summary }) => summary !== null && isTerminalWorkflowRunState(summary.state) ? [id] : []), [runs?.rows]);
     const results = useWorkflowSuiteRunResults({ finishedRunIds: finished, accountLifetime: runs?.accountLifetime ?? null });
     const issues = useWorkflowEditorSelector(draftStore, (draft) => revealIssues ? readBlockIssues(draft, readValidation(draft)) : NO_ISSUES, sameEntries);
-    const onPullRequest = React.useMemo(() => <WorkflowSuitePullRequestSection draftStore={draftStore} onChange={onChange} editable={editable} testIDPrefix={`${prefix}-pull-request`} />,
-        [draftStore, editable, onChange, prefix]);
+    const onPullRequest = React.useMemo(() => <WorkflowSuitePullRequestSection draftStore={draftStore} onChange={onChange} editable={editable}
+        runs={runs} {...(onRunNow === undefined ? {} : { onRunNow })} testIDPrefix={`${prefix}-pull-request`} />, [draftStore, editable, onChange, onRunNow, prefix, runs]);
     return (
         <View testID={prefix}>
             <ListPresentationProvider value="page" pageInsets="contained">

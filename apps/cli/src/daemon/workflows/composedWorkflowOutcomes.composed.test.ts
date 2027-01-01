@@ -53,6 +53,9 @@ import { WorkflowDefinitionV1Schema, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, getA
 import type { WaitForSessionInputReplyResult } from '@/session/services/sendSessionMessage';
 import { readSessionInputRequest, readSessionInputCausalPermissionAuthorityV1, settleSessionInputRequestV2, withSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { normalizeActionsSettingsV1, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { createWorkflowApprovedOperationReader } from './workflowApprovedOperation';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { WorkflowRunAddressedSummariesResultV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -60,7 +63,7 @@ import { ScmPullRequestSummarySchema } from '@happier-dev/protocol/scm/pullReque
 import { WORKFLOW_NOT_SET_UP, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
 import { encodeWorkflowRunDefinitionRevisionV1, readWorkflowTestOutcomeV1, WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
-import { collectWorkflowPullRequestTests } from './workflowPullRequestReport';
+import { collectWorkflowPullRequestTests } from '@happier-dev/protocol/workflows/workflowPullRequestReportV1';
 import { createWorkflowPullRequestPublisher, workflowRunFollowUpActionExecution } from './workflowPullRequestPublisher';
 import { buildWorkflowPullRequestAutomationFixture, createWorkflowPullRequestPublicationTestkit } from './workflowPullRequestPublication.testkit';
 import { GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1 } from '../../../../../packages/plugins/scm-github/src/triage/contribution';
@@ -94,7 +97,11 @@ import { createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkit } from 
 
 type ChecksOrigin = 'fork' | 'own repository' | 'unknown' | 'unavailable';
 
-async function pullRequestPublicationFixture(filmed?: Readonly<{ film: Uint8Array; pictures?: 'all' | 'failed' | 'none' }>) {
+async function pullRequestPublicationFixture(
+  filmed?: Readonly<{ film: Uint8Array; pictures?: 'all' | 'failed' | 'none' }>,
+  publicationPolicy: NonNullable<WorkflowDefinitionV1['pullRequests']> = { status: true },
+  requesterActionsSettings?: ActionsSettingsV1,
+) {
   const { createFilmedBrowser, openFilmedPage } = await import('./workflowRunFilm.testkit');
   const directory = await projectDirectory();
   runGit(directory, ['init']);
@@ -127,7 +134,7 @@ async function pullRequestPublicationFixture(filmed?: Readonly<{ film: Uint8Arra
     input: Object.fromEntries(Object.entries(click).map(([field, value]) => [field, { kind: 'literal', value }])),
   }]);
   const definition: WorkflowDefinitionV1 = {
-    version: 1, purpose: 'suite', pullRequests: { status: true, ...(filmed?.pictures ? { pictures: filmed.pictures } : {}) }, inputs: [],
+    version: 1, purpose: 'suite', pullRequests: { ...publicationPolicy, ...(filmed?.pictures ? { pictures: filmed.pictures } : {}) }, inputs: [],
     defaults: retainedConversationDefaults(), alwaysAtEnd: [step('cleanup')],
     blocks: Object.entries(refs).filter(([id]) => filmed || id !== 'opens').map(([id, workflowRef]) => ({ id, kind: 'workflow', workflowRef, input: {}, onFailure: { then: 'continue' } })),
   };
@@ -214,6 +221,7 @@ async function pullRequestPublicationFixture(filmed?: Readonly<{ film: Uint8Arra
         serverId: 'server-1', serverIdentityId: 'srv_qa-home',
         executionRunTargetMachineId: machineId,
         ...(machineAdmission ? { admittedHostWorkflowRequester: machineAdmission } : {}),
+        ...(owner === requester && requesterActionsSettings ? { actionsSettings: requesterActionsSettings } : {}),
       }, readAccountIdFromToken(credentials.token)),
     });
     const repairHandoffs: string[][] = [];
@@ -273,6 +281,7 @@ async function pullRequestPublicationFixture(filmed?: Readonly<{ film: Uint8Arra
           notificationSeen = true;
         })();
         published = (async () => {
+          if (!publishPullRequest && publicationPolicy.status === false && publicationPolicy.comment === 'off') return;
           if (!publishPullRequest) throw new Error('Expected the committed publication');
           // Model stopping after the terminal commit and notification, before dispatch.
           if (restart) return;
@@ -463,18 +472,49 @@ it('posts a member’s suite from another person’s computer through the member
 
   const askHead = commit('Trigger configured to ask');
   kit.provider.setHead(askHead);
-  await expect((await run(askHead, requester, true, false, requester, true, false, 'full')).readRun()).resolves.toMatchObject(refused);
+  await expect((await run(askHead, requester, true, false, requester, true, false, 'full')).readRun()).resolves.toMatchObject({ run: { state: 'succeeded' }, ...refused });
+  expect(kit.provider.statuses.has(askHead)).toBe(false);
 
   const invocationsBefore = kit.invocations.length;
   const restrictedHead = commit('Restricted computer');
   kit.provider.setHead(restrictedHead);
-  await expect((await run(restrictedHead, requester, true, false, requester, false, false, 'restricted')).readRun()).resolves.toMatchObject(refused);
+  await expect((await run(restrictedHead, requester, true, false, requester, false, false, 'restricted')).readRun()).resolves.toMatchObject({ run: { state: 'succeeded' }, ...refused });
+  expect(kit.provider.statuses.has(restrictedHead)).toBe(false);
   expect(kit.invocations).toHaveLength(invocationsBefore);
 
   expect(kit.asks).toHaveLength(0);
   expect(kit.provider.writes).toHaveLength(6);
   expect(kit.invocations.every(call => call.accountId !== accountId)).toBe(true);
   expect(new Set(kit.provider.stub.materializations.map(value => value.account?.accountId))).toEqual(new Set([CONFIGURED_ACCOUNT.accountId]));
+}, 120_000);
+
+it('posts nothing when the requester turned the GitHub posting Actions off, and keeps the reason on the Run', async () => {
+  const { pluginId } = GITHUB_EVENT_SETUP_ACTIONS_V1;
+  const off = Object.fromEntries(Object.values(GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1)
+    .map(localId => [formatQualifiedPluginActionId({ pluginId, localId }), { disabledSurfaces: ['agent'] }]));
+  const { commit, kit, requester, run } = await pullRequestPublicationFixture(
+    undefined, { status: true, comment: 'always' }, normalizeActionsSettingsV1({ v: 1, actions: off }));
+  const head = commit('Posting Actions off');
+  kit.provider.setHead(head);
+  await expect((await run(head, requester, true, false, requester, false, false, 'full')).readRun()).resolves.toMatchObject({
+    run: { state: 'succeeded' }, acceptedContext: { pullRequestPublication: { phase: 'pending', code: 'plugin_action_unavailable' } },
+  });
+  expect(kit.asks).toEqual([]);
+  expect(kit.provider.writes).toEqual([]);
+}, 120_000);
+
+it('has nothing to prepare or to report on a shared computer for a suite that posts nothing', async () => {
+  const { commit, diagnostics, kit, requester, run } = await pullRequestPublicationFixture(undefined, { status: false, comment: 'off' });
+  for (const access of ['full', 'restricted'] as const) {
+    const head = commit(`Posting off with ${access} access`);
+    kit.provider.setHead(head);
+    const reopened = await (await run(head, requester, true, false, requester, false, false, access)).readRun();
+    expect(reopened).toMatchObject({ run: { state: 'succeeded' } });
+    expect(reopened).not.toHaveProperty('acceptedContext.pullRequestPublication');
+  }
+  expect(diagnostics).toEqual([]);
+  expect(kit.invocations).toEqual([]);
+  expect(kit.provider.writes).toEqual([]);
 }, 120_000);
 
 it.each([undefined, 'none', 'failed', 'all'] as const)('shows pictures of a suite on its pull request as far as it allows them (%s)', async pictures => {
