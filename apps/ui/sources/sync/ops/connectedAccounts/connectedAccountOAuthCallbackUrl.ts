@@ -1,5 +1,5 @@
 import { CONNECTED_ACCOUNT_OAUTH_CALLBACK_PATH_V1, resolveConnectedAccountOAuthCallbackUrlV1 } from '@happier-dev/protocol/connect/oauthAuthorizationResponse';
-import { readBrokerOAuthAppReturnV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import { readBrokerOAuthAppReturnV1 } from '@happier-dev/protocol/broker/brokerOAuthCallbacksV1';
 import { MCP_OAUTH_CALLBACK_URL_V1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthClientIdentityV1';
 
 type CallbackBrowser = Readonly<{

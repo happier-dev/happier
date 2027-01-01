@@ -2,7 +2,7 @@ import Constants from 'expo-constants';
 import { requireOptionalNativeModule } from 'expo-modules-core';
 import { z } from 'zod/mini';
 
-import { readBrokerOAuthAppCallbackV1, readBrokerOAuthCallbackV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import { readBrokerOAuthAppCallbackV1, readBrokerOAuthCallbackV1 } from '@happier-dev/protocol/broker/brokerOAuthCallbacksV1';
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { DeploymentIdentifierV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';

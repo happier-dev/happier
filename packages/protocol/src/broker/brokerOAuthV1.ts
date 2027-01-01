@@ -1,6 +1,5 @@
 import nacl from 'tweetnacl';
 
-import { CONNECTED_ACCOUNT_OAUTH_CALLBACK_PATH_V1 } from '../connect/oauthAuthorizationResponse.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { deriveKey } from '../crypto/keyDerivation.js';
@@ -10,11 +9,19 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import { z } from '../zodRuntimePolicy.js';
 import { QualifiedPluginActionIdSchema } from '../plugins/actions/qualifiedActionId.js';
+import { BROKER_OAUTH_CALLBACK_PATH_V1, readBrokerOAuthCallbackV1 } from './brokerOAuthCallbacksV1.js';
 import { brokerDigestSchemaV1, brokerScopeFieldsV1, BrokerEntrySuccessV1Schema, BrokerScopedAddressV1Schema } from './brokerEntryV1.js';
 import { BrokerPermissionRefV1Schema } from './brokerPermissionV1.js';
 
+export {
+    BROKER_OAUTH_CALLBACK_PATH_V1,
+    formatBrokerOAuthAppReturnV1,
+    readBrokerOAuthAppCallbackV1,
+    readBrokerOAuthAppReturnV1,
+    readBrokerOAuthCallbackV1,
+} from './brokerOAuthCallbacksV1.js';
+
 export const BROKER_OAUTH_STATE_PLACEHOLDER_V1 = 'happier-broker-state';
-export const BROKER_OAUTH_CALLBACK_PATH_V1 = '/v1/broker/oauth/callback';
 
 export const BrokerOAuthStartErrorCodeV1Schema = lazyZodSchema(() => z.enum([
     'broker_not_configured',
@@ -27,16 +34,6 @@ export function readBrokerOAuthStartErrorCodeV1(value: unknown): BrokerOAuthStar
     const candidate = value instanceof Error ? value.message : typeof value === 'string' ? value : null;
     const parsed = BrokerOAuthStartErrorCodeV1Schema.safeParse(candidate);
     return parsed.success ? parsed.data : null;
-}
-
-export function readBrokerOAuthCallbackV1(value: string): URL | null {
-    try {
-        const url = new URL(value);
-        return url.href === value && url.protocol === 'https:' && url.pathname === BROKER_OAUTH_CALLBACK_PATH_V1
-            && !url.search && !url.hash && !url.username && !url.password ? url : null;
-    } catch {
-        return null;
-    }
 }
 
 function readHttpsReturnUrl(value: string): URL | null {
@@ -115,18 +112,6 @@ export function resolveBrokerOAuthCallbackV1(baseUrl: string, destination: strin
     }
 }
 
-const returnFragment = 'brokerOAuth';
-
-export function readBrokerOAuthAppCallbackV1(value: string): URL | null {
-    try {
-        const url = new URL(value);
-        return url.href === value && url.protocol === 'https:' && url.pathname.endsWith(CONNECTED_ACCOUNT_OAUTH_CALLBACK_PATH_V1)
-            && !url.search && !url.hash && !url.username && !url.password ? url : null;
-    } catch {
-        return null;
-    }
-}
-
 export function createBrokerOAuthActivationSigningInputV1(input: Readonly<{ entryDigest: string; returnValue: string }>): Uint8Array {
     return new TextEncoder().encode(createCanonicalJsonSigningInput({
         domain: 'happier:broker:scoped-oauth-activate:v1', entryDigest: input.entryDigest, returnValue: input.returnValue,
@@ -135,31 +120,6 @@ export function createBrokerOAuthActivationSigningInputV1(input: Readonly<{ entr
 
 export function computeBrokerOAuthReturnDigestV1(returnValue: string): string {
     return computeCanonicalDomainSeparatedDigest('happier:broker:oauth-return:v1', [returnValue]);
-}
-
-export function formatBrokerOAuthAppReturnV1(callbackUrl: string, entryDigest: string, returnValue: string): string {
-    const url = readBrokerOAuthAppCallbackV1(callbackUrl);
-    if (!url || !decodeCanonicalBase64UrlFixedLength(entryDigest, 32) || !decodeCanonicalBase64UrlFixedLength(returnValue, 32)) {
-        throw new TypeError('Invalid Broker OAuth return');
-    }
-    url.hash = returnFragment + '=' + entryDigest + '.' + returnValue;
-    return url.href;
-}
-
-export function readBrokerOAuthAppReturnV1(value: string, callbackUrl: string): { entryDigest: string; returnValue: string } | null {
-    const callback = readBrokerOAuthAppCallbackV1(callbackUrl);
-    if (!callback) return null;
-    try {
-        const url = new URL(value);
-        if (url.origin !== callback.origin || url.pathname !== callback.pathname || url.search || url.username || url.password) return null;
-        const prefix = '#' + returnFragment + '=';
-        if (!url.hash.startsWith(prefix)) return null;
-        const [entryDigest, returnValue, ...rest] = url.hash.slice(prefix.length).split('.');
-        return rest.length === 0 && entryDigest && returnValue && decodeCanonicalBase64UrlFixedLength(entryDigest, 32)
-            && decodeCanonicalBase64UrlFixedLength(returnValue, 32) ? { entryDigest, returnValue } : null;
-    } catch {
-        return null;
-    }
 }
 
 const awaitingOAuth = { status: z.literal('awaitingOAuth') };

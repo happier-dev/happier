@@ -161,7 +161,6 @@ type ColdBootGraph = Readonly<{
 let cachedGraph: ColdBootGraph | null = null;
 
 function collectProdColdBootStaticGraph(): ColdBootGraph {
-    if (cachedGraph) return cachedGraph;
     const seeds = [
         join(uiRoot, 'index.ts'),
         join(srcRoot, 'app/_layout.tsx'),
@@ -169,6 +168,11 @@ function collectProdColdBootStaticGraph(): ColdBootGraph {
         join(srcRoot, 'app/(app)/index.tsx'),
     ].filter((file) => existsSync(file));
 
+    cachedGraph ??= collectStaticGraph(seeds);
+    return cachedGraph;
+}
+
+function collectStaticGraph(seeds: readonly string[]): ColdBootGraph {
     const parent = new Map<string, string | null>();
     const externalImporters = new Map<string, string[]>();
     for (const seed of seeds) parent.set(seed, null);
@@ -217,8 +221,7 @@ function collectProdColdBootStaticGraph(): ColdBootGraph {
         return chain.reverse().join(' -> ');
     };
 
-    cachedGraph = { reachable: parent, externalImporters, formatChain };
-    return cachedGraph;
+    return { reachable: parent, externalImporters, formatChain };
 }
 
 describe('W5 cold-boot entry bundle cuts (static import graph contracts)', () => {
@@ -271,6 +274,16 @@ describe('W5 cold-boot entry bundle cuts (static import graph contracts)', () =>
         expect(
             formatChain(join(repoRoot, 'packages/cli-common/src/connectedAccounts/authenticationAttemptOwner.ts')),
             'packages/cli-common/src/connectedAccounts/authenticationAttemptOwner.ts must stay off cold-boot entry',
+        ).toBeNull();
+    });
+
+    it('W5-C4: synchronous OAuth callback capture stays off Broker operations', () => {
+        const { formatChain } = collectStaticGraph([
+            join(srcRoot, 'sync/ops/connectedAccounts/connectedAccountOAuthCallbackUrl.ts'),
+        ]);
+        expect(
+            formatChain(join(repoRoot, 'packages/protocol/src/broker/brokerOAuthV1.ts')),
+            'Pre-Router callback capture must stay independent of Broker operation schemas',
         ).toBeNull();
     });
 
