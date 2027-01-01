@@ -2,7 +2,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { describe, expect, it, vi } from 'vitest';
 
 import { EMPTY_QA_OVERVIEW, readQaOverview, type QaHostApi, type QaOverview } from './overview.js';
-import { listQaNeedsYou, listQaTests } from './qaTests.js';
+import { listQaNeedsYou, listQaTests, qaRunHref, qaTestHref } from './qaTests.js';
 import { answerQaRead, fileRow, member, projectRow, run, savedRow, type QaHostFixture } from './qaFixtures.testSupport.js';
 
 const timestamp = '2026-12-29T10:00:00.000Z';
@@ -206,9 +206,9 @@ describe.each(['saved', 'repository'] as const)('%s Needs you history', source =
         expect(reader.executeAction.mock.calls.filter(([id, input]) => id === 'workflow.run.summaries' && input.runIds)).toHaveLength(2);
     });
 
-    it.each([2, 20])('uses one history page and one addressed batch for %i test verdicts from a suite', async size => {
+    it.each([2, 20])('stops the cold history read once a suite provides all %i test verdicts', async size => {
         const tests = Array.from({ length: size }, (_, i) => `check-${i}`);
-        const older = Array.from({ length: 8 }, (_, i) => run(`old-${i}`, 'succeeded', 2 + i));
+        const older = Array.from({ length: 499 }, (_, i) => run(`old-${i}`, 'succeeded', 2 + i));
         const suite = run('last-suite', 'failed', 1);
         const suiteHistory = [suite, ...older];
         const results = { 'last-suite': { purpose: 'suite', outcome: 'failed', at: suite.startedAt,
@@ -227,6 +227,7 @@ describe.each(['saved', 'repository'] as const)('%s Needs you history', source =
             { input: { projection: 'membership', limit: 8, states: ['succeeded', 'failed'] } },
         ]);
         expect(operations.filter(({ id, input }) => id === 'workflow.run.summaries' && input.runIds)).toHaveLength(1);
+        expect(reader.opened()).toHaveLength(8);
     });
 
     it('rechecks all membership pages and opens no addressed results on refresh after 500 settled Runs', async () => {
@@ -747,5 +748,115 @@ describe('suite failures in Needs you', () => {
             { tests: ['payment'], control: '#first', runs: [['suite-run', 'first-step']] },
             { tests: ['payment'], control: '#second', runs: [['suite-run', 'second-step']] },
         ]);
+    });
+});
+
+describe.each(['saved', 'repository'] as const)('R1 %s suite result history', source => {
+    const settings = fileRow('settings', 'test', { title: 'Settings' });
+    const payment = fileRow('payment', 'test', { title: 'Payment' });
+    const repoSuite = source === 'repository';
+    const paymentRef = repoSuite ? payment.workflow : 'payment';
+    const settingsRef = repoSuite ? settings.workflow : 'settings';
+    const featureCheckout = '/work/ledger-feature';
+    const suiteHistory = (runs: readonly ReturnType<typeof run>[], results: QaHostFixture['results'], repoMembers = repoSuite): QaHostFixture => ({
+        ...(!repoSuite ? {
+            saved: [savedRow('release', 'Release', 'suite'),
+                ...(!repoMembers ? [savedRow('payment', 'Payment', 'test'), savedRow('settings', 'Settings', 'test')] : [])],
+            runs: { release: runs },
+        } : { fileRuns: { ledger: { [suiteFile.workflow]: runs } } }),
+        ...(repoMembers ? {
+            projects: [projectRow('ledger', checkout), projectRow('ledger', featureCheckout, {
+                workspaceAddress: { serverId: 'home', workspaceId: 'ref-feature', machineId: 'machine', rootPath: featureCheckout },
+            })],
+            branches: { [checkout]: 'main', [featureCheckout]: 'feature' },
+            projectKeys: { [checkout]: 'ledger', [featureCheckout]: 'ledger' },
+            files: { [checkout]: [payment, settings, ...(repoSuite ? [suiteFile] : [])] },
+        } : {}),
+        results,
+    });
+    const failing = (ref: string, minutes: number, step: string) => ({
+        ...member(ref, 'failed', minutes), failedStepInvocationId: step, missingControl: { locator: '#save', ambiguous: false },
+    });
+
+    it('keeps the previous red sibling in Tests and Needs you after a partial pass', async () => {
+        const full = run('full', 'failed', 20);
+        const partial = run('settings-only', 'succeeded', 5);
+        const overview = await historyReader(suiteHistory([partial, full], {
+            full: { purpose: 'suite', outcome: 'failed', memberResults: [
+                failing(paymentRef, 22, 'payment-step'), member(settingsRef, 'passed', 21),
+            ] },
+            'settings-only': { purpose: 'suite', outcome: 'passed', memberResults: [member(settingsRef, 'passed', 6)] },
+        })).read();
+        expect.soft(needsYou(overview)).toEqual([{ tests: ['Payment'], runs: ['full'] }]);
+        expect(listQaTests(overview).filter(test => test.purpose === 'test')).toMatchObject([
+            { title: 'Payment', status: 'failed', lastRun: { runId: 'full', failedStepInvocationId: 'payment-step' } },
+            { title: 'Settings', status: 'passed', lastRun: { runId: 'settings-only' } },
+        ]);
+    });
+
+    it('keeps the earlier green sibling after a failed-only rerun and clears the repaired test', async () => {
+        const full = run('full', 'failed', 20);
+        const retry = run('payment-only', 'succeeded', 5);
+        const overview = await historyReader(suiteHistory([retry, full], {
+            full: { purpose: 'suite', outcome: 'failed', memberResults: [
+                failing(paymentRef, 22, 'payment-step'), member(settingsRef, 'passed', 21),
+            ] },
+            'payment-only': { purpose: 'suite', outcome: 'passed', memberResults: [
+                member(settingsRef, 'skipped', 5), member(paymentRef, 'passed', 6),
+            ] },
+        })).read();
+        expect.soft(needsYou(overview)).toEqual([]);
+        expect(listQaTests(overview).filter(test => test.purpose === 'test')).toMatchObject([
+            { title: 'Payment', status: 'passed', lastRun: { runId: 'payment-only' } },
+            { title: 'Settings', status: 'passed', lastRun: { runId: 'full' } },
+        ]);
+    });
+
+    it('opens the first member that hit the control in the newest finished Run', async () => {
+        const older = run('older-finish', 'failed', 25);
+        const later = run('newer-finish', 'failed', 40, { finishedAt: timestamp });
+        const overview = await historyReader(suiteHistory([older, later], {
+            'older-finish': { purpose: 'suite', outcome: 'failed', memberResults: [
+                failing(settingsRef, 30, 'settings-old'), failing(paymentRef, 28, 'payment-old'),
+            ] },
+            'newer-finish': { purpose: 'suite', outcome: 'failed', memberResults: [
+                failing(paymentRef, 38, 'payment-last'), failing(settingsRef, 39, 'settings-last'),
+            ] },
+        })).read();
+        const tests = listQaTests(overview).filter(test => test.purpose === 'test');
+        expect.soft(tests.map(({ title, lastRun }) => [title, lastRun])).toEqual([
+            ['Payment', expect.objectContaining({ runId: 'newer-finish', at: timestamp, failedStepInvocationId: 'payment-last' })],
+            ['Settings', expect.objectContaining({ runId: 'newer-finish', at: timestamp, failedStepInvocationId: 'settings-last' })],
+        ]);
+        expect(listQaNeedsYou(overview).rows[0]?.runs).toMatchObject([
+            { runId: 'newer-finish', failedStepInvocationId: 'settings-last' },
+        ]);
+    });
+
+    it('passes the admitted checkout to the repository link, even when the Project is read on main', async () => {
+        const suite = run('on-feature', 'failed', 20);
+        const overview = await historyReader(suiteHistory([suite], {
+            'on-feature': { purpose: 'suite', outcome: 'failed', workspaceRefId: 'ref-feature', memberResults: [
+                failing(payment.workflow, 21, 'feature-payment'),
+            ] },
+        }, true)).read();
+        expect(overview.projects?.value?.[0]?.workspaceId).toBe('ref-ledger');
+        const tests = listQaTests(overview);
+        const test = tests.find(test => test.title === 'Payment')!;
+        expect.soft(listQaNeedsYou(overview, tests).rows[0]?.tests.map(test => test.title)).toEqual(['Payment']);
+        expect(new URL(qaTestHref(test.open, 'home'), 'https://happier.invalid').searchParams.get('projectSourceId')).toBe('ref-feature');
+    });
+
+    it('ranks competing Needs you links for one control by the Run finish, using each member’s step', async () => {
+        const older = run('older', 'failed', 5);
+        const newer = run('newer', 'failed', 40, { finishedAt: timestamp });
+        const overview = await historyReader(suiteHistory([older, newer], {
+            older: { purpose: 'suite', outcome: 'failed', memberResults: [failing(paymentRef, 6, 'payment-stop')] },
+            newer: { purpose: 'suite', outcome: 'failed', memberResults: [failing(settingsRef, 39, 'settings-stop')] },
+        })).read();
+        expect(listQaNeedsYou(overview).rows.map(row => row.runs.map(run => qaRunHref(run, { serverId: 'home' })))).toEqual([[
+            '/workflows/runs/newer?invocationId=settings-stop&serverId=home',
+            '/workflows/runs/older?invocationId=payment-stop&serverId=home',
+        ]]);
     });
 });

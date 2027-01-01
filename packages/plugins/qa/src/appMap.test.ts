@@ -20,7 +20,7 @@ const overview: QaOverview = {
         [project.key, { value: { definitions: [{ ...passing, status: 'available', consent: 'trusted', purpose: 'test' }, { ...failing, status: 'available', consent: 'trusted', purpose: 'test' }], issues: [], truncated: false } }],
         [other.key, { value: { definitions: [{ ...missing, status: 'available', consent: 'trusted', purpose: 'test' }], issues: [], truncated: false } }],
     ]),
-    repositoryVerdicts: new Map([[project.key, { byKey: new Map(), latestByKey: new Map([
+    repositoryVerdicts: new Map([[project.key, { byKey: new Map([
         [passKey, verdict('passed')], [failKey, verdict('failed')],
     ]), complete: true }]]),
 };

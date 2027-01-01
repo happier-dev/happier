@@ -3,7 +3,8 @@ import {
     createWorkflowInvocationRoute, createWorkflowRunRoute, defineEntityFilterFieldV1,
     matchEntityFilterKnownV1, matchEntityFilterSetV1, resolveWorkflowRunOccurrenceTarget, type EntityFilterRegistryV1, type SetSelectionV1,
 } from '@happier-dev/plugin-ui';
-import { checkoutTestKey, isRed, repositoryTestKey, savedTestKey, type QaOutcome, type QaOverview, type QaPurpose, type QaSavedDefinition, type QaVerdict, type QaVerdictRun } from './overview.js';
+import { checkoutTestKey, includeQaResults, isRed, repositoryTestKey, savedTestKey,
+    type QaOutcome, type QaOverview, type QaPurpose, type QaSavedDefinition, type QaVerdict, type QaVerdictRun } from './overview.js';
 
 type LastRun = NonNullable<QaSavedDefinition['lastRun']>;
 
@@ -28,6 +29,7 @@ export type QaTest = Readonly<{
     /** Absent while nothing is known about its Runs. */
     status?: QaStatus;
     lastRun?: QaVerdictRun & Readonly<{ at: string }>;
+    verdict?: QaVerdict;
     /** The step its last Run stopped at. Absent when that step has no name. */
     failedStepTitle?: string;
     /** Titles of the suites whose last Run had this test. */
@@ -54,17 +56,13 @@ function statusOf(run: LastRun, outcome: QaOutcome | undefined): QaStatus {
     }
 }
 
-/** The newest thing known about a saved test: its own last Run, or the last Run of a suite that has it. */
-function newestResult({ lastRun, outcome, failedStepTitle, inSuites }: QaSavedDefinition): Pick<QaTest, 'status' | 'lastRun' | 'failedStepTitle'> {
-    const own = lastRun ? { status: statusOf(lastRun, outcome), failedStepTitle,
+/** Saved source cards also carry live state and can answer when addressed history is unavailable. */
+function savedCardResult({ lastRun, outcome, failedStepTitle }: QaSavedDefinition): Pick<QaTest, 'status' | 'lastRun' | 'failedStepTitle'> {
+    if (!lastRun) return {};
+    return { status: statusOf(lastRun, outcome), failedStepTitle,
         lastRun: { runId: lastRun.runId, at: lastRun.finishedAt ?? lastRun.startedAt,
             ...(lastRun.origin && lastRun.ownerAccountId ? { origin: lastRun.origin, ownerAccountId: lastRun.ownerAccountId } : {}),
-            ...(lastRun.failedStepInvocationId ? { failedStepInvocationId: lastRun.failedStepInvocationId } : {}) } } : undefined;
-    // A suite that ended before it reached the test says nothing about it.
-    const newest = inSuites.filter(result => result.outcome !== 'not_run')
-        .reduce<Required<Pick<QaTest, 'status' | 'lastRun'>> & Pick<QaTest, 'failedStepTitle'> | undefined>((latest, { suiteId: _suiteId, outcome: status, at, failedStepTitle, ...run }) =>
-            latest && Date.parse(latest.lastRun.at) >= Date.parse(at) ? latest : { status, failedStepTitle, lastRun: { ...run, at } }, own);
-    return newest ?? (lastRun === undefined ? {} : { status: 'not_run' });
+            ...(lastRun.failedStepInvocationId ? { failedStepInvocationId: lastRun.failedStepInvocationId } : {}) } };
 }
 
 function fileTitle(path: string): string {
@@ -82,61 +80,71 @@ export function listQaTests(overview: QaOverview): readonly QaTest[] {
     const savedDefinitions = library?.definitions ?? [];
     const needsYou = new Map(library?.needsYou.map(entry => [entry.definitionId, entry]));
     const titles = new Map(savedDefinitions.map(({ definitionId, metadata }) => [definitionId, metadata?.title]));
-    const failedTestsBySuiteId = new Map<string, Readonly<{ key: string; title: string }>[]>();
-    for (const { definitionId: id, metadata, inSuites } of savedDefinitions) {
-        let seenSuites: Set<string> | undefined;
-        for (const result of inSuites) {
-            if (result.outcome !== 'failed') continue;
-            if (seenSuites?.has(result.suiteId)) continue;
-            (seenSuites ??= new Set()).add(result.suiteId);
-            const entry = { key: savedTestKey(id), title: metadata?.title ?? '' };
-            const list = failedTestsBySuiteId.get(result.suiteId);
-            if (list) list.push(entry);
-            else failedTestsBySuiteId.set(result.suiteId, [entry]);
-        }
-    }
-    const saved = savedDefinitions.map((definition): QaTest => {
-        const { definitionId } = definition;
-        const failedTests = failedTestsBySuiteId.get(definitionId) ?? [];
-        const needs = needsYou.get(definitionId);
-        const result = newestResult(definition);
-        return {
-            key: savedTestKey(definitionId), purpose: definition.purpose, project: null,
-            title: definition.metadata?.title ?? '',
-            open: { kind: 'saved', definitionId },
-            runBy: definition.inSuites.map(({ suiteId }) => titles.get(suiteId) ?? '').filter(Boolean),
-            ...result,
-            ...(needs ? { needsYou: { runId: needs.runId, count: needs.count } } : {}),
-            ...(failedTests.length === 0 ? {} : { failedTests }),
-        };
-    });
-    const repository = (overview.projects?.value ?? []).flatMap(project => {
+    const projects = overview.projects?.value ?? [];
+    const aliases = new Map<string, string>();
+    const repository = projects.flatMap(project => {
         const definitions = overview.tests.get(project.key)?.value?.definitions ?? [];
         const titleCounts = new Map<string, number>();
-        const titleOf = new Map(definitions.map(({ workflow, title, path }) => [repositoryTestKey(project.key, workflow), title ?? fileTitle(path)]));
         for (const { title } of definitions) {
             if (title !== undefined) titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
         }
+        const checkoutIds = project.checkoutIds ?? [project.workspaceId];
         return definitions.map(({ workflow, purpose, title, path, consent }): QaTest => {
             const key = repositoryTestKey(project.key, workflow);
-            const verdict = overview.repositoryVerdicts?.get(project.key)?.latestByKey.get(key);
+            for (const id of checkoutIds) aliases.set(checkoutTestKey(id, workflow), key);
             return {
-                key, purpose,
-                title: title ?? fileTitle(path), path,
+                key, purpose, title: title ?? fileTitle(path), path,
                 ...(title !== undefined && (titleCounts.get(title) ?? 0) > 1
                     ? { duplicateTitleFile: path.slice(path.lastIndexOf('/') + 1) } : {}),
                 project: { key: project.key, label: project.label }, runBy: [],
                 open: { kind: 'repository', workflow, workspaceId: project.workspaceId },
-                ...(verdict ? { status: verdict.outcome, failedStepTitle: verdict.failedStepTitle, lastRun: { ...verdict.run, at: verdict.at } } : {}),
-                ...(verdict?.redTests.length ? { failedTests: verdict.redTests.flatMap(test => {
-                    const title = titleOf.get(test);
-                    return title === undefined ? [] : [{ key: test, title }];
-                }) } : {}),
                 ...(consent === 'trusted' ? {} : { consent }),
             };
         });
     });
-    return [...saved, ...repository].sort(compareQaTests);
+    const saved = savedDefinitions.map((definition): QaTest => {
+        const { definitionId } = definition;
+        const needs = needsYou.get(definitionId);
+        return {
+            key: savedTestKey(definitionId), purpose: definition.purpose, project: null,
+            title: definition.metadata?.title ?? '',
+            open: { kind: 'saved', definitionId },
+            runBy: definition.suiteIds.map(suiteId => titles.get(suiteId) ?? '').filter(Boolean),
+            ...(definition.suiteIds.length === 0 ? {} : { status: 'not_run' }),
+            ...savedCardResult(definition),
+            ...(needs ? { needsYou: { runId: needs.runId, count: needs.count } } : {}),
+        };
+    });
+    const testKey = (key: string) => aliases.get(key) ?? key;
+    const results = new Map<string, QaVerdict>();
+    const merge = (verdicts: ReadonlyMap<string, QaVerdict> | undefined) => {
+        for (const [key, latest] of verdicts ?? []) includeQaResults(results, testKey(key), latest);
+    };
+    merge(library?.verdicts.byKey);
+    for (const project of overview.repositoryVerdicts?.values() ?? []) merge(project.byKey);
+
+    const tests = [...saved, ...repository];
+    const byKey = new Map(tests.map(({ key, title }, index) => [key, { title, index }]));
+    return tests.map((test): QaTest => {
+        const latest = results.get(test.key);
+        if (!latest) return test;
+        const redTests = latest.redTests.map(member => ({ ...member, key: testKey(member.key) }));
+        const verdict = { ...latest, redTests };
+        const failed = redTests.flatMap(({ key, outcome }) => {
+            const member = byKey.get(key);
+            return member && (test.project || outcome === 'failed') ? [{ key, ...member }] : [];
+        });
+        if (!test.project) failed.sort((left, right) => left.index - right.index);
+        const live = (test.status === 'waiting' || test.status === 'running') && test.lastRun
+            && Date.parse(test.lastRun.at) >= Date.parse(latest.at);
+        const open = test.open.kind === 'repository' && latest.run.workspaceRefId
+            ? { ...test.open, workspaceId: latest.run.workspaceRefId } : test.open;
+        return {
+            ...test, open, verdict,
+            ...(live ? {} : { status: latest.outcome, failedStepTitle: latest.failedStepTitle, lastRun: { ...latest.run, at: latest.at } }),
+            ...(failed.length === 0 ? {} : { failedTests: failed.map(({ key, title }) => ({ key, title })) }),
+        };
+    }).sort(compareQaTests);
 }
 
 /** What didn't pass, each failure once: a suite counts only while none of the tests it failed through is red itself. */
@@ -170,52 +178,46 @@ export function listQaNeedsYou(
     const saved = overview.library?.value?.verdicts;
     const repository = overview.repositoryVerdicts;
     const projectByCheckout = new Map<string, NonNullable<QaTest['project']>>();
-    const checkoutIdsByProject = new Map(overview.projects?.value?.map(project => {
-        const ids = project.checkoutIds ?? [project.workspaceId];
-        for (const id of ids) projectByCheckout.set(id, project);
-        return [project.key, ids] as const;
-    }));
-    const aliases = new Map<string, string>();
-    for (const { key, project, open } of tests) {
-        if (project && open.kind === 'repository') {
-            for (const id of checkoutIdsByProject.get(project.key) ?? [open.workspaceId]) aliases.set(checkoutTestKey(id, open.workflow), key);
-        }
+    for (const project of overview.projects?.value ?? []) {
+        for (const id of project.checkoutIds ?? [project.workspaceId]) projectByCheckout.set(id, project);
     }
-    const newest = new Map<string, QaVerdict>();
-    const merge = (verdicts: ReadonlyMap<string, QaVerdict> | undefined) => {
-        for (const [key, verdict] of verdicts ?? []) {
-            const testKey = aliases.get(key) ?? key;
-            const earlier = newest.get(testKey);
-            if (!earlier || Date.parse(earlier.at) < Date.parse(verdict.at)) newest.set(testKey, verdict);
-        }
-    };
-    merge(saved?.byKey);
-    for (const project of repository?.values() ?? []) merge(project.byKey);
-    const rows = new Map<string, QaNeedsYouRow>();
-    const endedAt = new Map<string, number>();
+    const byKey = new Map(tests.map(test => [test.key, test.verdict]));
+    const rows = new Map<string, Omit<QaNeedsYouRow, 'tests' | 'runs'> & {
+        tests: QaTest[];
+        runs: Map<string, { run: QaVerdictRun; at: number; memberAt?: string }>;
+    }>();
     for (const test of tests) {
-        const verdict = newest.get(test.key);
+        const { verdict } = test;
         if (!verdict || !isRed(verdict.outcome)) continue;
-        const members = verdict.redTests.map(key => newest.get(aliases.get(key) ?? key));
+        const members = verdict.redTests.map(({ key }) => byKey.get(key));
         if (members.some(member => member && isRed(member.outcome))) continue;
         if (!verdict.hasUnlistedRedTests && members.length > 0
             && members.every(member => member && Date.parse(member.at) > Date.parse(verdict.at))) continue;
-        const project = (verdict.workspaceRefId === undefined ? undefined : projectByCheckout.get(verdict.workspaceRefId)) ?? test.project;
-        const seenProblems = new Set<string>();
-        for (const { run, outcome, errorCode, failedStepTitle, missingControl } of verdict.controlFailures ?? [verdict]) {
+        const workspaceId = verdict.run.workspaceRefId;
+        const project = (workspaceId === undefined ? undefined : projectByCheckout.get(workspaceId)) ?? test.project;
+        for (const { run, outcome, errorCode, failedStepTitle, missingControl, memberAt } of verdict.controlFailures ?? [verdict]) {
             const problem = missingControl ? JSON.stringify([project?.key ?? QA_SAVED_GROUP, missingControl], sortedKeys) : test.key;
-            if (seenProblems.has(problem)) continue;
-            seenProblems.add(problem);
-            endedAt.set(run.runId, Date.parse(verdict.at));
-            const row = rows.get(problem);
-            rows.set(problem, row ? { ...row, tests: [...row.tests, test], runs: row.runs.some(({ runId }) => runId === run.runId) ? row.runs : [...row.runs, run] }
-                : { key: problem, project, tests: [test], runs: [run], outcome, errorCode, failedStepTitle, missingControl });
+            let row = rows.get(problem);
+            if (!row) {
+                row = { key: problem, project, tests: [], runs: new Map(), outcome, errorCode, failedStepTitle, missingControl };
+                rows.set(problem, row);
+            }
+            if (row.tests.at(-1) !== test) row.tests.push(test);
+            const known = row.runs.get(run.runId);
+            // Within one Run, open the first member that hit the control.
+            if (!known || (memberAt && known.memberAt && Date.parse(memberAt) < Date.parse(known.memberAt))) {
+                row.runs.set(run.runId, { run, at: Date.parse(verdict.at), memberAt });
+            }
         }
     }
     const complete = saved?.complete === true
         && overview.projects?.value?.every(project => repository?.get(project.key)?.complete === true) === true;
-    const byNewest = (left: QaVerdictRun, right: QaVerdictRun) => endedAt.get(right.runId)! - endedAt.get(left.runId)!;
-    return { rows: [...rows.values()].map(row => ({ ...row, runs: [...row.runs].sort(byNewest) })), complete };
+    return {
+        rows: [...rows.values()].map(row => ({
+            ...row, runs: [...row.runs.values()].sort((left, right) => right.at - left.at).map(({ run }) => run),
+        })),
+        complete,
+    };
 }
 
 /** The page of the Workflow behind a test, on the Home this page is open for. */
