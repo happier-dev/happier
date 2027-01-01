@@ -85,7 +85,7 @@ export function describeAccountWorkflowLibraryRecord(set: WorkflowTriggerSetV1, 
         : cloudSchedule ? joinHappierFacts(summary,
         cloudSchedule.schedule.kind === 'cron' ? cloudSchedule.schedule.timezone : null, t('setupOnboarding.relayCloudTitle')) : summary;
     // Steps of its own say what they are about here (a scheduled post's words); a saved Workflow has its own page for that.
-    const description = set.target?.kind === 'inline' ? set.context?.display?.description?.replace(/\s+/gu, ' ').trim() : undefined;
+    const description = set.target?.kind === 'inline' ? set.description?.replace(/\s+/gu, ' ').trim() : undefined;
     const triggerSummary = joinHappierFacts(startSummary, description);
     // Automatic deployment observers can store their Environment identity as the name.
     const named = set.name === set.automationId || set.name === set.observationOnly?.deploymentEnvironment?.environmentId

@@ -1850,7 +1850,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     if (row.displayUnavailable) {
       return { set: await unreadableSet(base, turnOffPending, true) };
     }
-    if (row.observationOnly) return { set: { ...base, observationOnly: row.observationOnly, health: 'available',
+    const availableBase = row.description === null ? base : { ...base, description: row.description };
+    if (row.observationOnly) return { set: { ...availableBase, observationOnly: row.observationOnly, health: 'available',
       ...(row.hostedDataViewDeliveryReview === undefined ? {} : { hostedDataViewDeliveryReview: row.hostedDataViewDeliveryReview }) } };
     if (prepared) {
       const preparedContext = prepared.fields.context;
@@ -1859,7 +1860,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         : preparedContext;
       const workspace = context?.workspace;
       const placed = context && savedProject(row, context);
-      return { definition: prepared.definition, children: prepared.children, set: { ...base, ...prepared.fields,
+      return { definition: prepared.definition, children: prepared.children, set: {
+        ...(prepared.fields.health === 'available' ? availableBase : base), ...prepared.fields,
         ...(context ? { ...disclosedContext(context, options?.caller), ...(placed ? { project: placed } : {}),
           placements: workspace ? row.assignments.filter(assignment => assignment.enabled).map(({ machineId }) => ({
             machineId, directory: workspace.directory,
@@ -1874,7 +1876,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (value.target.kind === 'workflow' && isRepositoryWorkflowBindingV1(value.target.ref)) repositoryTarget = value.target;
       const { context, ...pending } = disclosedContext(value.context, options?.caller);
       turnOffPending = pending;
-      if (row.hostedWorkflow) return { set: { ...base, health: 'available',
+      if (row.hostedWorkflow) return { set: { ...availableBase, health: 'available',
         target: value.target, context, placements: [] } };
       targetProject = reviewed?.project ?? savedProject(row, value.context);
       // Source selection already resolved this reference. Still open through the Account codec before disclosure.
@@ -1917,7 +1919,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         || (profileVersions && !sameStrictJsonValue(heldProfiles, profileVersions));
       const newer = chosenSince || rolesChanged || kept && armed && (providerVersions && !sameStrictJsonValue(heldProviders, providerVersions)
         || [...prepared.bodyVersions ?? []].some(([ref, version]) => version > (armed.bodyVersions[ref] ?? -1)));
-      return { definition: prepared.definition, children: prepared.children, set: { ...base, ...prepared.fields, context, ...turnOffPending,
+      return { definition: prepared.definition, children: prepared.children, set: { ...availableBase, ...prepared.fields, context, ...turnOffPending,
         ...(newer ? { armedWorkflowOutdated: true as const } : {}),
         ...(chosenSince ? { armedActionChoicesOutdated: true as const } : {}),
         ...(rolesChanged ? { armedRolesOutdated: true as const } : {}),

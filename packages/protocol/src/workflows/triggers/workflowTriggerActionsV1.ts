@@ -636,6 +636,7 @@ const sourceUnavailableCodeSchema = () => zMini.enum([
 
 export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   name: z.ZodMiniOptional<z.ZodMiniString<string>>;
+  description: z.ZodMiniOptional<z.ZodMiniString<string>>;
   updatedAt: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
   missedSchedules: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<{
     triggerId: typeof AutomationTriggerIdSchema;
@@ -696,6 +697,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   ...workflowTriggerDispatchFields(),
   /** Display facts from the already-admitted Account record, not another lookup. */
   name: z.optional(z.string()),
+  description: z.optional(z.string()),
   updatedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   /** Read-time fact from the saved scheduler cursor and the actual latest started Run. */
   missedSchedules: z.optional(z.array(z.strictObject({ triggerId: AutomationTriggerIdSchema,
