@@ -120,7 +120,6 @@ it.each([
     { boundary: 'last day', nowMs: 10, consent: 'allowed', pinned: false },
     { boundary: 'paused enrollment', nowMs: 5, consent: 'allowed', pinned: false, enrollmentPaused: true as const },
     { boundary: 'result date with a losing pin', nowMs: 20, consent: 'allowed', pinned: true },
-    { boundary: 'result date without consent', nowMs: 20, consent: 'refused', pinned: false, endsAtMs: 30 },
     { boundary: 'outer end with a losing pin', nowMs: 30, consent: 'allowed', pinned: true, endsAtMs: 30 },
     { boundary: 'reweight with no share left for the pinned version', nowMs: 5, consent: 'allowed', pinned: true, reweightedFromAllocationRevision: 2 },
 ] as const)('uses the kept version at $boundary', ({ nowMs, consent, pinned, ...timing }) => {
@@ -151,17 +150,23 @@ it.each([
 it.each([
     { limits: 'one group', scope: { groupIds: ['trade'] } },
     { limits: 'a share', scope: { participation: 10 } },
-])('leaves a visitor without consent on the live version when the test is only for $limits, also after its end', ({ scope }) => {
+    { limits: 'nobody', scope: {} },
+    { limits: 'nobody', scope: {}, state: 'finished' as const },
+])('leaves a visitor without consent on the live version when the test leaves out $limits, also after its end', ({ scope, state = 'running' }) => {
     const row = { key: 'headline', revision: 3, serving: {
         originalVersionId: 'original', allowedOrigins: [],
         versions: ['original', 'live'].map(id => ({ id, value: { kind: 'text' as const, text: id } })),
         rules: [{ id: 'all', kind: 'everyone' as const, versionId: 'live', off: false }],
-        test: { id: 'test', ruleId: 'all', round: 1, allocationRevision: 3, state: 'running' as const, startedAtMs: 0, endedAtMs: null, keptVersionId: null,
+        test: { id: 'test', ruleId: 'all', round: 1, allocationRevision: 3, state, startedAtMs: 0, endedAtMs: null, keptVersionId: null,
             newVisitorsUntilMs: 10, resultOnMs: 20, endsAtMs: 30, ...scope,
             shares: [{ versionId: 'original', percent: 50 }, { versionId: 'live', percent: 50 }] },
     } };
     for (const nowMs of [5, 20, 30]) {
-        expect(decideDeploymentVersionV1(row, { path: '/', consent: 'refused', pins: [] }, nowMs)?.versionId).toBe('live');
+        for (const consent of ['refused', 'unknown'] as const) {
+            const answer = decideDeploymentVersionV1(row, { path: '/', consent, pins: [] }, nowMs);
+            expect(answer).toMatchObject({ versionId: 'live', reason: 'everyone' });
+            expect(answer).not.toHaveProperty('assignment');
+        }
     }
 });
 

@@ -338,6 +338,10 @@ export async function changeDeploymentVersion(actor: string, authentication: Dep
             const { environmentId, key, serverId, expectedRevision, publication, counted } = change.input;
             if (expectedRevision !== (publication.expectedRevision ?? 0) + 1) return deploymentFailure('deployment_invalid');
 
+            // Past both steps, Start alone knows whether this request was accepted before or somebody else changed it.
+            const reached = await tx.deploymentVersion.findUnique({ where: { environmentId_key: { environmentId, key } }, select: { revision: true } });
+            if (reached && reached.revision > expectedRevision) return apply(change);
+
             let writeFiles: (() => void) | undefined;
             const saved = await apply({ kind: 'save', input: {
                 environmentId, key, serverId, ...publication, content: counted?.content ?? change.input.content,

@@ -719,6 +719,18 @@ describe('Deployment page publication', () => {
                 contentHeaderVersion: countedContent.headerVersion, contentBodyVersion: countedContent.bodyVersion,
                 serving: { test: { round: 1, state: 'running', allocationRevision: revision, shares } } });
             const comparisonTest = DeploymentVersionServingV1Schema.parse(runningComparison.serving).test!;
+            // The answer was lost and the same request comes again: it is told about the test it started.
+            const startedHistory = await history();
+            const repeated = await startComparison(comparisonKey, live.revision + 1, edit, counted);
+            expect.soft(repeated.statusCode, repeated.body).toBe(200);
+            expect.soft(repeated.json()).toEqual(started.json());
+            const otherShares = await action(DEPLOYMENT_VERSION_START_ACTION_ID_V1, {
+                environmentId: environment.id, key: comparisonKey, expectedRevision: live.revision + 1, publication: edit,
+                shares: [{ versionId: 'today', percent: 50 }, { versionId: 'b', percent: 50 }], newVisitorsUntilMs: null, resultOnMs: null,
+            });
+            expect(otherShares.statusCode, otherShares.body).toBe(409);
+            expect(await readComparison()).toEqual(runningComparison);
+            expect(await history()).toEqual(startedHistory);
             expect(DeploymentVersionHostedCountedPlanV1Schema.parse(runningComparison.countedPlan)).toMatchObject({
                 decision: 'manual',
                 comparison: { ...comparison, testId: comparisonTest.id, round: 1, allocationRevision: revision,
@@ -735,6 +747,17 @@ describe('Deployment page publication', () => {
                 expect(delivered.statusCode, delivered.body).toBe(200);
                 expect(delivered.rawPayload).toEqual(Buffer.from(decodeBase64(file.bytesBase64)));
             }
+
+            // Somebody else published one revision meanwhile: their change is not put into a test.
+            const elsewhere = await action(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, {
+                environmentId: environment.id, key: 'published-meanwhile', expectedRevision: null, ...beforeServing,
+            });
+            expect(elsewhere.statusCode, elsewhere.body).toBe(200);
+            const overtaken = await startComparison('published-meanwhile', 1, comparisonPublication(null, null));
+            expect(overtaken.statusCode, overtaken.body).toBe(409);
+            expect(await db.deploymentVersion.findUniqueOrThrow({ where: { environmentId_key: {
+                environmentId: environment.id, key: 'published-meanwhile',
+            } } })).toMatchObject({ revision: 1, serving: { test: null } });
 
             const first = await startComparison('first-comparison', 1, comparisonPublication(null, null));
             expect(first.statusCode, first.body).toBe(200);

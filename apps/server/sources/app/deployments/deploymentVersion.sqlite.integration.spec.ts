@@ -1826,8 +1826,12 @@ describe('Deployment wording versions through the Home', () => {
                     expectedRevision: publishedRevision, ...laterSchedule, resultOnMs,
                 }, publishedKey);
                 clock.mockReturnValue(resultOnMs);
-                for (const consent of ['allowed', 'unknown', 'refused'] as const) {
-                    expect(await answer(consent, 'never-kept', publishedKey)).toMatchObject({ versionId: 'a' });
+                expect(await answer('allowed', 'never-kept', publishedKey)).toMatchObject({ versionId: 'a' });
+                // Without consent nobody takes part, so the test's date leaves them what was published.
+                for (const consent of ['unknown', 'refused'] as const) {
+                    const ordinary = await answer(consent, 'never-kept', publishedKey);
+                    expect.soft(ordinary, consent).toMatchObject({ versionId: 'b' });
+                    expect.soft(ordinary).not.toHaveProperty('assignment');
                 }
                 await write(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, { expectedRevision: publishedRevision }, publishedKey);
                 for (const consent of ['allowed', 'unknown', 'refused'] as const) {

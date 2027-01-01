@@ -571,14 +571,14 @@ export function decideDeploymentVersionV1(
     if (!rule) return selected(originalVersionId, 'noRule');
     const ordinary = ordinaryVersionForRule(serving, rule);
     const reason = rule.off ? 'off' : rule.kind;
-    if (!test || test.ruleId !== rule.id) return selected(ordinary, reason, groupName);
+    // Without consent nobody takes part, so the test's dates don't change what they see either.
+    if (!test || test.ruleId !== rule.id || visitorId === undefined) return selected(ordinary, reason, groupName);
     const readingReached = deploymentVersionReadingReachedV1(test, nowMs);
     const untilMs = test.endsAtMs ?? test.resultOnMs;
     if (deploymentVersionOuterEndReachedV1(test, nowMs)
-        || (readingReached && (test.endsAtMs === undefined || visitorId === undefined))) {
+        || (readingReached && test.endsAtMs === undefined)) {
         return selected(test.fallbackVersionId ?? originalVersionId, 'test', groupName);
     }
-    if (visitorId === undefined) return selected(ordinary, reason, groupName);
 
     const testVisitorId = computeCanonicalDomainSeparatedDigest('happier-deployment-test-visitor-v1', [test.id, visitorId]);
     const belongsToVisitor = (pin: DeploymentVersionPinV1) =>
