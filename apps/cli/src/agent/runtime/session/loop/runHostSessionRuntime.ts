@@ -5306,6 +5306,7 @@ async function runHostedSessionRuntime(
         return await answerGoalDuringTurn(
           onWaitsForTurn => nativeRuntime.setGoal!(goal[0], { ...goal[1], onWaitsForTurn }), showLateGoalFailure);
       } } : {}),
+      prepareNativeGoalOwner: sessionRuntimeParams.prepareNativeGoalOwner,
       ...(typeof nativeRuntime.clearGoal === 'function' ? { clearGoal: async (options: Parameters<NonNullable<typeof nativeRuntime.clearGoal>>[0]) => await answerGoalDuringTurn(
         onWaitsForTurn => nativeRuntime.clearGoal!({ ...options, onWaitsForTurn }), showLateGoalFailure) } : {}),
       ...(typeof nativeRuntime.listVendorPlugins === 'function' ? { listVendorPlugins: nativeRuntime.listVendorPlugins.bind(nativeRuntime) } : {}),

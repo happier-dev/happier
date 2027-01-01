@@ -1490,6 +1490,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         requested: WaitingGoal,
         onWaitsForTurn: (() => void) | undefined,
         effect: (goal: WaitingGoal, context: AgentSessionGoalControlContext) => Promise<AgentSessionGoalMutationResult>,
+        keepsFinishedGoal?: boolean,
     ): Promise<AgentSessionGoalMutationResult> => {
         let goal = requested;
         const waitForTurn = (): void => {
@@ -1536,7 +1537,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 if (!directFacets) throw new Error('Native Agent direct-facet context is unavailable');
                 const context = createControlContext('active');
                 try {
-                    if (!goal.checkCurrentGoal) await directFacets.prepareNativeGoalOwner?.(context.signal);
+                    if (!goal.checkCurrentGoal && !keepsFinishedGoal) await directFacets.prepareNativeGoalOwner?.(context.signal);
                 } catch (error) {
                     return { status: 'rejected', diagnostic: { code: readActionErrorCodeV1(error) ?? 'action_failed', severity: 'error' }, retryable: false };
                 }
@@ -1846,7 +1847,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                             || result.status === 'pending'
                             || result.status === 'scheduledForResume'
                             ? result
-                            : directControlFailureResult(result);
+                            : { ...directControlFailureResult(result), ...(result.status === 'unsupported' ? { status: result.status } : {}) };
                     },
                     async clearGoal(options?: Pick<NativeSessionGoalOptions, 'onWaitsForTurn' | 'keepsFinishedGoal'>) {
                         if (activeControlUnavailable()) {
@@ -1871,7 +1872,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                             } finally {
                                 endFinishedClear?.();
                             }
-                        });
+                        }, options?.keepsFinishedGoal);
                         return result.status === 'applied'
                             || result.status === 'unchanged'
                             || result.status === 'pending'

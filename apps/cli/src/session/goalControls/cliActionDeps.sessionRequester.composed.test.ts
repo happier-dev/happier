@@ -21,6 +21,7 @@ const credentials = { token: 'fixture', encryption: null } as const;
 const controls = [
   ['session.goal.get', SESSION_RPC_METHODS.SESSION_GOAL_GET, {}],
   ['session.goal.set', SESSION_RPC_METHODS.SESSION_GOAL_SET, { objective: 'Ship it' }],
+  ['session.goal.set', SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT, { status: 'complete', expectedRevision: 'goal-revision' }],
 ] as const;
 
 /** The reviewed root Home mints for an Action on this Machine. */

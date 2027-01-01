@@ -22,7 +22,7 @@ import { requestInactiveSessionResume } from '@/session/services/requestInactive
 import { logger } from '@/ui/logger';
 import { awaitGoalAcknowledgement } from './awaitGoalAcknowledgement';
 import { clearDeferredNativeGoal, readDeferredNativeGoal, saveDeferredNativeGoal } from './deferredNativeGoal';
-import { admitGoalMutationWithReviews, refuseGoalReviewCondition, type ReadGoalReviewRound } from './goalReviewCompletion';
+import { admitGoalMutationWithReviews, isUnsupportedGoalControlResult, refuseGoalReviewCondition, type ReadGoalReviewRound } from './goalReviewCompletion';
 import { happierSessionGoalControlAdapter } from './happierSessionGoalControlAdapter';
 import type {
   ResolveSessionGoalControlAdapter,
@@ -366,7 +366,7 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
   }
   // A person can finish any Goal, and Happier keeps that. An Agent that can finish its own is asked first.
   const finishesByPerson = presentPerson && request.status === 'complete';
-  const finishGoal = async (goal: SessionWorkStateItemV1) => {
+  const finishGoal = async (goal: SessionWorkStateItemV1, reviewIds = metReviewConditionIds) => {
     if (!params.credentials) return stableError('not_authenticated');
     if (!('id' in params.rawSession)) return stableError('session_goal_control_work_state_custody_unavailable');
     if (request.tokenBudget !== undefined && request.tokenBudget !== goal.tokenBudget) return stableError('invalid_parameters');
@@ -378,8 +378,8 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
       rawSession: params.rawSession,
       ...(params.signal ? { currentness: { signal: params.signal } } : {}),
       updater: current => {
-        completion = metReviewConditionIds
-          ? completeSessionGoalWithReviewsV1(current, expectedRevision, metReviewConditionIds, now)
+        completion = reviewIds
+          ? completeSessionGoalWithReviewsV1(current, expectedRevision, reviewIds, now)
           : completeSessionGoalByPersonV1(current, expectedRevision, now);
         return completion.ok ? completion.metadata : current;
       },
@@ -413,11 +413,11 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
     request,
   });
   phase('native_control');
-  if (finishesByPerson && goal && result && typeof result === 'object'
-    && 'status' in result && result.status === 'unsupported') return await finishGoal(goal);
-  const needsLiveGoal = result !== null && typeof result === 'object'
-    && 'status' in result && result.status === 'unsupported'
-    && 'errorCode' in result && result.errorCode === 'inactive_agent_control_unsupported';
+  if (goal && request.status === 'complete' && isUnsupportedGoalControlResult(result)) {
+    if (finishesByPerson) return await finishGoal(goal);
+    if (goal.conditions?.length) return await finishGoal(goal, []);
+  }
+  const needsLiveGoal = isUnsupportedGoalControlResult(result) && result.errorCode === 'inactive_agent_control_unsupported';
   if (needsLiveGoal && inactiveSession && (!initialGoal || deferred) && request.objective
     && (request.status === undefined || request.status === 'active' || request.status === 'pending')) {
     if (!params.credentials) return stableError('not_authenticated');

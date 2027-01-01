@@ -23,6 +23,10 @@ export async function openGoalReviewHost({ credentials, serverId, serverHttpBase
 type GoalRequest = Parameters<typeof readSessionGoalMutationRefusalV1>[2];
 type Refusal = Readonly<{ ok: false; errorCode: string; error: string }>;
 
+export function isUnsupportedGoalControlResult(result: unknown): result is { status: 'unsupported'; errorCode?: unknown } {
+  return result !== null && typeof result === 'object' && 'status' in result && result.status === 'unsupported';
+}
+
 export function refuseGoalReviewCondition(name: string, status: 'met' | 'not_met' | 'not_known', reason: string): Refusal {
   return { ok: false, errorCode: SESSION_GOAL_CONDITIONS_OPEN,
     error: `The Goal stays open. Its Review condition "${name}" ${status === 'not_met' ? 'isn\'t met' : 'wasn\'t checked'}: ${reason}` };

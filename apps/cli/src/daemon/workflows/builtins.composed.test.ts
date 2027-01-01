@@ -74,7 +74,9 @@ import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/art
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { registerSessionControlHandlers } from '@/rpc/handlers/sessionControls';
+import type { Metadata } from '@/api/types';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 import { authorizedDispatch, testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
@@ -193,6 +195,7 @@ import { createWorkflowGoalCheckSettlement, readWorkflowGoalCheckBatchForTrigger
 import type { ReadGoalReviewRound } from '@/session/goalControls/goalReviewCompletion';
 import {
   mergeSessionWorkStateMetadataV1, rebaseSessionWorkStateGoalConditionsV1, settleSessionGoalEditV1,
+  completeSessionGoalByPersonV1, completeSessionGoalWithReviewsV1, writeSessionGoalConditionFieldsV1,
   writeSessionGoalCheckAnswersV1, type SessionGoalCheckBatchV1,
 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { readSessionWorkStatePrimaryGoalV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
@@ -357,6 +360,8 @@ type Fixtures = {
   serverId?: string;
   happierGoal?: boolean;
   completeGoalUnavailable?: boolean;
+  prepareNativeGoalOwner?: () => Promise<void>;
+  nativeGoal?: { kind: 'claude' | 'codex'; opens: boolean; clearFails?: true };
   checks?: readonly JsonValue[];
   rawAgentOutput?: (value: JsonValue) => string;
   agentResult?: JsonValue;
@@ -612,10 +617,61 @@ function harness(fixtures: Fixtures = {}) {
     acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId: 'configured-test', title: 'Configured Agent' } };
   const readReviewRound: ReadGoalReviewRound = fixtures.readGoalReviewRound
     ?? (async address => ({ address, admitted: false, reason: 'review_not_found' }));
+  let goalRuntimeOpened = false;
+  const nativeGoalCalls: string[] = [];
+  const nativeCompletion = { status: 'unsupported', ok: false, error: 'claude_goal_mutation_unsupported',
+    errorCode: 'claude_goal_mutation_unsupported' };
+  const nativeGoalRpc = new RpcHandlerManager({ scopePrefix: 'origin', encryptionMode: 'plain', logger: () => {} });
+  const mergeNative = (status: 'active' | 'complete' | null) => {
+    const workState = readSessionWorkStateV1FromMetadata(goalMetadata);
+    const goal = readSessionWorkStatePrimaryGoalV1(workState);
+    if (!workState || !goal) throw new Error('Missing native Goal');
+    const now = Date.now();
+    goalMetadata = mergeSessionWorkStateMetadataV1({ metadata: goalMetadata,
+      nextOwned: { ...workState, updatedAt: now,
+        items: status ? [{ ...goal, status, updatedAt: now, ...(status === 'complete' ? { completedAt: now } : {}) }] : [] },
+      ownedItemIds: [goal.id],
+    });
+  };
+  if (fixtures.nativeGoal) registerSessionControlHandlers(nativeGoalRpc, {
+    getSessionMetadata: () => goalMetadata as Metadata,
+    goalConditionWriter: {
+      canWriteOwnerMetadata: () => true,
+      canWriteGoalConditions: () => true,
+      updateGoalConditions: async request => {
+        const saved = 'metReviewConditionIds' in request
+          ? completeSessionGoalWithReviewsV1(goalMetadata, request.expectedRevision, request.metReviewConditionIds, Date.now())
+          : 'completeByPerson' in request
+            ? completeSessionGoalByPersonV1(goalMetadata, request.expectedRevision, Date.now())
+            : writeSessionGoalConditionFieldsV1(goalMetadata, request, Date.now());
+        if (!saved.ok) return saved;
+        goalMetadata = saved.metadata;
+        return { workState: saved.workState };
+      },
+    },
+    sessionRuntimeControls: {
+      prepareNativeGoalOwner: fixtures.prepareNativeGoalOwner,
+      refreshGoal: async () => {},
+      setGoal: async (_objective, options) => {
+        const errorCode = options?.checkCurrentGoal?.();
+        if (errorCode) return { ok: false, error: errorCode, errorCode };
+        nativeGoalCalls.push('set');
+        if (fixtures.nativeGoal?.kind === 'claude') return nativeCompletion;
+        mergeNative('complete');
+      },
+      clearGoal: async options => {
+        expect(options).toMatchObject({ keepsFinishedGoal: true });
+        nativeGoalCalls.push('clear');
+        if (fixtures.nativeGoal?.clearFails) return { ok: false, errorCode: 'native_clear_failed', error: 'native_clear_failed' };
+        if (!options?.keepsFinishedGoal) mergeNative(null);
+      },
+    },
+  });
   const goalControl = async (
     operation: 'get' | 'set',
     request?: SessionGoalSetRequestV1,
     executionAuthority: ActionExecutorContext['authority'] = 'present_user',
+    actionContext?: ActionExecutorContext,
   ) => {
     const guardedCompletion = request?.status === 'complete'
       && readSessionWorkStateV1FromMetadata(goalMetadata)?.items.some(item => item.kind === 'goal' && item.conditions?.length);
@@ -641,10 +697,25 @@ function harness(fixtures: Fixtures = {}) {
     try {
       return await routeSessionGoalControl({
         token: credentials.token, credentials, sessionId: 'origin',
-        rawSession: createSessionRecordFixture({ id: 'origin', active: false, machineId: 'machine', path: '/repo',
+        rawSession: createSessionRecordFixture({ id: 'origin', active: goalRuntimeOpened, machineId: 'machine', path: '/repo',
           encryptionMode: 'plain', metadata: JSON.stringify(goalMetadata), metadataVersion: 1 }),
         metadata: goalMetadata, currentMachineId: 'machine', operation, executionAuthority,
-        ...(request ? { request, readReviewRound } : {}), ...(request?.conditionAnswer ? { conditionAnswerAccountId: 'person' } : {}), callLiveSessionRpc: async () => { throw new Error('inactive Session has no RPC'); },
+        ...(request ? { request, readReviewRound } : {}),
+        ...(request?.conditionAnswer ? { conditionAnswerAccountId: 'person' } : {}),
+        ...(fixtures.nativeGoal ? { resolveAdapter: async () => ({
+          getGoal: async () => ({ nativeGoalOwner: true, workState: readSessionWorkStateV1FromMetadata(goalMetadata) }),
+          setGoal: async () => { nativeGoalCalls.push('set'); return nativeCompletion; },
+        }) } : {}),
+        callLiveSessionRpc: async () => {
+          if (!goalRuntimeOpened) throw new Error('inactive Session has no RPC');
+          const method = operation === 'get' ? SESSION_RPC_METHODS.SESSION_GOAL_GET
+            : request?.expectedRevision !== undefined ? SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT
+              : SESSION_RPC_METHODS.SESSION_GOAL_SET;
+          return await nativeGoalRpc.invokeLocal(method, request ?? {}, {
+            verifiedPeerAuthority: executionAuthority === 'present_user' ? 'present_user' : 'account_automation',
+            ...(actionContext?.actionCaller?.kind === 'session' ? { localActionContext: actionContext } : {}),
+          });
+        },
         stageWorkStateMutation: async ({ op }) => {
           if (op.kind === 'set' && op.goalEdit) {
             const candidate = SessionWorkStateV1Schema.parse(op.value);
@@ -772,6 +843,7 @@ function harness(fixtures: Fixtures = {}) {
         if (!admitted || typeof admitted !== 'object' || !('runId' in admitted) || typeof admitted.runId !== 'string') return admitted;
         runId = admitted.runId;
       }
+      if (fixtures.nativeGoal?.opens) goalRuntimeOpened = true;
       await fixtures.observeNativeStart?.(sessionId, request, options, runId);
       let value: JsonValue = 'native result';
       const instructions = typeof request.instructions === 'string' ? request.instructions : '';
@@ -896,12 +968,12 @@ function harness(fixtures: Fixtures = {}) {
       if (fixtures.completeGoalUnavailable && input.status === 'complete') {
         return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
       }
-      if (fixtures.happierGoal) {
+      if (fixtures.happierGoal || fixtures.nativeGoal) {
         expect(input.sessionId).toBe('origin');
         return await goalControl('set', SessionGoalSetRequestV1Schema.parse({
           objective: input.objective, status: input.status, tokenBudget: input.tokenBudget,
           expectedRevision: input.expectedRevision,
-        }), input.context?.authority ?? 'account_automation');
+        }), input.context?.authority ?? 'account_automation', input.context);
       }
       return { ok: true };
     },
@@ -1171,6 +1243,8 @@ function harness(fixtures: Fixtures = {}) {
   };
   let goalInitialized = false;
   return { get store() { return store; }, get goalReceiptWrites() { return goalReceiptWrites; }, events, launches, notifications, goals, removedTriggers, scmRequests, reviewReads, commentReads, sessionTargets, sessionInputs, sentMessages, sentPermissions, aggregateReads, pendingVerification, reviewInventoryReads,
+    nativeGoalCalls,
+    reopenGoal: () => { goalRuntimeOpened = false; return goalControl('get'); },
     readReviewMetadata: reviewRecords.readMetadata,
     readReviewTransportCounts: reviewRecords.readTransportCounts,
     readReview: (reviewId: string) => reviewRecords.read(reviewId),
@@ -1190,6 +1264,14 @@ function harness(fixtures: Fixtures = {}) {
     },
     run: async (definition: WorkflowDefinitionV1, evidence: Record<string, WorkflowJsonValue> = {}, origin = true, runId = 'builtin-run') => {
       store = createInMemoryWorkflowCoordinatorStore();
+      if (fixtures.nativeGoal && !goalInitialized) {
+        goalMetadata = mergeSessionWorkStateMetadataV1({ metadata: goalMetadata, nextOwned: {
+          v: 1, backendId: fixtures.nativeGoal.kind, updatedAt: 1,
+          items: [{ id: 'goal:native', kind: 'goal', origin: 'vendor', title: 'Finish the objective',
+            status: 'active', updatedAt: 1, conditions: fixtures.goalConditions }],
+        } });
+        goalInitialized = true;
+      }
       if (fixtures.happierGoal && !goalInitialized) {
         SessionGoalGetResponseV1Schema.parse(await goalControl('set', {
           objective: 'Finish the objective',
@@ -2524,7 +2606,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       assertDefinitionWriteAllowed: async () => undefined });
     const workflowAction = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions, triggers,
       runs: { execute: unexpected } });
-    return { rows, removals, firing, workflowAction };
+    return { rows, removals, firing, workflowAction, triggers };
   }
   it('FIX80 settles both done occurrences while removing only their claim-bound firing trigger once', async () => {
     // Only Home persistence/authorized Run reads are substituted. The trigger
@@ -7335,6 +7417,127 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     });
     return { ...command, stdout, report: { ...command.report, reading: parseWorkflowReadingReportV1(stdout) } };
   };
+
+  it.each([
+    { kind: 'claude', opens: true },
+    { kind: 'claude', opens: false },
+    { kind: 'claude', opens: true, clearFails: true },
+    { kind: 'codex', opens: true },
+  ] as const)('closes a reached $kind Goal when the Session opens: $opens', async nativeGoal => {
+    const { rows, removals, firing, workflowAction } = await firingGoalFixture();
+    const cases = orderCases.slice(0, 33);
+    const condition = { ...orderSuite, caseIds: cases };
+    const trigger = rows.get(firing.automationId)!.triggers[0]!;
+    const event = { v: 1 as const, kind: 'sessionLifecycle' as const, event: 'parentTurnCompleted' as const,
+      sourceSessionId: firing.sessionId, sourceTurnId: 'turn', occurredAt: 1 };
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: trigger.kind,
+      triggerId: trigger.id, triggerRevision: trigger.revision, occurredAt: event.occurredAt,
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: trigger.id, evidence: event }),
+      evidence: { event: event.event, sourceSessionId: event.sourceSessionId,
+        sourceTurnId: event.sourceTurnId, policy: { kind: 'everyMatch' } } });
+    const h = harness({ nativeGoal, workflowAction, goalConditions: [condition], bypassCommandApprovals: true,
+      machineCommandRun: async () => orderReading(cases), checks: [{ verdict: 'done' }], rawAgentOutput: JSON.stringify });
+    const run = await h.run(builtin('keep-going'), resolveAutomationWorkflowOccurrenceSeed({
+      automationId: firing.automationId, cause, openedEvidence: null,
+    }), true, 'first-occurrence');
+    expect(run).toMatchObject({ state: 'succeeded', finalOutput: { kind: 'stop_condition', arm: 0 } });
+    expect(h.store.list().filter(row => row.blockId === 'check')).toHaveLength(1);
+    expect(await h.reopenGoal()).toMatchObject({ workState: { items: [{
+      status: 'complete', conditionAnswers: [{ verdict: 'met', coverage: { passed: 33, checked: 33, total: 33 } }],
+    }] } });
+    const completion = h.store.list().find(row => row.blockId === 'complete-goal');
+    expect(completion).toMatchObject({ lifecycle: 'completed' });
+    if ('clearFails' in nativeGoal) expect(completion?.result).toMatchObject({ agentGoalFailure: 'native_clear_failed' });
+    expect(h.store.list()).toContainEqual(expect.objectContaining({ blockId: 'detach', lifecycle: 'completed' }));
+    expect(removals).toEqual([firing.triggerId]);
+    expect(rows.get(firing.automationId)?.triggers).toEqual([]);
+    expect(h.nativeGoalCalls).toEqual(nativeGoal.kind === 'claude' && nativeGoal.opens ? ['set', 'clear'] : ['set']);
+  });
+
+  it.each([
+    { value: 1.8, verdict: 'met', status: 'complete' },
+    { value: 3, verdict: 'not_met', status: 'active' },
+    { value: null, verdict: 'not_known', status: 'active' },
+  ] as const)('handles an ordinary Agent turn when the saved condition is $verdict', async ({ value, verdict, status }) => {
+    const { firing, workflowAction } = await firingGoalFixture();
+    const publish = vi.fn<(batch: SessionGoalCheckBatchV1) => void>();
+    const h = harness({ nativeGoal: { kind: 'claude', opens: true }, workflowAction,
+      goalConditions: [latencyCondition('checkout', value === null ? undefined : 'check-orders')], bypassCommandApprovals: true,
+      machineCommandRun: async () => commandMeasurement('checkout', value ?? 1.8),
+      checks: [{ verdict: 'done' }], rawAgentOutput: JSON.stringify, beforeGoalCheckPublish: publish,
+      beforeInvocationCommit: fact => {
+        if (fact.lifecycle === 'completed' && publish.mock.calls.length === 1) throw new WorkflowRuntimeInterruption();
+      } });
+    // Leave the actual saved reading for the Agent to use before the Workflow reaches completion.
+    await expect(h.run(builtin('keep-going'), { maxRounds: 1 })).rejects.toThrow('runtime_interrupted');
+    const before = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    expect(before).toMatchObject({ status: 'active', revision: expect.any(String), conditionAnswers: [{ verdict }] });
+    const result = await h.executeAction('session.goal.set', { sessionId: firing.sessionId, status: 'complete',
+      expectedRevision: before?.revision,
+    }, { surface: 'agent', authority: 'account_automation', defaultSessionId: firing.sessionId,
+      actionCaller: { kind: 'session', sessionId: firing.sessionId, starterDepth: 0, turnDepth: 0 },
+    });
+    if (verdict === 'met') expect(result).toMatchObject({ ok: true });
+    else expect(result).toMatchObject({ ok: false, errorCode: 'goal_conditions_open' });
+    expect(await h.reopenGoal()).toMatchObject({ workState: { items: [{ status, revision: before?.revision }] } });
+    expect(h.nativeGoalCalls).toEqual(verdict === 'met' ? ['set', 'clear'] : []);
+  });
+
+  it("removes an attached Keep going on a person's Finish", async () => {
+    const { rows, firing, workflowAction, triggers } = await firingGoalFixture();
+    const h = harness({ nativeGoal: { kind: 'claude', opens: true }, workflowAction, goalConditions: [orderSuite],
+      bypassCommandApprovals: true, machineCommandRun: async () => orderReading(orderCases, false),
+      checks: [{ verdict: 'done' }], rawAgentOutput: JSON.stringify,
+      prepareNativeGoalOwner: async () => {
+        await triggers.removeSessionKeepGoingTriggers({ sessionId: firing.sessionId },
+          { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' } });
+      },
+    });
+    await h.run(builtin('keep-going'), { maxRounds: 1 });
+    expect(rows.get(firing.automationId)?.triggers).toHaveLength(1);
+    expect(await h.saveGoal({ status: 'complete' })).toMatchObject({ workState: { items: [{ status: 'complete' }] } });
+    expect(rows.get(firing.automationId)?.triggers).toEqual([]);
+    expect(h.nativeGoalCalls).toEqual(['clear']);
+  });
+
+  it('records actual Keep going rounds with incomplete cases and an unavailable Analytics reading', async () => {
+    const binding = bindProductAnalyticsReadingV1({
+      source: { kind: 'product-analytics', query: { operation: 'trend', input: {
+        serverId: 'home', environmentId: 'checkout-production', since: 0,
+        until: 86_400_000, bucketMs: 86_400_000, event: 'checkout_started',
+      } } },
+      presentation: { kind: 'chart', measure: 'uniqueActors' },
+    });
+    if (!binding?.rangeInput) throw new Error('Expected the Analytics chart to offer a ranged reading');
+    const definition = ActionDefinitionV1Schema.parse({
+      kindVersion: 1, id: `${binding.action.pluginId}/actions/${binding.action.localId}`,
+      title: 'Read selected Analytics', description: null, safety: 'safe',
+      placements: [], slash: null, bindings: null, examples: null, surfaces: { agent: true }, inputHints: null,
+      inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
+    });
+    const h = harness({ happierGoal: true, bypassCommandApprovals: true, contributedActions: [definition],
+      goalConditions: [orderSuite, {
+        id: 'checkout-actors', kind: 'measure', name: 'Checkout actors', proof: 'self', mustStay: false,
+        measure: binding.measure, unit: binding.unit, subject: binding.subject,
+        comparator: 'gte', target: '10', precision: 0,
+        source: { kind: 'reading', binding: { ...binding, rangeInput: binding.rangeInput }, range: { from: 0, to: 86_400_000 } },
+      }],
+      machineCommandRun: async () => orderReading(orderCases, false),
+      invokeContributedAction: async () => ({ ok: false, errorCode: 'plugin_account_execution_artifact_unavailable',
+        error: 'plugin_account_execution_artifact_unavailable' }),
+      checks: Array.from({ length: 4 }, () => ({ verdict: 'done' })),
+      rawAgentOutput: JSON.stringify,
+    });
+    const run = await h.run(builtin('keep-going'), { maxRounds: 4 });
+    const checks = h.store.list().filter(row => row.blockId === 'check' && row.lifecycle === 'completed');
+    expect(h.store.list()).toContainEqual(expect.objectContaining({ blockId: 'goal-source-2', lifecycle: 'failed' }));
+    expect(await h.readGoal()).toMatchObject({ workState: { items: [{ status: 'active', conditionAnswers: [
+      expect.objectContaining({ conditionId: orderSuite.id, verdict: 'not_known', coverage: { passed: 33, checked: 33, total: 34 } }),
+      expect.objectContaining({ conditionId: 'checkout-actors', verdict: 'not_known' }),
+    ] }] } });
+    expect(checks).toHaveLength(4);
+    expect(run.finalOutput).toMatchObject({ kind: 'exhausted', rounds: checks.length });
+  });
 
   it.each([33, 34])('settles a fixed Goal from the command report with %i of 34 orders', async passed => {
     const machineCommandRun = vi.fn(async () => orderReading(orderCases, passed === 34));

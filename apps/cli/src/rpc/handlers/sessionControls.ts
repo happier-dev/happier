@@ -5,7 +5,7 @@ import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { RENEWED_ACCESS_TOKEN_AUTH_GENERATION } from '@/session/runtime/control/credentialRenewal';
 import { SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON, hasSessionGoalConditionMutationV1, sessionGoalMutationHasNativeField, SessionGoalControlFailureV1Schema, type SessionGoalSetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { admitSessionGoalEditV1, type CommittedSessionGoalEditV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
-import { readSessionGoalControlDiagnosticDetails } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionErrorCodeV1, readSessionGoalControlDiagnosticDetails } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { z } from 'zod/mini';
 import { awaitGoalAcknowledgement } from '@/session/goalControls/awaitGoalAcknowledgement';
@@ -38,7 +38,7 @@ import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/pro
 import type { Metadata } from '@/api/types';
 import type { SessionInputAdmissionSettlement } from '@/api/session/client/transcript/sessionClientTranscriptApi';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
-import { admitGoalMutationWithReviews, type ReadGoalReviewRound } from '@/session/goalControls/goalReviewCompletion';
+import { admitGoalMutationWithReviews, isUnsupportedGoalControlResult, type ReadGoalReviewRound } from '@/session/goalControls/goalReviewCompletion';
 import type { ScopedRuntimeAuthUsageLimitWaitControlRequest } from '@/daemon/controlClient';
 import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import type { ComposerAttachmentDispatchResolver } from '@/agent/runtime/runPermissionModePromptLoop';
@@ -114,6 +114,7 @@ export type SessionRuntimeControls = {
     objective: string | undefined,
     options?: import('@happier-dev/agent-session-host/nativeSessionOperationTypes').NativeSessionGoalOptions,
   ) => unknown;
+  prepareNativeGoalOwner?: (signal: AbortSignal) => Promise<void>;
   clearGoal?: (
     options?: Pick<import('@happier-dev/agent-session-host/nativeSessionOperationTypes').NativeSessionGoalOptions, 'onWaitsForTurn' | 'keepsFinishedGoal'>,
   ) => unknown;
@@ -504,22 +505,24 @@ export function registerSessionControlHandlers(
   };
 
   /**
-   * A person's Finish also ends the Agent's own Goal, or the Agent would keep working on it. Happier's
+   * A finished Goal also ends the Agent's own Goal, or the Agent would keep working on it. Happier's
    * finished Goal is saved already, so what goes wrong here is told beside it and never undoes it.
    */
-  const endFinishedNativeGoal = async (goal: SessionWorkStateItemV1, signal?: AbortSignal): Promise<string | null> => {
+  const endFinishedNativeGoal = async (goal: SessionWorkStateItemV1, signal?: AbortSignal, presentPerson = false): Promise<string | null> => {
     if (goal.origin !== 'vendor' || goal.providerStatus === 'complete') return null;
     try {
       const controls = opts.sessionRuntimeControls;
       if (!controls?.clearGoal) return 'native_goal_control_unavailable';
+      // A person ends the attachment too. A finishing Workflow detaches its own trigger.
+      if (presentPerson && signal) await controls.prepareNativeGoalOwner?.(signal);
       return readRuntimeControlErrorResult(await awaitGoalAcknowledgement(() => controls.clearGoal!({ keepsFinishedGoal: true }), signal))?.errorCode ?? null;
-    } catch {
-      return 'runtime_control_failed';
+    } catch (error) {
+      return readActionErrorCodeV1(error) ?? 'runtime_control_failed';
     }
   };
 
-  const tellAgentGoalFinished = async <T extends object>(goal: SessionWorkStateItemV1, answer: T, signal?: AbortSignal) => {
-    const agentGoalFailure = await endFinishedNativeGoal(goal, signal);
+  const tellAgentGoalFinished = async <T extends object>(goal: SessionWorkStateItemV1, answer: T, signal?: AbortSignal, presentPerson = false) => {
+    const agentGoalFailure = await endFinishedNativeGoal(goal, signal, presentPerson);
     return agentGoalFailure === null ? answer : { ...answer, agentGoalFailure,
       message: `The Goal is finished. Its Agent couldn't be told (${agentGoalFailure}) and may keep working on it.` };
   };
@@ -544,7 +547,7 @@ export function registerSessionControlHandlers(
         // The last yes reaches the Goal like Finish does.
         return goal && goal.status !== 'complete' && 'workState' in answer
           && readSessionWorkStatePrimaryGoalV1(answer.workState)?.status === 'complete'
-          ? await tellAgentGoalFinished(goal, answer, context.signal) : answer;
+          ? await tellAgentGoalFinished(goal, answer, context.signal, true) : answer;
       }
       const workState = conditions === undefined ? null : readWorkState(opts.getSessionMetadata);
       const goalEdit = admitSessionGoalEditV1(workState, parsed.data);
@@ -565,27 +568,30 @@ export function registerSessionControlHandlers(
       const checkCurrentGoal = () => readSessionGoalMutationRefusalV1(
         readWorkState(opts.getSessionMetadata), expectedRevision, parsed.data, presentPerson,
       );
+      const completionWorkState = parsed.data.status === 'complete' ? readWorkState(opts.getSessionMetadata) : null;
+      const goal = readSessionWorkStatePrimaryGoalV1(completionWorkState);
+      const finishGoal = async (goal: SessionWorkStateItemV1, reviewIds?: readonly string[]) => {
+        if (parsed.data.tokenBudget !== undefined && parsed.data.tokenBudget !== goal.tokenBudget) return invalidInput();
+        if (!opts.goalConditionWriter?.canWriteGoalConditions()) return unsupported(method);
+        const answer = await opts.goalConditionWriter.updateGoalConditions({
+          ...(reviewIds ? { metReviewConditionIds: [...reviewIds] } : { completeByPerson: true as const }), expectedRevision: goal.revision ?? null,
+        }, context?.signal);
+        if (!answer) return unsupported(method);
+        if (answer.ok === false) return { ...answer, error: answer.errorCode };
+        return await tellAgentGoalFinished(goal, answer, context?.signal, presentPerson);
+      };
       if (parsed.data.status === 'complete') {
-        const workState = readWorkState(opts.getSessionMetadata);
         const readRound = opts.readGoalReviewRound;
-        const { refusal, metReviewConditionIds } = await admitGoalMutationWithReviews(workState, parsed.data, {
+        const { refusal, metReviewConditionIds } = await admitGoalMutationWithReviews(completionWorkState, parsed.data, {
           expectedRevision, presentPerson,
           ...(readRound && context && opts.goalConditionWriter?.canWriteGoalConditions()
             ? { readRound: round => readRound(round, context) } : {}),
         });
         if (refusal) return refusal;
         context?.signal.throwIfAborted();
-        const goal = readSessionWorkStatePrimaryGoalV1(workState);
-        if (isSessionGoalCompletionAlreadyAppliedV1(goal, parsed.data)) return goalAnswer(undefined, workState);
+        if (isSessionGoalCompletionAlreadyAppliedV1(goal, parsed.data)) return goalAnswer(undefined, completionWorkState);
         if (goal && (metReviewConditionIds || presentPerson && (goal.conditions?.length || opts.goalConditionWriter?.canWriteGoalConditions()))) {
-          if (parsed.data.tokenBudget !== undefined && parsed.data.tokenBudget !== goal.tokenBudget) return invalidInput();
-          if (!opts.goalConditionWriter?.canWriteGoalConditions()) return unsupported(method);
-          const answer = await opts.goalConditionWriter.updateGoalConditions({
-            ...(metReviewConditionIds ? { metReviewConditionIds: [...metReviewConditionIds] } : { completeByPerson: true as const }), expectedRevision: goal.revision ?? null,
-          }, context?.signal);
-          if (!answer) return unsupported(method);
-          if (answer.ok === false) return { ...answer, error: answer.errorCode };
-          return await tellAgentGoalFinished(goal, answer, context?.signal);
+          return await finishGoal(goal, metReviewConditionIds);
         }
       }
       if (typeof opts.sessionRuntimeControls?.setGoal !== 'function') {
@@ -624,6 +630,7 @@ export function registerSessionControlHandlers(
           ? { workState: committed.workState }
           : { ok: false, errorCode: committed.errorCode, error: committed.errorCode };
       }
+      if (goal?.conditions?.length && isUnsupportedGoalControlResult(outcome)) return await finishGoal(goal, []);
       const failure = readRuntimeControlErrorResult(outcome);
       if (failure) return failure;
       const pendingNativeEffect = outcome && typeof outcome === 'object' && 'status' in outcome

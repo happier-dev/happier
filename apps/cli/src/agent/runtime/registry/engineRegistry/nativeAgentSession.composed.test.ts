@@ -6715,7 +6715,7 @@ describe('native Agent session host adapter', () => {
         const controls = created.nativeRuntime as typeof created.nativeRuntime & Readonly<{
             rollbackConversation(request: import('@happier-dev/protocol/sessions/rollback').SessionRollbackRpcParams): Promise<unknown>;
             refreshGoal(): Promise<unknown>;
-            setGoal(objective?: string, options?: Readonly<{ status?: string; tokenBudget?: number | null }>): Promise<unknown>;
+            setGoal(objective?: string, options?: Readonly<{ status?: string; tokenBudget?: number | null; checkCurrentGoal?: () => string | undefined }>): Promise<unknown>;
             clearGoal(options?: Readonly<{ keepsFinishedGoal?: boolean }>): Promise<unknown>;
             listVendorPlugins(): Promise<unknown>;
             listSkills(): Promise<unknown>;
@@ -6907,9 +6907,17 @@ describe('native Agent session host adapter', () => {
                 goalControlFailure: { phase: 'native_effect' } });
         }
 
-        // A person finished the Goal: an Agent that can finish its own does so, and isn't made to forget it.
+        setGoal.mockResolvedValueOnce({ status: 'unsupported', retryable: false,
+            diagnostic: { code: 'external_goal_mutation_unsupported', severity: 'error' } });
+        await expect(controls.setGoal(undefined, { status: 'complete', checkCurrentGoal: () => undefined })).resolves.toMatchObject({
+            ok: false, status: 'unsupported', errorCode: 'external_goal_mutation_unsupported',
+        });
+
+        // Ending a finished Goal leaves the existing trigger owner in place.
+        const incumbentRetirements = nativeGoalRetirements;
         const cleared = clearGoal.mock.calls.length;
         await controls.clearGoal({ keepsFinishedGoal: true });
+        expect(nativeGoalRetirements).toBe(incumbentRetirements);
         expect(setGoal).toHaveBeenLastCalledWith({ status: 'complete' }, expect.any(Object), expect.any(Object));
         expect(clearGoal).toHaveBeenCalledTimes(cleared);
 
@@ -6939,7 +6947,7 @@ describe('native Agent session host adapter', () => {
         } as never);
         expect(openedWithoutGoals.nativeRuntime).not.toHaveProperty('setGoal');
         expect(openedWithoutGoals.nativeRuntime).not.toHaveProperty('clearGoal');
-        expect(nativeGoalRetirements).toBe(5);
+        expect(nativeGoalRetirements).toBe(4);
         await openedWithoutGoals.operations.resetOrDisposeRuntime();
         for (const code of ['target_unavailable', 'action_outcome_unknown']) {
             const detachRefusal = Object.assign(new Error(code), { code });
