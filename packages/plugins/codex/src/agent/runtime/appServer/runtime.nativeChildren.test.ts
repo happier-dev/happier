@@ -433,7 +433,8 @@ describe('managed Codex native children', () => {
       if (!child) await waitForCodexAppServerRuntimeTurnCompletion(f.runtime);
       const tools = f.nativeEvents.filter(event => event.kind === 'tool-call' || event.kind === 'tool-result')
         .filter(event => ['native-command', 'successful-script', 'failed-script'].includes(event.toolCallId));
-      const parent = yielded && !nativeBeforeYield ? (child ? 'child' : undefined) : 'successful-script';
+      // Codex names no Script for a command, so one from a yielded Script lands under the Script that is active then.
+      const parent = yielded && !nativeBeforeYield ? 'failed-script' : 'successful-script';
       const command = tools.filter(event => event.toolCallId === 'native-command');
       expect(command).toMatchObject([
         { kind: 'tool-call', toolName: 'Bash' },
