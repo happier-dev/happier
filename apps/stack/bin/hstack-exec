@@ -833,9 +833,11 @@ run_there() {
       direct='^(env ([A-Z0-9_]+=[^ ]* )+)?(pnpm ([^ ]+ )*exec |npx )?(vitest run|node ([^ ]+ )*(--test|[^ ]*run-vitest-with-heartbeat\.mjs)) '
       known=''; if [[ "$*" =~ $direct ]] && [ -n "$brief" ]; then
         large='' within=''; [[ "$*" =~ pnpm\ ([^ ]+\ )*(--dir|-C)[\ =]([^ ]+) ]] && within=${BASH_REMATCH[3]}
-        # Their paths from the top of the repository, whatever folder they are named from.
+        # Their paths from the top of the repository, whatever folder they are named from. A few cases of a file need
+        # less than all of them: on 1 January 2027 those of workflow.guestComputer took 5 GB, the whole file 10.
+        part=''; case "$*" in *' -t '*|*' --testNamePattern'*|*' --test-name-pattern'*) part=.cases ;; esac
         known=$(grep -oE '[^ ]+\.(test|spec)\.[cmjt]+sx?' <<<"$*" | while IFS= read -r one; do
-          case "$one" in "$root"/*) one=${one#"$root"} ;; *) one=/$folder/$within/$one ;; esac; realpath -ms "$one"
+          case "$one" in "$root"/*) one=${one#"$root"} ;; *) one=/$folder/$within/$one ;; esac; printf '%s%s\n' "$(realpath -ms "$one")" "$part"
         done | sort -u); named=$(grep -c . <<<"$known")
       fi
       # A journey starts a Server, a daemon and an Agent: several together need more.

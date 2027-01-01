@@ -1018,6 +1018,10 @@ test('a test file gets a large place once a small run of it was stopped for memo
   assert.equal(place(['suites/c.test.ts', 'tools/c.test.ts'], 'full'), 'small');
   assert.equal(place(['suites/c.test.ts']), 'small');
   assert.deepEqual(readdirSync(join(repo, '.git/direct-tests/stopped-at-8GB'), { recursive: true }), ['suites', 'suites/a.slow.e2e.test.ts']);
+  // A few of its cases often need less than the whole file, until they don't either.
+  assert.equal(place(journey, '-t', 'one case'), 'small');
+  assert.equal(place(journey, '-t', 'one case', 'full'), 'small');
+  assert.equal(place(journey, '-t', 'one case'), 'large');
   // The same file, named from a folder.
   write('suites/a.slow.e2e.test.ts', '');
   const from = run('--worker', '--cwd=suites', '--', 'node', '../run-vitest-with-heartbeat.mjs', './a.slow.e2e.test.ts');
