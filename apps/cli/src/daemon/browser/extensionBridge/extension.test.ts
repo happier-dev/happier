@@ -729,8 +729,24 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
         ...field, serverId: 'browser-home', sessionId: 'session', machineId: 'browser-machine', purpose: 'Sign in',
       });
       if ('status' in fill) throw new Error('Expected the reviewed field to be fillable');
-      await expect(fill.fill(new TextEncoder().encode(secret))).resolves.toEqual({ status: 'filled', code: 'filled' });
+      mock.chrome.storage.session.set.mockRejectedValueOnce(new Error('Chrome session storage unavailable'));
+      expect(await fill.fill(new TextEncoder().encode(secret))).not.toMatchObject({ status: 'filled' });
       await fill.finish();
+      expect(inserted).toEqual([]);
+      expect(framesCarryingText.splice(0)).toEqual([['cdp_command', 'Input.insertText']]);
+      await expectHeld('after the marker write failed');
+
+      mock.emitDebuggerDetach(77, 'canceled_by_user');
+      await vi.waitFor(() => expect(daemon.broker.ownsView(filledView)).toBe(false));
+      await expect(mock.sendPopupMessage({ kind: 'popup_handback', groupKey: browserSessionId })).resolves.toMatchObject({ ok: true });
+      const restoredField = await daemon.transport.readFocusedCredentialTarget?.(filledView);
+      if (!restoredField) throw new Error('Expected the field after explicit Hand back');
+      const retryFill = await daemon.automation.prepareConfidentialFill({
+        ...restoredField, serverId: 'browser-home', sessionId: 'session', machineId: 'browser-machine', purpose: 'Sign in',
+      });
+      if ('status' in retryFill) throw new Error('Expected to review the field again');
+      await expect(retryFill.fill(new TextEncoder().encode(secret))).resolves.toEqual({ status: 'filled', code: 'filled' });
+      await retryFill.finish();
       expect(inserted).toEqual([secret]);
       const mark = Object.keys(markerAtDelivery).find(key => markerAtDelivery[key] === true);
       expect.soft(mark, 'a flag already persisted when CDP received the text').toBeDefined();
@@ -816,7 +832,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       await expectAddressHidden('held explicitly attached popup address', directPopup);
 
       // Chrome names a page without a title after its address.
-      mock.chrome.debugger.attach.mockRejectedValueOnce(new Error('Cannot attach to this target.'));
+      mock.chrome.storage.session.set.mockRejectedValueOnce(new Error('Chrome session storage unavailable'));
       openFromTab(82, 77, groupId, submittedAddress, submittedAddress);
       const skippedHeldTab = await vi.waitFor(async () => {
         const status = await daemon.actions.execute('browser.bridge.status', {}, context);
@@ -826,6 +842,10 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
         return JSON.stringify(status);
       });
       expect.soft(skippedHeldTab, 'title of a held tab that could not join').not.toContain(secret);
+      expect(mock.chrome.debugger.attach).not.toHaveBeenCalledWith({ tabId: 82 }, '1.3');
+      const recoveredChild = { browserSessionId, viewId: 'explicit-child-retry' };
+      await expect(attach(82, recoveredChild.viewId)).resolves.toMatchObject({ status: 'attached' });
+      await expectHeld('held child after explicit attachment retry', recoveredChild);
 
       openFromTab(81, 78, groupId);
       await expect(snapshot(await joinedView(81))).resolves.toMatchObject({ status: 'succeeded' });

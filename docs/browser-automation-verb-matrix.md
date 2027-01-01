@@ -830,7 +830,9 @@ the complete SavedSecret/Remember journey still needs validation on the loaded d
 
 Installed Chrome reports an idle navigation state. The same document, origin and field checks
 still apply. Before inserting a Saved Secret, the extension saves a boolean against the tab ID
-in Chrome session storage. Reconnecting, resuming the extension worker, handing back a tab or
+in Chrome session storage. A failed write refuses entry and keeps the observation hold in the
+running worker. The next explicit fill or attachment attempt can persist the flag.
+Reconnecting, resuming the extension worker, handing back a tab or
 attaching it to a new view restores the existing observation hold before the view is published.
 View discovery hides the page address during the hold, including a GET result after Hand back.
 When Chrome reports that a held tab opened another tab, the new tab inherits its own flag before

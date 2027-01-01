@@ -241,7 +241,11 @@ export function createExtensionController(chromeApi) {
   function markConfidentialTab(tabId) {
     const existing = confidentialTabs.get(tabId);
     if (existing !== undefined) return existing;
-    const persisted = chromeApi.storage.session.set({ [confidentialTabKey(tabId)]: true });
+    const persisted = chromeApi.storage.session.set({ [confidentialTabKey(tabId)]: true }).catch(error => {
+      // Keep the in-memory hold while letting the next explicit attempt persist it.
+      if (confidentialTabs.get(tabId) === persisted) confidentialTabs.set(tabId, undefined);
+      throw error;
+    });
     confidentialTabs.set(tabId, persisted);
     return persisted;
   }
@@ -913,10 +917,14 @@ export function createExtensionController(chromeApi) {
 
   async function attachDebuggerToTab({
     tabId, ownerSessionId, viewId, captureSessionId, groupId, mine, attachmentId = crypto.randomUUID(), attachment,
+    retryConfidentialMark,
   }) {
     const { signal, groups } = attachment;
-    const confidentialMark = confidentialTabs.get(tabId);
-    if (confidentialMark) await confidentialMark;
+    if (confidentialTabs.has(tabId)) {
+      const persisted = retryConfidentialMark ? markConfidentialTab(tabId) : confidentialTabs.get(tabId);
+      if (persisted === undefined) throw new Error('The browser could not persist the confidential tab marker.');
+      await persisted;
+    }
     signal.throwIfAborted();
     assertSessionTabGroupLifecycle(groups);
     await chromeApi.debugger.attach({ tabId }, '1.3');
@@ -1304,6 +1312,7 @@ export function createExtensionController(chromeApi) {
             groupId,
             attachment,
             mine: false,
+            retryConfidentialMark: true,
           });
           replyOk(describeAttachedTab(record));
         } catch (error) {
@@ -1663,7 +1672,7 @@ export function createExtensionController(chromeApi) {
       }
       if (pausedTabs.get(paused.tabId) !== paused) return tabUnavailable;
       // The same attachment as before Cancel, so the tab keeps its address.
-      const record = await attachDebuggerToTab({ ...paused, attachment });
+      const record = await attachDebuggerToTab({ ...paused, attachment, retryConfidentialMark: true });
       publishAttachedTab(record, tab.url);
       return { ok: true };
     } catch (error) {
