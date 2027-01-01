@@ -975,7 +975,7 @@ describe("protected Session share", () => {
             expect.soft(await db.artifact.findUnique({ where: { id: wrongBindingArtifactId } })).toBeNull();
             const currentArtifactId = randomUUID();
             expect(await createOwnerArtifact(currentArtifactId, currentArtifactWrap)).toMatchObject({ ok: true });
-            expect.soft(await updateArtifact({ actorUserId: recipient.id, artifactId: currentArtifactId,
+            expect.soft(await updateArtifact({ actorUserId: recipient.id, artifactId: currentArtifactId, expectedHeaderVersion: 1,
                 body: { expectedVersion: 1, bytes: await sealSessionDataKeyBundleV0({ body: "Add provenance" }, ownerArtifactKey) },
                 provenanceDataEncryptionKey: staleProvenanceWrap, provenance: await sealProvenance(currentArtifactId, 2),
             })).toMatchObject({ ok: false, error: "invalid-params" });
