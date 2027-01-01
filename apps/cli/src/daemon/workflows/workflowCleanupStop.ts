@@ -1,7 +1,15 @@
 import { abortAutomationRunForAuthoritativeCancellation } from '../automation/automationRunCancellation';
 
+export type WorkflowCleanupStop = Readonly<{
+  /** Aborts when the Home ended the Run while a cleanup step was still running. */
+  signal: AbortSignal;
+  end: () => void;
+  registerStep: (controller: AbortController) => () => void;
+  stop: (updateId: string) => void;
+}>;
+
 /** One claim's live cleanup steps and the transient wakes it already received. */
-export function createWorkflowCleanupStop() {
+export function createWorkflowCleanupStop(): WorkflowCleanupStop {
   const running = new Set<AbortController>();
   const received = new Set<string>();
   // The Home can end the claim after the first Stop already aborted its work signal.
@@ -24,5 +32,3 @@ export function createWorkflowCleanupStop() {
     },
   };
 }
-
-export type WorkflowCleanupStop = ReturnType<typeof createWorkflowCleanupStop>;
