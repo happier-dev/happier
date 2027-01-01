@@ -33,7 +33,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/session/transport/rpc/sessionRpc", () => ({
   callSessionRpc: mocks.callSessionRpc,
 }));
-vi.mock("@/daemon/executionRunRegistry", () => ({
+vi.mock("@/daemon/executionRunRegistry", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/daemon/executionRunRegistry")>(),
   listExecutionRunMarkers: mocks.listExecutionRunMarkers,
   reconcileRetainedExecutionRunRecords: mocks.reconcileRetainedExecutionRunRecords,
 }));
