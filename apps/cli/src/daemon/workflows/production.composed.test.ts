@@ -2101,7 +2101,7 @@ it.each(['plain', 'e2ee'] as const)('runs the reviewed experiment recipe on the 
   const { definition: recipe, inputs } = bindReviewedExperimentCommandsV1(IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1, {
     objective: 'Reduce latency', conditions: [{ kind: 'measure', id: 'speed', name: 'Latency', measure: 'p95', unit: 'ms',
       subject: 'price', comparator: 'lt', target: '1', precision: 2, mustStay: false, proof: 'self' }], measurement: fixtureCommand,
-    mode: 'keep_trying', afterRound: 'ask_me', maxTries: 3, maxElapsedMs: 60_000,
+    mode: 'keep_trying', afterRound: 'ask_me', boldness: 'careful', maxTries: 3, maxElapsedMs: 60_000,
   });
   const definition: WorkflowDefinitionV1 = { ...recipe, homeViewCheck };
   const artifacts: Parameters<Parameters<typeof createWorkflowDefinitionActions>[0]['artifactStore']['create']>[0][] = [];
