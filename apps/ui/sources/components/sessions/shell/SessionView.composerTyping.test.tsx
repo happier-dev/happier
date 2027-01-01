@@ -1203,7 +1203,7 @@ describe('SessionView composer typing', () => {
     }
   });
 
-  it('shows that a Send to an online computer is unconfirmed after its acknowledgement is lost and lets the person send again', async () => {
+  it('puts a Send whose acknowledgement from an online computer is lost into the Home queue once, under the same message', async () => {
     const text = 'message to my computer';
     const installationId = 'test-installation';
     const installationKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
@@ -1230,34 +1230,24 @@ describe('SessionView composer typing', () => {
       const { localId } = SessionSendUserTextInputSchema.parse(envelope.input);
       if (!localId) throw new Error('Expected a message ID');
       sends.push(localId);
-      if (sends.length === 1) return Response.json({ error: 'invalid_request', code: 'action_outcome_unknown',
+      return Response.json({ error: 'invalid_request', code: 'action_outcome_unknown',
         requestId: envelope.requestId, diagnostic: { reason: 'daemon_acknowledgement_lost' } }, { status: 502 });
-      return Response.json({ v: 1, requestId: envelope.requestId, actionId: 'session.message.send',
-        execution: { ok: true, result: { status: 'accepted', localId } } });
     };
-    const storedRead = createDeferred<void>();
-    holdSentMessageRead = () => storedRead.promise;
     const screen = await renderScreen();
     try {
       await typeCharacters(screen, '', text);
       await renderer.act(async () => { findAgentInput(screen).props.onSend(); });
       await vi.waitFor(() => expect(submitComposerSnapshotSpy).toHaveBeenCalledTimes(1));
-      expect(await submitComposerSnapshotSpy.mock.results[0]!.value).toMatchObject({
-        status: 'rejected', reason: { errorCode: 'action_outcome_unknown' },
-      });
+      expect(await submitComposerSnapshotSpy.mock.results[0]!.value).toMatchObject({ status: 'accepted' });
       expect(sends).toHaveLength(1);
-      const [localId] = sends;
+      // The computer may hold this very message already: the same ID lets the Home settle it once.
+      expect(submittedMessages.map(message => message.localId)).toEqual(sends);
+      expect(composerText(findAgentInput(screen))).toBe('');
       const { getPendingMessageVisualState } = await import('../pending/pendingMessageVisualState');
-      const row = storage.getState().sessionPending.s1?.messages.find(message => message.localId === localId);
-      if (!row) throw new Error('Expected the outgoing row while Home checks for the message');
-      expect(getPendingMessageVisualState(row).kind).toBe('send_unconfirmed');
-      await renderer.act(async () => { storedRead.resolve(); });
-      await vi.waitFor(() => expect(composerText(findAgentInput(screen))).toBe(text));
-      await renderer.act(async () => { findAgentInput(screen).props.onSend(); });
-      await vi.waitFor(() => expect(sends).toEqual([localId, localId]));
-      expect(submittedMessages).toHaveLength(0);
+      const rows = storage.getState().sessionPending.s1?.messages ?? [];
+      expect(rows.map(row => row.localId)).toEqual(sends);
+      expect(getPendingMessageVisualState(rows[0]!).kind).not.toBe('send_unconfirmed');
     } finally {
-      storedRead.resolve();
       await screen.unmount();
       storage.getState().applyPendingMessages('s1', []);
     }
