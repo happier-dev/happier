@@ -1627,7 +1627,7 @@ describe('Deployment wording versions through the Home', () => {
             expect((await historyFor(outsiderToken)).statusCode).toBe(403);
             const targeted = await write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, { expectedRevision: stopped.json().revision, rules: [
                 { id: 'named', kind: 'person', off: false, personIds: ['person-b'], versionId: 'a' },
-                { id: 'plan', kind: 'group', off: false, groupIds: ['subscribed'], versionId: 'b' },
+                { id: 'plan', kind: 'group', off: false, groupIds: ['subscribed', 'another-plan'], versionId: 'b' },
                 { id: 'all', kind: 'everyone', off: false, versionId: 'a' },
             ] });
             expect(targeted.statusCode, targeted.body).toBe(200);
@@ -1640,7 +1640,8 @@ describe('Deployment wording versions through the Home', () => {
                 grant: buildApiTokenDeploymentVersionAnswerGrantV1(environmentId),
             })).token;
             const appToken = await mint(owner.id, environment.id);
-            const groups = [{ id: 'subscribed', name: 'Paid plan' }];
+            // The app supplies the first matching group last in database ID order.
+            const groups = [{ id: 'subscribed', name: 'Paid plan' }, { id: 'another-plan', name: 'Another plan' }];
             const visit = { consent: 'refused', audience: { personId: 'person-a', groups } };
             await db.$executeRaw`CREATE TRIGGER reject_group_learning BEFORE INSERT ON DeploymentVersionAudienceGroup
                 BEGIN SELECT RAISE(FAIL, 'group learning rejected'); END`;
@@ -1707,10 +1708,13 @@ describe('Deployment wording versions through the Home', () => {
             });
             const choices = await read('audience-choices', {});
             expect(choices.statusCode, choices.body).toBe(200);
-            expect(choices.json()).toEqual({ groups });
-            const explanation = await read('explanation', { key, path: '/', personId: 'person-a', groupIds: ['subscribed'] });
+            expect(choices.json()).toEqual({ groups: [groups[1], groups[0]] });
+            const explanation = await read('explanation', {
+                key, path: '/', personId: visit.audience.personId, groupIds: ['unknown-group', ...groups.map(group => group.id)],
+            });
             expect(explanation.statusCode, explanation.body).toBe(200);
-            expect(explanation.json()).toEqual({ versionId: 'b', reason: 'group', groupName: 'Paid plan',
+            const [answeredVersion] = DeploymentVersionAnswerV1Schema.parse(trusted.json()).versions;
+            expect(explanation.json()).toEqual({ versionId: answeredVersion!.versionId, reason: 'group', groupName: groups[0]!.name,
                 ruleRevision: targeted.json().revision, ranAtMs: expect.any(Number) });
             expect((await read('explanation', { key, path: '/' }, outsiderToken)).statusCode).toBe(403);
             expect((await read('audience-choices', {}, outsiderToken)).statusCode).toBe(403);

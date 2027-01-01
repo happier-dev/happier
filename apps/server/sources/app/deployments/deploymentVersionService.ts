@@ -1332,9 +1332,18 @@ export async function explainDeploymentVersionInTx(tx: Tx, environmentId: string
     if (!row) return deploymentFailure('deployment_unavailable', { phase: 'deployment.version.explain', causeKind: 'not_found' });
     const serving = DeploymentVersionServingV1Schema.safeParse(row.serving);
     if (!serving.success) return deploymentFailure('deployment_content_unavailable');
-    const requested = new Set(input.groupIds);
-    const groups = requested.size === 0 ? [] : (await readDeploymentVersionAudienceChoices(tx, environmentId))
-        .filter(group => requested.has(group.id));
+    const requested = [...new Set(input.groupIds)];
+    const namesById = new Map<string, string>();
+    for (const ids of portableQueryChunks({ values: requested, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const batch = await tx.deploymentVersionAudienceGroup.findMany({
+            where: { environmentId, id: { in: [...ids] } }, select: { id: true, name: true },
+        });
+        for (const { id, name } of batch) namesById.set(id, name);
+    }
+    const groups = requested.flatMap(id => {
+        const name = namesById.get(id);
+        return name === undefined ? [] : [{ id, name }];
+    });
     const selected = decideDeploymentVersionV1({ ...row, serving: serving.data }, {
         path: input.path, visitorId: input.visitorId, consent: input.visitorId ? 'allowed' : 'refused', pins: [],
     }, nowMs, { team: input.team, personId: input.personId, groups });
