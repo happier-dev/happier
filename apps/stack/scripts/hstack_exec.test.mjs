@@ -994,7 +994,7 @@ test('a named test that needs more memory than a small run gets a large place wi
 test('a test file gets a large place once a small run of it was stopped for memory', { skip }, t => {
   const { run, write, repo } = checkout(t);
   write('run-vitest-with-heartbeat.mjs', 'console.log(process.cwd()); process.exit(process.argv.includes("full") ? 137 : 1);');
-  const place = (files, ...more) => run('--worker', '--large', '--', 'node', 'run-vitest-with-heartbeat.mjs', ...files, ...more).stdout.match(/runs\/(\w+)-/)?.[1];
+  const place = (files, ...more) => run('--worker', '--large', '--', 'env', 'HAPPIER_E2E_A=1', 'node', 'run-vitest-with-heartbeat.mjs', ...files, ...more).stdout.match(/runs\/(\w+)-/)?.[1];
   const journey = ['suites/a.slow.e2e.test.ts'], other = ['suites/b.slow.e2e.test.ts'];
   assert.equal(place(journey), 'small');
   assert.equal(place(journey), 'small', 'a red test is no reason');
