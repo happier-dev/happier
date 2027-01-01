@@ -1189,15 +1189,18 @@ it.each(['stopped', 'already_stopped', 'active', 'unknown', 'not_found', 'unread
     const client = createDiscussionClient({ scope: { serverId, accountId: 'alice' }, availability: 'available' });
     const repository = createDiscussionRepository({ scope: { serverId, accountId: 'alice' }, address: { serverId }, client });
     const outcome = await repository.removeParticipant(removal);
+    expect(outcome, JSON.stringify({ outcome, effects })).toMatchObject({ kind: 'succeeded', value: { changed: true } });
     if (confirmation === 'account_retired') {
-        expect(outcome, JSON.stringify({ outcome, effects })).toMatchObject({ kind: 'failed' });
+        expect(outcome).toMatchObject({ value: {
+            sessionCleanupFailure: { step: 'stop', failure: { ok: false, errorCode: expect.any(String) } },
+        } });
         expect(effects).toEqual(['remove', 'stop']);
         expect(homes.requestsFor(`/v2/sessions/${sessionId}/archive`)).toEqual([]);
         expect(archivedAt).toBeNull();
         return;
     }
     if (confirmation === 'detached') {
-        expect(outcome).toMatchObject({ kind: 'succeeded' });
+        expect(outcome).not.toHaveProperty('value.sessionCleanupFailure');
         expect(effects).toEqual(['remove']);
         expect(stopRequests).toEqual([]);
         expect(homes.requestsFor(`/v2/sessions/${sessionId}/archive`)).toEqual([]);
@@ -1207,7 +1210,9 @@ it.each(['stopped', 'already_stopped', 'active', 'unknown', 'not_found', 'unread
     expect(stopRequests[0], JSON.stringify({ outcome, effects })).toMatchObject({ method: `machine-a:${RPC_METHODS.STOP_SESSION}` });
     if (confirmation === 'archive_conflict' || confirmation === 'archive_unavailable') {
         const code = confirmation === 'archive_conflict' ? 'session_active' : 'service_unavailable';
-        expect(outcome, JSON.stringify({ outcome, effects })).toMatchObject({ kind: 'failed', errorCode: code });
+        expect(outcome).toMatchObject({ value: {
+            sessionCleanupFailure: { step: 'archive', failure: { ok: false, errorCode: code } },
+        } });
         expect(effects).toEqual(['remove', 'stop', 'archive']);
         expect(archivedAt).toBeNull();
         const { executeSessionLifecycleAction } = await import('@/components/sessions/actions/sessionActionExecution');
@@ -1217,13 +1222,15 @@ it.each(['stopped', 'already_stopped', 'active', 'unknown', 'not_found', 'unread
         return;
     }
     if (confirmation !== 'stopped' && confirmation !== 'already_stopped') {
-        expect(outcome, JSON.stringify({ outcome, effects })).toMatchObject({ kind: 'failed' });
+        expect(outcome).toMatchObject({ value: {
+            sessionCleanupFailure: { step: 'stop', failure: { ok: false, errorCode: expect.any(String) } },
+        } });
         expect(homes.requestsFor(`/v2/sessions/${sessionId}/archive`)).toEqual([]);
         expect(archivedAt).toBeNull();
         expect(getStorage().getState().sessions[sessionId]?.archivedAt).not.toBe(123);
         return;
     }
-    expect(outcome, JSON.stringify({ outcome, effects })).toMatchObject({ kind: 'succeeded', value: { changed: true } });
+    expect(outcome).not.toHaveProperty('value.sessionCleanupFailure');
     expect(effects).toEqual(['remove', 'stop', 'archive']);
     if (confirmation === 'already_stopped') expect(freshInactiveReads).toBeGreaterThan(0);
     expect(stopRequests).toHaveLength(1);

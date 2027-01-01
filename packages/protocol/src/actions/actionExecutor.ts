@@ -9010,6 +9010,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           }
         }
         let ownedSessions: readonly DiscussionOwnedSessionV1[] = [];
+        let removedParticipant: z.infer<typeof DiscussionRemoveParticipantResponseV1Schema> | undefined;
         if (discussionActionId === 'discussion.participant.remove') {
           const removal = (parsed.data as z.infer<typeof DiscussionParticipantRemoveInputV1Schema>);
           const response = DiscussionRemoveParticipantResponseV1Schema.safeParse(result);
@@ -9022,6 +9023,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               : removal.participant.kind !== 'session' || owned.sessionId !== removal.participant.sessionId))) {
             return invalidActionOutputFailure();
           }
+          removedParticipant = response.data;
           if (owned) ownedSessions = [owned];
         } else if (discussionActionId === 'discussion.archive') {
           const response = DiscussionDetailsResultV1Schema.safeParse(result);
@@ -9032,19 +9034,26 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           }
           ownedSessions = response.data.ownedSessions ?? [];
         }
+        const reportCleanupFailure = (step: 'stop' | 'archive', failure: ActionExecuteFailure): ActionExecuteResult =>
+          removedParticipant === undefined ? failure : { ok: true, result: {
+            ...removedParticipant,
+            sessionCleanupFailure: { step, failure: projectActionExecuteFailure(failure) },
+          } };
         for (const owned of ownedSessions) {
           // Resource membership does not confer Session control. These children
           // retain ordinary authority, approval and lifecycle admission.
-          if (!ctx.serverId) return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
+          if (!ctx.serverId) return reportCleanupFailure('stop', { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' });
           const exactTarget = [{ serverId: ctx.serverId, sessionId: owned.sessionId }];
           const stopped = await executeHostChild('session.stop', { sessionId: owned.sessionId }, { ...ctx,
             sessionTargetsV1: { actionId: 'session.stop', field: 'sessionId', targets: exactTarget, selector: false } });
-          if (!stopped.ok || isDeferredApprovalResult(stopped)) return stopped;
+          if (!stopped.ok) return reportCleanupFailure('stop', stopped);
+          if (isDeferredApprovalResult(stopped)) return stopped;
           const stopFailure = readSessionStopConfirmationFailure(owned.sessionId, stopped.result);
-          if (stopFailure) return stopFailure;
+          if (stopFailure) return reportCleanupFailure('stop', stopFailure);
           const archived = await executeHostChild('session.archive', { sessionId: owned.sessionId }, { ...ctx,
             sessionTargetsV1: { actionId: 'session.archive', field: 'sessionId', targets: exactTarget, selector: false } });
-          if (!archived.ok || isDeferredApprovalResult(archived)) return archived;
+          if (!archived.ok) return reportCleanupFailure('archive', archived);
+          if (isDeferredApprovalResult(archived)) return archived;
         }
         return { ok: true, result };
       }

@@ -392,6 +392,33 @@ it('offers one share action for the missing Session reader and completes the ret
     } finally { await line.unmount(); await f.hook.unmount(); }
 });
 
+it('shows committed removal and the open Session when the reviewer cannot be stopped', async () => {
+    const f = await fixture();
+    const reviewer = modelParticipant(f.serverId, 'reviewer-slot', 'reviewer-session');
+    f.setParticipants([reviewer]);
+    await act(async () => { await f.hook.getCurrent().refresh(); });
+    const ownedSession = { discussionId: f.roster().discussionId,
+        participantSlotId: reviewer.participant.participantSlotId, sessionId: reviewer.sessionId };
+    homes.answer(f.serverId, `DELETE ${f.path}/participants`, { select: input => {
+        expect(input).toEqual({ participant: reviewer.participant });
+        f.setParticipants([]);
+        return { body: { ...f.mutation(), ownedSession } };
+    } });
+    homes.answer(f.serverId, 'GET /v2/sessions/reviewer-session', { status: 404, body: { error: 'Session not found' } });
+    const { DiscussionParticipantOperationLine } = await import('./DiscussionInviteSheet');
+    try {
+        await act(async () => { await f.hook.getCurrent().remove(reviewer.participant); });
+        const line = await renderScreen(createElement(DiscussionParticipantOperationLine, {
+            management: f.hook.getCurrent(), serverId: f.serverId,
+        }));
+        try {
+            expect(line.getTextContent()).toContain('Removed from this discussion. Its session may still be open.');
+            expect(f.hook.getCurrent().roster?.participants).toEqual([]);
+            expect(line.findByTestId('discussion-participants-retry')).toBeTruthy();
+        } finally { await line.unmount(); }
+    } finally { await f.hook.unmount(); }
+});
+
 it('refreshes an uncertain reserved model and retries its exact row slot without pretending it started', async () => {
     const f = await fixture();
     const model = modelParticipant(f.serverId);

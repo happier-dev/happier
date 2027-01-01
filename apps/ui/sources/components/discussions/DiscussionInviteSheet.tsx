@@ -740,7 +740,7 @@ export function DiscussionSheetHeader(
 
 /**
  * Where a participant change stands, one line under the roster: saving, waiting for an approval
- * (with its request), still checking, or failed with Try again. Done and idle say nothing.
+ * (with its request), still checking, or offering Try again after a failure or incomplete Session cleanup.
  */
 export function DiscussionParticipantOperationLine(
   props: Readonly<{
@@ -753,7 +753,7 @@ export function DiscussionParticipantOperationLine(
   if (operation.kind === 'failed' && operation.missingAccountIds && accountLifetime) {
     return <DiscussionInviteMissingReaders accountLifetime={accountLifetime} missing={operation.missingAccountIds} retry={retry} />;
   }
-  if (operation.kind === 'idle' || operation.kind === 'succeeded') return null;
+  if (operation.kind === 'idle' || (operation.kind === 'succeeded' && !operation.sessionCleanupFailure)) return null;
   if (operation.kind === 'approval_pending') {
     return (
       <ActionApprovalPendingNotice
@@ -777,11 +777,13 @@ export function DiscussionParticipantOperationLine(
   }
   const inviteSubjectIneligible = operation.kind === 'failed'
     && operation.action === 'invite' && operation.errorCode === 'discussion_subject_ineligible';
-  const title = operation.kind === 'checking'
-    ? t('session.collaboration.discussion.manage.checking')
-    : inviteSubjectIneligible
-      ? t('session.collaboration.discussion.controls.inviteSubjectIneligible')
-      : t('session.collaboration.discussion.manage.failed');
+  const title = operation.kind === 'succeeded'
+    ? t('session.collaboration.discussion.manage.removeCleanupIncomplete')
+    : operation.kind === 'checking'
+      ? t('session.collaboration.discussion.manage.checking')
+      : inviteSubjectIneligible
+        ? t('session.collaboration.discussion.controls.inviteSubjectIneligible')
+        : t('session.collaboration.discussion.manage.failed');
   return (
     <EmptyState
       testID="discussion-participants-operation"

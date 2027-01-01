@@ -71,7 +71,7 @@ import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountC
 import { prepareDiscussionExecutableParticipantInvitation, type DiscussionExecutableParticipantInviteInput } from './executableParticipantInvitation';
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewResponseV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
 import { DiscussionSecondOpinionStartInputV1Schema } from '@happier-dev/protocol/discussions/secondOpinionActions';
-import { bindDiscussionParticipantInvitersPathV1, DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionAudiencePreviewV1Schema, DiscussionInitialParticipantsV1Schema, DiscussionInviteResponseV1Reader, DiscussionStoredInviteRequestV1Schema, DiscussionStoredParticipantsListResponseV1Schema, type DiscussionSessionKeyV1, type DiscussionPreparedInviteResponseV1, type DiscussionInitialParticipantV1, type DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
+import { bindDiscussionParticipantInvitersPathV1, DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionAudiencePreviewV1Schema, DiscussionInitialParticipantsV1Schema, DiscussionInviteResponseV1Reader, DiscussionStoredInviteRequestV1Schema, DiscussionRemoveParticipantResponseV1Schema, DiscussionStoredParticipantsListResponseV1Schema, type DiscussionSessionKeyV1, type DiscussionPreparedInviteResponseV1, type DiscussionInitialParticipantV1, type DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
 import { projectDiscussionSecondOpinionPreviewInputV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
 import { DiscussionCandidatesListInputV1Schema, DiscussionCandidatesListResultV1Schema, projectDiscussionInviteCandidatesV1 } from '@happier-dev/protocol/discussions/actions';
 import { bindDiscussionReviewedArtifactPathV1, DiscussionReviewedArtifactResponseV1Schema, DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionResponseV1Schema, DiscussionExactMessagesRequestV1Schema,
@@ -1080,6 +1080,7 @@ export function createDiscussionActionAdapter(options: MutationAdapterOptions): 
                 if (roster.discussionId !== args.discussionId) throw refusal('discussion_not_found');
                 return await openParticipantRoster(options, roster, signal);
             }
+            if (actionId === 'discussion.participant.remove') return DiscussionRemoveParticipantResponseV1Schema.parse(payload);
             return discussionActionOutputSchemaV1(actionId).parse(payload);
         } catch (error) {
             const retiredEffect = dispatched && isActionEffectResult(getActionSpec(actionId).sideEffectClass) && isActionAccountScopeChangedError(error);

@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
 import { SessionMutationEqualityBase64UrlSha256V1Schema } from '../sessions/mutations/sessionMutationEqualityV1.js';
 import { DiscussionCommentItemModeV1Schema } from './artifactCommentRecipientsV1.js';
 import { DiscussionAttachmentReadInputV1Schema, DiscussionAttachmentReadRequestV1Schema, DiscussionAttachmentReadResultV1Schema, DiscussionAttachmentRemovedV1Schema, DiscussionAttachmentSourcesV1Schema, type DiscussionAttachmentSourceV1 } from './attachments.js';
@@ -433,6 +434,15 @@ export const DiscussionInviteResultV1Schema = lazyZodSchema(() => z.extend(Discu
 })));
 export type DiscussionInviteResultV1 = z.infer<typeof DiscussionInviteResultV1Schema>;
 
+/** Home commits removal before the host tries to close the backing Session. */
+export const DiscussionRemoveParticipantResultV1Schema = lazyZodSchema(() => z.extend(DiscussionRemoveParticipantResponseV1Schema, {
+  sessionCleanupFailure: z.optional(z.strictObject({
+    step: z.enum(['stop', 'archive']),
+    failure: ActionExecuteFailureSchema,
+  })),
+}));
+export type DiscussionRemoveParticipantResultV1 = z.infer<typeof DiscussionRemoveParticipantResultV1Schema>;
+
 export const DiscussionPostActionInputV1Schema = lazyZodSchema(() => z.union([
   DiscussionPostInputV1Schema,
   DiscussionTargetedPostInputV1Schema,
@@ -535,7 +545,7 @@ export interface DiscussionActionOutputSchemasV1 {
   readonly 'discussion.participants.list': typeof DiscussionParticipantsListResponseV1Schema;
   readonly 'discussion.candidates.list': typeof DiscussionCandidatesListResultV1Schema;
   readonly 'discussion.invite': typeof DiscussionInviteResultV1Schema;
-  readonly 'discussion.participant.remove': typeof DiscussionRemoveParticipantResponseV1Schema;
+  readonly 'discussion.participant.remove': typeof DiscussionRemoveParticipantResultV1Schema;
   readonly 'discussion.participant.policy.set': typeof DiscussionAccessGrantMutationResponseV1Schema;
   readonly 'discussion.leave': typeof DiscussionLeaveResponseV1Schema;
   readonly 'discussion.owner.transfer': typeof DiscussionAccessGrantMutationResponseV1Schema;
@@ -565,7 +575,7 @@ export const DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1: DiscussionActionOutputSchemasV
   'discussion.participants.list': DiscussionParticipantsListResponseV1Schema,
   'discussion.candidates.list': DiscussionCandidatesListResultV1Schema,
   'discussion.invite': DiscussionInviteResultV1Schema,
-  'discussion.participant.remove': DiscussionRemoveParticipantResponseV1Schema,
+  'discussion.participant.remove': DiscussionRemoveParticipantResultV1Schema,
   'discussion.participant.policy.set': DiscussionAccessGrantMutationResponseV1Schema,
   'discussion.leave': DiscussionLeaveResponseV1Schema,
   'discussion.owner.transfer': DiscussionAccessGrantMutationResponseV1Schema,

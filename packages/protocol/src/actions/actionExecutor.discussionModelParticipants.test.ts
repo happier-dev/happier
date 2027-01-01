@@ -313,17 +313,40 @@ describe('Discussion model participant Action composition', () => {
     expect(effects).toBe(0);
   });
 
-  it('keeps owned archival retryable when ordinary stop cannot confirm liveness', async () => {
-    let archives = 0;
-    const executor = createActionExecutor({ discussionAction: async () => ({ ...grantResult,
-      ownedSession: { discussionId: 'discussion', participantSlotId: 'reviewer-slot', sessionId: 'ordinary-reviewer' } }),
-      sessionStop: async () => ({ sessionId: 'ordinary-reviewer', stopped: false }),
-      sessionArchiveSet: async () => { archives++; return { sessionId: 'ordinary-reviewer', archivedAt: 1 }; },
+  it.each([
+    { step: 'stop', stopConfirmed: false, errorCode: 'session_stop_unconfirmed' },
+    { step: 'archive', stopConfirmed: true, errorCode: 'session_active' },
+  ] as const)('reports committed removal beside a failed Session $step and can still finish cleanup', async ({ step, stopConfirmed, errorCode }) => {
+    const ownedSession = { discussionId: 'discussion', participantSlotId: 'reviewer-slot', sessionId: 'ordinary-reviewer' };
+    let inRoster = true;
+    let archivePermitted = false;
+    let archived = false;
+    const executor = createActionExecutor({
+      discussionAction: async () => {
+        const changed = inRoster;
+        inRoster = false;
+        return { ...grantResult, changed, ownedSession };
+      },
+      sessionStop: async ({ sessionId }) => ({ sessionId, stopped: stopConfirmed || archivePermitted }),
+      sessionArchiveSet: async ({ sessionId }) => {
+        if (step === 'stop' && !archivePermitted) throw new Error('Cannot archive without confirmed Stop');
+        if (!archivePermitted) return { ok: false, errorCode, error: errorCode };
+        archived = true;
+        return { sessionId, archivedAt: 1 };
+      },
     } as ActionExecutorDeps);
-    expect(await executor.execute('discussion.participant.remove', { discussionId: 'discussion',
-      participant: { kind: 'model', participantSlotId: 'reviewer-slot' } }, context))
-      .toMatchObject({ ok: false, errorCode: 'session_stop_unconfirmed' });
-    expect(archives).toBe(0);
+    const input = { discussionId: 'discussion', participant: { kind: 'model', participantSlotId: 'reviewer-slot' } };
+    const removed = await executor.execute('discussion.participant.remove', input, context);
+    expect(inRoster).toBe(false);
+    expect(removed).toMatchObject({ ok: true, result: { changed: true, ownedSession,
+      sessionCleanupFailure: { step, failure: { ok: false, errorCode } } } });
+    expect(archived).toBe(false);
+
+    archivePermitted = true;
+    const retried = await executor.execute('discussion.participant.remove', input, context);
+    expect(retried).toMatchObject({ ok: true, result: { changed: false } });
+    expect(retried.ok && retried.result).not.toHaveProperty('sessionCleanupFailure');
+    expect(archived).toBe(true);
   });
 
   it('keeps a server-issued backing identity exact even when it resembles a Session selector', async () => {

@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { DiscussionAnswerPolicyV1, DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
 import { isDiscussionCrewParticipantLaunch, projectDiscussionModelParticipantDisplayV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { normalizeDiscussionInviteSelection, type DiscussionInviteSelection } from '@/sync/api/discussions/executableParticipantInvitation';
-import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
+import type { DiscussionOpenedSummaryV1, DiscussionRemoveParticipantResultV1 } from '@happier-dev/protocol/discussions/actions';
 import type { ResourceCallerAccessV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
@@ -58,7 +58,8 @@ type Outcome = Awaited<ReturnType<DiscussionRepository['inviteExecutableParticip
 export type DiscussionParticipantManagementOperation =
     | Readonly<{ kind: 'idle' }>
     | Readonly<{ kind: 'working'; action: Action }>
-    | Readonly<{ kind: 'succeeded'; action: Action; remainingAccess?: ResourceCallerAccessV1 | null }>
+    | Readonly<{ kind: 'succeeded'; action: Action; remainingAccess?: ResourceCallerAccessV1 | null;
+        sessionCleanupFailure?: DiscussionRemoveParticipantResultV1['sessionCleanupFailure'] }>
     | Readonly<{ kind: 'approval_pending'; action: Action; artifactId: string }>
     | Readonly<{ kind: 'checking'; action: Action; errorCode?: string }>
     | Readonly<{ kind: 'failed'; action: Action; errorCode: string; missingAccountIds?: readonly string[] }>;
@@ -279,9 +280,11 @@ export function useDiscussionParticipantManagement(input: Readonly<{
             if (outcome.kind === 'approval_request_created') publish({ kind: 'approval_pending', action, artifactId: outcome.artifactId }, modelAttempt);
             else if (outcome.kind === 'checking' || outcome.kind === 'failed') publish(projectDiscussionParticipantManagementFailure(action, outcome).operation, modelAttempt);
             else {
-                retained.current = null;
+                const sessionCleanupFailure = 'sessionCleanupFailure' in outcome.value ? outcome.value.sessionCleanupFailure : undefined;
+                if (!sessionCleanupFailure) retained.current = null;
                 const access = 'access' in outcome.value ? outcome.value.access : undefined;
-                publish({ kind: 'succeeded', action, ...(action === 'leave' ? { remainingAccess: access } : {}) }, modelAttempt);
+                publish({ kind: 'succeeded', action, ...(action === 'leave' ? { remainingAccess: access } : {}),
+                    ...(sessionCleanupFailure ? { sessionCleanupFailure } : {}) }, modelAttempt);
                 if (action === 'leave' || action === 'archive') setLeaveResolution(null);
                 if (action === 'leave' && access === null) setProjection(null);
                 else if (!modelAttempt) await refresh(signal);
@@ -333,12 +336,14 @@ export function useDiscussionParticipantManagement(input: Readonly<{
     const canRetry = !(lastStart?.type === 'error' && lastStart.retryable === false)
         && !(operation.kind === 'failed' && operation.errorCode === 'discussion_subject_ineligible');
     const missingReaders = operation.kind === 'failed' ? operation.missingAccountIds : undefined;
+    const hasRetryableOutcome = operation.kind === 'failed' || operation.kind === 'checking'
+        || (operation.kind === 'succeeded' && operation.sessionCleanupFailure !== undefined);
     const retry = React.useCallback(() => {
         const attempt = retained.current;
-        if ((operation.kind !== 'failed' && operation.kind !== 'checking') || attempt?.accountLifetime !== accountLifetime || attempt.discussionId !== discussionId) return;
+        if (!hasRetryableOutcome || attempt?.accountLifetime !== accountLifetime || attempt.discussionId !== discussionId) return;
         if (!canRetry) return;
         return run(attempt.intent, missingReaders);
-    }, [accountLifetime, canRetry, discussionId, missingReaders, operation.kind, run]);
+    }, [accountLifetime, canRetry, discussionId, hasRetryableOutcome, missingReaders, run]);
     const sessionAddress = React.useCallback((participant: Participant) => {
         if (!accountLifetime?.isCurrent()) return null;
         const sessionId = participant.participant.kind === 'session' ? participant.participant.sessionId
