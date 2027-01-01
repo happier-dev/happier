@@ -52,6 +52,7 @@ export async function readSessionByIdHttp(params: SessionByIdHttpReadParams): Pr
       try {
         const row = (await readSessionParts({ request: params.request, readTransport: params.readTransport,
           sessionIds: [params.sessionId], includeSnapshot: true, includeTurns: projection !== 'detail',
+          ...(projection === 'snapshot' && params.turnsQuery?.turnIds?.length ? { turnIds: params.turnsQuery.turnIds } : {}),
           includeMessages: false, initialTranscript: projection === 'snapshot' ? params.initialTranscript : undefined, accessProjectionVersion: params.accessProjectionVersion,
           signal: cancellation.signal, fresh: params.fresh, retry: params.retry, assertCurrent: () => {},
           onResult: (_id, _part, chunk) => params.onBatch?.(chunk) })).get(params.sessionId);

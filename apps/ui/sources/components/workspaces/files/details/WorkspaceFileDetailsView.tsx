@@ -51,6 +51,7 @@ import { createProjectCommitDetailsTab } from '@/components/projects/detail/proj
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { sync } from '@/sync/sync';
 import { FileViewerFindSurface } from './FileViewerFindSurface';
 import type { FileViewerFindMemory } from './useFileViewerFind';
 import { useFindSurfaceRuntime } from '@/keyboard/KeyboardShortcutProvider';
@@ -1809,10 +1810,21 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         },
         onOpenTurn: sessionAddress ? (turn) => {
             if (turn.sessionId !== sessionAddress.sessionId) return;
-            const session = selectHomeQualifiedSession(storage.getState(), turn.sessionId, sessionAddress.serverId, getActiveServerSnapshot().serverId);
-            const seq = session?.sessionTurns?.turns.find((entry) => entry.turnId === turn.turnId)?.transcriptAnchors?.startUserMessageSeq;
-            if (typeof seq !== 'number') return;
-            approvalRouter.pushRetainingCurrent(buildScopedSessionRouteHref({ sessionId: turn.sessionId, serverId: sessionAddress.serverId, query: { jumpSeq: seq } }));
+            const readStartSeq = () => selectHomeQualifiedSession(
+                storage.getState(), turn.sessionId, sessionAddress.serverId, getActiveServerSnapshot().serverId,
+            )?.sessionTurns?.turns.find((entry) => entry.turnId === turn.turnId)?.transcriptAnchors?.startUserMessageSeq;
+            const openSeq = (seq: number) => approvalRouter.pushRetainingCurrent(
+                buildScopedSessionRouteHref({ sessionId: turn.sessionId, serverId: sessionAddress.serverId, query: { jumpSeq: seq } }),
+            );
+            const seq = readStartSeq();
+            if (typeof seq === 'number') {
+                openSeq(seq);
+                return;
+            }
+            void Promise.resolve(sync?.ensureSessionTurnsByIds?.(turn.sessionId, [turn.turnId], sessionAddress.serverId)).then(() => {
+                const resolvedSeq = readStartSeq();
+                if (typeof resolvedSeq === 'number') openSeq(resolvedSeq);
+            }).catch(() => {});
         } : undefined,
     });
 

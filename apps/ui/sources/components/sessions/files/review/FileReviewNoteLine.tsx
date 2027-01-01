@@ -10,11 +10,12 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { StructuredFindText } from '@/components/sessions/transcript/structured/structuredFindText';
 import { storage } from '@/sync/domains/state/storage';
 import { useSessionSelector } from '@/sync/store/hooks';
+import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { resolveSessionTurnNumber } from './sessionTurnNumber';
 
 type Turns =
-  | readonly Readonly<{ turnId: string; startedAt: number }>[]
+  | readonly Readonly<{ turnId: string; startedAt: number; turnNumber?: number }>[]
   | null
   | undefined;
 
@@ -65,7 +66,7 @@ const selectTurns = (
   session: Readonly<{
     sessionTurns?: Readonly<{ turns: Turns }> | null;
   }> | null,
-) => session?.sessionTurns?.turns ?? null;
+): Turns => (session === null ? undefined : (session.sessionTurns?.turns ?? null));
 
 /** The transcript note after a Discard, Restore or Undo (lab ade-shell CK1 C2): glyph + one quiet line. */
 export function FileReviewNoteLine(
@@ -81,6 +82,24 @@ export function FileReviewNoteLine(
     props.serverId,
     selectTurns,
   );
+  const requestedTurnIdsRef = React.useRef<Set<string>>(new Set());
+  React.useEffect(() => {
+    if (!props.sessionId || turns === undefined) return;
+    const ops = props.note.action === 'mixed' ? props.note.operations : [props.note];
+    const missing: string[] = [];
+    for (const op of ops) {
+      const turnId = typeof op.turnId === 'string' ? op.turnId.trim() : '';
+      if (!turnId) continue;
+      if (resolveSessionTurnNumber(turns, turnId) !== null) continue;
+      const cacheKey = `${props.serverId ?? ''}:${props.sessionId}:${turnId}`;
+      if (requestedTurnIdsRef.current.has(cacheKey)) continue;
+      requestedTurnIdsRef.current.add(cacheKey);
+      missing.push(turnId);
+    }
+    if (missing.length > 0) {
+      void sync?.ensureSessionTurnsByIds?.(props.sessionId, missing, props.serverId);
+    }
+  }, [props.note, props.serverId, props.sessionId, turns]);
   const first =
     props.note.action === 'mixed' ? props.note.operations[0] : props.note;
   const glyph =

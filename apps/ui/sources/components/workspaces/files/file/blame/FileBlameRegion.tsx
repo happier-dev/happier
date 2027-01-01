@@ -19,6 +19,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { resolveSessionTurnNumber } from '@/components/sessions/files/review/sessionTurnNumber';
 import { useSessionSelector } from '@/sync/store/hooks';
+import { sync } from '@/sync/sync';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
@@ -57,7 +58,8 @@ const BLAME_CLOCK_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
  */
 
 const PHONE_LANE_WIDTH_PX = 22;
-const selectSessionTurns = (session: Session | null) => session?.sessionTurns?.turns ?? null;
+const selectSessionTurns = (session: Session | null) =>
+  session === null ? undefined : (session.sessionTurns?.turns ?? null);
 const selectSessionAgentId = (session: Session | null) => session ? readSessionPresentationAgentId(session) : null;
 const RECENCY_BAR_PX = 2;
 /** Runs at least this strong in the View column read as the newer ones; Edit draws them stronger. */
@@ -588,6 +590,23 @@ export function useFileBlameRegion(
     revision: input.revision,
     refreshContent: input.refreshContent,
   });
+  const requestedBlameTurnIdsRef = React.useRef<Set<string>>(new Set());
+  React.useEffect(() => {
+    if (!blameSessionActive || !sessionId || turns === undefined) return;
+    const missing: string[] = [];
+    for (const run of blame.runs) {
+      if (run.kind !== 'session') continue;
+      const turnId = run.turn.turnId.trim();
+      if (!turnId || resolveSessionTurnNumber(turns, turnId) !== null) continue;
+      const cacheKey = `${serverId ?? ''}:${sessionId}:${turnId}`;
+      if (requestedBlameTurnIdsRef.current.has(cacheKey)) continue;
+      requestedBlameTurnIdsRef.current.add(cacheKey);
+      missing.push(turnId);
+    }
+    if (missing.length > 0) {
+      void sync?.ensureSessionTurnsByIds?.(sessionId, missing, serverId);
+    }
+  }, [blame.runs, blameSessionActive, serverId, sessionId, turns]);
   const [nowMs] = React.useState(() => Date.now());
   const active = input.enabled && input.readBlame && blame.runs.length > 0;
   const canHover = Platform.OS === 'web' && !input.compact;

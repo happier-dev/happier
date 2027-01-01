@@ -280,4 +280,73 @@ describe('W55-D POST /v2/sessions/read-batch cross-projection superset coalescin
         });
         expect(request).toHaveBeenCalledTimes(5);
     });
+
+    it('never satisfies full or disjoint turn demands from an in-flight windowed or targeted turnIds read, while full turns satisfies targeted turnIds', async () => {
+        const releaseWindowed = createDeferred<void>();
+        const releaseFull = createDeferred<void>();
+        const bodies: Array<{ path: string; body: ReturnType<typeof SessionReadBatchRequestV1Schema.parse> }> = [];
+        const request = vi.fn(async (path: string, init?: RequestInit) => {
+            const body = SessionReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            bodies.push({ path, body });
+            if (path.includes('initialTranscript=main') || body.turnIds?.includes('turn-5')) {
+                await releaseWindowed.promise;
+            } else if (body.includeTurns !== false && !body.turnIds) {
+                await releaseFull.promise;
+            }
+            return responseFor(path, init);
+        });
+        const authority = fixtureAuthority(request);
+
+        // Start a windowed initialTranscript=main read and a targeted turn-5 read.
+        const windowed = readSessionBatchForAuthority({
+            authority,
+            sessionIds: ['s1'],
+            includeSnapshot: true,
+            includeTurns: true,
+            includeMessages: false,
+            initialTranscript: 'main',
+            assertCurrent: () => {},
+        });
+        await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+
+        // Disjoint targeted turn-5 read MUST NOT coalesce onto windowed initialTranscript=main.
+        const targeted5 = readSessionBatchForAuthority({
+            authority,
+            sessionIds: ['s1'],
+            includeSnapshot: true,
+            includeTurns: true,
+            turnIds: ['turn-5'],
+            includeMessages: false,
+            assertCurrent: () => {},
+        });
+        await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+
+        // Unwindowed full-turns read MUST NOT coalesce onto windowed or targeted turn-5.
+        const full = readSessionBatchForAuthority({
+            authority,
+            sessionIds: ['s1'],
+            includeSnapshot: true,
+            includeTurns: true,
+            includeMessages: false,
+            assertCurrent: () => {},
+        });
+        await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3));
+
+        // A targeted turn-9 read CAN coalesce onto the in-flight unwindowed full-turns read!
+        const targeted9 = readSessionBatchForAuthority({
+            authority,
+            sessionIds: ['s1'],
+            includeSnapshot: true,
+            includeTurns: true,
+            turnIds: ['turn-9'],
+            includeMessages: false,
+            assertCurrent: () => {},
+        });
+        releaseWindowed.resolve();
+        releaseFull.resolve();
+        await Promise.all([windowed, targeted5, full, targeted9]);
+
+        expect(request).toHaveBeenCalledTimes(3);
+        expect(bodies.some(entry => entry.body.turnIds?.includes('turn-5'))).toBe(true);
+    });
 });

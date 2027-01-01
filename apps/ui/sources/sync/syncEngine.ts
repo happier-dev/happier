@@ -1,5 +1,5 @@
 import { isHomeSessionPictureUploadRequest } from '@/sync/api/homeSessionInputPictures';
-import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+import { SessionTurnsProjectionV1Schema, type SessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { collectSessionTurnsDeltaQuery, mergeSessionTurnsProjection } from '@/sync/domains/session/sessionTurnsMerge';
 import { readSessionByIdHttp } from '@/sync/engine/sessions/sessionByIdHttp';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
@@ -1677,6 +1677,9 @@ class Sync {
     private readonly initialChangesCursor = new InitialChangesCursor();
     private pendingInitialChangesCursorPrefetch: AbortController | null = null;
       private sessionByIdHydrationInFlight = new Map<string, SessionReadInFlightEntry>();
+      private sessionTurnsByIdsInFlight = new Map<string, Promise<void>>();
+      /** Sessions whose stored `sessionTurns` came only from a targeted `turnIds` read (e.g. cold result preview). */
+      private targetedOnlyTurnsSessionIds = new Set<string>();
       private readonly machineTargetReadInFlight = new Map<string, Promise<Machine | null>>();
       private readonly hostedSystemSessionEnsurer = createHostedSystemSessionEnsurer({
           fetchAccountEncryptionCurrentness: (credentials, request) =>
@@ -5013,6 +5016,188 @@ class Sync {
             }
         };
 
+        private mergeFetchedSessionTurns = (
+            sessionId: string,
+            serverId: string | null | undefined,
+            incoming: SessionTurnsProjectionV1,
+            expectedEncryptionMode?: 'plain' | 'e2ee',
+        ): void => {
+            applyQueuedSocketSessionUpdates([sessionId]);
+            const activeServerId = this.getAppliedTransportTarget()?.serverId ?? null;
+            const currentSession = selectHomeQualifiedSession(
+                storage.getState(),
+                sessionId,
+                serverId ?? activeServerId,
+                activeServerId,
+            );
+            if (
+                !currentSession
+                || (expectedEncryptionMode !== undefined && currentSession.encryptionMode !== expectedEncryptionMode)
+                || !isSessionContentReadable(readSessionContentAvailability(currentSession))
+                || currentSession.access?.capabilities.readTranscript === false
+            ) {
+                return;
+            }
+            const mergedTurns = mergeSessionTurnsProjection(currentSession.sessionTurns, incoming);
+            const starts = new Set<number>(currentSession.rollbackEligibleTurnStarts ?? []);
+            const stillEligibleSeqs = new Set<number>();
+            for (const turn of mergedTurns.turns) {
+                if (turn.status === 'completed' && turn.rollback?.state === 'eligible') {
+                    const seq = turn.transcriptAnchors?.startUserMessageSeq;
+                    if (typeof seq === 'number') stillEligibleSeqs.add(seq);
+                }
+            }
+            for (const turn of incoming.turns) {
+                const seq = turn.transcriptAnchors?.startUserMessageSeq;
+                if (typeof seq !== 'number') continue;
+                if (turn.status === 'completed' && turn.rollback?.state === 'eligible') {
+                    starts.add(seq);
+                } else if (!stillEligibleSeqs.has(seq)) {
+                    starts.delete(seq);
+                }
+            }
+            const nextRollbackStarts = currentSession.rollbackEligibleTurnStarts !== undefined || starts.size > 0
+                ? [...starts].sort((left, right) => left - right)
+                : undefined;
+            this.applyReadSessions([{
+                ...currentSession,
+                sessionTurns: mergedTurns,
+                ...(incoming.latestTurnAuthorityInput
+                    ? { latestTurnAuthorityInput: incoming.latestTurnAuthorityInput }
+                    : {}),
+                ...(nextRollbackStarts !== undefined ? { rollbackEligibleTurnStarts: nextRollbackStarts } : {}),
+            }]);
+        };
+
+        private fetchAndMergeSessionTurnsForMessages = async (params: Readonly<{
+            sessionId: string;
+            serverId: string | null | undefined;
+            expectedEncryptionMode: 'plain' | 'e2ee';
+            messages: readonly Readonly<{ seq?: number }>[];
+            request: (path: string) => Promise<Response>;
+            isCurrent: () => boolean;
+        }>): Promise<void> => {
+            let minSeq = Number.POSITIVE_INFINITY;
+            let maxSeq = Number.NEGATIVE_INFINITY;
+            for (const message of params.messages) {
+                if (typeof message.seq === 'number' && Number.isFinite(message.seq) && message.seq >= 0) {
+                    if (message.seq < minSeq) minSeq = message.seq;
+                    if (message.seq > maxSeq) maxSeq = message.seq;
+                }
+            }
+            if (!Number.isFinite(minSeq) || !Number.isFinite(maxSeq)) return;
+            try {
+                const path = `/v1/sessions/${encodeURIComponent(params.sessionId)}/turns?minSeq=${Math.trunc(minSeq)}&maxSeq=${Math.trunc(maxSeq)}`;
+                const response = await params.request(path);
+                if (!params.isCurrent() || !response.ok) return;
+                const body = await response.json().catch(() => null);
+                if (!params.isCurrent()) return;
+                const parsed = SessionTurnsProjectionV1Schema.safeParse(body);
+                if (parsed.success && parsed.data.sessionId === params.sessionId) {
+                    this.mergeFetchedSessionTurns(params.sessionId, params.serverId, parsed.data, params.expectedEncryptionMode);
+                }
+            } catch {
+                // Best-effort turn co-fetch: never fail older-message scrolling on a transient turns read error.
+            }
+        };
+
+        /** Fetches targeted missing turn records by id (e.g. file review note, blame turn jump) without reading full turn history. */
+        public ensureSessionTurnsByIds = async (
+            sessionId: string,
+            turnIds: readonly string[],
+            serverId?: string | null,
+        ): Promise<void> => {
+            const normalizedSessionId = String(sessionId ?? '').trim();
+            if (!normalizedSessionId || turnIds.length === 0) return;
+            const requested = [...new Set(turnIds.map(id => String(id ?? '').trim()).filter(Boolean))].sort();
+            if (requested.length === 0) return;
+            const activeServerId = String(this.getAppliedTransportTarget()?.serverId ?? '').trim();
+            const preferredServerId = resolveMessageRouteHydrationServerId(
+                normalizedSessionId,
+                serverId ?? undefined,
+                activeServerId || undefined,
+            );
+            const currentSession = selectHomeQualifiedSession(
+                storage.getState(),
+                normalizedSessionId,
+                preferredServerId ?? activeServerId,
+                activeServerId || null,
+            );
+            if (
+                !currentSession
+                || !isSessionContentReadable(readSessionContentAvailability(currentSession))
+                || currentSession.access?.capabilities.readTranscript === false
+            ) {
+                return;
+            }
+            const expectedEncryptionMode: 'plain' | 'e2ee' = currentSession.encryptionMode === 'plain' ? 'plain' : 'e2ee';
+            const loadedTurnIds = new Set((currentSession.sessionTurns?.turns ?? []).map(turn => turn.turnId));
+            const missing = requested.filter(id => !loadedTurnIds.has(id));
+            if (missing.length === 0) return;
+
+            const prefersActiveServer = !preferredServerId || areServerProfileIdentifiersEquivalent(preferredServerId, activeServerId);
+            const key = `${preferredServerId ?? activeServerId}:${normalizedSessionId}:${missing.join(',')}`;
+            const existing = this.sessionTurnsByIdsInFlight.get(key);
+            if (existing) {
+                await existing;
+                return;
+            }
+            const generation = this.serverScopeGeneration;
+            const encryption = this.encryption;
+            const lifetime = captureActiveServerAccountScopeCurrentness();
+            const isCurrent = () => (
+                this.serverScopeGeneration === generation
+                && this.encryption === encryption
+                && lifetime.isCurrent()
+            );
+            const run = (async () => {
+                try {
+                    let response: Awaited<ReturnType<typeof readSessionByIdHttp>> | null = null;
+                    if (prefersActiveServer) {
+                        const token = this.credentials?.token;
+                        if (!token) return;
+                        response = await readSessionByIdHttp({
+                            sessionId: normalizedSessionId,
+                            serverId: preferredServerId,
+                            token,
+                            request: this.requestViaConfiguredSocket,
+                            projection: 'turns',
+                            turnsQuery: { turnIds: missing },
+                        });
+                    } else if (preferredServerId) {
+                        response = await runWithServerRequestAuthorityForServerAccountScope({
+                            serverId: preferredServerId,
+                            activeRequest: this.requestViaConfiguredSocket,
+                        }, async (authority) => {
+                            const scopedToken = authority.context.credentials?.token;
+                            if (!scopedToken) return { ok: false, status: 401, body: null };
+                            return await readSessionByIdHttp({
+                                sessionId: normalizedSessionId,
+                                serverId: authority.scope.serverId,
+                                token: scopedToken,
+                                request: authority.request,
+                                projection: 'turns',
+                                turnsQuery: { turnIds: missing },
+                            });
+                        });
+                    }
+                    if (!isCurrent() || !response?.ok) return;
+                    const parsed = SessionTurnsProjectionV1Schema.safeParse(response.body);
+                    if (parsed.success && parsed.data.sessionId === normalizedSessionId) {
+                        this.mergeFetchedSessionTurns(normalizedSessionId, preferredServerId, parsed.data, expectedEncryptionMode);
+                    }
+                } catch {
+                    // Caller re-reads store and handles absent turn gracefully.
+                }
+            })().finally(() => {
+                if (this.sessionTurnsByIdsInFlight.get(key) === run) {
+                    this.sessionTurnsByIdsInFlight.delete(key);
+                }
+            });
+            this.sessionTurnsByIdsInFlight.set(key, run);
+            await run;
+        };
+
         ensureSessionVisibleForMessageRoute = async (
             sessionId: string,
             options?: Readonly<{
@@ -5022,6 +5207,8 @@ class Sync {
                 signal?: AbortSignal;
                 serverId?: string;
                 includeTurnsProjection?: boolean;
+                /** Optional targeted turnIds when reading snapshot turns without full history. */
+                turnIds?: readonly string[];
                 /** Prefer an incremental turns delta read when the Session already holds a hydrated turn projection. */
                 turnsDeltaOnly?: boolean;
                 hydrateMessages?: boolean;
@@ -5043,6 +5230,11 @@ class Sync {
             const forceRefresh = options?.forceRefresh === true || options?.fresh === true;
 
             const includeTurnsProjection = options?.includeTurnsProjection === true;
+            const requestedTurnIds = (() => {
+                if (!includeTurnsProjection || !options?.turnIds || options.turnIds.length === 0) return undefined;
+                const unique = [...new Set(options.turnIds.map(id => id.trim()).filter(Boolean))].sort();
+                return unique.length > 0 ? unique : undefined;
+            })();
 
             const DEBUG_SESSION_HYDRATE =
                 !embedScope && typeof globalThis !== 'undefined'
@@ -5114,6 +5306,8 @@ class Sync {
             const refusedBeforeDemand = existingSession !== null && isDemanded()
                 && readSessionContentAvailability(existingSession) === 'encrypted_access_needs_repair';
             let canUseTurnsDelta = false;
+            let turnsDeltaTargetedOnly = false;
+            let missingRequestedTurnIds: string[] = [];
             if (isKnownOnRequestedServer && existingSession && !refusedBeforeDemand) {
                 const encryptionMode: 'e2ee' | 'plain' = existingSession.encryptionMode === 'plain' ? 'plain' : 'e2ee';
                 // The route read installs the Session key in the applied Account's material. A captured
@@ -5132,13 +5326,18 @@ class Sync {
                     log.log(`[sessionHydrate] fast-path check ${normalized} mode=${encryptionMode} hasEncryption=${hasEncryption} hasRouteState=${hasOpenedSessionRouteState}`);
                 }
                 const contentReadable = isSessionContentReadable(readSessionContentAvailability(existingSession));
+                const canReadTranscript = existingSession.access?.capabilities.readTranscript !== false;
                 const needsTurnsProjection = includeTurnsProjection
+                    && !(requestedTurnIds && existingSession.sessionTurns != null)
                     && !hasCurrentSessionTurnsProjection(existingSession)
                     && contentReadable;
+                missingRequestedTurnIds = requestedTurnIds && existingSession.sessionTurns && contentReadable && canReadTranscript
+                    ? requestedTurnIds.filter(id => !existingSession.sessionTurns!.turns.some(turn => turn.turnId === id))
+                    : [];
                 const hasCurrentListState = !listRenderable
                     || isHydratedSessionCurrentForListState(existingSession, () => listRenderable,
                         readSessionFullPublicationUpdatedAt(existingSession), undefined, 'opened');
-                if (!forceRefresh && hasOpenedSessionRouteState && hasCurrentListState && !needsTurnsProjection) {
+                if (!forceRefresh && hasOpenedSessionRouteState && hasCurrentListState && !needsTurnsProjection && missingRequestedTurnIds.length === 0) {
                     if (DEBUG_SESSION_HYDRATE) {
                         log.log(`[sessionHydrate] fast-path hit ${normalized}`);
                     }
@@ -5158,6 +5357,7 @@ class Sync {
                     && hasOpenedSessionRouteState
                     && hasCurrentListState
                     && (!forceRefresh || options?.turnsDeltaOnly === true);
+                turnsDeltaTargetedOnly = canUseTurnsDelta && requestedTurnIds !== undefined && !forceRefresh && missingRequestedTurnIds.length > 0;
             }
 
             // Sync might not be fully initialized yet (e.g. very early during app bootstrap).
@@ -5180,13 +5380,27 @@ class Sync {
             const inFlightBaseKey = `${buildSessionByIdHydrationInFlightKey(normalized, preferredServerId)}:${authorityScopeKey}`;
             const fullTurnsInFlightKey = `${inFlightBaseKey}:true`;
             const deltaInFlightKey = `${inFlightBaseKey}:turns-delta`;
+            const targetedSnapshotTurnsInFlightKey = requestedTurnIds
+                ? `${inFlightBaseKey}:turns-snapshot-ids:${requestedTurnIds.join(',')}`
+                : null;
+            const targetedDeltaTurnsInFlightKey = turnsDeltaTargetedOnly
+                ? `${inFlightBaseKey}:turns-delta-ids:${missingRequestedTurnIds.join(',')}`
+                : null;
             // A lean background read cannot satisfy an opened transcript's turn demand,
-            // and a full read must never coalesce onto a turns-delta-only read.
-            const inFlightKey = canUseTurnsDelta ? deltaInFlightKey : `${inFlightBaseKey}:${includeTurnsProjection}`;
-            const existingRead = canUseTurnsDelta
-                ? (this.sessionByIdHydrationInFlight.get(deltaInFlightKey) ?? this.sessionByIdHydrationInFlight.get(fullTurnsInFlightKey))
-                : (this.sessionByIdHydrationInFlight.get(inFlightKey)
-                    ?? (includeTurnsProjection ? undefined : this.sessionByIdHydrationInFlight.get(fullTurnsInFlightKey)));
+            // and a snapshot read must never coalesce onto a turns-delta-only read.
+            const inFlightKey = targetedDeltaTurnsInFlightKey
+                ?? (canUseTurnsDelta
+                    ? deltaInFlightKey
+                    : targetedSnapshotTurnsInFlightKey ?? `${inFlightBaseKey}:${includeTurnsProjection}`);
+            const existingRead = targetedDeltaTurnsInFlightKey
+                ? (this.sessionByIdHydrationInFlight.get(targetedDeltaTurnsInFlightKey)
+                    ?? (targetedSnapshotTurnsInFlightKey ? this.sessionByIdHydrationInFlight.get(targetedSnapshotTurnsInFlightKey) : undefined))
+                : canUseTurnsDelta
+                    ? (this.sessionByIdHydrationInFlight.get(deltaInFlightKey) ?? this.sessionByIdHydrationInFlight.get(fullTurnsInFlightKey))
+                    : targetedSnapshotTurnsInFlightKey
+                        ? this.sessionByIdHydrationInFlight.get(targetedSnapshotTurnsInFlightKey)
+                        : (this.sessionByIdHydrationInFlight.get(inFlightKey)
+                            ?? (includeTurnsProjection ? undefined : this.sessionByIdHydrationInFlight.get(fullTurnsInFlightKey)));
             const existing = existingRead?.kind === 'full' ? existingRead : undefined;
             if (options?.fresh === true) {
                 // Recovery owns a new read; a retired transport must not hold it.
@@ -5261,7 +5475,14 @@ class Sync {
             const inFlight = (async () => {
                 try {
                     if (canUseTurnsDelta && existingSession) {
-                        const turnsQuery = collectSessionTurnsDeltaQuery(existingSession);
+                        const turnsQuery = turnsDeltaTargetedOnly
+                            ? { turnIds: missingRequestedTurnIds }
+                            : (() => {
+                                const base = collectSessionTurnsDeltaQuery(existingSession);
+                                return missingRequestedTurnIds.length > 0
+                                    ? { updatedAfter: base.updatedAfter, turnIds: [...new Set([...base.turnIds, ...missingRequestedTurnIds])] }
+                                    : base;
+                            })();
                         let deltaResponse: Awaited<ReturnType<typeof readSessionByIdHttp>> | null = null;
                         try {
                             deltaResponse = prefersActiveServer
@@ -5301,8 +5522,6 @@ class Sync {
                         if (!isHydrationCurrent()) return createAwaitingPushSessionRouteResult(normalized, preferredServerId);
                         if (deltaResponse?.ok) {
                             const parsedDelta = SessionTurnsProjectionV1Schema.safeParse(deltaResponse.body);
-                            // Flush any queued socket projection frames before reading the incumbent
-                            // Session so standalone rollback/archive updates are never overwritten.
                             if (parsedDelta.success && parsedDelta.data.sessionId === normalized) {
                                 applyQueuedSocketSessionUpdates([normalized]);
                             }
@@ -5316,35 +5535,12 @@ class Sync {
                                 && isSessionContentReadable(readSessionContentAvailability(currentSession))
                                 && currentSession.access?.capabilities.readTranscript !== false
                             ) {
-                                const mergedTurns = mergeSessionTurnsProjection(currentSession.sessionTurns, parsedDelta.data);
-                                const starts = new Set<number>(currentSession.rollbackEligibleTurnStarts ?? []);
-                                const stillEligibleSeqs = new Set<number>();
-                                for (const turn of mergedTurns.turns) {
-                                    if (turn.status === 'completed' && turn.rollback?.state === 'eligible') {
-                                        const seq = turn.transcriptAnchors?.startUserMessageSeq;
-                                        if (typeof seq === 'number') stillEligibleSeqs.add(seq);
-                                    }
-                                }
-                                for (const turn of parsedDelta.data.turns) {
-                                    const seq = turn.transcriptAnchors?.startUserMessageSeq;
-                                    if (typeof seq !== 'number') continue;
-                                    if (turn.status === 'completed' && turn.rollback?.state === 'eligible') {
-                                        starts.add(seq);
-                                    } else if (!stillEligibleSeqs.has(seq)) {
-                                        starts.delete(seq);
-                                    }
-                                }
-                                const nextRollbackStarts = currentSession.rollbackEligibleTurnStarts !== undefined || starts.size > 0
-                                    ? [...starts].sort((left, right) => left - right)
-                                    : undefined;
-                                this.applyReadSessions([{
-                                    ...currentSession,
-                                    sessionTurns: mergedTurns,
-                                    ...(parsedDelta.data.latestTurnAuthorityInput
-                                        ? { latestTurnAuthorityInput: parsedDelta.data.latestTurnAuthorityInput }
-                                        : {}),
-                                    ...(nextRollbackStarts !== undefined ? { rollbackEligibleTurnStarts: nextRollbackStarts } : {}),
-                                }]);
+                                this.mergeFetchedSessionTurns(
+                                    normalized,
+                                    preferredServerId,
+                                    parsedDelta.data,
+                                    existingSession.encryptionMode === 'plain' ? 'plain' : 'e2ee',
+                                );
                                 return createAvailableSessionRouteResult(
                                     normalized,
                                     String(currentSession.serverId ?? preferredServerId ?? '').trim() || undefined,
@@ -5373,6 +5569,7 @@ class Sync {
                         applySessions: this.applyReadSessions,
                         log,
                         includeTurnsProjection,
+                        ...(requestedTurnIds ? { turnIds: requestedTurnIds } : {}),
                         initialTranscript,
                         fresh: options?.fresh,
                         scheduleSessionOpening: options?.scheduleSessionOpening,
@@ -5421,6 +5618,13 @@ class Sync {
 
                     const hydratedServerId = String(result.session?.serverId ?? '').trim();
                     const hydratedSession = result.session;
+                    if (includeTurnsProjection && hydratedSession) {
+                        if (requestedTurnIds && !initialTranscript) {
+                            if (!existingSession?.sessionTurns) this.targetedOnlyTurnsSessionIds.add(normalized);
+                        } else {
+                            this.targetedOnlyTurnsSessionIds.delete(normalized);
+                        }
+                    }
                     const currentListRow = readSessionListRowForServerId(storage.getState().sessionListRowsByServerId,
                         hydratedServerId || preferredServerId || activeServerId, normalized);
                     if (!hasOpenedSessionRouteData(hydratedSession, {
@@ -8912,7 +9116,7 @@ class Sync {
                 serverId: address.serverId,
                 hydrateMessages: false,
                 scheduleSessionOpening,
-                ...(options?.resultTurnId ? { includeTurnsProjection: true } : {}),
+                ...(options?.resultTurnId ? { includeTurnsProjection: true, turnIds: [options.resultTurnId] } : {}),
             });
             if (!options?.resultTurnId || result.kind !== 'available') return;
             await scheduleResultPreview(async () => {
@@ -14054,6 +14258,7 @@ class Sync {
           if (needsSnapshotLoad) {
               this.deferredForwardLoadingSessions.delete(sessionId);
               const prefetchedMainPage = !hasLoadedMessages && !externalSessionLink ? takeInitialPage?.() : undefined;
+              let fetchedSnapshotMainMessages: readonly Readonly<{ seq?: number }>[] = [];
               const fetchSnapshot = () => fetchAndApplyMessages({
                   sessionId,
                   prefetchedMainPage,
@@ -14072,6 +14277,9 @@ class Sync {
                       storage.getState().applyMessagesLoaded(sid);
                   },
                   onMessagesPage: (page) => {
+                      if (!prefetchedMainPage && page.messages.length > 0) {
+                          fetchedSnapshotMainMessages = page.messages;
+                      }
                       this.updateSessionMessagesPaginationFromPage(sessionId, { scope: 'main' }, page, {
                           allowHasMoreInference: true, deferHistoryStartCoverage: true,
                       });
@@ -14086,6 +14294,18 @@ class Sync {
                   hasLoadedMessages ? this.withSessionCatchUpNewer(sessionId, fetchSnapshot) : fetchSnapshot(),
               );
               if (!pageOptions.isCurrent()) return;
+              if (!prefetchedMainPage && fetchedSnapshotMainMessages.length > 0 && this.targetedOnlyTurnsSessionIds.has(sessionId)) {
+                  await this.fetchAndMergeSessionTurnsForMessages({
+                      sessionId,
+                      serverId: read.serverId,
+                      expectedEncryptionMode: sessionEncryptionMode,
+                      messages: fetchedSnapshotMainMessages,
+                      request: requestMessages,
+                      isCurrent: () => read.isSessionKnown(sessionId) && pageOptions.isCurrent(),
+                  });
+                  if (!pageOptions.isCurrent()) return;
+                  this.targetedOnlyTurnsSessionIds.delete(sessionId);
+              }
               storage.getState().setSessionTranscriptLoadIssue(sessionId, null);
               return;
           }
@@ -15116,6 +15336,20 @@ class Sync {
                       { allowHasMoreInference: true },
                   );
 
+                  if (params.scope === 'main') {
+                      await this.fetchAndMergeSessionTurnsForMessages({
+                          sessionId: params.sessionId,
+                          serverId: read.serverId,
+                          expectedEncryptionMode: sessionEncryptionMode,
+                          messages: result.page.messages,
+                          request: read.request,
+                          isCurrent: () => read.isSessionKnown(params.sessionId) && pageOptions.isCurrent(),
+                      });
+                      if (!read.isSessionKnown(params.sessionId) || !pageOptions.isCurrent()) {
+                          return { loaded: 0, hasMore: knownHasMore ?? true, status: 'not_ready' };
+                      }
+                  }
+
                   if (tailDiscontinuity !== null) {
                       const nextDiscontinuity = this.advanceSessionTailDiscontinuityFromOlderPage(
                           params.sessionId, tailDiscontinuity, result.page,
@@ -15210,6 +15444,19 @@ class Sync {
               });
               if (!isCurrent()) {
                   return { loaded: 0, hasMore: true, status: 'not_ready' };
+              }
+              if (result.page.messages.length > 0) {
+                  await this.fetchAndMergeSessionTurnsForMessages({
+                      sessionId: normalizedSessionId,
+                      serverId: authority.scope.serverId,
+                      expectedEncryptionMode: session?.encryptionMode === 'plain' ? 'plain' : 'e2ee',
+                      messages: result.page.messages,
+                      request: (path) => authority.request(path, { method: 'GET' }),
+                      isCurrent,
+                  });
+                  if (!isCurrent()) {
+                      return { loaded: 0, hasMore: true, status: 'not_ready' };
+                  }
               }
               const hasMore = this.sessionMessagesHasMoreOlderByKey.get(pagingKey)
                   ?? result.page.hasMore === true;

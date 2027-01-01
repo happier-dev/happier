@@ -19,6 +19,7 @@ type ActiveSessionPartsDemand = Readonly<{
     ownerMetadataOnly: boolean;
     decisionHistory: boolean;
     includeTurns: boolean;
+    turnIds: ReadonlySet<string> | null;
     includeMessages: boolean;
     initialTranscript: 'main' | null;
     latestMessageOnly: true | null;
@@ -35,11 +36,29 @@ type ActiveReadScope = object | string;
 // superset read (e.g. snapshot+turns+initialTranscript) for the same Account & Session.
 const activeSessionPartsByScope = new Map<ActiveReadScope, Map<string, Map<string, Set<ActiveSessionPartsDemand>>>>();
 
+function normalizeBatchTurnIds(turnIds?: readonly string[]): string[] | undefined {
+    if (!turnIds || turnIds.length === 0) return undefined;
+    const unique = [...new Set(turnIds.map(id => id.trim()).filter(Boolean))].sort();
+    return unique.length > 0 ? unique : undefined;
+}
+
 function isDemandSatisfiedBy(candidate: ActiveSessionPartsDemand, demand: ActiveSessionPartsDemand): boolean {
     if (demand.includeSnapshot && !candidate.includeSnapshot) return false;
     if (demand.includeSnapshot && !demand.ownerMetadataOnly && candidate.ownerMetadataOnly) return false;
     if (candidate.decisionHistory !== demand.decisionHistory) return false;
-    if (demand.includeTurns && !candidate.includeTurns) return false;
+    if (demand.includeTurns) {
+        if (!candidate.includeTurns) return false;
+        const candidateHasAllTurns = candidate.initialTranscript === null && candidate.turnIds === null;
+        if (!candidateHasAllTurns) {
+            if (demand.initialTranscript === null && demand.turnIds === null) return false;
+            if (demand.turnIds !== null) {
+                if (!candidate.turnIds) return false;
+                for (const id of demand.turnIds) {
+                    if (!candidate.turnIds.has(id)) return false;
+                }
+            }
+        }
+    }
     if (demand.initialTranscript !== null && candidate.initialTranscript !== demand.initialTranscript) return false;
     if (demand.includeMessages) {
         if (!candidate.includeMessages) return false;
@@ -128,6 +147,7 @@ export type SessionPartsReadOptions = Readonly<{
     ownerMetadataOnly?: true;
     decisionHistory?: true;
     includeTurns?: boolean;
+    turnIds?: readonly string[];
     includeMessages: boolean;
     latestMessageOnly?: true;
     messageAfterSeqBySessionId?: ReadonlyMap<string, number>;
@@ -155,8 +175,10 @@ export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 's
     };
     assertCurrent();
     const frontiers = params.messageAfterSeqBySessionId;
+    const normalizedTurnIds = normalizeBatchTurnIds(params.turnIds);
     const demand = SessionReadBatchRequestV1Schema.parse({ sessionIds: [], includeSnapshot: params.includeSnapshot,
         includeMessages: params.includeMessages, includeTurns: params.includeTurns,
+        ...(normalizedTurnIds ? { turnIds: normalizedTurnIds } : {}),
         ...(params.latestMessageOnly && { latestMessageOnly: params.latestMessageOnly }),
         ...(frontiers && { messageAfterSeqs: [] }),
         accessProjectionVersion: params.accessProjectionVersion, underSessionId: params.underSessionId });
@@ -172,7 +194,7 @@ export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 's
         : ownerMetadataOnly ? `/v2/sessions/read-batch?projection=${SESSION_READ_BATCH_OWNER_METADATA_PROJECTION}`
         : '/v2/sessions/read-batch';
     const frontiersKey = frontiers ? JSON.stringify([...frontiers.entries()].sort()) : null;
-    const groupKey = JSON.stringify([transportKey ?? null, params.includeSnapshot, includeTurns, params.includeMessages,
+    const groupKey = JSON.stringify([transportKey ?? null, params.includeSnapshot, includeTurns, normalizedTurnIds ?? null, params.includeMessages,
         params.accessProjectionVersion ?? null, params.retry ?? null, params.underSessionId ?? null, params.initialTranscript ?? null,
         params.latestMessageOnly ?? null, frontiers ? [...frontiers.entries()].sort() : null, ownerMetadataOnly, decisionHistory]);
     const compatibilityKey = JSON.stringify([transportKey ?? null, params.accessProjectionVersion ?? null,
@@ -253,6 +275,7 @@ export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 's
         ownerMetadataOnly,
         decisionHistory,
         includeTurns,
+        turnIds: normalizedTurnIds ? new Set(normalizedTurnIds) : null,
         includeMessages: params.includeMessages,
         initialTranscript: params.initialTranscript ?? null,
         latestMessageOnly: params.latestMessageOnly ?? null,

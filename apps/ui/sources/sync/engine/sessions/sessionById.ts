@@ -86,7 +86,8 @@ import { admitOpenedSessionListDisplayMetadata, admitOpenedSessionListAgentState
 import type { AgentStateOpenResult, SessionEncryption as SessionContentEncryption } from '@/sync/encryption/sessionEncryption';
 import { parsePlainSessionAgentStateResult } from './parsePlainSessionPayload';
 import { SessionDisplayProjectionV1Schema } from '@happier-dev/protocol/sessions';
-import { readSessionByIdHttp, type SessionByIdHttpRead } from './sessionByIdHttp';
+import { readSessionByIdHttp, type SessionByIdHttpRead, type SessionTurnsQueryParams } from './sessionByIdHttp';
+import { mergeSessionTurnsProjection } from '@/sync/domains/session/sessionTurnsMerge';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import type { ScopedBatchResolutionContext } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 
@@ -317,6 +318,7 @@ async function fetchSessionTurnsProjection(params: Readonly<{
   signal?: AbortSignal;
   log: { log: (message: string) => void };
   prefetched?: SessionByIdPrefetchedRead;
+  turnsQuery?: SessionTurnsQueryParams;
   required: boolean;
 }>): Promise<SessionTurnsProjectionV1 | null> {
   let status: number;
@@ -482,6 +484,7 @@ type SessionByIdReadParams = Readonly<{
   log: { log: (message: string) => void };
   timeoutMs?: number;
   includeTurnsProjection?: boolean | 'required';
+  turnIds?: readonly string[];
   initialTranscript?: 'main';
   includeMetadataTupleMutationSnapshot?: boolean;
   /** Capturing a maintenance tuple must not bypass shared ordinary reads. */
@@ -560,6 +563,12 @@ async function fetchAndApplySessionByIdWithHistory(
       : {}),
   });
 
+  const normalizedRequestedTurnIds = (() => {
+    if (!params.turnIds || params.turnIds.length === 0) return undefined;
+    const unique = [...new Set(params.turnIds.map(id => id.trim()).filter(Boolean))];
+    return unique.length > 0 ? unique : undefined;
+  })();
+  const turnsAreWindowed = params.initialTranscript === 'main' || normalizedRequestedTurnIds !== undefined;
   let responseOk = false;
   let responseStatus = 0;
   let body: unknown = null;
@@ -579,6 +588,7 @@ async function fetchAndApplySessionByIdWithHistory(
       readTransport: params.readTransport,
       projection: params.readTransport && (params.contentDemand === undefined || params.contentDemand === 'session')
         && params.includeTurnsProjection !== false ? 'snapshot' : 'detail',
+      ...(normalizedRequestedTurnIds ? { turnsQuery: { turnIds: normalizedRequestedTurnIds } } : {}),
       initialTranscript: params.initialTranscript,
       signal: params.signal,
       fresh: params.fresh ?? params.includeMetadataTupleMutationSnapshot === true,
@@ -1173,7 +1183,7 @@ async function fetchAndApplySessionByIdWithHistory(
 
   const accessLevel = access?.level;
   const normalizedAccessLevel = accessLevel === 'view' || accessLevel === 'edit' || accessLevel === 'admin' ? accessLevel : undefined;
-  const sessionTurns = params.includeTurnsProjection === false
+  let fetchedSessionTurns = params.includeTurnsProjection === false
     ? null
     : await fetchSessionTurnsProjection({
       sessionId,
@@ -1184,11 +1194,51 @@ async function fetchAndApplySessionByIdWithHistory(
       signal: params.signal,
       log: params.log,
       prefetched: params.prefetched ?? (acquiredTurns ? { detail: { status: responseStatus, body }, turns: acquiredTurns } : undefined),
+      ...(normalizedRequestedTurnIds ? { turnsQuery: { turnIds: normalizedRequestedTurnIds } } : {}),
       required: params.includeTurnsProjection === 'required',
     });
   if (!isHydrationCurrent()) return staleResult();
+  const existingForTurns = params.getExistingSession?.(sessionId);
+  if (fetchedSessionTurns && turnsAreWindowed && agentState?.requests && typeof agentState.requests === 'object') {
+    const knownTurnIds = new Set<string>(fetchedSessionTurns.turns.map(turn => turn.turnId));
+    if (existingForTurns?.sessionTurns && existingForTurns.encryptionMode === encryptionMode) {
+      for (const turn of existingForTurns.sessionTurns.turns) knownTurnIds.add(turn.turnId);
+    }
+    const missingRequestTurnIds = new Set<string>();
+    for (const request of Object.values(agentState.requests)) {
+      const turnId = typeof request?.turnId === 'string' ? request.turnId.trim() : '';
+      if (turnId && !knownTurnIds.has(turnId)) missingRequestTurnIds.add(turnId);
+    }
+    if (missingRequestTurnIds.size > 0) {
+      const extraTurns = await fetchSessionTurnsProjection({
+        sessionId,
+        credentials: params.credentials,
+        request: params.request,
+        readTransport: params.readTransport,
+        serverId: params.serverId,
+        signal: params.signal,
+        log: params.log,
+        turnsQuery: { turnIds: [...missingRequestTurnIds] },
+        required: false,
+      });
+      if (!isHydrationCurrent()) return staleResult();
+      if (extraTurns) {
+        fetchedSessionTurns = mergeSessionTurnsProjection(fetchedSessionTurns, extraTurns);
+      }
+    }
+  }
+  const latestExistingForTurns = params.getExistingSession?.(sessionId);
+  const sessionTurns = fetchedSessionTurns && turnsAreWindowed
+    && latestExistingForTurns?.sessionTurns && latestExistingForTurns.encryptionMode === encryptionMode
+    ? mergeSessionTurnsProjection(latestExistingForTurns.sessionTurns, fetchedSessionTurns)
+    : fetchedSessionTurns;
   const rollbackEligibleTurnStarts = sessionTurns
-    ? listRollbackEligibleTurnStarts(sessionTurns)
+    ? turnsAreWindowed
+      ? [...new Set<number>([
+          ...(Array.isArray(row.rollbackEligibleTurnStarts) ? row.rollbackEligibleTurnStarts : []),
+          ...listRollbackEligibleTurnStarts(fetchedSessionTurns ?? sessionTurns),
+        ])].sort((left, right) => left - right)
+      : listRollbackEligibleTurnStarts(sessionTurns)
     : undefined;
   // Display is optional retained data. A malformed sidecar cannot invalidate an
   // otherwise readable exact snapshot or become a purported current writer input.

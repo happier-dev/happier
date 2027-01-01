@@ -621,6 +621,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     timeoutMs?: number;
     signal?: AbortSignal;
     includeTurnsProjection?: boolean | 'required';
+    turnIds?: readonly string[];
     initialTranscript?: 'main';
     fresh?: boolean;
     scheduleSessionOpening?: Parameters<typeof fetchAndApplySessionById>[0]['scheduleSessionOpening'];
@@ -662,7 +663,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
             getCurrentSessionListRenderable: params.getCurrentSessionListRenderable,
             log: params.log, timeoutMs: params.timeoutMs,
             signal: params.signal,
-            includeTurnsProjection: params.includeTurnsProjection, isCurrent: params.isCurrent,
+            includeTurnsProjection: params.includeTurnsProjection, turnIds: params.turnIds, isCurrent: params.isCurrent,
             onSessionObservation: params.onSessionObservation,
             accessProjectionVersion: 1,
         });
@@ -738,6 +739,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
             log: params.log,
             timeoutMs: params.timeoutMs,
             includeTurnsProjection: params.includeTurnsProjection,
+            turnIds: params.turnIds,
             initialTranscript: params.initialTranscript,
             includeMetadataTupleMutationSnapshot:
                 params.includeMetadataTupleMutationSnapshot
@@ -826,6 +828,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
         log: params.log,
         timeoutMs: params.timeoutMs,
         includeTurnsProjection: params.includeTurnsProjection,
+        turnIds: params.turnIds,
         includeMetadataTupleMutationSnapshot:
             params.includeMetadataTupleMutationSnapshot
             ?? ((params.contentDemand === undefined || params.contentDemand === 'session')

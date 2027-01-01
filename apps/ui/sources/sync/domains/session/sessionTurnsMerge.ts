@@ -68,7 +68,9 @@ export function mergeSessionTurnsProjection(
 export function collectSessionTurnsDeltaQuery(
   session: Pick<Session, 'latestTurnId' | 'agentState' | 'sessionTurns'>,
 ): Readonly<{ updatedAfter: number; turnIds: readonly string[] }> {
-  let updatedAfter = 0;
+  let updatedAfter = typeof session.sessionTurns?.updatedAt === 'number' && Number.isFinite(session.sessionTurns.updatedAt) && session.sessionTurns.updatedAt > 0
+    ? Math.trunc(session.sessionTurns.updatedAt)
+    : 0;
   const turnIds = new Set<string>();
   const latestTurnId = typeof session.latestTurnId === 'string' ? session.latestTurnId.trim() : '';
   if (latestTurnId) turnIds.add(latestTurnId);
