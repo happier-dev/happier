@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it } from 'vitest';
-import { TaskResourcesListResponseV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { INTERNAL_TASK_READ_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { TaskResourcesListResponseV1Schema, type InternalTaskStartAdmissionV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
@@ -32,7 +33,6 @@ const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harne
 const { registerCurrentUiContextActionPort } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
 const { createCurrentUiContextVoiceToolPort } = await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
 const { SessionWorkSourcesProvider } = await import('./sessionWorkSources');
-const { WorkStopsProvider } = await import('./workStops');
 const { readWorkPieceKey } = await import('./workPieces');
 const { useWorkPieceVerbs } = await import('./useWorkPieceVerbs');
 const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
@@ -82,15 +82,17 @@ it.each(['managed', 'without a lead', 'refused', 'retry'] as const)('starts a Ta
         storage: { account: { collection: ({ id }: { id: string }) =>
             id === CORPUS_SESSION_LINKS_COLLECTION_ID ? collections.sessionLinks
                 : id === CORPUS_SOURCE_INSTANCES_COLLECTION_ID ? collections.sourceInstances : collections.userMarks } },
-        actions: { async execute(id: unknown, input: unknown) {
-            switch (testkitTriageActionId(id)) {
+        actions: { async execute(id: unknown, input: unknown, options?: { admittedTaskStart?: InternalTaskStartAdmissionV1 }) {
+            const actionId = testkitTriageActionId(id);
+            switch (actionId) {
                 case TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1:
                     return { v: 1, availability: 'parsed', revision: 'r1', actions: [{ ...fix, target: {
                         kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Work on it and commit.', delivery: 'compose',
                     } }] };
-                case 'tasks.internal.transition':
-                    return executeInternalTaskAction({ actionId: 'tasks.internal.transition', input, scope: lifetime.scope,
-                        port: storage, requireCurrent() {}, createId: () => 'unused' });
+                case INTERNAL_TASK_READ_ACTION_ID_V1:
+                case INTERNAL_TASK_TRANSITION_ACTION_ID_V1:
+                    return executeInternalTaskAction({ actionId, input, scope: lifetime.scope,
+                        port: storage, requireCurrent() {}, createId: () => 'unused', admittedTaskStart: options?.admittedTaskStart });
                 case 'session.spawn_new': {
                     const request = SessionSpawnNewMachineActionInputV2Schema.parse(input);
                     if (!request.creationKey) throw new Error('Expected the birth key');
@@ -142,8 +144,9 @@ it.each(['managed', 'without a lead', 'refused', 'retry'] as const)('starts a Ta
     const address = { ownerAccountId: 'nora', taskId: 'codes' };
     const key = readWorkPieceKey({ kind: 'task', ...address });
     const piece = { key, title: 'Codes that run out', group: 'can_start', workerKeys: [] } as unknown as WorkPiece;
-    const sources = { taskItems: { sessionId: 'lead', scope: lifetime.scope, items: { linkedRefs: [], complete: true,
-        items: new Map([['codes', { title: piece.title, task: { address, state: 'unstarted', version: 3, readiness: { ready: true } } }]]) } } } as unknown as SessionWorkSources;
+    const sources = { sessionId: 'lead', serverId, operationBinding: lifetime,
+        taskItems: { sessionId: 'lead', scope: lifetime.scope, items: { linkedRefs: [], complete: true,
+            items: new Map([['codes', { title: piece.title, task: { address, state: 'unstarted', version: 3, readiness: { ready: true } } }]]) } } } as unknown as SessionWorkSources;
     const to = {
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         machineId: 'studio', directory: '/work/shop',
@@ -161,9 +164,7 @@ it.each(['managed', 'without a lead', 'refused', 'retry'] as const)('starts a Ta
     }
     try {
         if (manager) {
-            await renderScreen(<SessionWorkSourcesProvider value={sources}>
-                <WorkStopsProvider sessionId={manager.sessionId} binding={lifetime} rows={new Map()}><Bar /></WorkStopsProvider>
-            </SessionWorkSourcesProvider>);
+            await renderScreen(<SessionWorkSourcesProvider value={sources}><Bar /></SessionWorkSourcesProvider>);
             await act(async () => { await verbs.give(to); });
         } else {
             // The Work screen requires its lead's binding. A generic Task start supplies its own Account scope.
