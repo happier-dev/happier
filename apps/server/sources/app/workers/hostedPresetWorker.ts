@@ -1898,6 +1898,8 @@ export function startHostedPresetWorker(options: Readonly<{
     const inventoryEnabled = options.serverRole === 'all' || options.serverRole === 'worker';
     let inventoryNextAt = inventoryEnabled ? 0 : Number.POSITIVE_INFINITY;
     let inventoryPass: Promise<void> | null = null;
+    let rentalPass: Promise<void> | null = null;
+    let pendingRentalScope = { full: false, runIds: new Set<string>(), machineIds: new Set<string>() };
     const hearingSince = Date.now();
     const provisionSandbox = options.provisionSandbox ?? createHostedPresetSandboxProvisioner({ env: process.env, fetch: options.fetch });
     const onReadyPlacement = options.onReadyPlacement ?? prepareHostedRestrictedWorkflowReadyGrant;
@@ -2935,6 +2937,25 @@ export function startHostedPresetWorker(options: Readonly<{
         if (!row.enrolledMachineId) await fillPoolAfter(row, signal);
     }
 
+    function startRentalPass(homeId: string): void {
+        if (rentalPass || controller.signal.aborted) return;
+        const { full, runIds, machineIds } = pendingRentalScope;
+        if (!full && runIds.size === 0 && machineIds.size === 0) return;
+        pendingRentalScope = { full: false, runIds: new Set(), machineIds: new Set() };
+        rentalPass = sweepHomeBrokerRentalLeases({
+            homeId, signal: controller.signal, now: clockNow(), hearingSince, retryDelayMs: recoveryDelayMs,
+            onSlotFreed: wakeForFreedSlot, onError, readRunEnds: readBrokerComputersOfEndedRuns,
+            ...(full ? {} : { scope: { runIds: [...runIds], machineIds: [...machineIds] } }),
+        }).then(considerLifecycleAt, error => {
+            onError(error);
+            considerLifecycleAt(Date.now() + recoveryDelayMs);
+        }).finally(() => {
+            rentalPass = null;
+            startRentalPass(homeId);
+            scheduleRecovery();
+        });
+    }
+
     async function drain(): Promise<void> {
         const homeId = await readCurrentServerIdentityId(process.env);
         if (controller.signal.aborted) return;
@@ -3039,12 +3060,15 @@ export function startHostedPresetWorker(options: Readonly<{
             for (const tryAt of await Promise.all(stoppedOrphanIds.map(id => reap(id)))) considerLifecycleAt(tryAt);
             if (machineIds.size > 0) considerLifecycleAt(await sweep([...machineIds]));
         }
-        if (scanLifecycle || stoppedIds.length > 0 || machineIds.size > 0) {
-            considerLifecycleAt(await sweepHomeBrokerRentalLeases({ homeId, signal: controller.signal,
-                now: clockNow(), hearingSince, retryDelayMs: recoveryDelayMs, onSlotFreed: wakeForFreedSlot, onError,
-                readRunEnds: readBrokerComputersOfEndedRuns,
-                ...(scanLifecycle ? {} : { scope: { runIds: stoppedIds, machineIds: [...machineIds] } }) }));
+        if (scanLifecycle) {
+            pendingRentalScope.full = true;
+            pendingRentalScope.runIds.clear();
+            pendingRentalScope.machineIds.clear();
+        } else if (!pendingRentalScope.full) {
+            for (const id of stoppedIds) pendingRentalScope.runIds.add(id);
+            for (const id of machineIds) pendingRentalScope.machineIds.add(id);
         }
+        startRentalPass(homeId);
         if (scanLifecycle || machineIds.size > 0) {
             const now = Date.now();
             const resets = await inReadSnapshot(tx => readHomeUsageLimitResetsInTx(tx, { homeId, after: resetsStartedUntil,
@@ -3055,7 +3079,7 @@ export function startHostedPresetWorker(options: Readonly<{
             for (const reset of resets) if (!due.includes(reset)) considerLifecycleAt(reset.resetAt);
             await startSleeping(due.map(({ row }) => ({ row, targets: [] })), async ids => considerLifecycleAt(await sweep(ids)));
         }
-        // After the sweep, so work accepted while a computer was being stopped finds it stopped and starts it again.
+        // After the hosted machine sweep, so work accepted while it was stopping finds it stopped.
         // Only new work asks: a computer that never takes its work isn't stopped and started for ever.
         const { recover, machineIds: acceptedWork } = pendingAcceptedWork;
         // Work for a computer that is being stopped or started is read again when that is done.
@@ -3125,8 +3149,8 @@ export function startHostedPresetWorker(options: Readonly<{
     }
 
     async function settled(): Promise<void> {
-        while (active || inventoryPass || jobs.size > 0 || powering.size > 0) {
-            await Promise.all([active, inventoryPass, ...Array.from(jobs.values(), job => job.completion), ...powering.values()]);
+        while (active || inventoryPass || rentalPass || jobs.size > 0 || powering.size > 0) {
+            await Promise.all([active, inventoryPass, rentalPass, ...Array.from(jobs.values(), job => job.completion), ...powering.values()]);
         }
     }
 
