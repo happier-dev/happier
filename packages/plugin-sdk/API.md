@@ -3238,7 +3238,17 @@
 | `./protocol` | `HostedDataViewDeliveryBindingV1ProtocolSchema` | value | any |
 | `./protocol` | `HostedDataViewPublishInputV1ProtocolSchema` | value | any |
 | `./protocol` | `INTERNAL_TASK_SOURCE_V1` | value | any |
+| `./protocol` | `InternalTaskBaseUnavailableV1` | type | any |
+| `./protocol` | `InternalTaskBaseUnavailableV1ProtocolSchema` | value | any |
 | `./protocol` | `InternalTaskGraphPreviewV1ProtocolSchema` | value | any |
+| `./protocol` | `InternalTaskStartAdmissionV1` | type | any |
+| `./protocol` | `InternalTaskStartAdmissionV1ProtocolSchema` | value | any |
+| `./protocol` | `InternalTaskStartBaseV1` | type | any |
+| `./protocol` | `InternalTaskStartBaseV1ProtocolSchema` | value | any |
+| `./protocol` | `InternalTaskStartChoiceV1` | type | any |
+| `./protocol` | `InternalTaskStartChoiceV1ProtocolSchema` | value | any |
+| `./protocol` | `InternalTaskStartReadInputV1` | type | any |
+| `./protocol` | `InternalTaskStartTransitionInputV1` | type | any |
 | `./protocol` | `LaunchProfileCheckoutPreferenceV1` | type | any |
 | `./protocol` | `LaunchProfilePlacementPreferenceV1` | type | any |
 | `./protocol` | `MAX_CONVERSATION_CHANNEL_RELATION_ID_ASCII_BYTES` | value | any |
@@ -3461,6 +3471,7 @@
 | `./protocol` | `hasCompleteTodoMembershipV1` | value | any |
 | `./protocol` | `hasTodoEarlierWorkV1` | value | any |
 | `./protocol` | `internalTaskAddressFromRefV1` | value | any |
+| `./protocol` | `internalTaskBaseUnavailableV1` | value | any |
 | `./protocol` | `internalTaskLocalRefV1` | value | any |
 | `./protocol` | `internalTaskOwnerAccountIdV1` | value | any |
 | `./protocol` | `isDiscussionTaskChangeRequestV1` | value | any |
@@ -4378,6 +4389,7 @@
 | `./sessions` | `openSessionInputAuthoringV1` | value | any |
 | `./sessions` | `openSessionInputDestinationV1` | value | any |
 | `./sessions` | `parseSpecialCommand` | value | any |
+| `./sessions` | `prepareSessionStartV1` | value | any |
 | `./sessions` | `projectProviderSessionFailureCause` | value | daemon |
 | `./sessions` | `projectSessionInputLifecycleFailureV1` | value | any |
 | `./sessions` | `projectSessionInputSpawnFailureV1` | value | any |
