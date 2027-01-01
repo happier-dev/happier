@@ -1699,16 +1699,25 @@ it.each([false, true])('publishes and dispatches real detail controls from a res
     const published: (PluginUiContextEnrichmentV1 | null)[] = [];
     let aggregateReads = 0;
     const page = await mountShell({ resource: true, localNavigation, automaticDemandOnly: true, tabbedDetail: true,
-        sourcePanelProbe: true, linkedSessionCount: MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1 + 1, activeSurface: true,
+        sourcePanelProbe: true, linkedSessionCount: 2, activeSurface: true,
+        onHarness: ({ collections: { sessionLinks } }) => {
+            // The Collection boundary supplies two short pages with its real cursor.
+            // Separate cases exercise the full linked-Session page size.
+            const query = sessionLinks.query;
+            vi.spyOn(sessionLinks, 'query').mockImplementation(request =>
+                query(request.index === 'by-entry' ? { ...request, limit: 1 } : request));
+        },
         onAggregateRead: () => { aggregateReads += 1; },
         publishCurrentUiContext: context => { published.push(context); } });
     // The kind's tab row stands while the entry reads (F10); the source body mounts once its read lands.
     await vi.waitFor(async () => { await expect(page.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined(); });
     const commands = published.at(-1)?.commands;
     expect(commands?.length).toBeGreaterThan(0);
-    const find = (kind: string) => commands?.find(command => command.command.kind === 'executeAction'
-        && TriageMountedUiInputV1Schema.safeParse(command.command.input).success
-        && TriageMountedUiInputV1Schema.parse(command.command.input).operation.kind === kind);
+    const find = (kind: string) => commands?.find(command => {
+        if (command.command.kind !== 'executeAction') return false;
+        const parsed = TriageMountedUiInputV1Schema.safeParse(command.command.input);
+        return parsed.success && parsed.data.operation.kind === kind;
+    });
     const tab = find('selectDetailTab');
     const session = find('selectLinkedSession');
     const source = find('loadMoreSourceItems');
@@ -1733,8 +1742,10 @@ it.each([false, true])('publishes and dispatches real detail controls from a res
     await expect(page.getByRole('tab', { name: 'Files', state: { selected: true } })).resolves.toBeDefined();
     await invoke(session);
     await expect(page.getByRole('tab', { name: 'Session', state: { selected: true } })).resolves.toBeDefined();
+    const bothLinks = { linkedSessionIds: expect.arrayContaining(['session-linked-001', 'session-linked-002']) };
+    expect(published.at(-1)?.detail).not.toMatchObject(bothLinks);
     await invoke(moreSessions);
-    expect(published.at(-1)?.detail).toMatchObject({ linkedSessionIds: expect.arrayContaining(['session-linked-201']) });
+    expect(published.at(-1)?.detail).toMatchObject(bothLinks);
     expect(aggregateReads).toBe(0);
 });
 
