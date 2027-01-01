@@ -121,7 +121,7 @@ function Large({ open, edition, serverId }: Readonly<{ open: Read; edition: Edit
         onPress={() => router.push(artifactViewRoute(edition.artifactId, { serverId, bodyVersion: edition.bodyVersion }))}
         style={[styles.large, drawn && shape >= 1 ? styles.flat : { width: drawn ? Math.min(LARGE_WIDTH, Math.max(shape, 9 / 20) * LARGE_HEIGHT) : LARGE_WIDTH }]}>
         {drawn ? <ReturnedPicture picture={picture} /> : <View style={[styles.frame, styles.paper, { borderColor: theme.colors.border.default }]}>
-            {picture === null ? <View style={styles.empty}><Icon name="file-text" size={24} color={theme.colors.text.tertiary} /></View> : <DrawnWords picture={picture} />}
+            {picture?.kind === 'words' ? <DrawnWords picture={picture} /> : <View style={styles.empty}><Icon name="file-text" size={24} color={theme.colors.text.tertiary} /></View>}
         </View>}
     </Pressable>;
 }
