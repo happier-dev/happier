@@ -698,7 +698,7 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
     const savedPlainAccount = [
         // A Plain Account keeps its registered generated key as historical custody.
         { token: 'account-token', secret: expect.any(String), custody: 'historical' },
-        { target: { serverId: 'server-a', serverUrl: 'https://relay.example.test' }, signInMethodId: 'key_challenge' },
+        { target: { serverId: 'server-a', serverUrl: 'https://relay.example.test' }, signInMethodId: 'key_challenge', reviewedCredentials: null },
     ] as const;
 
     it('creates an anonymous account from the desktop Welcome workflow', async () => {
