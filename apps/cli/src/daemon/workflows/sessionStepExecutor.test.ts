@@ -3577,11 +3577,12 @@ describe('workflow Session step executor', () => {
         origin: { kind: 'run_step', runId: 'run-1' }, workDepth: 3 }),
       sessionInput: {
         enqueue,
-        observe: async ({ sessionId, localId, deadlineMs, onInputMaterialized }) => {
+        observe: async ({ sessionId, localId, snapshotAtMs, onInputMaterialized }) => {
           const waiting = queue.findIndex(row => row.localId === localId);
           if (waiting > 0 || queue[waiting]?.deliveryState === 'blocked') return { ok: true, sessionId, localId, result: { kind: 'pending' } };
           await onInputMaterialized?.(1);
-          if (deadlineMs !== undefined) return { ok: true, sessionId, localId, result: { kind: 'pending' } };
+          // A look at where the earlier prompt stands runs nothing.
+          if (snapshotAtMs !== undefined) return { ok: true, sessionId, localId, result: { kind: 'pending' } };
           ran.push(localId);
           return { ok: true, sessionId, localId, result: { kind: 'final_text', text: 'done' } };
         },
