@@ -224,9 +224,12 @@ safeAppendJsonl(logPath, {
   pid: process.pid,
   ts: Date.now(),
   cwd: process.cwd(),
-  // The MCP driver reads its Session transport in the vendor process. Keep
-  // launch arguments and any advertised relay configuration out of its log.
-  argv: usesPrivateMcpConfig ? [] : argv,
+  // The MCP driver reads its Session transport in the vendor process. Keep its
+  // relay configuration out of the log; the chosen model and permission are safe to show.
+  argv: usesPrivateMcpConfig ? ['--model', '--permission-mode'].flatMap((name) => {
+    const value = findArgValue(argv, name);
+    return value ? [name, value] : [];
+  }) : argv,
   claudeConfigDir: resolveClaudeConfigDir(),
   // A file-backed configuration can contain credentials. The invocation observer only needs its server names.
   ...(recordsMcpServerNames ? { mcpServerNames: Object.keys(mergedMcpServers) }
