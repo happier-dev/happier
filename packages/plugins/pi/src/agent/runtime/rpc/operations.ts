@@ -2599,7 +2599,9 @@ async function createPiConversationRuntimeOperations(
     const state = await rpc.send({ type: 'get_state' }).then(response => response.data, () => undefined);
     return isRecord(state) && isRecord(state.model) ? state.model : undefined;
   }
-  const activeInputBinding = params.nativeTerminal ? params.activeInput?.bind({
+  const activeInput = params.nativeTerminal ? params.activeInput : undefined;
+  const canSteer = () => terminalBridge === null || isTerminalConnected();
+  const activeInputBinding = activeInput?.bind({
     isTurnInFlight: operations.hasActiveInput,
     async waitForInputReady() {
       if (transition) await transition;
@@ -2616,13 +2618,49 @@ async function createPiConversationRuntimeOperations(
         await bridge.retirement;
       }
     },
-    canSteer: () => terminalBridge === null || isTerminalConnected(),
+    canSteer,
     canInterruptForPendingInput: () => terminalBridge === null,
     onPromptQueued() {},
     applyPermissionIntentDuringTurn: () => ({ status: 'unsupported', reason: 'pi_permission_change_requires_restart' }),
     clearTerminalComposer: () => ({ ok: false, status: 'unsupported' }),
     interruptPendingInputAndRun: () => ({ ok: false, status: 'unsupported' }),
-  }) : undefined;
+  });
+  let publishedSteerAvailable: boolean | undefined;
+  const publishSteerAvailability = (turnInFlight: boolean): void => {
+    if (!activeInput) return;
+    const steerAvailable = turnInFlight && canSteer();
+    if (publishedSteerAvailable === steerAvailable) return;
+    try {
+      activeInput.publishStatus({
+        steerAvailable,
+        steerUnavailableReason: steerAvailable ? null : 'turn_settling',
+        stateUpdatedAtMs: Date.now(),
+        terminalComposerDraftPresent: false,
+        terminalComposerClearSupported: false,
+        inFlightConfigurationApplySupported: false,
+        pendingInputInterruptAndRunLocalId: null,
+        pendingInputInterruptAndRunStateAt: null,
+      });
+      publishedSteerAvailable = steerAvailable;
+    } catch {
+      // The session host can retire this publication scope before Pi finishes.
+      params.logger.debug('Pi active-input status publication unavailable');
+    }
+  };
+  publishSteerAvailability(operations.hasActiveInput());
+  const unsubscribeSteerAvailability = activeInput && operations.subscribeRuntimeEvents(event => {
+    switch (event.kind) {
+      case 'turn-start':
+        publishSteerAvailability(true);
+        break;
+      case 'turn-complete':
+      case 'turn-cancelled':
+      case 'turn-failed':
+      case 'runtime-ended':
+        publishSteerAvailability(false);
+        break;
+    }
+  }, false);
   const runtime = createPiConversationRuntime({
     operations,
     ...(params.nativeTerminal ? { prepareRemoteInput, publishTerminalWriterNotice, isTerminalConnected } : {}),
@@ -2648,6 +2686,7 @@ async function createPiConversationRuntimeOperations(
     resumeProviderSessionId: readString(params.resumeProviderSessionId),
     clearSubscribers: () => {
       activeMcpCalls.clear();
+      unsubscribeSteerAvailability?.();
       activeInputBinding?.dispose();
       modelsBinding?.dispose();
       modelsBinding = null;

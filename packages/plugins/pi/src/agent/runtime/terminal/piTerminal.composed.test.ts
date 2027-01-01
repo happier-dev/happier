@@ -130,6 +130,7 @@ it.skipIf(process.platform === 'win32').each([
     const children: ChildProcessWithoutNullStreams[] = [];
     let runtime: Awaited<ReturnType<typeof createPiRuntimeOperations>> | undefined;
     let activeInput: AgentSessionActiveInputBinding | undefined;
+    const steerAvailability: boolean[] = [];
     function waitForInputReady() {
       if (!activeInput?.waitForInputReady) throw new Error('Pi did not bind host input readiness');
       return activeInput.waitForInputReady();
@@ -150,7 +151,7 @@ it.skipIf(process.platform === 'win32').each([
             activeInput = binding;
             return { dispose() { activeInput = undefined; } };
           },
-          publishStatus() {},
+          publishStatus(status) { steerAvailability.push(status.steerAvailable); },
         },
         cwd: home, env, sessionId: 'happier-pi-terminal-test', eagerStart: true, nativeTerminal: true,
         async publishTerminalWriterNotice(message) { notices.push(message); },
@@ -290,6 +291,7 @@ it.skipIf(process.platform === 'win32').each([
       await vi.waitFor(() => expect(prompts.at(-1)).toBe('Resumed terminal turn'), { timeout: 8_000 });
       await vi.waitFor(() => expect(activeInput?.isTurnInFlight()).toBe(true));
       expect(activeInput?.canSteer()).toBe(true);
+      expect(steerAvailability.slice(-2)).toEqual([false, true]);
       let busyReady = false;
       const afterFourthAnswer = waitForInputReady().then(() => { busyReady = true; });
       expect(await send('live-app-turn', 'App turn with terminal open')).toMatchObject({ status: 'rejected', retryable: true });
@@ -297,6 +299,7 @@ it.skipIf(process.platform === 'win32').each([
       expect(prompts).toHaveLength(4);
       releaseFourthAnswer();
       await afterFourthAnswer;
+      expect(steerAvailability.slice(-2)).toEqual([true, false]);
       await vi.waitFor(async () => expect(await readMessages()).toEqual([
         'First terminal turn', 'Answer 1', 'Terminal after bridge loss', 'Answer 2',
         'App turn', 'Answer 3', 'Resumed terminal turn', 'Answer 4',
@@ -338,6 +341,7 @@ it.skipIf(process.platform === 'win32').each([
         await vi.waitFor(() => expect(existsSync(commandProof), second.output()).toBe(true), { timeout: 8_000 });
         expect(prompts).toHaveLength(4);
         expect(activeInput?.isTurnInFlight()).toBe(false);
+      expect(steerAvailability.slice(-2)).toEqual([true, false]);
       }
       const appText = 'App turn with terminal open\u2028line separator\u2029paragraph separator';
       expect(await send('live-app-turn', appText)).toMatchObject({ status: 'admitted' });
@@ -358,6 +362,7 @@ it.skipIf(process.platform === 'win32').each([
       await vi.waitFor(async () => expect(await second.checkRemoteHandoff?.()).toEqual(refusal), { timeout: 8_000 });
       expect(snapshots.filter(event => event.kind === 'turn-failed')).toHaveLength(failureCount + 1);
       expect(activeInput?.isTurnInFlight()).toBe(false);
+      expect(steerAvailability.slice(-2)).toEqual([true, false]);
       expect(await send()).toMatchObject(rejectedInput);
       expect(notices).toEqual([refusal.message, refusal.message]);
       releaseSixthAnswer();
