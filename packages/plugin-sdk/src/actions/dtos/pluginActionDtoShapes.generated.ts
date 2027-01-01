@@ -7296,6 +7296,12 @@ export type ActionDtoShape_1a1796cb11dc186d = [
         publicHeaders: Record<string, string>;
     }
 ][0];
+export type ActionDtoShape_1a21b746dd20df84 = [
+    {
+        blockId: string;
+        remainingPieces: null | number;
+    }
+][0];
 export type ActionDtoShape_1a46041a8c2a6ae9 = [
     {
         url: string;
@@ -33451,6 +33457,9 @@ export type ActionDtoShape_7ad373cd8db159f2 = [
 ][0];
 export type ActionDtoShape_7af4ccc7a536382e = [
     ActionDtoShape_690f6bbf17783ae3 | ActionDtoShape_4004e11985b954ce
+][0];
+export type ActionDtoShape_7af8248193b55a8b = [
+    undefined | ActionDtoShape_1a21b746dd20df84[]
 ][0];
 export type ActionDtoShape_7afede0f7d5c02e9 = [
     {
