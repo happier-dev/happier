@@ -120,10 +120,10 @@ describe("the key of a Restricted Machine's row", () => {
       const running = await f.start();
       const other = await f.publishOtherKey();
       await running.reload();
-      expect(await running.call(other)).toMatchObject({ errorCode: 're_link_required' });
+      expect(await running.call(other)).toMatchObject({ errorCode: 'machine_key_unconfirmed' });
 
       const restarted = await f.start();
-      expect(await restarted.call(other)).toMatchObject({ errorCode: 're_link_required' });
+      expect(await restarted.call(other)).toMatchObject({ errorCode: 'machine_key_unconfirmed' });
     });
   });
 });
