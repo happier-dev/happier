@@ -172,6 +172,8 @@ tidy() { # folder list
 
 # Puts what the installation made beside the sources: as copies, because what is not a package may be written again. A place
 # keeps those that the next installation has with the same size and time. On 30 December 2026 each run wrote 190 MB here.
+# 130 of them were the database clients and the native addon. Those come as read-only links: what makes them puts a new file in
+# the place of the old one, except for query_compiler*. On 1 January 2027 the folders of 60 runs filled a disk.
 made_files() { # installed-files run names
   node -e '
     const fs = require("fs"), { dirname } = require("path"), [from, run, names] = process.argv.slice(1), list = run + "/.git/made";
@@ -189,10 +191,13 @@ made_files() { # installed-files run names
       const name = old.replace(/^\d+ \d+ /, "");
       if (line(name) === old) here.add(name); else fs.rmSync(run + "/" + name, { force: true });
     }
-    for (const [name, { atime, mtime }] of now) {
+    for (const [name, { atime, mtime, size, mode }] of now) {
       if (here.has(name)) continue;
       const to = run + "/" + name;
-      fs.mkdirSync(dirname(to), { recursive: true }); fs.copyFileSync(from + "/" + name, to, fs.constants.COPYFILE_FICLONE); fs.utimesSync(to, atime, mtime);
+      fs.mkdirSync(dirname(to), { recursive: true });
+      if (size > 1e6 && /^(apps\/server\/generated|packages\/iroh-native\/native)\/(?!.*query_compiler)/.test(name)) {
+        fs.chmodSync(from + "/" + name, mode & 0o555); fs.linkSync(from + "/" + name, to);
+      } else { fs.copyFileSync(from + "/" + name, to, fs.constants.COPYFILE_FICLONE); fs.utimesSync(to, atime, mtime); }
     }
     fs.mkdirSync(dirname(list), { recursive: true }); fs.writeFileSync(list, [...now.keys()].map(line).join("\n"));' "$@"
 }
