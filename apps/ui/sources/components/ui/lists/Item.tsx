@@ -2151,7 +2151,10 @@ function ItemRow(props: ItemProps & Readonly<{
                         {/* A no-break space: a leading plain space collapses at the start of its own text box. */}
                         {line == null ? String(columnTitleMeta) : `\u00A0· ${columnTitleMeta}`}
                     </Text>
-                ) : columnTitleMeta}
+                ) : <>
+                    {line == null ? null : <Text style={[styles.subtitle, subtitleSizeStyle, subtitleInkStyle]}>{'\u00A0·\u00A0'}</Text>}
+                    {columnTitleMeta}
+                </>}
             </View>
         );
         return (
