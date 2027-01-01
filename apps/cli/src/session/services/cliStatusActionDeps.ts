@@ -7,6 +7,7 @@ import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/pro
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { getSessionStatus } from '@/session/services/getSessionStatus';
+import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { fetchAccountProfile } from '@/api/accountProfile';
@@ -24,6 +25,19 @@ import { readProvenLimitedApiToken, readRequesterApiTokenExactSessionMaterial } 
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_STATUS_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+
+/** Only explains a timeout that already happened: without an answer from the Home, the timeout stands as it is. */
+async function readOpenRequestCount(target: Omit<Parameters<typeof resolveSessionTransportContext>[0], 'reason'>): Promise<number | null> {
+  try {
+    const [{ resolveSessionTransportContext }, { readSessionProjectedPendingRequestCount }] = await Promise.all([
+      import('@/session/services/resolveSessionTransportContext'), import('@/session/query/detectSessionTurnInFlight'),
+    ]);
+    const session = await resolveSessionTransportContext({ ...target, reason: 'session-control' });
+    return session.ok ? readSessionProjectedPendingRequestCount(session.rawSession) : null;
+  } catch {
+    return null;
+  }
+}
 
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionStatusGet' | 'sessionWorkStateGet' | 'sessionWaitIdle'>;
 export function createCliSessionStatusActionDeps(
@@ -275,14 +289,19 @@ export function createCliSessionStatusActionDeps(
 	      const [{ waitForSessionIdle }, { resolveSessionIdleWaitDurationMs }] = await Promise.all([
           import("@/session/services/waitForSessionIdle"), import('@happier-dev/session-core/transcript'),
         ]);
-      return await waitForSessionIdle({
+      const target = {
 	        credentials: params.credentials,
 	        idOrPrefix: sessionId,
 	        ...provenSessionKey(context, sessionId),
-	        timeoutMs: resolveSessionIdleWaitDurationMs(timeoutSeconds),
 	        serverFeaturesSnapshot: await readServerFeaturesSnapshot(),
 	        ...(signal ? { signal } : {}),
-	      });
+	      };
+      const waited = await waitForSessionIdle({ ...target, timeoutMs: resolveSessionIdleWaitDurationMs(timeoutSeconds) });
+      if (waited.ok || waited.code !== 'timeout') return waited;
+      // A Session with an open question isn't finished. Say that this is why the time ran out.
+      const pendingRequestsCount = await readOpenRequestCount(target);
+      return pendingRequestsCount ? { ok: false, errorCode: waited.code, details: { ...waited, pendingRequestsCount },
+        error: "The time ran out. This Session isn't finished: it is waiting for a person's answer or approval." } : waited;
 	    },
   };
 }

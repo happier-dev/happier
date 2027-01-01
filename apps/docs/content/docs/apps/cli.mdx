@@ -1388,6 +1388,8 @@ happier session archive <session-id-or-prefix-or-tag>
 happier session unarchive <session-id-or-prefix-or-tag>
 ```
 
+`session wait` returns when the Session is finished. A Session with an open question or approval doesn't count as finished; `session status` shows that it is waiting for a person.
+
 ### Set title / model / permission mode
 
 ```bash
