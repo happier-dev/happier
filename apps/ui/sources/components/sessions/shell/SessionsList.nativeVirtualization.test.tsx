@@ -1219,7 +1219,7 @@ describe('SessionsList (native virtualization)', () => {
         const serverId = 'srv_server_a';
         const workspace = { t: 'workspaceScope', serverId, machineId: 'machine-stale', rootPath: '/Users/test/stale-repo' } as const;
         const folder = { id: 'release', workspace, parentId: null, name: 'Launch decisions', createdAt: 1, updatedAt: 1 };
-        const session = { ...sessionA, metadata: { ...sessionA.metadata!, name: 'Payments plan' } };
+        const session = { ...sessionA, metadata: { ...sessionA.metadata!, host: 'target.local', name: 'Payments plan' } };
         const groupKey = buildSessionSectionGroupKey({ serverId, sectionId: folder.id });
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
             features: { sessions: { folders: { enabled: true }, filteredListing: { enabled: false } } },
