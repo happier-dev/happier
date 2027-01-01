@@ -318,11 +318,11 @@ export type DeploymentsActionInputById = {
         protection: 'nonProduction' | 'production';
         deployerMode: 'chosen' | 'managers' | 'members';
         projectSourceId?: string | undefined;
-        preparedEnvironmentId?: string | undefined;
         newProject?: ActionDtoShape_bfdfac64cb816d2e;
         deployerPrincipals?: ActionDtoShape_117dda1690097b36;
-        managedRetention?: 'keep' | 'until-delete' | undefined;
         previewCompanionOfEnvironmentId?: string | undefined;
+        managedRetention?: 'keep' | 'until-delete' | undefined;
+        preparedEnvironmentId?: string | undefined;
         definitionCommitment?: string | undefined;
         name?: string | undefined;
         expectedOwner?: ActionDtoShape_7329bd0273040256;
@@ -629,13 +629,13 @@ export type DeploymentsActionInputById = {
             providerAccountId: string;
             providerEnvironment: ActionDtoShape_0f6ad4f0c125ff07;
             credentialRef: ActionDtoShape_d1bd0ffea13a85f9;
-            resourceName: string;
             credentialPrincipal: ActionDtoShape_0e062fe544bda702;
+            resourceName: string;
             repository?: ActionDtoShape_49531d7a13e3a6bb;
             targetLinkId?: undefined;
             expectedTargetLinkRevision?: undefined;
-            sourceMethod?: 'gitIntegration' | 'upload' | undefined;
             providerIdentity?: undefined | ActionDtoShape_8e124a1cc130c17c;
+            sourceMethod?: 'gitIntegration' | 'upload' | undefined;
             repositoryAccess?: ActionDtoShape_0d59ccd7c04f15b4;
             preparedNative?: ActionDtoShape_2e9881934d4851fa;
             productionBranch?: string | undefined;
@@ -723,8 +723,8 @@ export type DeploymentsActionInputById = {
         expectedRevision: number;
         targetLinkId: string;
         environmentId: string;
-        requestKey: string;
         expectedTargetLinkRevision: number;
+        requestKey: string;
         detachKeepRunning?: boolean | undefined;
         teardownDeploymentId?: string | undefined;
     };
@@ -994,8 +994,8 @@ export type DeploymentsActionInputById = {
         expectedRevision: number;
         targetLinkId: string;
         environmentId: string;
-        requestKey: string;
         expectedTargetLinkRevision: number;
+        requestKey: string;
         volumes?: ActionDtoShape_eb7a6bb435c07ab6;
     } | {
         serverId: string;
@@ -1014,8 +1014,8 @@ export type DeploymentsActionInputById = {
         reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
         targetLinkId: string;
         environmentId: string;
-        requestKey: string;
         expectedTargetLinkRevision: number;
+        requestKey: string;
         dataCreation: ActionDtoShape_fba563d7bcad809b;
         machines?: string[] | undefined;
         volumes?: ActionDtoShape_eb7a6bb435c07ab6;
@@ -1026,8 +1026,8 @@ export type DeploymentsActionInputById = {
         reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
         targetLinkId: string;
         environmentId: string;
-        requestKey: string;
         expectedTargetLinkRevision: number;
+        requestKey: string;
         machines?: string[] | undefined;
         volumes?: ActionDtoShape_eb7a6bb435c07ab6;
         removeEnvironment?: true | undefined;
@@ -1036,8 +1036,8 @@ export type DeploymentsActionInputById = {
         expectedRevision: number;
         targetLinkId: string;
         environmentId: string;
-        requestKey: string;
         expectedTargetLinkRevision: number;
+        requestKey: string;
         detachKeepRunning: true;
         reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
         teardownDeploymentId?: string | undefined;
@@ -1829,11 +1829,11 @@ export type DeploymentsActionResultById = {
             deployerMode: 'chosen' | 'managers' | 'members';
             name: string;
             projectSourceId?: string | undefined;
-            preparedEnvironmentId?: string | undefined;
             newProject?: ActionDtoShape_bfdfac64cb816d2e;
             deployerPrincipals?: ActionDtoShape_117dda1690097b36;
-            managedRetention?: 'keep' | 'until-delete' | undefined;
             previewCompanionOfEnvironmentId?: string | undefined;
+            managedRetention?: 'keep' | 'until-delete' | undefined;
+            preparedEnvironmentId?: string | undefined;
             definitionCommitment?: string | undefined;
             expectedOwner?: ActionDtoShape_7329bd0273040256;
             preview?: ActionDtoShape_ce3224f7504aa5e9;
@@ -2887,8 +2887,8 @@ export type DeploymentsActionResultById = {
                     environmentId: string;
                     providerEnvironment: ActionDtoShape_0f6ad4f0c125ff07;
                     expectedTargetLinkRevision: number;
-                    providerIdentity: ActionDtoShape_8e124a1cc130c17c;
                     credentialPrincipal: ActionDtoShape_0e062fe544bda702;
+                    providerIdentity: ActionDtoShape_8e124a1cc130c17c;
                     repositoryAccess?: ActionDtoShape_0d59ccd7c04f15b4;
                     preparedNative?: ActionDtoShape_326f806bb5639922;
                 };
