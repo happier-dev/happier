@@ -11,8 +11,8 @@ export async function installExternalTicketAutomationFixture(context: Readonly<{
     testDir: string;
     uiBaseUrl: string;
     daemon: StartedDaemon;
-}>, pluginId: string) {
-    const { pluginRoot, observationsPath } = await buildExternalTicketAutomationFixture(context.testDir, pluginId);
+}>, pluginId: string, prepared?: Awaited<ReturnType<typeof buildExternalTicketAutomationFixture>>) {
+    const { pluginRoot, observationsPath } = prepared ?? await buildExternalTicketAutomationFixture(context.testDir, pluginId);
     await applyTrustedLocalPluginFixture({ daemonPort: context.daemon.state.httpPort,
         controlToken: context.daemon.state.controlToken, pluginRoot, pluginId,
         interactionId: `p04-${pluginId}` });

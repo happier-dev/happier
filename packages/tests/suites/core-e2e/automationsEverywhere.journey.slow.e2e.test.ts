@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { chromium, expect as uiExpect, type Browser } from '@playwright/test';
+import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { buildPluginAppPageRoutePath } from '../../../../apps/ui/sources/components/plugins/pages/pluginAppPageRoutePath';
 
+import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamInvitationAcceptResultV1Schema, TeamInvitationCreateResultV1Schema } from '@happier-dev/protocol/teams/invitation';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -22,24 +25,25 @@ import { WorkflowEventsListOutputV1Schema } from '@happier-dev/protocol/actions/
 import { AutomationEligibleEventCatalogEntryV1Schema } from '@happier-dev/protocol/daemon/automationEligibleEvents';
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
-import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
-import { healthResultProjectionPageSchema } from '../../../plugins/machine-services/src/healthResultProjection';
-import { HEALTH_RESULTS_ACTION_ID } from '../../../plugins/machine-services/src/actionIds';
+import { ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1, HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { savedEnvironmentHealthResultsSchema } from '../../../plugins/machine-services/src/healthResultProjection';
 import { AutomationV3RunListResponseSchema, buildAccountStoredContentCompatibilityHttpHeadersV1,
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
+import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { createOwnServerDockerBoundary } from '../../../../apps/cli/src/deployments/targets/ownServer/ownServerDeployment.testkit';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { prepareAutomationsEverywhereDeployment } from '../../src/testkit/automationsEverywhereDeployment';
 import { hasAutomaticCheckPhase } from '../../src/testkit/automationPending';
 import { waitFor } from '../../src/testkit/timing';
 import { fetchJson } from '../../src/testkit/http';
-import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
+import { createIsolatedFakeClaudeControlShim, FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS } from '../../src/testkit/fakeClaude';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
-import { startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
+import { resolveUiWebExportBeforeAllTimeoutMs, ensureUiWebExportBuilt, startExistingUiWebExport } from '../../src/testkit/process/uiWebExport';
+import type { StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { buildAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
 import { installAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
 import { gotoDomContentLoadedWithRetries, waitForAuthenticatedRouteUi } from '../../src/testkit/uiE2e/pageNavigation';
-import { installExternalTicketAutomationFixture } from '../../src/testkit/pluginPlatform/externalTicketAutomationFixture';
+import { buildExternalTicketAutomationFixture, installExternalTicketAutomationFixture } from '../../src/testkit/pluginPlatform/externalTicketAutomationFixture';
 
 // PROGRAM §8, Plan 04 U6. V writes this journey; D consumes it. The first
 // missing producer stops this single journey rather than masking later legs.
@@ -48,6 +52,50 @@ describe('Automations everywhere: composed ship journey', () => {
   let healthEndpoint: ReturnType<typeof createServer> | undefined;
   let ui: StartedUiWeb | undefined;
   let browser: Browser | undefined;
+  let testDir: string;
+  let webDist: string;
+  const ticketPluginId = 'fixture.external-authoring';
+  let preparedTicket: Awaited<ReturnType<typeof buildExternalTicketAutomationFixture>>;
+  const webEnv = {
+    ...process.env,
+    EXPO_PUBLIC_DEBUG: '1',
+    HAPPIER_E2E_UI_WEB_EXPORT_NO_MINIFY: process.env.HAPPIER_E2E_UI_WEB_EXPORT_NO_MINIFY ?? '1',
+  };
+
+  beforeAll(async () => {
+    // Finish Metro before enrolling the actors. The static server gets the test Home at runtime.
+    testDir = await mkdtemp(join(tmpdir(), 'ae-journey-'));
+    const started = performance.now();
+    webDist = process.env.HAPPIER_E2E_AUTOMATIONS_WEB_DIST_DIR
+      ?? await ensureUiWebExportBuilt({ testDir: join(testDir, 'ui'), env: webEnv });
+    console.info(`[automations journey] completed: export the App (${Math.round(performance.now() - started)} ms)`);
+  }, resolveUiWebExportBeforeAllTimeoutMs(webEnv));
+
+  beforeAll(async () => {
+    const started = performance.now();
+    preparedTicket = await buildExternalTicketAutomationFixture(testDir, ticketPluginId);
+    console.info(`[automations journey] completed: build the external ticket plugin (${Math.round(performance.now() - started)} ms)`);
+  }, 1_800_000);
+
+  async function checkPlainAgentReply(
+    account: Awaited<ReturnType<TeamSetupFFixture['createAccount']>>,
+    sessionId: string,
+  ) {
+    await account.withPersonActionClient(async execute => {
+      const sent = await execute('session.message.send', {
+        sessionId, message: 'Confirm the release journey reaches the enrolled Agent.', reply: 'none',
+      });
+      if (!sent.ok) throw new Error(`Release journey Agent turn refused (${sent.errorCode})`);
+      expect(SessionMessageSendResultV1Schema.parse(sent.result).status).toBe('accepted');
+      await waitFor(async () => {
+        const response = await execute('session.transcript.get', { sessionId, roles: ['assistant'] });
+        if (!response.ok) throw new Error(`Release journey transcript refused (${response.errorCode})`);
+        return SessionTranscriptGetSemanticSuccessSchema.parse(response.result).items
+          .some(item => item.text?.includes('FAKE_CLAUDE_OK_'));
+      }, { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'Release journey Agent reply reaches the person' });
+    }, { confirmation: 'direct', surface: 'coreAction' });
+  }
+
   afterEach(async () => {
     await browser?.close();
     browser = undefined;
@@ -60,24 +108,55 @@ describe('Automations everywhere: composed ship journey', () => {
     healthEndpoint = undefined;
   }, 0);
 
-  it('AE.journey shares defaults, checks actor deploys, and authors from live Events', async () => {
-    const testDir = await mkdtemp(join(tmpdir(), 'ae-journey-'));
+  it('AE.journey shares defaults, checks actor deploys, and authors from live Events', async ({ onTestFailed }) => {
+    const journeyStartedAt = performance.now();
+    let stageStartedAt = journeyStartedAt;
+    let stage = 'start Home and enroll the actors';
+    const reportStage = (outcome: 'completed' | 'failed') => {
+      const now = performance.now();
+      console.info(`[automations journey] ${outcome}: ${stage} (${Math.round(now - stageStartedAt)} ms, ${Math.round(now - journeyStartedAt)} ms total)`);
+      stageStartedAt = now;
+    };
+    const startStage = (next: string) => {
+      reportStage('completed');
+      stage = next;
+    };
+    onTestFailed(() => reportStage('failed'));
     const toolsDir = join(testDir, 'tools');
     const docker = await createOwnServerDockerBoundary(toolsDir);
     fixture = await startTeamSetupFFixture({ testDir,
       dbProvider: 'postgres', observeActionRequests: true,
-      serverEnv: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
-    const a = await fixture.createAccount('A');
-    const b = await fixture.createAccount('B');
-    await fixture.claimHomeOwner(a);
+      serverEnv: {
+        HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
+        HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
+        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
+      } });
+    const homeOwner = await fixture.createAccount('Home administrator');
+    const outsider = await fixture.createAccount('Outside the Team');
+    const homeClaim = await fixture.claimHomeOwner(homeOwner);
+    expect(homeClaim.result.status).toBe('claimed');
+    const governance = await homeOwner.executeAsPerson('home.governance.get', {});
+    if (!governance.ok) throw new Error(`Home governance: ${governance.errorCode}`);
+    const home = HomeGovernanceProjectionV1Schema.parse(governance.result);
+    const widened = await homeOwner.executeAsPerson('home.policy.set', {
+      expectedRevision: home.policy.revision,
+      confirmWidening: true,
+      authenticationPolicy: { v: 1, permittedAccountModes: ['e2ee', 'plain'], recommendedProvisioningMode: 'plain' },
+    });
+    if (!widened.ok) throw new Error(`Home authentication policy: ${widened.errorCode}`);
+    HomeGovernancePolicyProjectionV1Schema.parse(widened.result);
+    // The deployment Watcher crosses Accounts through B's directly shared Machine.
+    const a = await fixture.createAccount('A', { encryptionMode: 'plain' });
+    const b = await fixture.createAccount('B', { encryptionMode: 'plain' });
     const agent = await createIsolatedFakeClaudeControlShim({
       testDir, invocationId: 'release-journey', captureEnvironmentKeys: [], logFullStdin: false,
     });
-    const bMachine = await fixture.enrollDaemon(b, { env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
-      HAPPIER_CLAUDE_PATH: agent.executablePath, PATH: `${toolsDir}${delimiter}${process.env.PATH ?? ''}` } });
-    await fixture.assertKnownGoodSessionControl(b, bMachine);
+    const bMachine = await fixture.prepareSessionControl(b, { env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
+      HAPPIER_CLAUDE_PATH: agent.executablePath, PATH: `${toolsDir}${delimiter}${process.env.PATH ?? ''}` } })();
+    await checkPlainAgentReply(b, bMachine.sessionControl.sessionId);
 
-    const createdTeam = await a.executeAsPerson('teams.create', { v: 1, initialOwnerAccountId: readAccountIdFromToken(a.credentials.token), name: 'Release team', requestKey: randomUUID() });
+    const createdTeam = await homeOwner.executeAsPerson('teams.create', { v: 1, initialOwnerAccountId: readAccountIdFromToken(a.credentials.token), name: 'Release team', requestKey: randomUUID() });
     expect(createdTeam.ok, JSON.stringify(createdTeam)).toBe(true);
     if (!createdTeam.ok) throw new Error(`Team creation: ${createdTeam.errorCode}`);
     const team = TeamSummaryV1Schema.parse(createdTeam.result);
@@ -133,6 +212,7 @@ describe('Automations everywhere: composed ship journey', () => {
     } });
     // C9/D16: B chooses the same shared Artifact identity through the public
     // profile read, rather than receiving an A-only default that B cannot use.
+    startStage('read B’s profile defaults');
     const choices = await b.execute('actions.policy.get', { profiles: true }, { surface: 'mcp', authority: 'account_automation' });
     expect(choices).toMatchObject({ ok: true });
     if (!choices.ok) throw new Error(`Member profile discovery: ${choices.errorCode}`);
@@ -162,11 +242,11 @@ describe('Automations everywhere: composed ship journey', () => {
       expect.objectContaining({ id: profileId, access: 'view' }),
     ]) } });
 
-    const outsider = await fixture.createAccount('Outside the Team');
     const outsiderChoices = await outsider.execute('actions.policy.get', { profiles: true },
       { surface: 'mcp', authority: 'account_automation' });
     expect(outsiderChoices).toMatchObject({ ok: true, result: { profiles: [] } });
 
+    startStage('share B’s Machine with the two intended actors');
     const grantedMachine = await b.executeAsPerson('machines.access.grant.set', { ...bMachine.target,
       principal: { kind: 'account', accountId: readAccountIdFromToken(a.credentials.token) }, level: 'admin' });
     expect(grantedMachine, JSON.stringify(grantedMachine)).toMatchObject({ ok: true, result: { kind: 'saved' } });
@@ -219,6 +299,7 @@ describe('Automations everywhere: composed ship journey', () => {
       if (!read.ok) throw new Error(read.errorCode);
       return ApprovalRequestGetResultV1Schema.parse(read.result).request;
     };
+    startStage('review B’s Release checks consent');
     const pending = await beginDeploy();
     expect(await approval(pending.artifactId)).toMatchObject({ status: 'open', automaticChecks: {
       phase: 'consent', humanApprovalRequired: true,
@@ -274,6 +355,7 @@ describe('Automations everywhere: composed ship journey', () => {
     expect((await docker.readInvocations()).filter(call => call.args[0] === 'compose' && call.args.includes('up'))).toEqual([]);
 
     await writeFile(join(bMachine.workspaceDir, '.release-check-passed'), 'fixed');
+    startStage('retry B’s deployment after fixing the Release check');
     const retried = await beginDeploy();
     expect(await b.executeAsPerson('approval.request.decide', { artifactId: retried.artifactId, decision: 'approve' }))
       .toMatchObject({ ok: true });
@@ -286,6 +368,7 @@ describe('Automations everywhere: composed ship journey', () => {
 
     // R5: observe the deployment owner's settled receipt Event. An immediate
     // after-Action return must never stand in for a failed deployment.
+    startStage('configure the failed deployment Event');
     const catalog = await b.execute('workflow.events.list', bMachine.target);
     expect(catalog.ok).toBe(true);
     if (!catalog.ok) throw new Error(catalog.errorCode);
@@ -333,20 +416,10 @@ describe('Automations everywhere: composed ship journey', () => {
     };
     const diagnoseRuns = () => automationRuns(diagnoseTrigger.set.automationId);
     expect(await diagnoseRuns()).toEqual([]);
-    await docker.setActivationCommandFailure(true);
-    const forced = await beginDeploy();
-    expect(await b.executeAsPerson('approval.request.decide', { artifactId: forced.artifactId, decision: 'approve' }))
-      .toMatchObject({ ok: true });
-    await waitFor(async () => {
-      const runs = await diagnoseRuns();
-      expect(runs.length).toBeLessThanOrEqual(1);
-      return runs.length === 1 && typeof runs[0]!.producedSessionId === 'string';
-    }, { failFast: true, context: 'Forced deployment failure starts one receipt-caused diagnose Session' });
-    expect((await diagnoseRuns())[0]!.cause).toMatchObject({ kind: 'trigger', triggerKind: 'pluginEvent',
-      triggerId: diagnoseTrigger.triggerId, evidence: { eventRef: failedEvent } });
 
     // D9: an omitted subject listens to saved health failures across A's
     // resources. Only the external HTTP endpoint is substituted.
+    startStage('create A’s health Watcher and notify Workflow');
     let healthy = true;
     healthEndpoint = createServer((_request, response) => {
       response.statusCode = healthy ? 200 : 503;
@@ -355,12 +428,12 @@ describe('Automations everywhere: composed ship journey', () => {
     await new Promise<void>(resolve => healthEndpoint!.listen(0, '127.0.0.1', resolve));
     const healthAddress = healthEndpoint.address();
     if (!healthAddress || typeof healthAddress === 'string') throw new Error('Health endpoint unavailable');
-    const aMachine = await fixture.enrollDaemon(a, { env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
-      PATH: `${toolsDir}${delimiter}${process.env.PATH ?? ''}` } });
-    const ops = await fixture.assertKnownGoodSessionControl(a, aMachine);
+    const aMachine = await fixture.prepareSessionControl(a, { env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
+      PATH: `${toolsDir}${delimiter}${process.env.PATH ?? ''}` } })();
+    const ops = aMachine.sessionControl;
+    await checkPlainAgentReply(a, ops.sessionId);
     expect(await a.execute('session.title.set', { sessionId: ops.sessionId, title: '#ops' }))
       .toMatchObject({ ok: true });
-    await docker.setActivationCommandFailure(false);
     const aSourceResult = await a.executeReviewed('projects.sources.create', { serverId: fixture.serverId,
       name: 'A health project', requestKey: randomUUID() });
     expect(aSourceResult.ok).toBe(true);
@@ -390,8 +463,7 @@ describe('Automations everywhere: composed ship journey', () => {
           kind: 'machine', machineId: aMachine.target.machineId,
           project: { machineId: aMachine.target.machineId, directory: aMachine.workspaceDir },
         } });
-      expect(result.ok).toBe(true);
-      if (!result.ok) throw new Error(result.errorCode);
+      if (!result.ok) throw new Error(`${localId}: ${result.errorCode}`);
       return result.result;
     };
     const savedHealth = PluginEventAutomationSetupResultV1Schema.parse(await invokeHealth('health/setup', {
@@ -402,12 +474,18 @@ describe('Automations everywhere: composed ship journey', () => {
     }));
     const transport = { kind: 'checkpointedPull' as const,
       watcherMaterializationRef: healthEvent.observationBinding.materializationRef };
-    expect(await a.executeReviewed('workflow.trigger.add', { observationOnly: { kind: 'observationOnly' },
+    const watcher = await a.executeReviewed('workflow.trigger.add', { observationOnly: {
+      kind: 'observationOnly',
+      deploymentEnvironment: { serverId: fixture.serverId, projectSourceId: aSource.source.id,
+        environmentId: aEnvironment.environmentId },
+    },
       trigger: { kind: 'pluginEvent', enabled: true, eventRef: HEALTH_CHECK_EVENT_REFS_V1.status,
         sourceInstanceId: savedHealth.sourceInstanceId, sourceContractVersion: savedHealth.sourceContractVersion,
         sourceConfig: savedHealth.sourceConfig, displayLabel: savedHealth.displayLabel,
-        observationTransport: transport, filter: null, maximumObservationAgeMs: null } }))
-      .toMatchObject({ ok: true });
+        observationTransport: transport, filter: null, maximumObservationAgeMs: null } });
+    if (!watcher.ok) throw new Error('Save Environment Watcher: ' + watcher.errorCode);
+    const watcherId = WorkflowTriggerWriteResultV1Schema.parse(watcher.result).triggerId;
+    if (!watcherId) throw new Error('The saved Environment Watcher did not return its trigger ID');
     const anyHealth = PluginEventAutomationSetupResultV1Schema.parse(await invokeHealth(healthEvent.setupAction.identity.localId,
       { v: 1, serverId: fixture.serverId }));
     const notification = 'A saved health check failed; investigate in #ops.';
@@ -427,15 +505,14 @@ describe('Automations everywhere: composed ship journey', () => {
     const notifyTrigger = WorkflowTriggerWriteResultV1Schema.parse(notify.result);
     const notifyRuns = () => automationRuns(notifyTrigger.set.automationId, a);
     const retainedHealth = async (status: 'up' | 'down', after = 0) => {
-      let cursor: string | undefined;
-      do {
-        const page = healthResultProjectionPageSchema.parse(await invokeHealth(HEALTH_RESULTS_ACTION_ID, cursor ? { cursor } : {}));
-        if (page.items.some(item => item.source?.sourceInstanceId === savedHealth.sourceInstanceId
-          && item.projection.checks.some(check => check.checkId === 'external'
-            && check.result.status === status && check.result.observedAt > after))) return true;
-        cursor = page.nextCursor;
-      } while (cursor);
-      return false;
+      const result = await a.executeAsPerson('action.invoke', {
+        action: ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1,
+        input: { serverId: fixture.serverId, environmentId: aEnvironment.environmentId, triggerIds: [watcherId] },
+      }, { externalActionTarget: { kind: 'machine', machineId: aMachine.target.machineId } });
+      if (!result.ok) throw new Error('Read saved Environment Watcher: ' + result.errorCode);
+      const results = savedEnvironmentHealthResultsSchema.parse(result.result);
+      return results.items.some(item => item.triggerId === watcherId && item.checkId === 'external'
+        && item.retained?.result.status === status && item.retained.result.observedAt > after);
     };
     await waitFor(() => retainedHealth('up'), { context: 'A healthy observation is saved before the failure' });
     expect(await notifyRuns()).toEqual([]);
@@ -455,47 +532,58 @@ describe('Automations everywhere: composed ship journey', () => {
     expect(await notifyRuns()).toHaveLength(1);
 
     // D13 and §8.6 use the actual public plugin host and both Events hosts.
-    // UI and server stay source-loaded on this runner's disposable fixture.
-    const storageScope = `ae-journey-${randomUUID()}`;
-    ui = await startUiWeb({ testDir: join(testDir, 'ui'), env: { ...process.env,
-      EXPO_PUBLIC_DEBUG: '1', EXPO_PUBLIC_HAPPY_SERVER_URL: fixture.server.baseUrl,
-      EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: storageScope, HAPPIER_E2E_UI_WEB_MODE: 'metro',
-      HAPPIER_E2E_UI_WEB_NO_DEV: '0' } });
+    startStage('serve the App');
+    ui = await startExistingUiWebExport({
+      testDir: join(testDir, 'ui'), distDir: webDist,
+      env: { ...webEnv, EXPO_PUBLIC_HAPPIER_SERVER_URL: fixture.server.baseUrl },
+    });
+    const storageScope = '';
+    startStage('launch Chromium and sign in as A');
     browser = await chromium.launch();
     const aPage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     await installAuthBootstrapStorageSnapshot(aPage, buildAuthBootstrapStorageSnapshot({
       serverUrl: fixture.server.baseUrl, serverIdentityId: fixture.serverId,
-      auth: a.auth, mode: 'dataKey', storageScope,
+      auth: a.auth, mode: 'tokenOnly', storageScope,
     }));
     await gotoDomContentLoadedWithRetries(aPage, `${ui.baseUrl}/settings/features`);
     await waitForAuthenticatedRouteUi({ page: aPage, expectedPathname: '/settings/features',
       requiredTestIds: ['settings-feature-experiments-toggle'] });
-    for (const testId of ['settings-feature-experiments-toggle', 'settings-feature-toggle-automations']) {
-      const toggle = aPage.getByTestId(testId);
+    for (const testId of ['settings-feature-experiments-toggle', 'settings-feature-toggle-workflows']) {
+      const toggle = aPage.getByRole('switch').filter({ has: aPage.getByTestId(testId) });
       await uiExpect(toggle).toBeVisible();
       if (await toggle.getAttribute('aria-checked') !== 'true') await toggle.click();
       await uiExpect(toggle).toHaveAttribute('aria-checked', 'true');
     }
+    startStage('install the external ticket plugin');
     const ticket = await installExternalTicketAutomationFixture({ testDir,
-      uiBaseUrl: ui.baseUrl, daemon: aMachine.daemon }, 'fixture.external-authoring');
+      uiBaseUrl: ui.baseUrl, daemon: aMachine.daemon }, ticketPluginId, preparedTicket);
+    startStage('create A’s ticket Workflow');
     const ticketWorkflowResult = await a.executeReviewed('workflow.definition.create', { definitionId: randomUUID(),
       metadata: { title: 'Ticket review' }, definition: { version: 1, blocks: [{ kind: 'action', id: 'review',
         actionId: 'actions.policy.get', input: { profiles: { kind: 'literal', value: true } } }] } });
     expect(ticketWorkflowResult.ok).toBe(true);
     if (!ticketWorkflowResult.ok) throw new Error(ticketWorkflowResult.errorCode);
     const ticketWorkflow = WorkflowDefinitionCreateResultV1Schema.parse(ticketWorkflowResult.result);
-    await gotoDomContentLoadedWithRetries(aPage, ticket.pageUrl);
+    const { installationId } = MachineInstallationIdentityV1Schema.parse(
+      JSON.parse(await readFile(join(aMachine.homeDir, 'installation-identity.json'), 'utf8')),
+    );
+    const ticketPath = buildPluginAppPageRoutePath({
+      pluginId: ticket.pluginId, localId: 'tickets',
+      machine: { ...aMachine.target, installationId },
+    });
+    startStage('open the Machine-addressed ticket page');
+    await gotoDomContentLoadedWithRetries(aPage, new URL(ticketPath, ticket.pageUrl).href);
     await aPage.getByTestId('external-ticket-picker').click();
-    await aPage.getByRole('option', { name: 'Fix the checkout', exact: true }).click();
+    await aPage.getByText('Fix the checkout', { exact: true }).click();
+    startStage('link the ticket Workflow in the plugin page');
     const section = aPage.getByTestId('external-ticket-automations');
     await uiExpect(section).toBeVisible();
     await section.getByRole('button', { name: 'Link workflow', exact: true }).click();
     await aPage.getByPlaceholder('Find a workflow').fill('Ticket review');
     await aPage.getByText('Ticket review', { exact: true }).last().click();
-    await aPage.getByRole('menuitem', { name: /^Before.*Action$/i }).click();
-    await aPage.getByRole('button', { name: 'Action', exact: true }).click();
-    await aPage.getByRole('option', { name: 'Close ticket', exact: true }).click();
-    await aPage.getByRole('button', { name: 'Link', exact: true }).click();
+    await aPage.getByTestId('resource-link-when.trigger').click();
+    await aPage.getByText('Before each Close ticket', { exact: true }).click();
+    await aPage.getByTestId('resource-link-submit').click();
     const readTicketTriggers = async () => {
       const result = await a.execute('workflow.trigger.list', { workflow: ticketWorkflow.definitionId });
       expect(result.ok).toBe(true);
@@ -508,6 +596,7 @@ describe('Automations everywhere: composed ship journey', () => {
     expect(ticketSet.triggers).toContainEqual(expect.objectContaining({ kind: 'action', phase: 'before',
       actionIds: [ticket.closeActionId], subject: { kind: 'plugin', serverId: fixture.serverId,
         pluginId: ticket.pluginId, subjectKindId: ticket.subjectKindId, identity: { ticketId: ticket.ticketId } } }));
+    startStage('close the ticket and wait for the before-Action Run');
     await aPage.getByTestId('external-ticket-close').click();
     await waitFor(async () => {
       const runs = await automationRuns(ticketSet.automationId, a);
@@ -515,29 +604,31 @@ describe('Automations everywhere: composed ship journey', () => {
       return runs.length === 1 && runs[0]!.state === 'succeeded';
     }, { failFast: true, context: 'Public plugin Action runs its qualified before-trigger' });
 
+    startStage('read A’s Events');
     await gotoDomContentLoadedWithRetries(aPage, `${ui.baseUrl}/workflows`);
     await aPage.getByTestId('workflows-column:view:events').click();
     await uiExpect(aPage.getByText(healthEvent.event.title, { exact: true }).last()).toBeVisible();
-    await uiExpect(aPage.getByText('Close ticket', { exact: true }).last()).toBeVisible();
+    await uiExpect(aPage.getByText('Ticket review', { exact: true }).last()).toBeVisible();
+    await aPage.context().close();
+    startStage('sign in as B and open the live Events companion');
     const bPage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     await installAuthBootstrapStorageSnapshot(bPage, buildAuthBootstrapStorageSnapshot({
       serverUrl: fixture.server.baseUrl, serverIdentityId: fixture.serverId,
-      auth: b.auth, mode: 'dataKey', storageScope,
+      auth: b.auth, mode: 'tokenOnly', storageScope,
     }));
     await gotoDomContentLoadedWithRetries(bPage, `${ui.baseUrl}/settings/features`);
     await waitForAuthenticatedRouteUi({ page: bPage, expectedPathname: '/settings/features',
       requiredTestIds: ['settings-feature-experiments-toggle'] });
-    for (const testId of ['settings-feature-experiments-toggle', 'settings-feature-toggle-automations']) {
-      const toggle = bPage.getByTestId(testId);
+    for (const testId of ['settings-feature-experiments-toggle', 'settings-feature-toggle-workflows']) {
+      const toggle = bPage.getByRole('switch').filter({ has: bPage.getByTestId(testId) });
       await uiExpect(toggle).toBeVisible();
       if (await toggle.getAttribute('aria-checked') !== 'true') await toggle.click();
       await uiExpect(toggle).toHaveAttribute('aria-checked', 'true');
     }
-    await gotoDomContentLoadedWithRetries(bPage, `${ui.baseUrl}/workflows`);
-    await bPage.getByTestId('workflows-column:view:events').click();
-    await uiExpect(bPage.getByText(selected.event.title, { exact: true }).last()).toBeVisible();
     const draftResult = await b.execute('workflow.definition.create', { definitionId: randomUUID(),
-      metadata: { title: 'Production response' }, definition: { version: 1, blocks: [{ kind: 'action', id: 'response',
+      metadata: { title: 'Production response' },
+      schedule: { project: { machineId: bMachine.target.machineId, directory: bMachine.workspaceDir }, triggers: [] },
+      definition: { version: 1, blocks: [{ kind: 'action', id: 'response',
         actionId: 'actions.policy.get', input: { profiles: { kind: 'literal', value: true } } }] } });
     expect(draftResult.ok).toBe(true);
     if (!draftResult.ok) throw new Error(draftResult.errorCode);
@@ -546,16 +637,47 @@ describe('Automations everywhere: composed ship journey', () => {
       const result = await b.execute('workflow.trigger.list', { workflow: draftWorkflow.definitionId });
       expect(result.ok).toBe(true);
       if (!result.ok) throw new Error(result.errorCode);
-      return WorkflowTriggerListResultV1Schema.parse(result.result).sets;
+      return WorkflowTriggerListResultV1Schema.parse(result.result).sets.flatMap(set => set.triggers);
     };
     expect(await readDraftTriggers()).toEqual([]);
     await gotoDomContentLoadedWithRetries(bPage, `${ui.baseUrl}/workflows/${draftWorkflow.definitionId}`);
+    await bPage.getByTestId('workflow-editor-view:steps').filter({ visible: true }).click();
+    await uiExpect(bPage.getByTestId('workflow-editor-steps-presentation')).toBeVisible();
     await bPage.getByRole('button', { name: 'Live events', exact: true }).click();
-    const companion = bPage.getByRole('complementary', { name: 'Live events', exact: true });
-    await uiExpect(companion).toBeVisible();
-    await companion.getByText(selected.event.title, { exact: true }).last().click();
-    await bPage.getByRole('button', { name: 'Add to this workflow', exact: true }).click();
-    const draftTrigger = bPage.locator('[data-testid^="workflow-editor-trigger:"]')
+    const companion = bPage.getByTestId('workflow-editor-live-events');
+    await uiExpect(companion.getByTestId('workflow-editor-live-events:listening:live')).toBeVisible();
+
+    // The companion must be listening when the receipt settles. The retained
+    // observer Event is a separate row with its own authoring action.
+    startStage('force B’s deployment failure and wait for its diagnosis Session');
+    await docker.setActivationCommandFailure(true);
+    const forced = await beginDeploy();
+    expect(await b.executeAsPerson('approval.request.decide', { artifactId: forced.artifactId, decision: 'approve' }))
+      .toMatchObject({ ok: true });
+    await waitFor(async () => {
+      const runs = await diagnoseRuns();
+      expect(runs.length).toBeLessThanOrEqual(1);
+      return runs.length === 1 && typeof runs[0]!.producedSessionId === 'string';
+    }, { failFast: true, context: 'Forced deployment failure starts one receipt-caused diagnose Session' }).catch(async cause => {
+      const [forcedApproval, runs] = await Promise.all([approval(forced.artifactId), diagnoseRuns()]);
+      throw new Error(JSON.stringify({
+        approval: { status: forcedApproval.status, executionOk: forcedApproval.execution?.ok },
+        diagnosis: runs.map(run => ({ state: run.state, workflowState: run.workflowRunState,
+          dispatch: run.executionDispatchState, code: run.errorCode, hasSession: run.producedSessionId !== null })),
+      }), { cause });
+    });
+    expect((await diagnoseRuns())[0]!.cause).toMatchObject({ kind: 'trigger', triggerKind: 'pluginEvent',
+      triggerId: diagnoseTrigger.triggerId, evidence: { eventRef: failedEvent } });
+
+    startStage('author B’s response Workflow from a live Event');
+    await companion.locator('[data-testid^="workflow-editor-live-events:events:row:"][data-testid*="10:deployment"]')
+      .filter({ hasText: selected.event.title }).click();
+    await companion.getByRole('button', { name: 'Add to this workflow', exact: true }).click();
+    const when = bPage.getByTestId('workflow-editor-when-body');
+    if (!(await when.isVisible())) {
+      await bPage.getByTestId('workflow-editor-when-toggle').filter({ visible: true }).click();
+    }
+    const draftTrigger = when.locator('[data-testid^="workflow-editor-trigger:new:"]')
       .filter({ has: bPage.locator('[data-testid$="-starts"]') });
     await uiExpect(draftTrigger).toHaveCount(1);
     expect(await readDraftTriggers()).toEqual([]);
@@ -565,7 +687,16 @@ describe('Automations everywhere: composed ship journey', () => {
     await bPage.getByTestId('workflow-editor-redo').click();
     await uiExpect(draftTrigger).toHaveCount(1);
     await bPage.getByTestId('workflow-editor-save').click();
-    await waitFor(async () => (await readDraftTriggers()).flatMap(set => set.triggers).length === 1,
+    await waitFor(async () => (await readDraftTriggers()).length === 1,
       { context: 'Only Save persists the Event trigger added to the mounted draft' });
+    expect(await readDraftTriggers()).toMatchObject([
+      { kind: 'pluginEvent', eventRef: failedEvent },
+    ]);
+    startStage('read B’s retained deployment failure Event');
+    await gotoDomContentLoadedWithRetries(bPage, `${ui.baseUrl}/workflows`);
+    await bPage.getByTestId('workflows-column:view:events').click();
+    await uiExpect(bPage.locator('[data-testid*=":row:pluginEvent:"]')
+      .filter({ hasText: selected.event.title })).toBeVisible();
+    reportStage('completed');
   });
 });
