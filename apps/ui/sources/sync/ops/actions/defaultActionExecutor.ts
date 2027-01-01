@@ -147,6 +147,7 @@ import { isRequesterAppSecondOpinionV1 } from '@happier-dev/protocol/approvals/r
 import { StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isRequesterAppSessionAccessV1, isRequesterAppSessionStartV1, readApprovalRequesterDecisionV1, readLiveCliApprovalOriginScope, resolveApprovalExecutor, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { resolveScopedSessionCryptoContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveScopedSessionDataKey';
 import { buildApprovalOriginFailure } from '@happier-dev/protocol/approvals/approvalStaleReason';
+import { bindApprovalCallerToInputV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { admitDirectTeamModelChange, prepareUiSessionModelTransitionProvider, readCurrentOwnActionMachine, readOriginalAccountActionMachine, executeOriginalAccountRequesterOperation, type CopiedSessionStart, type MovedSessionStart, type UiDirectTeamModelCommit } from '@/sync/api/externalActionAccountTransport';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
@@ -3666,7 +3667,9 @@ function deferActionPort<T>(create: () => T): () => T {
         && source.installationId === authorization.binding.installationId && source.installationMlDsa65PublicKey
         && verifyExternalActionApprovalInputV1({ authorizationToken: authorization.token,
           actionId: request.actionId, target: origin.target,
-          input: bindSessionStateFieldBasisToApprovalInputV1(request.actionId, request.actionArgs, request.preview),
+          input: bindSessionStateFieldBasisToApprovalInputV1(request.actionId,
+            bindApprovalCallerToInputV1(request.actionArgs, authorization, origin.caller, origin.callerPermissionMode, origin),
+            request.preview),
           ...(request.v === 2 && request.requesterConfirmation ? { requesterConfirmation: request.requesterConfirmation } : {}),
           ...(request.v === 2 && request.executionOriginV1.sessionTargetsV1 ? { sessionTargetsV1: request.executionOriginV1.sessionTargetsV1 } : {}),
           signature: origin.externalActionInputSignature, publicKey: source.installationMlDsa65PublicKey })) || stale('credential_changed');

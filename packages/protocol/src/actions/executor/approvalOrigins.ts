@@ -41,8 +41,8 @@ export function readWorkflowTaskTakeApprovalInvocationRecordIdV1(
   return origin.actionId === INTERNAL_TASK_TRANSITION_ACTION_ID_V1 ? origin.workflowInvocationRecordId : undefined;
 }
 
-/** The retained leaf reuses its installation signature for the admitted Run caller. */
-export function bindApprovalWorkflowCallerToInputV1(
+/** The admitted caller facts an approval keeps, signed together with its input. Every check of that signature uses this. */
+export function bindApprovalCallerToInputV1(
   input: unknown,
   authorization: ApprovalExecutionOriginV1['externalActionExecutionAuthorization'],
   caller: ApprovalExecutionOriginCallerV1,
@@ -61,6 +61,8 @@ export function bindApprovalWorkflowCallerToInputV1(
       ...(approvalProfileTeamOrGroupDerived === undefined ? {} : { approvalProfileTeamOrGroupDerived }),
       ...(approvalProfileSource === undefined ? {} : { approvalProfileSource }) };
   }
+  const depth = sessionStart?.agentStartWorkDepth;
+  if (caller.kind === 'session' && depth !== undefined) return { input, agentStartWorkDepth: depth };
   const subject = authorization?.invocationTransportKey && authorization.binding.workflowActionOrigin
     ? { input, workflowCaller: caller, callerPermissionMode: callerPermissionMode ?? null }
     : input;
@@ -75,11 +77,11 @@ function signApprovalOriginInput(signer: ApprovalOriginSigner, params: Parameter
   callerPermissionMode?: ApprovalExecutionOriginV1['callerPermissionMode'];
   grantCallerMaterialization?: ApprovalExecutionOriginV1['pluginPermissionGrantCallerMaterializationV1'];
   preview?: unknown;
-  sessionStart?: Parameters<typeof bindApprovalWorkflowCallerToInputV1>[4];
+  sessionStart?: Parameters<typeof bindApprovalCallerToInputV1>[4];
   taskTakeInvocationRecordId?: string;
 }>): string {
   const { caller, callerPermissionMode, grantCallerMaterialization, preview, sessionStart, taskTakeInvocationRecordId, ...subject } = params;
-  const input = bindApprovalWorkflowCallerToInputV1(
+  const input = bindApprovalCallerToInputV1(
     bindPluginPermissionGrantCallerToApprovalInputV1(subject.input, grantCallerMaterialization),
     subject.authorization, caller, callerPermissionMode, sessionStart, taskTakeInvocationRecordId);
   return signer({ ...subject, input: projectNativeJsonValueForTransport(bindSessionStateFieldBasisToApprovalInputV1(
@@ -362,6 +364,8 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
   if (typeof rawCallerPermissionMode === 'string' && callerPermissionMode === null) return refuse('caller_permission_mode');
   const admittedWorkflowLeafDepth = params.context.actionCaller?.kind === 'workflowRun'
     ? readAdmittedAgentStartV1(params.actionId, params.context, inputRecord)?.workDepth : undefined;
+  const admittedSessionStartDepth = caller.kind === 'session' && isSessionSpawnNewActionIdV1(params.actionId)
+    ? params.context.agentStartWorkDepth : undefined;
   const workflowInput = params.context.workflowSessionInput;
   const needsTaskTakeInvocation = caller.kind === 'workflowRun' && params.actionId === INTERNAL_TASK_TRANSITION_ACTION_ID_V1
     && params.context.admittedTaskStart !== undefined;
@@ -377,7 +381,7 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
         caller, callerPermissionMode: callerPermissionMode ?? undefined, grantCallerMaterialization, preview: params.preview,
         sessionStart: {
           workflowSessionStartDirectory: params.context.workflowSessionStartDirectory,
-          agentStartWorkDepth: admittedWorkflowLeafDepth,
+          agentStartWorkDepth: admittedSessionStartDepth ?? admittedWorkflowLeafDepth,
           approvalProfileId: params.context.approvalProfileId,
           approvalProfileTeamOrGroupDerived: params.context.approvalProfileTeamOrGroupDerived,
           approvalProfileSource: params.approvalProfileSource,
@@ -494,9 +498,7 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
   // The turn a message starts runs at its step's depth.
   const workflowLeafDepth = isSessionMessageApprovalActionV1(params.actionId) && workflowInvocationRecordId !== undefined
     ? workflowInput?.workDepth : admittedWorkflowLeafDepth;
-  // A scoped start replayed by the App still carries the admitted child's depth.
-  const agentStartWorkDepth = params.context.scopedRequesterSessionStart
-    ? params.context.agentStartWorkDepth : workflowLeafDepth;
+  const agentStartWorkDepth = admittedSessionStartDepth ?? workflowLeafDepth;
   const candidate = {
     v: 1,
     authority,

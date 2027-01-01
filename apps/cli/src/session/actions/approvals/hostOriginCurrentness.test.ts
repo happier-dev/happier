@@ -115,4 +115,63 @@ describe('createHostApprovalOriginCurrentness', () => {
     machineAnswer = {};
     await expect(check(childInput)).resolves.toBe(true);
   });
+
+  it('keeps an approved Session start current only at the depth the computer signed', async () => {
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(42));
+    const actionId = 'session.spawn_new';
+    const caller = { kind: 'session', sessionId: 'parent-1', starterDepth: 0, turnDepth: 0 } as const;
+    const target = { kind: 'machine' as const, machineId: 'controller' };
+    // A guest's own App starts this Session after the approval. The Home's authorization already names the depth;
+    // the approval's own copy must be signed all the same.
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-start-proof', binding: {
+      serverIdentityId: 'srv_home', accountId: 'account-1', custodianAccountId: 'owner-1',
+      machineId: 'controller', installationId: 'controller-installation', actionId,
+      authentication: { kind: 'terminal', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+      requestId: 'session-start', requestEnvelopeDigest: 'c'.repeat(43), target,
+      sessionActionOrigin: { v: 1, caller, sourceTurnId: 'turn-1', callerPermissionMode: 'default',
+        requestId: 'session-start', agentStartAdmission: { workDepth: 1 } },
+      sessionActionSource: { machineId: 'controller', installationId: 'controller-installation' },
+    } });
+    const actionArgs = { executionTarget: { serverId: 'home-profile', machineId: 'controller' }, directory: '/workspace/project',
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      initialInput: { text: 'Check the sale page.' }, creationKey: 'child-1' };
+    const origin = buildApprovalExecutionOriginV1({ actionId, input: actionArgs, targetSessionId: null, context: {
+      surface: 'agent', authority: 'account_automation', actionCaller: caller, callerPermissionMode: 'default',
+      defaultSessionId: caller.sessionId, agentStartWorkDepth: 1,
+      sessionInputSource: { sourceSessionId: caller.sessionId, sourceTurnId: 'turn-1', via: 'action' },
+      serverId: 'home-profile', serverIdentityId: 'srv_home', runtimeAccountId: 'account-1', actionRequestId: 'session-start',
+      externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+      signExternalActionApprovalInput: ({ actionId, input, target: signedTarget }) => signExternalActionApprovalInputV1({
+        authorizationToken: authorization.token, actionId, input, target: signedTarget, privateKey: keys.secretKey }),
+    } });
+    if (!origin) throw new Error('Signed Session start approval origin was unavailable');
+    expect(origin.agentStartWorkDepth).toBe(1);
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { machine: { id: 'controller', managedMachineRef: null, active: true,
+      revokedAt: null, replacedByMachineId: null, kind: 'persistent', installationId: 'controller-installation',
+      installationPublicKey: encodeBase64(keys.ed25519PublicKey, 'base64'),
+      installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url') } } });
+    const payload = Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url');
+    const isCurrent = createHostApprovalOriginCurrentness({
+      credentials: { token: `e30.${payload}.sig`, encryption: { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7), publicKey: new Uint8Array(32).fill(8) } },
+      serverId: 'home-profile', serverApiUrl: 'https://home.example',
+      resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated',
+        features: { capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } } }) as never,
+    });
+    const { agentStartWorkDepth: _signed, ...withoutDepth } = origin;
+    for (const [stored, current] of [
+      [origin, true], [{ ...origin, agentStartWorkDepth: 0 }, false], [withoutDepth, false],
+    ] as const) {
+      const request = ApprovalRequestV2Schema.parse({
+        v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2,
+        createdBy: { surface: 'session_agent', sessionId: caller.sessionId }, requestedSurface: 'agent',
+        actionId, actionArgs, summary: 'Start a Session', decision: { kind: 'approve', decidedAtMs: 2 },
+        approval: { flow: 'deferred', result: 'optional' }, executionOriginV1: stored,
+        preview: { requesterCredentialDisclosure: { v: 1, accountId: 'account-1', machineId: 'controller', disposition: 'ordinary_requester' } },
+      });
+      const stale: string[] = [];
+      expect.soft(await isCurrent({ request, origin: stored, reportStale: reason => { stale.push(reason); } }),
+        `depth ${JSON.stringify('agentStartWorkDepth' in stored ? stored.agentStartWorkDepth : 'removed')}`).toBe(current);
+      expect.soft(stale).toEqual(current ? [] : ['credential_changed']);
+    }
+  });
 });

@@ -2,6 +2,7 @@ import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actio
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
+import { bindApprovalCallerToInputV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { isExternalActionRootHostChildOriginV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { ApprovalStaleReason } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -70,7 +71,9 @@ export function createHostApprovalOriginCurrentness(params: Readonly<{
     if (!publicKey) return false;
     return verifyExternalActionApprovalInputV1({ authorizationToken: signed.authorization.token,
       actionId: request.actionId, target: signed.target,
-      input: bindSessionStateFieldBasisToApprovalInputV1(request.actionId, request.actionArgs, request.preview),
+      input: bindSessionStateFieldBasisToApprovalInputV1(request.actionId,
+        bindApprovalCallerToInputV1(request.actionArgs, signed.authorization, origin.caller, origin.callerPermissionMode, origin),
+        request.preview),
       ...(request.v === 2 && request.requesterConfirmation ? { requesterConfirmation: request.requesterConfirmation } : {}),
       signature: signed.signature, publicKey }) || stale('credential_changed');
   };

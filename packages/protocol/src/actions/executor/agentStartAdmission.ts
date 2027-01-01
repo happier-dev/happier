@@ -188,8 +188,12 @@ export function readAdmittedAgentStartV1(actionId: string, context: ActionExecut
         return caller.success ? { workDepth: readAgentStartCallerWorkDepthV1(caller.data) + 1,
             ...(context.workspaceWrites ? { workspaceWrites: context.workspaceWrites } : {}) } : undefined;
     }
-    return context.externalActionExecutionAuthorization?.binding.actionId === actionId
+    const signedStart = context.externalActionExecutionAuthorization?.binding.actionId === actionId
         && isAgentStartActionInvocationV1(actionId, input) ? readSessionOriginAgentStartAdmissionV1(context) : undefined;
+    if (signedStart) return signedStart;
+    const approvedOrigin = context.approvedActionReplay?.origin;
+    return actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && approvedOrigin?.caller.kind === 'session'
+        && approvedOrigin.agentStartWorkDepth !== undefined ? { workDepth: approvedOrigin.agentStartWorkDepth } : undefined;
 }
 
 /**

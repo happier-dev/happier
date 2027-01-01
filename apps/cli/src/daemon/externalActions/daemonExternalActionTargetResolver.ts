@@ -34,7 +34,7 @@ import { EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isHo
 import { DISCUSSION_CREATE_ACTION_ID_V1, isDiscussionAgentPublicationActionIdV1 } from '@happier-dev/protocol/discussions/idsV1';
 import { prepareDocDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { getActionSpec, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
-import { bindApprovalWorkflowCallerToInputV1, readWorkflowTaskTakeApprovalInvocationRecordIdV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
+import { bindApprovalCallerToInputV1, readWorkflowTaskTakeApprovalInvocationRecordIdV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { mayStartAgentOrChangeWorkflowV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { bindPluginPermissionGrantCallerToApprovalInputV1 } from '@happier-dev/protocol/plugins/permissions/actions';
@@ -400,7 +400,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
             actionId: origin.actionId,
             target: origin.target,
             input: bindSessionStateFieldBasisToApprovalInputV1(origin.actionId,
-              bindApprovalWorkflowCallerToInputV1(
+              bindApprovalCallerToInputV1(
                 bindPluginPermissionGrantCallerToApprovalInputV1(request ? request.actionArgs : actionInput,
                   origin.pluginPermissionGrantCallerMaterializationV1),
                 externalAuthorization, origin.caller, origin.callerPermissionMode, origin, taskTakeInvocationRecordId),

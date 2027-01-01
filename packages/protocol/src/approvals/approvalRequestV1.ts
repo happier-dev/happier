@@ -344,7 +344,7 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   workflowTriggerAsk: z.optional(z.literal(true)),
   /** No longer written or read. Requests stored while outside events were restricted by default still hold it. */
   newSessionApprovalProfileId: z.optional(ApprovalProfileIdV1Schema),
-  /** Host-admitted native Workflow leaf depth, retained through its approval: of the started work, or of the turn a message starts. */
+  /** First-admitted depth of a Session start or a Workflow leaf, retained through its approval. */
   agentStartWorkDepth: z.optional(SessionWorkDepthV1Schema),
   caller: ApprovalExecutionOriginCallerV1Schema,
   /** Exact publisher custody stamped by the plugin host on the admitted grant Action. */

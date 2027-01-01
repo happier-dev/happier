@@ -476,11 +476,11 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
     expect(stored).toMatchObject({ executionOriginV1: { caller } });
   });
 
-  it.each([false, true])('replays original Session depths while rechecking current depth policy (tightened=%s)', async (tightened) => {
+  it('starts the owner Agent’s approved child once at the depth first admitted, after the executor restarts', async () => {
     let stored: ApprovalRequest | null = null;
-    const caller = { kind: 'session', sessionId: 'parent-1', starterDepth: 2, turnDepth: 3 } as const;
+    const caller = { kind: 'session', sessionId: 'parent-1', starterDepth: 0, turnDepth: 0 } as const;
     let current: AgentStartContextV1 = { caller, baseline: { machineId: 'machine-1', directory: '/workspace/project' },
-      ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'default' };
+      ledSubtreeSessionIds: [], workDepthLimit: 1, roles: {}, callerPermissionCeiling: 'default' };
     const createdSessions: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
     const deps = {
       approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(request))); return { artifactId: 'session-start' }; },
@@ -500,16 +500,26 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
       surface: 'agent', authority: 'account_automation', serverId: 'server-1', runtimeAccountId: 'account-1',
       defaultSessionId: caller.sessionId, actionRequestId: 'session-start', actionCaller: caller, callerPermissionMode: 'default',
     })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-    expect(stored).toMatchObject({ executionOriginV1: { caller } });
+    expect.soft(stored).toMatchObject({ executionOriginV1: { caller, agentStartWorkDepth: 1 } });
     expect(createdSessions).toEqual([]);
-    current = { ...current, caller: { ...caller, starterDepth: 0, turnDepth: 0 }, workDepthLimit: tightened ? 3 : 4 };
-    expect(await executor.execute('approval.request.decide', { artifactId: 'session-start', decision: 'approve' }, {
-      surface: 'ui', authority: 'present_user', serverId: 'server-1', runtimeAccountId: 'account-1',
-      agentStartContext: { ...current, caller: { ...caller, sessionId: 'approver-session' } }, callerPermissionMode: 'yolo',
-    })).toMatchObject({ ok: true, result: tightened
-      ? { status: 'failed', execution: { ok: false, errorCode: 'work_depth_exceeded' } }
-      : { status: 'executed', execution: { ok: true } } });
-    expect(createdSessions).toMatchObject(tightened ? [] : [{ actionCaller: caller, workDepth: 4, originSessionId: caller.sessionId }]);
+    const childCaller = { kind: 'session', sessionId: 'child-1', starterDepth: 1, turnDepth: 0 } as const;
+    current = { ...current, caller: childCaller, workDepthLimit: 0 };
+    const restarted = createActionExecutor(deps as unknown as ActionExecutorDeps);
+    const decision = { artifactId: 'session-start', decision: 'approve' } as const;
+    const person = { surface: 'ui', authority: 'present_user', serverId: 'server-1', runtimeAccountId: 'account-1' } as const;
+    const approved = await restarted.execute('approval.request.decide', decision, person);
+    expect(approved).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    expect(await restarted.execute('approval.request.decide', decision, person)).toMatchObject(approved);
+    expect(createdSessions).toMatchObject([{ actionCaller: caller, manager: { sessionId: caller.sessionId },
+      workDepth: 1, originSessionId: caller.sessionId }]);
+    expect(stored).toMatchObject({ decision: { authority: 'present_user' } });
+
+    current = { ...current, workDepthLimit: 1 };
+    expect(await restarted.execute('session.spawn_new', { ...sessionSpawnInput, creationKey: 'further-child' }, {
+      surface: 'agent', authority: 'account_automation', serverId: 'server-1', runtimeAccountId: 'account-1',
+      defaultSessionId: childCaller.sessionId, actionRequestId: 'further-child', actionCaller: childCaller, callerPermissionMode: 'default',
+    })).toMatchObject({ ok: false, errorCode: 'work_depth_exceeded' });
+    expect(createdSessions).toHaveLength(1);
   });
 
   it.each([
