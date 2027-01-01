@@ -124,7 +124,7 @@ describe('public widget snapshot preparation', () => {
         const copied = await compileWidgetAreaPublicProfileLayoutV1(area(), sources);
         expect(copied).toEqual({ v: 1, items: [{ kind: 'group', id: 'group', title: 'Shared facts', width: 'full',
             frameStyle: 'plain', dividers: 'none', children: [{ kind: 'widget', id: 'days', title: 'Days', size: 'medium',
-                frameStyle: 'card', presentation }] }] });
+                frameStyle: 'plain', presentation }] }] });
         expect(JSON.stringify(copied)).not.toContain('Private live body');
         await port.update('shared-days', { publicPresentation: null });
         expect(await port.get('shared-days')).not.toHaveProperty('publicPresentation');

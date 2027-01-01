@@ -797,7 +797,10 @@ it.each(['remove', 'add', 'apply', 'reset', 'refused'] as const)('settles an imm
       } else {
         const { ItemRowActions } = await import('@/components/ui/lists/ItemRowActions');
         const menu = screen.findByTestId(`${card}.menu`)!.findByType(ItemRowActions).props;
-        const remove = (menu.openActions?.() ?? menu.actions).find((action: { id: string }) => action.id === 'remove');
+        const actions = menu.openActions?.() ?? menu.actions;
+        // The editor frames an unframed block as the published page does: open, with a card on offer.
+        expect(actions.find((action: { id: string }) => action.id === 'frameStyle')?.title).toBe(t('widgetFrame.showFrame'));
+        const remove = actions.find((action: { id: string }) => action.id === 'remove');
         await act(async () => { remove!.onPress!(); await entered.promise; });
       }
     } else {

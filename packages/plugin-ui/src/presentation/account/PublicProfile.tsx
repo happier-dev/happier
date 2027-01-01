@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { Image, Platform, StyleSheet, View } from 'react-native';
 import type { PublicProfileDisplayView } from '../../components/publicProfileTypes.js';
 
-import { useHappierUiPlatform, useHappierUiTheme } from '../../environment/context.js';
+import { useHappierUiPlatform, useHappierUiTheme, useOptionalHappierUiPalette } from '../../environment/context.js';
 import { HAPPIER_DEFAULT_SURFACE_COLORS } from '../../environment/defaultSurfaceColors.js';
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import type { InertDeclarativeLabels } from '../../declarative/inertDeclarativeView.js';
@@ -15,6 +15,7 @@ import { HAPPIER_STATE_SIZE_METRICS } from '../state/InfoState.js';
 import { resolveHappierButtonChrome, useHappierButtonMaterial } from '../interaction/buttonChrome.js';
 import { HAPPIER_PAGE_METRICS, HAPPIER_PUBLIC_PROFILE_HERO_METRICS, HAPPIER_PUBLIC_PROFILE_OWNER_METRICS } from '../layout/pageMetrics.js';
 export { HAPPIER_PUBLIC_PROFILE_HERO_METRICS, resolveHappierPublicProfilePlanetBand } from '../layout/pageMetrics.js';
+import { useHappierPageSheetFrameStyle } from '../layout/PageSection.js';
 import { HAPPIER_WIDGET_FRAME_METRICS, HappierWidgetFrame, resolveHappierWidgetFrameInsetPx } from '../layout/WidgetFrame.js';
 import { PublicProfileUsageBody, type HappierPublicProfileUsageHost } from './PublicProfileUsage.js';
 import type { PublicUsageMetricId } from './PublicProfileUsageOriginal.js';
@@ -555,6 +556,7 @@ function PublicProfileItem(
   }>,
 ) {
   const { item } = props;
+  const cardStyle = useHappierPageSheetFrameStyle(useOptionalHappierUiPalette());
   if (item.kind === 'widget')
     return (
       <PublicProfileBlock
@@ -582,6 +584,7 @@ function PublicProfileItem(
     <HappierWidgetFrame
       frameStyle={item.frameStyle}
       placement="home"
+      cardStyle={cardStyle}
       title={item.title ?? null}
       testID={`${props.testID}-group-${item.id}`}
     >
@@ -650,6 +653,7 @@ function PublicProfileBlock(
   }>,
 ) {
   const theme = useHappierUiTheme();
+  const cardStyle = useHappierPageSheetFrameStyle(useOptionalHappierUiPalette());
   const onlyYou = props.owner?.hiddenBlockIds.has(props.widget.id) ? props.owner.onlyYou : null;
   // A block visitors don't see has its one Share below it; figure eyes belong to blocks they do see.
   const renderFigure = onlyYou ? undefined : props.owner?.renderFigureControl;
@@ -686,6 +690,7 @@ function PublicProfileBlock(
     <HappierWidgetFrame
       frameStyle={props.widget.frameStyle}
       placement="home"
+      cardStyle={cardStyle}
       title={props.widget.title ?? null}
       accessory={marker}
       testID={`${props.testID}-block-${props.widget.id}`}

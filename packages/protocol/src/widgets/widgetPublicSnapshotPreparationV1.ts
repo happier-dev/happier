@@ -51,7 +51,8 @@ export async function compileWidgetAreaPublicProfileLayoutV1(raw: WidgetAreaLayo
         if (!presentation || !size) throw new WidgetPublicSnapshotPreparationErrorV1('widget_public_presentation_unavailable', instance.id);
         const title = instance.displayName ?? definition?.name ?? descriptor?.title;
         return { kind: 'widget' as const, id: instance.id,
-            size, frameStyle: item.frameStyle ?? 'card' as const,
+            // The page stands its blocks open in one column; a card is the owner's explicit choice.
+            size, frameStyle: item.frameStyle ?? 'plain' as const,
             ...(title ? { title } : {}), presentation };
     };
     const items = await Promise.all(layout.items.map(async item => item.kind === 'widget' ? copy(item) : {
