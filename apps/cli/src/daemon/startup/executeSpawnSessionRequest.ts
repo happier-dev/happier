@@ -2245,8 +2245,9 @@ export async function executeSpawnSessionRequest(
             const retainedAutomaticBindings = requestedScopedBindings
                 && Object.values(requestedScopedBindings.bindingsByServiceId).some(binding => binding.source === 'native')
                 ? requestedScopedBindings : undefined;
-            const workflowConnectedServices = scopedStartAuthorization && readRestrictedSessionWorkflowStep(scopedStartAuthorization)?.retainedConnectedServices
-                || (scopedSessionRequester && options.scopedSessionReopen ? options.workflowConnectedServices : undefined);
+            const workflowConnectedServices = scopedSessionRequester && options.scopedSessionReopen
+                ? options.workflowConnectedServices
+                : scopedStartAuthorization && readRestrictedSessionWorkflowStep(scopedStartAuthorization)?.retainedConnectedServices;
             const childEnvironment = await prepareDaemonSpawnChildEnvironment({
                 signal: params.signal,
                 admittedAgentCliLaunch: cloudAgentCliAdmission ?? (memberAgentCliLaunch ? undefined : admittedAgentCliLaunch),

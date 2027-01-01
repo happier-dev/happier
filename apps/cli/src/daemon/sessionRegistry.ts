@@ -1847,6 +1847,12 @@ function projectScopedSessionRespawnChoices(
       v: 2,
       bindingsByServiceId: { ...current.data?.bindingsByServiceId, ...connectedServices.bindingsByServiceId },
     } satisfies ConnectedServicesBindingsV2;
+    if (respawn.workflowConnectedServices) {
+      respawn.workflowConnectedServices = {
+        v: 2,
+        bindingsByServiceId: { ...respawn.workflowConnectedServices.bindingsByServiceId, ...connectedServices.bindingsByServiceId },
+      };
+    }
   }
   return { respawn, scopedSessionRequester };
 }
