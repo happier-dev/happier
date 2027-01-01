@@ -121,10 +121,10 @@ describe("plugin webhook route custody", () => {
         })).resolves.toBeNull();
     });
 
-    it("forwards only permissions whose automation and trigger are enabled", async () => {
+    it("forwards only current permissions whose automation and trigger are enabled", async () => {
         const fixture = await createAccountEndpoint({ suffix: "a" });
         const automation = await db.automation.create({ data: {
-            accountId: fixture.account.id, enabled: true, name: "Webhook automation", templateCiphertext: "{}",
+            accountId: fixture.account.id, enabled: true, name: "Webhook automation", templateCiphertext: "{}", templateVersion: 1,
         } });
         const trigger = await db.automationTrigger.create({ data: {
             automationId: automation.id, enabled: true, kind: "pluginEvent", eventPluginId: "acme.github", eventLocalId: "github-events",
@@ -134,7 +134,8 @@ describe("plugin webhook route custody", () => {
         const permission = {
             permissionId: "00000000-0000-4000-8000-000000000001",
             permissionDigest: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-            trigger: { automationId: automation.id, triggerId: trigger.id, triggerRevision: trigger.revision },
+            trigger: { automationId: automation.id, triggerId: trigger.id, triggerRevision: trigger.revision,
+                automationTemplateVersion: automation.templateVersion },
         };
         await db.pluginWebhookRoute.update({ where: { id: fixture.route.id }, data: {
             privateBrokerCredential: {
@@ -152,7 +153,9 @@ describe("plugin webhook route custody", () => {
         await expect(findActivePluginWebhookRouteV1(fixture.route.opaqueRouteId)).resolves.toMatchObject({
             eventPermissions: [{ permissionId: permission.permissionId, permissionDigest: permission.permissionDigest }],
         });
-        await db.automation.update({ where: { id: automation.id }, data: { enabled: false } });
+        await db.automation.update({ where: { id: automation.id }, data: { templateVersion: { increment: 1 } } });
+        await expect(findActivePluginWebhookRouteV1(fixture.route.opaqueRouteId)).resolves.not.toHaveProperty("eventPermissions");
+        await db.automation.update({ where: { id: automation.id }, data: { templateVersion: automation.templateVersion, enabled: false } });
         await expect(findActivePluginWebhookRouteV1(fixture.route.opaqueRouteId)).resolves.not.toHaveProperty("eventPermissions");
         await db.automation.update({ where: { id: automation.id }, data: { enabled: true } });
         await db.automationTrigger.update({ where: { id: trigger.id }, data: { enabled: false } });

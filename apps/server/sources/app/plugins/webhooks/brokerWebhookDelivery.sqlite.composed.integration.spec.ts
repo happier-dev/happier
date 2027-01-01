@@ -135,6 +135,7 @@ describe("Broker webhook delivery through the App and Home", () => {
     });
 
     it.each([
+        { name: 'ignores pushes to both branches when enrollment fails after a branch edit', variant: 'edited' },
         { name: 'accepts a signed push once after admission succeeds and ignores withdrawn or unmatched pushes', variant: 'single' },
         { name: 'accepts a signed push and returns the later workflow trigger after a deployment entry is refused', variant: 'withdrawn' },
         { name: 'admits another deployment before returning a store failure and only invokes the missing deployment on retry', variant: 'transient' },
@@ -179,10 +180,14 @@ describe("Broker webhook delivery through the App and Home", () => {
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', submitToken);
         const env = { ...process.env, HAPPIER_FEATURE_PLUGINS__ENABLED: '1', HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: '1' };
         let brokerResponseBody = '';
+        let refusePermissionEnrollment = false;
         const relay = vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
             const url = new URL(String(target));
             expect(url.origin).toBe(origin);
             expect(String(init?.body)).not.toContain(providerToken);
+            if (refusePermissionEnrollment && url.pathname === BROKER_PERMISSIONS_PATH_V1) {
+                return new Response(null, { status: 503 });
+            }
             const response = await broker.app.inject({ method: 'POST', url: url.pathname,
                 headers: Object.fromEntries(new Headers(init?.headers)), payload: String(init?.body) });
             brokerResponseBody = response.body;
@@ -258,11 +263,25 @@ describe("Broker webhook delivery through the App and Home", () => {
                     preparedNative: { projectName: 'backend', gitSource: { type: 'github', repoId: '123' }, gitBranch: 'main' },
                 },
             };
-            const enrollDeployment = async (deploymentTarget: typeof target, pin = credential) => {
+            const automation = variant === 'edited' ? await db.automation.create({ data: {
+                accountId: account.id, enabled: true, name: 'Push deployment', templateCiphertext: '{}', templateVersion: 1,
+            } }) : undefined;
+            const savedTrigger = automation ? await db.automationTrigger.create({ data: {
+                automationId: automation.id, enabled: true, kind: 'pluginEvent',
+                eventPluginId: endpoint.pluginId, eventLocalId: endpoint.webhookContributionId,
+                sourceSelectorId: 'source-selector', sourceContractVersion: 1, observationTransport: 'checkpointedPull',
+                definitionEnvelope: '{}',
+            } }) : undefined;
+            const enrollDeployment = async (deploymentTarget: typeof target, pin = credential, replacement?: {
+                revision: number; ref: string; replaces: { permissionId: string; permissionDigest: string };
+            }) => {
                 const receiptSeed = randomBytes(32);
                 const header = { ...permissionScope, permissionId: randomUUID(), ownerAccountId: account.id,
+                    ...(replacement ? { replaces: replacement.replaces } : {}),
                     subject: { kind: 'event' as const, requester: { accountId: account.id, sessionId: null }, verifierEntryDigest: verifier.entryDigest,
-                        endpoint: endpointPin, events: ['push'], filter: { ref: 'refs/heads/main' },
+                        endpoint: endpointPin, events: ['push'], filter: { ref: replacement?.ref ?? 'refs/heads/main' },
+                        ...(automation && savedTrigger ? { trigger: { automationId: automation.id, triggerId: savedTrigger.id,
+                            triggerRevision: replacement?.revision ?? savedTrigger.revision, automationTemplateVersion: automation.templateVersion } } : {}),
                         ...(variant === 'shared' ? { githubInstallationId: installationId,
                             trigger: { automationId: randomUUID(), triggerId: randomUUID(), triggerRevision: 1 } } : {}) },
                     entries: variant === 'shared' ? [pin] : [verifier, pin].sort((a, b) => a.entryDigest < b.entryDigest ? -1 : 1),
@@ -278,7 +297,7 @@ describe("Broker webhook delivery through the App and Home", () => {
                 const payload = { permission, signature: await sign(createBrokerPermissionSigningInputV1(permission)), sealedDelegate };
                 const armed = variant === 'shared' ? await brokerPost(BROKER_PERMISSIONS_PATH_V1, payload)
                     : await homeSubmit(HOME_BROKER_PERMISSIONS_PATH_V1, payload);
-                expect(armed.statusCode, armed.body).toBe(201);
+                expect(armed.statusCode, armed.body).toBe(replacement ? 409 : 201);
                 return { header, permission, armed };
             };
             const { header, permission, armed } = await enrollDeployment(target);
@@ -357,6 +376,27 @@ describe("Broker webhook delivery through the App and Home", () => {
                 expect(verificationOnly.statusCode, verificationOnly.body).toBe(200);
                 expect(fetchProvider).not.toHaveBeenCalled();
             }
+            if (savedTrigger) {
+                canComplete.resolve();
+                // Start at the persisted result of a branch edit. The Home still has the previous permission.
+                const edited = await db.automationTrigger.update({
+                    where: { id: savedTrigger.id }, data: { revision: { increment: 1 } },
+                });
+                refusePermissionEnrollment = true;
+                const newRef = 'refs/heads/release';
+                await enrollDeployment(target, credential, { revision: edited.revision, ref: newRef,
+                    replaces: { permissionId: permission.permissionId,
+                        permissionDigest: armed.json<{ permissionDigest: string }>().permissionDigest } });
+                const responses = [];
+                for (const ref of [push.ref, newRef]) {
+                    responses.push(await send({ ...push, ref }, randomUUID(), 'push'));
+                }
+                expect((await storage.database.query('SELECT operation_id FROM broker_operation')).rows).toHaveLength(0);
+                expect(fetchProvider).not.toHaveBeenCalled();
+                expect(responses.map(response => response.statusCode)).toEqual([202, 202]);
+                return;
+            }
+
             // Fail the real Broker insert once. Postgres sequences advance even when the insert rolls back.
             await storage.database.exec(`
                 CREATE SEQUENCE push_admission_attempt;

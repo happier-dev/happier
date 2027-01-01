@@ -1,4 +1,4 @@
-import type { BrokerPermissionRefV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import type { BrokerEventWorkflowTriggerV1, BrokerPermissionRefV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { buildSep3415EventSourceIdentityV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -27,7 +27,7 @@ import { disableWebhookPermissionTriggersInTx } from "@/app/automations/automati
 import { readEnabledAutomationTriggerRefsInTx } from "@/app/automations/automationRunAdmissionService";
 
 type StoredWebhookPermissionRefV1 = BrokerPermissionRefV1 & Readonly<{
-    trigger?: Readonly<{ automationId: string; triggerId: string }>;
+    trigger?: BrokerEventWorkflowTriggerV1;
 }>;
 
 export type ActivePluginWebhookRouteV1 = Readonly<{
@@ -167,7 +167,7 @@ async function projectEnabledPermissions(
     if (!permissions) return undefined;
     const triggerRefs = permissions.flatMap(permission => {
         const trigger = permission.trigger;
-        return trigger ? [{ accountId, automationId: trigger.automationId, triggerId: trigger.triggerId }] : [];
+        return trigger ? [{ accountId, ...trigger }] : [];
     });
     const enabledAutomationTriggerKeys = await readEnabledAutomationTriggerRefsInTx(db, triggerRefs);
     return permissions
