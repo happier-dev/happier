@@ -1212,12 +1212,17 @@ describe('default Action executor mode and catalog contracts', () => {
     } finally { daemonAnswer = previousAnswer; }
   });
 
-  it.each(['delivered', 'waiting', 'different text', 'helper sidechain', 'helper recipient'] as const)(
+  it.each(['delivered', 'waiting', 'different text', 'helper sidechain', 'helper recipient', 'matching Run', 'different Run'] as const)(
     'reconciles an encrypted composer Send after a lost reply and a Home conflict (%s)', async stored => {
       const sessionId = 'encrypted-conflict';
       const localId = 'composer-send';
       const message = 'Go on';
       const waiting = stored === 'waiting';
+      const recipient = stored === 'matching Run' || stored === 'different Run'
+        ? { kind: 'execution_run' as const, runId: 'helper' } : undefined;
+      const storedRecipient = stored === 'helper recipient' || stored === 'matching Run'
+        ? { kind: 'execution_run' as const, runId: 'helper' }
+        : stored === 'different Run' ? { kind: 'execution_run' as const, runId: 'other-helper' } : undefined;
       const keys = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(41));
       const metadata = { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' };
       const row = await sealSessionForEncryptedAccount(createPlainSessionCurrentProjectionRecordFixture({
@@ -1230,7 +1235,7 @@ describe('default Action executor mode and catalog contracts', () => {
       const encrypted = await cipher.encryptRaw({
         role: 'user',
         content: { type: 'text', text: stored === 'different text' ? 'Different text' : message },
-        ...(stored === 'helper recipient' ? { meta: withParticipantRecipientV1({}, { kind: 'execution_run', runId: 'helper' }) } : {}),
+        ...(storedRecipient ? { meta: withParticipantRecipientV1({}, storedRecipient) } : {}),
       });
       await answerSessionSendInputSchema();
       const computer = await answerExternalActionAccountForHome(homes, serverId, {
@@ -1254,7 +1259,8 @@ describe('default Action executor mode and catalog contracts', () => {
         return { status: 502, body: { error: 'invalid_request', code: 'action_outcome_unknown',
           diagnostic: { reason: 'daemon_acknowledgement_lost' } } };
       } });
-      const pendingPath = `/v2/sessions/${sessionId}/pending`;
+      const pendingPath = recipient
+        ? `/v2/sessions/${sessionId}/execution-runs/${recipient.runId}/pending` : `/v2/sessions/${sessionId}/pending`;
       const pendingInputs: unknown[] = [];
       homes.answer(serverId, `POST ${pendingPath}`, { select: input => {
         pendingInputs.push(input);
@@ -1267,19 +1273,19 @@ describe('default Action executor mode and catalog contracts', () => {
           return { body: { message: {
             id: 'existing-input', seq: waiting ? 0 : 1, localId, createdAt: 1, messageRole: 'user',
             ...(waiting ? {} : { turnStartWitnessId: 'started-turn' }),
-            ...(stored === 'helper sidechain' ? { sidechainId: 'helper' } : {}),
+            ...(stored === 'helper sidechain' || recipient ? { sidechainId: 'sidechain' } : {}),
             content: { t: 'encrypted', c: encrypted },
           } } };
         },
       });
-      const authored = { sessionId, localId, message, reply: 'none' as const,
+      const authored = { sessionId, localId, message, reply: 'none' as const, ...(recipient ? { recipient } : {}),
         requestedAction: { v: 1 as const, kind: 'steer_if_active' as const } };
       const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
       const result = await createFrontDoorActionExecute(undefined, { sessionMessageAuthoringInput: () => authored })(
         'session.message.send', authored, context());
       expect(directSendIssued).toBe(true);
       expect(pendingInputs, JSON.stringify(result)).toMatchObject([{ localId }]);
-      expect(result, JSON.stringify(result)).toMatchObject(stored === 'delivered' || waiting
+      expect(result, JSON.stringify(result)).toMatchObject(stored === 'delivered' || waiting || stored === 'matching Run'
         ? { ok: true, result: { status: 'alreadyAccepted', localId } }
         : { ok: true, result: { status: 'rejected', code: 'session_input_idempotency_conflict' } });
     });

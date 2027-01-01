@@ -8,7 +8,7 @@ import { ActionExecuteFailureSchema, isActionOutcomeUnknownErrorCodeV1, parseAct
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { supportsSessionMessageInputJsonSchema } from '@happier-dev/protocol/actions/actionInputJsonSchemaValidation';
 import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
-import { hasUnsupportedParticipantTeamMessageContentV1, readParticipantRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
+import { hasUnsupportedParticipantTeamMessageContentV1, normalizeParticipantRecipientRoutingIdentityV1, readParticipantRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { buildTrustedHostSessionInputAdmissionV1, buildUnavailableSessionInputTargetFailureV1, projectSessionMessageTurnFailureV1, rejectUnavailableSessionInputV1, supportsAccountPendingForSessionInput, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -802,7 +802,8 @@ export function createSessionMessageDelivery(params: Readonly<{
         if ('status' in waiting ? waiting.status !== 'outcomeUnknown'
           : waiting.errorCode !== 'session_input_idempotency_conflict') return waiting;
         const arrival = await readConflictingSessionMessageArrival({ scope: account.accountLifetime.scope, sessionId, localId,
-          message: input.message, includeRetainedInput: true, requireMainConversation: true, signal,
+          message: input.message, includeRetainedInput: true, signal,
+          recipient: participantRecipient ? normalizeParticipantRecipientRoutingIdentityV1(participantRecipient) : null,
           isCurrent: account.accountLifetime.isCurrent }).catch(() => undefined);
         account.assertCurrent();
         throwIfAborted(signal);

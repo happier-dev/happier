@@ -11,7 +11,8 @@ import { HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from '
 import { readSessionMessageByLocalId } from './readSessionMessageByLocalId';
 import { pendingQueuePath } from './pendingQueuePath';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
-import { readParticipantRecipientRoutingIdentityV1, type ParticipantExecutionRunRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
+import { readParticipantRecipientRoutingIdentityV1, type ParticipantExecutionRunRecipientRoutingIdentityV1,
+    type ParticipantRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { persistSessionTranscriptMessage } from '@happier-dev/session-core/messages';
 import type { AgentEvent } from '@happier-dev/session-core/raw';
 import { SessionMessageInvocationV1Schema, deriveSessionMessageInvocationLocalIdV1,
@@ -189,12 +190,13 @@ async function readRetainedSessionInputRows(
 
 /** A matching message can already be waiting at Home or be stored under a different envelope. */
 export async function readConflictingSessionMessageArrival(
-    { message, expectedHomePictureUploadIds, requireDelivered, requireMainConversation, ...source }: SourceTranscriptScope & Readonly<{
+    { message, expectedHomePictureUploadIds, requireDelivered, recipient, ...source }: SourceTranscriptScope & Readonly<{
         localId: string;
         message: string;
         expectedHomePictureUploadIds?: readonly string[];
         requireDelivered?: boolean;
-        requireMainConversation?: true;
+        /** The conversation the message was sent to; null is the main one. Left out, it isn't compared. */
+        recipient?: ParticipantRecipientRoutingIdentityV1 | null;
         includeRetainedInput?: boolean;
     }>,
 ): Promise<'arrived' | 'absent' | 'different'> {
@@ -204,8 +206,9 @@ export async function readConflictingSessionMessageArrival(
         const raw = row?.raw;
         if (!row || raw?.role !== 'user' || raw.content.type !== 'text') return 'absent';
         if (raw.content.text !== message) return 'different';
-        if (requireMainConversation && (row.message.sidechainId || readParticipantRecipientRoutingIdentityV1(raw.meta, 'stored'))) {
-            return 'different';
+        if (recipient !== undefined) {
+            const stored = readParticipantRecipientRoutingIdentityV1(raw.meta, 'stored');
+            if (!sameStrictJsonValue(stored, recipient) || !recipient && row.message.sidechainId) return 'different';
         }
         if (requireDelivered && readSourceRowDelivery(row)?.status !== 'arrived') return 'absent';
         if (!includesPictures) return 'arrived';
