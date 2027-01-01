@@ -24,6 +24,7 @@ import type { PermissionRpcPayload } from './permissionRpc';
 import { updateAgentStateBestEffort } from '@/api/session/sessionWritesBestEffort';
 import { configuration } from '@/configuration';
 import { waitForSessionMetadataRetryBackoff } from '@/agent/runtime/sessionMetadataWaitRetryBackoff';
+import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
 import { readPendingLocalId } from '@happier-dev/protocol';
 import { resolveAgentRequestKind } from '@/agent/permissions/requestKind';
@@ -46,6 +47,7 @@ import {
 import {
     isClaudeLocalPermissionBridgeAgentStateRequest,
     isClaudeUnifiedTerminalDialogChoiceAgentStateRequest,
+    resolveClaudeYoloRemovalSafetyPolicy,
 } from '@happier-dev/agents';
 import { isChangeTitleToolLikeName } from '@happier-dev/protocol/tools/v2';
 import { isAskUserQuestionToolName, type StructuredQuestionAnswersV1 } from '@happier-dev/protocol';
@@ -55,7 +57,7 @@ import {
     type StructuredQuestionLike,
 } from '@/agent/questions/normalizeStructuredQuestionAnswersV1';
 import { buildAskUserQuestionAnswersForClaude } from './askUserQuestionAnswersForClaude';
-import { buildClaudeRemovalSafetyDenial } from './claudeRemovalSafetyCheck';
+import type { ClaudeNativePermissionFacts } from './claudeRemovalSafetyCheck';
 import { normalizeClaudeAskUserQuestionInputForPublication } from './normalizeClaudeAskUserQuestionInput';
 import { clearClaudePlanModeMetadataBestEffort } from './clearPlanModeMetadataBestEffort';
 
@@ -86,10 +88,7 @@ export type ClaudeRemotePermissionOptions = {
     blockedPath?: string | null;
     decisionReason?: string | null;
     nativePrompt?: true;
-    requireExplicitApproval?: true;
-    /** The reason text was written by a hook. Only the stream-json runner receives this. */
-    requestedByHook?: true;
-};
+} & ClaudeNativePermissionFacts;
 
 function isRequestOwnedOutsideRemotePermissionHandler(request: unknown): boolean {
     return isClaudeLocalPermissionBridgeAgentStateRequest(request)
@@ -623,6 +622,7 @@ export class PermissionHandler {
         const approvalPolicy = this.resolveApprovalPolicy(toolName, rewrittenInput, options);
         const requestOptions = {
             suggestions: options.suggestions,
+            promptDescription: options.decisionReason,
             sourceLocalId: mode?.localId ?? null,
             approvalPolicy,
         };
@@ -638,10 +638,16 @@ export class PermissionHandler {
             return { behavior: 'allow', updatedInput: rewrittenInput as Record<string, unknown> };
         }
 
-        // YOLO promises not to wait for the user. Claude can correct these commands itself.
-        const removalSafetyDenial = options.requestedByHook ? null : buildClaudeRemovalSafetyDenial(options.decisionReason);
-        if (removalSafetyDenial && this.resolveEffectiveClaudeModeForToolCall(mode) === 'bypassPermissions') {
-            return { behavior: 'deny', message: removalSafetyDenial };
+        if (options.nativePrompt && options.removalSafetyCheck && !options.signal.aborted
+            && this.resolveEffectiveClaudeModeForToolCall(mode) === 'bypassPermissions'
+            && (!claimedToolUseId || !this.permissionCoordinator.getResponseContext(claimedToolUseId))) {
+            const policy = resolveClaudeYoloRemovalSafetyPolicy(getActiveAccountSettingsSnapshot()?.settings.claudeYoloRemovalSafetyPolicy);
+            if (policy === 'allow_once') {
+                return { behavior: 'allow', updatedInput: rewrittenInput as Record<string, unknown> };
+            }
+            if (policy === 'deny') {
+                return { behavior: 'deny', message: `Declined under the user's Claude YOLO removal-check preference. ${options.decisionReason ?? ''} If you can address the check, revise the command. Otherwise skip it and tell the user.` };
+            }
         }
 
         let toolCallId = providedToolUseId.length > 0 ? providedToolUseId : this.resolveToolCallId(toolName, input);
@@ -660,11 +666,10 @@ export class PermissionHandler {
         input: unknown,
         options: ClaudeRemotePermissionOptions,
     ): ClaudeApprovalPolicy {
-        if (options.requireExplicitApproval || isInteractiveTool(toolName)) return 'explicit';
+        if (options.requireExplicitApproval || options.removalSafetyCheck || isInteractiveTool(toolName)) return 'explicit';
         if (!options.nativePrompt) return 'host';
 
-        // The pinned Agent SDK drops Claude's interaction marker. Only a native offer
-        // of a reusable allow rule for this call can make an existing grant eligible.
+        // Only a native offer of a reusable allow rule for this call can make an existing grant eligible.
         const suggestedRules = new Set<string>();
         applyUpdatedPermissionsToAllowlist(suggestedRules, options.suggestions);
         return isToolAllowedForSession(suggestedRules, toolName, input) ? 'session-grant' : 'explicit';
@@ -752,7 +757,7 @@ export class PermissionHandler {
         toolName: string,
         input: unknown,
         signal: AbortSignal,
-        opts?: { suggestions?: unknown; sourceLocalId?: string | null; approvalPolicy?: ClaudeApprovalPolicy }
+        opts?: { suggestions?: unknown; sourceLocalId?: string | null; approvalPolicy?: ClaudeApprovalPolicy; promptDescription?: string | null }
     ): Promise<PermissionResult> {
         const publicationInput = normalizeClaudeAskUserQuestionInputForPublication(toolName, input);
         if (signal.aborted) {
@@ -764,6 +769,7 @@ export class PermissionHandler {
                     kind: resolveAgentRequestKind(toolName),
                     sourceLocalId: typeof opts?.sourceLocalId === 'string' ? opts.sourceLocalId : null,
                     permissionSuggestions: Array.isArray(opts?.suggestions) ? opts.suggestions : null,
+                    ...(opts?.promptDescription ? { promptDescription: opts.promptDescription } : {}),
                 },
                 { signal },
             );
@@ -787,6 +793,7 @@ export class PermissionHandler {
                 kind: resolveAgentRequestKind(toolName),
                 sourceLocalId: typeof opts?.sourceLocalId === 'string' ? opts.sourceLocalId : null,
                 permissionSuggestions: Array.isArray(opts?.suggestions) ? opts.suggestions : null,
+                ...(opts?.promptDescription ? { promptDescription: opts.promptDescription } : {}),
             },
             { signal },
         );

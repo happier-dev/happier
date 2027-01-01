@@ -219,6 +219,17 @@ export const CLAUDE_PROVIDER_SETTINGS_PLUGIN: ProviderSettingsPlugin = {
                     subtitle: { key: 'settingsProviders.plugins.claude.fields.claudeRemoteAgentSdkEnabled.subtitle' },
                 },
                 {
+                    key: 'claudeYoloRemovalSafetyPolicy',
+                    kind: 'enum',
+                    title: { key: 'settingsProviders.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.title' },
+                    subtitle: { key: 'settingsProviders.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.subtitle' },
+                    enumOptions: CLAUDE_REMOTE_PROVIDER_FIELDS.claudeYoloRemovalSafetyPolicy.schema.options.map((id) => ({
+                        id,
+                        title: { key: `settingsProviders.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.options.${id}.title` },
+                        subtitle: { key: `settingsProviders.plugins.claude.fields.claudeYoloRemovalSafetyPolicy.options.${id}.subtitle` },
+                    })),
+                },
+                {
                     key: 'claudeRemoteDebugEnabled',
                     kind: 'boolean',
                     title: { key: 'settingsProviders.plugins.claude.fields.claudeRemoteDebugEnabled.title' },

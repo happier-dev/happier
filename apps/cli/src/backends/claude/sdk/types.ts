@@ -3,6 +3,7 @@
  * Provides type-safe interfaces for all SDK communication
  */
 
+import type { ClaudeNativePermissionFacts } from '../utils/claudeRemovalSafetyCheck'
 import type { Readable } from 'node:stream'
 
 /**
@@ -189,10 +190,7 @@ export interface CanCallToolCallback {
             suggestions?: unknown
             blockedPath?: string
             decisionReason?: string
-            requireExplicitApproval?: true
-            /** The reason text was written by a hook, not by Claude. */
-            requestedByHook?: true
-        },
+        } & ClaudeNativePermissionFacts,
     ): Promise<PermissionResult>
 }
 

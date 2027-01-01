@@ -4610,6 +4610,24 @@ export const ru: TranslationStructure = {
                         title: "Использовать fallback Agent SDK",
                         subtitle: "Когда единый терминальный runtime выключен, направлять сессии Claude, управляемые Happier, через Agent SDK."
                     },
+                    claudeYoloRemovalSafetyPolicy: {
+                        title: "Проверки безопасности при удалении файлов",
+                        subtitle: "Применяется, когда Happier распознаёт проверку безопасности Claude при удалении файлов в сеансе YOLO, использующем Agent SDK или исполнитель stream JSON.",
+                        options: {
+                            ask: {
+                                title: "Спрашивать",
+                                subtitle: "Показывать запрос и ждать вашего решения."
+                            },
+                            deny: {
+                                title: "Отклонять автоматически",
+                                subtitle: "Отклонять запрос без подтверждения."
+                            },
+                            allow_once: {
+                                title: "Одобрять автоматически",
+                                subtitle: "Одобрять каждую подходящую команду на один запуск. Команда выполняется без проверки."
+                            }
+                        }
+                    },
                     claudeRemoteDebugEnabled: {
                         title: "Режим debug",
                         subtitle: "Включает debug-логи Claude Code (эквивалент --debug)."

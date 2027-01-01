@@ -18,6 +18,7 @@ import type { EnhancedMode } from '@/backends/claude/loop';
 import { getToolDescriptor } from '@/backends/claude/utils/getToolDescriptor';
 import { mapToClaudeMode, readClaudeSetModeUpdate, resolveClaudePermissionReplyUpdates, resolveClaudeSdkPermissionModeFromEnhancedMode, shouldAllowClaudePermissionBypass } from '@/backends/claude/utils/permissionMode';
 import { resolveClaudeSettingSources } from '@/backends/claude/utils/resolveClaudeSettingSources';
+import { readClaudeNativePermissionFacts } from '@/backends/claude/utils/claudeRemovalSafetyCheck';
 import type { ClaudeRemotePermissionOptions } from '@/backends/claude/utils/permissionHandler';
 import { getDefaultClaudeCodePathForAgentSdk } from '@/backends/claude/sdk/utils';
 import { normalizeAvailableCommands } from '@/agent/acp/commands/publishSlashCommands';
@@ -48,6 +49,7 @@ import { ClaudeNativeProviderExitUnverifiedError, type PermissionResult } from '
 import type { JsRuntime } from '@/backends/claude/runClaude';
 import { createSubprocessStderrAppender, resolveSubprocessArtifactsDir } from '@/agent/runtime/subprocessArtifacts';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { ChildProcess, spawn } from 'node:child_process';
 import { killProcessTree } from '@/agent/runtime/process/killProcessTree';
 import { createEventShapeLoggerForLog } from '@/diagnostics/eventShapeForLog';
@@ -606,19 +608,33 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
         return { ...result, updatedPermissions };
     };
 
+    // The pinned SDK drops the origin, but forwards the native permission's tool-use ID,
+    // input and reason. Correlate each callback once with the frame observed before delivery.
+    const nativePermissionFrames = new Map<string, Readonly<Record<string, unknown>> | null>();
     const canUseTool = (
         toolName: string,
         input: Record<string, unknown>,
         options: Parameters<CanUseTool>[2],
-    ): Promise<PermissionResult> => canCallToolWithModeTransitions(toolName, input, mode, {
-        signal: options.signal,
-        toolUseId: options.toolUseID,
-        agentId: options.agentID,
-        suggestions: options.suggestions,
-        blockedPath: options.blockedPath,
-        decisionReason: options.decisionReason,
-        nativePrompt: true,
-    });
+    ): Promise<PermissionResult> => {
+        const toolUseId = readNonBlankOpaqueIdentifier(options.toolUseID);
+        const frame = toolUseId ? nativePermissionFrames.get(toolUseId) : null;
+        if (toolUseId) nativePermissionFrames.delete(toolUseId);
+        const facts = frame && frame.tool_name === toolName
+            && frame.decision_reason === options.decisionReason
+            && (frame.agent_id ?? undefined) === options.agentID
+            && isDeepStrictEqual(frame.input, input)
+            ? readClaudeNativePermissionFacts(frame) : {};
+        return canCallToolWithModeTransitions(toolName, input, mode, {
+            signal: options.signal,
+            toolUseId,
+            agentId: options.agentID,
+            suggestions: options.suggestions,
+            blockedPath: options.blockedPath,
+            decisionReason: options.decisionReason,
+            nativePrompt: true,
+            ...facts,
+        });
+    };
     const { hooks } = buildClaudeAgentSdkHooks({
         onSessionFound: recordSessionFound,
         onSessionHook: (data) => {
@@ -938,9 +954,15 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             child.on('error', onError);
             if (child.exitCode !== null || ('signalCode' in child && child.signalCode != null)) onExit();
         });
-        if (!opts.onProviderEvent) return child;
+        nativePermissionFrames.clear();
         const observation = observeClaudeSdkProcess(child, message => {
-            if (abortSignal.aborted || !isLivePrimaryClaudeProviderMessage(message, providerActivityLedger.isOwnedSessionId)) return;
+            if (abortSignal.aborted) return;
+            if (isRecordObject(message) && message.type === 'control_request'
+                && isRecordObject(message.request) && message.request.subtype === 'can_use_tool') {
+                const toolUseId = readNonBlankOpaqueIdentifier(message.request.tool_use_id);
+                if (toolUseId) nativePermissionFrames.set(toolUseId, nativePermissionFrames.has(toolUseId) ? null : message.request);
+            }
+            if (!opts.onProviderEvent || !isLivePrimaryClaudeProviderMessage(message, providerActivityLedger.isOwnedSessionId)) return;
             // Receipt must seed the same additive lineage before later frames in a burst;
             // UI/transcript session discovery remains with the ordered projection below.
             const record = message as Record<string, unknown>;
@@ -2524,6 +2546,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
     } finally {
         abortController.abort();
         disposeProviderMessageObservation?.();
+        nativePermissionFrames.clear();
         await opts.setPermissionModeApplier?.(null);
         opts.onInFlightSteerAvailabilityChange?.(false);
         opts.setUserMessageSender?.(null);

@@ -56,6 +56,12 @@ export function isSameAgentStateRequestOccurrence(left: unknown, right: unknown)
         && (expected.source === undefined || request.source === expected.source);
 }
 
+function cloneRequestForCompletion(request: unknown): Record<string, unknown> {
+    const entry = clonePlainObjectToNullProto(request) ?? Object.create(null);
+    delete entry.promptDescription;
+    return entry;
+}
+
 function retainsPermissionGrant(entry: Record<string, unknown>): boolean {
     const allowedTools = entry.allowedTools ?? entry.allowTools;
     return entry.decision === 'approved_for_session'
@@ -212,6 +218,7 @@ export class AgentStateRequestStore {
         createdAt: number;
         kind?: string;
         source?: string;
+        promptDescription?: string;
         permissionSuggestions?: unknown[] | null;
         replaceCompletedRequest?: boolean;
         /** Persist the request but suppress push rendering when its input contains private context. */
@@ -226,6 +233,8 @@ export class AgentStateRequestStore {
         entryTemplate.kind = params.kind ?? resolveAgentRequestKind(params.toolName);
         entryTemplate.arguments = normalizedToolInput;
         entryTemplate.createdAt = params.createdAt;
+        const promptDescription = params.promptDescription?.trim();
+        if (promptDescription) entryTemplate.promptDescription = promptDescription;
         if (typeof params.source === 'string') entryTemplate.source = params.source;
         const pendingRequest = this.pendingPublications.get(params.requestId)?.request;
         const candidateOccurrenceId = params.occurrenceId
@@ -414,7 +423,7 @@ export class AgentStateRequestStore {
             delete requests[params.requestId];
 
             const completedRequests = cloneStringKeyedRecordToNullProto(currentState.completedRequests);
-            const completedEntry = clonePlainObjectToNullProto(existing) ?? Object.create(null);
+            const completedEntry = cloneRequestForCompletion(existing);
 
             if (!existing && params.fallback) {
                 if (typeof params.fallback.occurrenceId === 'string') completedEntry.occurrenceId = params.fallback.occurrenceId;
@@ -468,7 +477,7 @@ export class AgentStateRequestStore {
                 })) continue;
 
                 delete requests[id];
-                const equivalentCompleted = clonePlainObjectToNullProto(request) ?? Object.create(null);
+                const equivalentCompleted = cloneRequestForCompletion(request);
                 equivalentCompleted.completedAt = completedEntry.completedAt;
                 equivalentCompleted.status = completedEntry.status;
                 if (typeof completedEntry.reason === 'string') equivalentCompleted.reason = completedEntry.reason;
@@ -585,7 +594,7 @@ export class AgentStateRequestStore {
                     const expected = selected.get(id);
                     if (!expected || !isSameAgentStateRequestOccurrence(request, expected)) continue;
                     if (hasPermissionResponseClaimV1(request)) continue;
-                    const entry = clonePlainObjectToNullProto(request) ?? Object.create(null);
+                    const entry = cloneRequestForCompletion(request);
                     entry.completedAt = now;
                     entry.status = 'canceled';
                     entry.reason = params.reason;

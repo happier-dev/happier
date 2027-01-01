@@ -4367,6 +4367,24 @@ export const de: TranslationStructure = {
                         title: "Agent-SDK-Fallback nutzen",
                         subtitle: "Wenn die einheitliche Terminal-Runtime aus ist, von Happier gesteuerte Claude-Sessions über das Agent SDK leiten."
                     },
+                    claudeYoloRemovalSafetyPolicy: {
+                        title: "Sicherheitsprüfungen beim Löschen von Dateien",
+                        subtitle: "Gilt, wenn Happier in einer YOLO-Sitzung mit dem Agent SDK oder dem Stream-JSON-Runner eine Sicherheitsprüfung von Claude beim Löschen von Dateien erkennt.",
+                        options: {
+                            ask: {
+                                title: "Nachfragen",
+                                subtitle: "Die Anfrage anzeigen und auf deine Entscheidung warten."
+                            },
+                            deny: {
+                                title: "Automatisch ablehnen",
+                                subtitle: "Die Anfrage ohne Rückfrage ablehnen."
+                            },
+                            allow_once: {
+                                title: "Automatisch genehmigen",
+                                subtitle: "Jeden passenden Befehl einmalig genehmigen. Der Befehl wird ohne Prüfung ausgeführt."
+                            }
+                        }
+                    },
                     claudeRemoteDebugEnabled: {
                         title: "Debug-Modus",
                         subtitle: "Aktiviert die Debug-Logs von Claude Code (wie --debug)."

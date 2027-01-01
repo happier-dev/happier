@@ -161,6 +161,12 @@ export const CLAUDE_REMOTE_PROVIDER_FIELDS = {
     storageScope: 'account',
     analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'boolean', privacy: 'safe', identityScope: 'person' },
   },
+  claudeYoloRemovalSafetyPolicy: {
+    schema: z.enum(['ask', 'deny', 'allow_once']),
+    default: 'ask',
+    description: 'Response to recognized Claude removal safety checks in remote YOLO sessions',
+    storageScope: 'account',
+  },
   claudeRemoteIdleReclaimEnabled: {
     schema: z.boolean(),
     default: false,
@@ -345,6 +351,14 @@ export const CLAUDE_REMOTE_PROVIDER_FIELDS = {
 const CLAUDE_REMOTE_PROVIDER_ARTIFACTS = buildSettingArtifacts(CLAUDE_REMOTE_PROVIDER_FIELDS);
 
 export const CLAUDE_REMOTE_PROVIDER_SETTINGS_DEFAULTS = Object.freeze(CLAUDE_REMOTE_PROVIDER_ARTIFACTS.defaults);
+
+export type ClaudeYoloRemovalSafetyPolicy = z.infer<typeof CLAUDE_REMOTE_PROVIDER_FIELDS.claudeYoloRemovalSafetyPolicy.schema>;
+
+export function resolveClaudeYoloRemovalSafetyPolicy(value: unknown): ClaudeYoloRemovalSafetyPolicy {
+  const { schema, default: fallback } = CLAUDE_REMOTE_PROVIDER_FIELDS.claudeYoloRemovalSafetyPolicy;
+  const parsed = schema.safeParse(value);
+  return parsed.success ? parsed.data : fallback;
+}
 
 export function resolveClaudeCodeIncludeInNativeHistory(value: unknown): boolean {
   return typeof value === 'boolean' ? value : CLAUDE_REMOTE_PROVIDER_SETTINGS_DEFAULTS.claudeCodeIncludeInNativeHistory;

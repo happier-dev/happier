@@ -1,26 +1,30 @@
-/**
- * Claude Code checks `rm`/`rmdir` commands even in bypassPermissions mode and asks the host about
- * the ones it considers dangerous. The pinned Agent SDK forwards only the reason text, not its
- * type, so the check is recognized by the sentences Claude opens the reason with. A reason that is
- * not recognized keeps the ordinary approval request. Claude forwards a hook's own reason unchanged,
- * so on that SDK a hook that opens with one of these sentences is refused as well. The stream-json
- * runner knows when a hook asked and excludes it.
- */
-const REMOVAL_SAFETY_CHECK_REASON = new RegExp(
-    '^(?:'
-    + 'Dangerous rm(?:dir)? operation\\b'
-    + '|This command could not be (?:fully )?checked for dangerous rm operations\\b'
-    + '|Checking this command took too long, and it may remove files\\b'
-    + ')',
-);
+/** Claude uses one safetyCheck kind for several distinct safeguards. */
+const REMOVAL_SAFETY_CHECK_REASON = /^(?:Dangerous rm(?:dir)? operation\b|This command could not be (?:fully )?checked for dangerous rm operations\b|Checking this command took too long, and it may remove files\b)/;
 
-/** Explains the refusal to Claude so it can correct the command, or null for any other request. */
-export function buildClaudeRemovalSafetyDenial(decisionReason: string | null | undefined): string | null {
-    const reason = decisionReason?.trim() ?? '';
-    if (!REMOVAL_SAFETY_CHECK_REASON.test(reason)) return null;
-    return `This command was not run. Claude Code's removal safety check flagged it: ${reason}\n`
-        + 'This session runs without approval prompts, so the user was not asked. Correct the command and run it again: '
-        + 'use a literal path, or guard every variable so the shell stops when it is empty, for example rm -rf "${DIR:?}/cache". '
-        + 'Do not remove the same target another way. If the check still refuses a removal that is needed, '
-        + 'continue without it and tell the user.';
+export type ClaudeNativePermissionFacts = Readonly<{
+    requireExplicitApproval?: true;
+    removalSafetyCheck?: true;
+}>;
+
+/** Read the provider-owned origin before interpreting its human-readable reason. */
+export function readClaudeNativePermissionFacts(request: Readonly<{
+    tool_name?: unknown;
+    decision_reason?: unknown;
+    decision_reason_type?: unknown;
+    decision_reason_hook_event?: unknown;
+    requires_user_interaction?: unknown;
+    suppress_always_allow_rule?: unknown;
+}>): ClaudeNativePermissionFacts {
+    const source = request.decision_reason_type;
+    const requiresUser = request.requires_user_interaction === true;
+    const requireExplicitApproval = requiresUser || request.suppress_always_allow_rule === true
+        || source === 'rule' || source === 'safetyCheck'
+        || (source === 'hook' && request.decision_reason_hook_event === 'PreToolUse');
+    const removalSafetyCheck = source === 'safetyCheck' && !requiresUser && request.tool_name === 'Bash'
+        && typeof request.decision_reason === 'string'
+        && REMOVAL_SAFETY_CHECK_REASON.test(request.decision_reason.trim());
+    return {
+        ...(requireExplicitApproval ? { requireExplicitApproval: true } : {}),
+        ...(removalSafetyCheck ? { removalSafetyCheck: true } : {}),
+    };
 }

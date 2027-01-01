@@ -163,6 +163,7 @@ test.describe('ui e2e: permission prompts (composer card)', () => {
       await expect(page.getByTestId('session-composer-send')).toBeEnabled({ timeout: 60_000 });
       await page.getByTestId('session-composer-send').click();
       await expect(page.getByTestId('permission-prompt-card')).toHaveCount(1, { timeout: 180_000 });
+      await expect(page.getByTestId('permission-prompt-description')).toHaveText('This file is outside the project directory.');
 
       await page.getByTestId('permission-prompt-view-tool').click();
 

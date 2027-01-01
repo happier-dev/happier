@@ -68,6 +68,28 @@ async function settledState<T>(promise: Promise<T>): Promise<'pending' | 'fulfil
 }
 
 describe('PermissionRequestCoordinator', () => {
+    it('publishes the prompt description only while a decision is pending', async () => {
+        const { coordinator, session } = createHarness();
+        const decision = coordinator.requestDecision({
+            ...bashRequest,
+            promptDescription: '  This command needs access to a protected directory.  ',
+        });
+        const pending = session.agentState.requests?.[bashRequest.requestId];
+        const context = coordinator.getResponseContext(bashRequest.requestId)!;
+
+        await expect(coordinator.completeRpcResponse({
+            context,
+            completion: { result: approve(), completedRequest: { status: 'approved', reason: 'Reviewed' } },
+        })).resolves.toBe(true);
+        await expect(decision).resolves.toEqual(approve());
+
+        expect(pending).toMatchObject({ promptDescription: 'This command needs access to a protected directory.' });
+        expect(session.agentState.requests?.[bashRequest.requestId]).toBeUndefined();
+        const completed = session.agentState.completedRequests?.[bashRequest.requestId];
+        expect(completed).toMatchObject({ reason: 'Reviewed' });
+        expect(completed).not.toHaveProperty('promptDescription');
+    });
+
     it.each(['admitted', 'failed'] as const)('preserves a replacement occurrence after an older cancelAll is %s', async (outcome) => {
         const { coordinator, session } = createHarness();
         const original = coordinator.requestDecision(bashRequest);

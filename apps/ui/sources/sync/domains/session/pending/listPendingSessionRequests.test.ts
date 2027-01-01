@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { Message } from '@/sync/domains/messages/messageTypes';
+import { AgentStateSchema } from '@/sync/domains/state/storageTypes';
 import {
     buildPendingSessionRequestsSourceSignature,
     collectTranscriptRequestStates,
@@ -422,6 +423,37 @@ describe('transcript request states cache', () => {
             children: [],
         } as unknown as Message;
     }
+
+    it('binds distinct prompt descriptions to their matching transcript requests even for identical inputs', () => {
+        const session = createSessionFixture({
+            active: true,
+            agentState: AgentStateSchema.parse({
+                requests: {
+                    'second-perm': {
+                        tool: 'bash',
+                        arguments: { command: 'ls' },
+                        createdAt: 200,
+                        promptDescription: 'This command needs to read a protected directory.',
+                    },
+                    'first-perm': {
+                        tool: 'bash',
+                        arguments: { command: 'ls' },
+                        createdAt: 100,
+                        promptDescription: 'An approval hook requested review.',
+                    },
+                },
+            }),
+        });
+        const requests = listPendingSessionRequests(session, [
+            pendingToolCallMessage('first', 100),
+            pendingToolCallMessage('second', 200),
+        ]);
+
+        expect(requests).toMatchObject([
+            { id: 'first-perm', promptDescription: 'An approval hook requested review.' },
+            { id: 'second-perm', promptDescription: 'This command needs to read a protected directory.' },
+        ]);
+    });
 
     function activeTranscriptSession() {
         return createSessionFixture({

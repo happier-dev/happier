@@ -210,14 +210,22 @@ describe('PermissionPromptCard (preview)', () => {
         expect(screen.findByTestId('permission-prompt-tool-inline-body')).toBeNull();
     });
 
-    it('does not repeat a shell command subtitle when a preview is visible', async () => {
+    it('shows the approval description without repeating the shell command subtitle in preview mode', async () => {
         toolDetailSetting = 'summary';
         mockedToolName = 'Bash';
         mockedToolInput = { command: 'COMMAND_SUBTITLE' };
         mockedHeaderText = { normalizedToolName: 'Bash', title: 'Run command', subtitle: 'COMMAND_SUBTITLE', statusText: null };
         const { PermissionPromptCard } = await import('./PermissionPromptCard');
 
-        const request = { id: 'perm1', tool: 'Bash', arguments: { command: 'COMMAND_SUBTITLE' } } as PendingPermissionRequest;
+        const promptDescription = 'Review <protected directory> before allowing this command.';
+        const request: PendingPermissionRequest = {
+            id: 'perm1',
+            tool: 'Bash',
+            arguments: { command: 'COMMAND_SUBTITLE' },
+            kind: 'permission',
+            createdAt: 1,
+            promptDescription,
+        };
 
         const screen = await renderScreen(<PermissionPromptCard
                     request={request}
@@ -234,6 +242,7 @@ describe('PermissionPromptCard (preview)', () => {
             .filter((c) => typeof c === 'string') as string[];
 
         expect(flattened).not.toContain('COMMAND_SUBTITLE');
+        expect(flattened).toContain(promptDescription);
         expect(screen.findByTestId('permission-prompt-tool-inline-body')).toBeTruthy();
     });
 

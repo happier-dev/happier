@@ -1,6 +1,9 @@
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { accountSettingsParse } from '@happier-dev/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 import type { EnhancedMode } from '../loop';
 import { Query } from '../sdk/query';
@@ -32,10 +35,19 @@ describe('Claude PermissionHandler - removal safety check', () => {
 
   afterEach(() => {
     for (const controller of controllers.splice(0)) controller.abort();
+    resetActiveAccountSettingsSnapshotForTests();
   });
 
-  function setup(name: string) {
+  function setPolicy(policy: 'ask' | 'deny' | 'allow_once') {
+    setActiveAccountSettingsSnapshot({
+      source: 'network', settings: accountSettingsParse({ claudeYoloRemovalSafetyPolicy: policy }),
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+    });
+  }
+
+  function setup(name: string, policy?: 'ask' | 'deny' | 'allow_once') {
     const { session, client } = createPermissionHandlerSessionStub(name);
+    if (policy) setPolicy(policy);
     const handler = new PermissionHandler(session);
     const request = (
       mode: EnhancedMode,
@@ -57,9 +69,9 @@ describe('Claude PermissionHandler - removal safety check', () => {
   }
 
   it.each([...recordedReasons, ...unverifiableReasons])('returns the reason to Claude instead of waiting in YOLO: %s', async (decisionReason) => {
-    const { client, request } = setup('removal-yolo');
+    const { client, request } = setup('removal-yolo', 'deny');
 
-    const decision = request(yolo, { decisionReason });
+    const decision = request(yolo, { decisionReason, removalSafetyCheck: true });
 
     expect(client.agentState.requests).toEqual({});
     await expect(decision).resolves.toMatchObject({
@@ -69,8 +81,8 @@ describe('Claude PermissionHandler - removal safety check', () => {
   });
 
   describe('stream-json runner', () => {
-    function sendRequest(name: string, request: Record<string, unknown>) {
-      const { client, handler } = setup(name);
+    function sendRequest(name: string, request: Record<string, unknown>, policy?: 'ask' | 'deny' | 'allow_once') {
+      const { client, handler } = setup(name, policy);
       const stdin = new PassThrough();
       const stdout = new PassThrough();
       // Same callback wiring as claudeRemote.
@@ -96,7 +108,7 @@ describe('Claude PermissionHandler - removal safety check', () => {
         decision_reason: possiblyEmptyVariable,
         decision_reason_type: 'safetyCheck',
         suppress_always_allow_rule: true,
-      });
+      }, 'deny');
 
       const [line] = await once(stdin, 'data');
 
@@ -110,24 +122,66 @@ describe('Claude PermissionHandler - removal safety check', () => {
       stdout.end();
     });
 
-    it('asks the user when a hook reason opens with the same words', async () => {
-      const { client, stdin, stdout } = sendRequest('removal-stream-json-hook', {
-        decision_reason: 'Dangerous rm operation: team policy asks a person first',
-        decision_reason_type: 'hook',
-        decision_reason_hook_event: 'PreToolUse',
-      });
+    it('returns opt-in approval for the current tool use without recording a rule', async () => {
+      const { client, stdin, stdout } = sendRequest('removal-stream-json-allow', {
+        decision_reason: possiblyEmptyVariable,
+        decision_reason_type: 'safetyCheck',
+        suppress_always_allow_rule: true,
+      }, 'allow_once');
 
-      await vi.waitFor(() => expect(client.agentState.requests).toHaveProperty('toolu_removal'));
+      const [line] = await once(stdin, 'data');
+      expect(JSON.parse(String(line)).response.response).toEqual({
+        behavior: 'allow',
+        updatedInput: { command: 'rm -rf $S/$v/.cache' },
+      });
+      expect(client.agentState.requests).toEqual({});
+      expect(client.agentState.completedRequests).toEqual({});
+      stdout.end();
+    });
+
+    it.each([
+      ['the default policy', undefined, 'safetyCheck', false, possiblyEmptyVariable],
+      ['a hook reason collision', 'allow_once', 'hook', false, possiblyEmptyVariable],
+      ['a rule reason collision', 'allow_once', 'rule', false, possiblyEmptyVariable],
+      ['an untyped reason', 'allow_once', undefined, false, possiblyEmptyVariable],
+      ['an explicit interaction marker', 'allow_once', 'safetyCheck', true, possiblyEmptyVariable],
+      ['another safety check', 'allow_once', 'safetyCheck', false, 'A different safety check'],
+    ] as const)('asks the user for %s', async (_label, policy, source, requiresInteraction, decisionReason) => {
+      const { client, stdin, stdout } = sendRequest('removal-stream-json-ask', {
+        decision_reason: decisionReason,
+        decision_reason_type: source,
+        decision_reason_hook_event: 'PreToolUse',
+        requires_user_interaction: requiresInteraction,
+      }, policy);
+
+      await vi.waitFor(() => expect(client.agentState.requests).toMatchObject({
+        toolu_removal: { promptDescription: decisionReason },
+      }));
       expect(stdin.readableLength).toBe(0);
       stdout.end();
     });
   });
 
+  it('uses the current account preference for new requests while an existing prompt stays pending', async () => {
+    const { client, request } = setup('removal-live-preference', 'ask');
+    const removal = { decisionReason: possiblyEmptyVariable, removalSafetyCheck: true } as const;
+
+    void request(yolo, removal);
+    expect(client.agentState.requests).toHaveProperty('toolu_removal');
+    setPolicy('allow_once');
+    let existingSettled = false;
+    void request(yolo, removal).then(() => { existingSettled = true; }, () => {});
+    const next = request(yolo, { ...removal, toolUseId: 'toolu_new_removal' });
+    expect(client.agentState.requests).not.toHaveProperty('toolu_new_removal');
+    await expect(next).resolves.toMatchObject({ behavior: 'allow' });
+    expect(existingSettled).toBe(false);
+  });
+
   it('uses the live YOLO choice when the turn still carries the default mode', async () => {
-    const { client, handler, request } = setup('removal-live-yolo');
+    const { client, handler, request } = setup('removal-live-yolo', 'deny');
     handler.admitPromptPermissionMode('yolo');
 
-    const decision = request({ permissionMode: 'default' }, { decisionReason: possiblyEmptyVariable });
+    const decision = request({ permissionMode: 'default' }, { decisionReason: possiblyEmptyVariable, removalSafetyCheck: true });
 
     expect(client.agentState.requests).toEqual({});
     await expect(decision).resolves.toMatchObject({ behavior: 'deny' });
@@ -138,9 +192,9 @@ describe('Claude PermissionHandler - removal safety check', () => {
     { permissionMode: 'safe-yolo' },
     { permissionMode: 'yolo', agentModeId: 'plan' },
   ])('still asks the user outside YOLO: %o', (mode) => {
-    const { client, request } = setup('removal-other-modes');
+    const { client, request } = setup('removal-other-modes', 'allow_once');
 
-    void request(mode, { decisionReason: possiblyEmptyVariable });
+    void request(mode, { decisionReason: possiblyEmptyVariable, removalSafetyCheck: true });
 
     expect(client.agentState.requests).toHaveProperty('toolu_removal');
   });

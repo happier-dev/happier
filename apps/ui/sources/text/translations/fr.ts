@@ -4367,6 +4367,24 @@ export const fr: TranslationStructure = {
                         title: "Utiliser le repli Agent SDK",
                         subtitle: "Quand le runtime terminal unifié est désactivé, fais passer les sessions Claude pilotées par Happier via l’Agent SDK."
                     },
+                    claudeYoloRemovalSafetyPolicy: {
+                        title: "Contrôles de sécurité lors de la suppression de fichiers",
+                        subtitle: "S’applique lorsque Happier reconnaît un contrôle de sécurité de Claude lié à la suppression de fichiers dans une session YOLO utilisant l’Agent SDK ou le moteur d’exécution stream JSON.",
+                        options: {
+                            ask: {
+                                title: "Demander",
+                                subtitle: "Affiche la demande et attend votre décision."
+                            },
+                            deny: {
+                                title: "Refuser automatiquement",
+                                subtitle: "Refuse la demande sans vous consulter."
+                            },
+                            allow_once: {
+                                title: "Approuver automatiquement",
+                                subtitle: "Approuve chaque commande correspondante pour une seule exécution. La commande s’exécute sans examen préalable."
+                            }
+                        }
+                    },
                     claudeRemoteDebugEnabled: {
                         title: "Mode debug",
                         subtitle: "Active les logs de debug de Claude Code (équivalent à --debug)."

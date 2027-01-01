@@ -4456,6 +4456,24 @@ export const ca: TranslationStructure = {
                         title: "Usa l'alternativa Agent SDK",
                         subtitle: "Quan l'entorn de terminal unificat està desactivat, encamina les sessions de Claude controlades per Happier a través de l'Agent SDK."
                     },
+                    claudeYoloRemovalSafetyPolicy: {
+                        title: "Comprovacions de seguretat en suprimir fitxers",
+                        subtitle: "S’aplica quan Happier reconeix una comprovació de seguretat de Claude en suprimir fitxers en una sessió YOLO que fa servir l’Agent SDK o el motor stream JSON.",
+                        options: {
+                            ask: {
+                                title: "Pregunta’m",
+                                subtitle: "Mostra la sol·licitud i espera la teva decisió."
+                            },
+                            deny: {
+                                title: "Denega automàticament",
+                                subtitle: "Rebutja la sol·licitud sense preguntar-te."
+                            },
+                            allow_once: {
+                                title: "Aprova automàticament",
+                                subtitle: "Aprova cada ordre que coincideixi una sola vegada. L’ordre s’executa sense revisió."
+                            }
+                        }
+                    },
                     claudeRemoteDebugEnabled: {
                         title: "Mode de depuració",
                         subtitle: "Activa els logs de depuració de Claude Code (equivalent a --debug)."

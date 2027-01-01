@@ -13,6 +13,7 @@ export type PermissionRequestCoordinatorRequest = Readonly<{
     kind?: string;
     source?: string;
     sourceLocalId?: string | null;
+    promptDescription?: string;
     permissionSuggestions?: readonly unknown[] | null;
 }>;
 
@@ -53,6 +54,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
         createdAt: number;
         kind?: string;
         source?: string;
+        promptDescription?: string;
         permissionSuggestions?: unknown[] | null;
         replaceCompletedRequest?: boolean;
     }>): void;
@@ -188,6 +190,7 @@ export class PermissionRequestCoordinator<TResult> {
                 createdAt: entry.createdAt,
                 ...(typeof entry.kind === 'string' ? { kind: entry.kind } : {}),
                 ...(typeof entry.source === 'string' ? { source: entry.source } : {}),
+                ...(typeof request.promptDescription === 'string' ? { promptDescription: request.promptDescription } : {}),
                 ...(Array.isArray(request.permissionSuggestions)
                     ? { permissionSuggestions: [...request.permissionSuggestions] }
                     : {}),

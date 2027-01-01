@@ -213,6 +213,19 @@ describe('buildSessionViewShellSessionSignature', () => {
         );
     });
 
+    it('publishes the prompt description when it arrives with the same agent state version', () => {
+        const request = { tool: 'Bash', arguments: { command: 'pwd' }, createdAt: 10 };
+        const base = createSession({
+            agentState: { requests: { request } },
+        });
+        const described = createSession({
+            agentState: { requests: { request: { ...request, promptDescription: 'Approval required.' } } },
+        });
+
+        expect(selectSessionViewShellSessionForRouteState({ sessions: { s1: base } }, 's1')).toBe(base);
+        expect(selectSessionViewShellSessionForRouteState({ sessions: { s1: described } }, 's1')).toBe(described);
+    });
+
     it('stays stable for pending request notification-only updates', () => {
         const base = createSession({
             agentStateVersion: 6,
