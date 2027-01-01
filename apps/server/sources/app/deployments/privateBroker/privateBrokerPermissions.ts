@@ -1,3 +1,4 @@
+import type { BrokerWebhookFilterRejectedTriggerV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod/mini';
@@ -48,6 +49,7 @@ import { createPublisherBodyHash, isPluginInstallationPublisherProofFresh, parse
 import { openPrivateBrokerDataViewDeliveryOperand } from './privateBrokerDataViewDelivery';
 import { admitBrokerAccount } from './privateBrokerAccountStore';
 import { openBrokerEntrySecret, readBrokerEntryWrappingKey, sealBrokerEntrySecret, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
+import { deriveBrokerRentalEventId } from './brokerRentalEventId';
 import { readPinnedBrokerReceiptSeed, signBrokerReceipt } from './privateBrokerReceiptSigning';
 import { readPrivateWebhookVerifierEntry, readSharedGitHubWebhookVerifierEntry } from './privateWebhookBroker';
 import { isPrivateBrokerDueOccurrence } from './privateBrokerSchedule';
@@ -1190,19 +1192,24 @@ async function signRentalEvent(
     permission: BrokerEventPermissionV1, ref: BrokerPermissionRefV1,
     opened: NonNullable<Awaited<ReturnType<typeof openEventTarget>>>, event: McpEventEnvelopeV1 | undefined,
     now: number, settings: BrokerEntryKeyring,
-): Promise<BrokerRentalEventProofV1 | undefined> {
+): Promise<BrokerRentalEventProofV1 | { filterRejectedTrigger: BrokerWebhookFilterRejectedTriggerV1 } | undefined> {
     const target = readRentalEventTarget(permission, opened.target);
     const { trigger, endpoint: { endpointId } } = permission.subject;
     if (!event || !target || !trigger) return;
     const { filter, maximumObservationAgeMs, source, sourceIdentity } = target;
-    const eventId = computeCanonicalDomainSeparatedDigest('happier:broker:signed-event-id:v1', [endpointId, event.eventId]);
+    const eventId = deriveBrokerRentalEventId(endpointId, event.eventId);
     const evidence = AutomationRunPluginEventTriggerEvidenceV1Schema.safeParse({
         v: 1, kind: 'pluginEvent', ...source, occurrenceId: eventId, occurredAt: Date.parse(event.timestamp),
         observationReceivedAt: now, filter: { version: filter?.v ?? null, result: 'matched' },
         payload: { ...event, trust: 'untrustedExternalEvent', sourceIdentity, receivedAtMs: now },
     }).data;
-    if (!evidence || !evaluateAutomationEventFilterV1(filter, evidence.payload)
-        || !isAutomationEventObservationFreshV1({ occurredAt: evidence.occurredAt, observationReceivedAt: now, maximumObservationAgeMs })) return;
+    if (!evidence || !isAutomationEventObservationFreshV1({
+        occurredAt: evidence.occurredAt, observationReceivedAt: now, maximumObservationAgeMs,
+    })) return;
+    if (!evaluateAutomationEventFilterV1(filter, evidence.payload)) {
+        const { automationId, triggerId, triggerRevision } = trigger;
+        return { filterRejectedTrigger: { automationId, triggerId, triggerRevision } };
+    }
     const seed = await readPinnedBrokerReceiptSeed(opened.receiptSeed, permission.receiptPublicKey);
     if (!seed) return;
     const { v, homeId, brokerId, ownerAccountId } = permission;

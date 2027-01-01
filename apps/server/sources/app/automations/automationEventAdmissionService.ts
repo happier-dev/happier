@@ -12,6 +12,7 @@ import {
     type ServiceDatabaseFindingSealedReportV1,
 } from '@happier-dev/protocol/automations/serviceDatabaseFindingEvidenceV1';
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
+import type { BrokerWebhookFilterRejectedTriggerV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { buildSep3415EventDedupeKeyV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema, evaluateAutomationEventFilterResultV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1, type AutomationEventAdmitHostEvidenceV1, type AutomationEventAdmitPlainHostEvidenceV1, type AutomationEventTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/event';
 import { AutomationEventAdmitHttpResultV1Schema, type AutomationEventAdmitContinuationV1, type AutomationEventAdmitHttpInputV1, type AutomationEventAdmitItemResultV1, type AutomationEventAdmitHttpResultV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
@@ -96,27 +97,40 @@ import { resolveAutomationPresetPoolSelections, type AutomationPresetPoolSelecti
 /** The installed verifier already selected, authenticated and filtered these exact occurrences. */
 export async function admitBrokerRentalWebhookEvents(params: Readonly<{
     accountId: string; endpointId: string; events: readonly BrokerRentalEventProofV1[]; now: Date;
+    rejection?: Readonly<{
+        triggers: readonly BrokerWebhookFilterRejectedTriggerV1[];
+        ordinaryTriggers: readonly BrokerEventWorkflowTriggerV1[];
+        occurrenceId: string;
+        ordinaryOccurrenceId: string;
+        occurredAt: number;
+    }>;
 }>) {
-    const { accountId, endpointId, events, now } = params;
+    const { accountId, endpointId, events, now, rejection } = params;
+    const references = [...events.map(proof => proof.occurrence.trigger), ...(rejection?.triggers ?? [])];
     return await rejoinAutomationOccurrenceInsertRace(() => inTx(async tx => {
         await acquireWorkflowPublicationLocksInTx(tx, {
-            accountId, automationIds: events.map(proof => proof.occurrence.trigger.automationId),
+            accountId, automationIds: references.map(trigger => trigger.automationId),
         }, { intent: 'exclusive' });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'exclusive');
         if (accountFence.status !== 'ready') return 'unavailable';
         const triggers = await tx.automationTrigger.findMany({
-            where: { id: { in: events.map(proof => proof.occurrence.trigger.triggerId) }, webhookEndpointId: endpointId,
+            where: { id: { in: references.map(trigger => trigger.triggerId) }, webhookEndpointId: endpointId,
                 kind: 'pluginEvent', observationTransport: 'durablePush', enabled: true, deletedAt: null,
                 automation: { accountId, enabled: true, deletedAt: null } },
             select: currentEventAdmissionTriggerSelect,
         });
         const byId = new Map(triggers.map(trigger => [trigger.id, trigger]));
+        function currentTrigger(reference: BrokerWebhookFilterRejectedTriggerV1) {
+            const trigger = byId.get(reference.triggerId);
+            if (!trigger?.eventPluginId || !trigger.eventLocalId || !trigger.sourceSelectorId
+                || trigger.automationId !== reference.automationId || trigger.revision !== reference.triggerRevision) return;
+            return { ...trigger, eventPluginId: trigger.eventPluginId, eventLocalId: trigger.eventLocalId,
+                sourceSelectorId: trigger.sourceSelectorId };
+        }
         const starts = events.flatMap(proof => {
             const { occurrence } = proof;
-            const trigger = byId.get(occurrence.trigger.triggerId);
-            if (!trigger?.eventPluginId || !trigger.eventLocalId || !trigger.sourceSelectorId
-                || occurrence.ownerAccountId !== accountId || trigger.automationId !== occurrence.trigger.automationId
-                || trigger.revision !== occurrence.trigger.triggerRevision) return [];
+            const trigger = currentTrigger(occurrence.trigger);
+            if (!trigger || occurrence.ownerAccountId !== accountId) return [];
             const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
                 eventRef: { pluginId: trigger.eventPluginId, localId: trigger.eventLocalId },
                 sourceSelectorId: trigger.sourceSelectorId, occurredAt: occurrence.occurredAt,
@@ -133,12 +147,45 @@ export async function admitBrokerRentalWebhookEvents(params: Readonly<{
                     evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId } },
             } satisfies AutomationRunAdmissionRequest }];
         });
-        if (!starts.length) return 'accepted';
-        const admitted = await admitAutomationRunsTx({ tx, accountId, accountFence,
-            preloadedTriggers: new Map(triggers.map(trigger => [trigger.id, toPreloadedAdmissionTrigger(trigger)])),
-            admissions: starts.map(start => start.admission),
-        });
         const entries: AutomationTriggerDispositionWrite[] = [];
+        if (rejection) {
+            const acceptedHere = new Set([
+                ...starts.map(({ trigger }) => trigger.id),
+                ...rejection.ordinaryTriggers.flatMap(reference => currentTrigger(reference)?.id ?? []),
+            ]);
+            const rejected = rejection.triggers.flatMap(reference => {
+                const trigger = currentTrigger(reference);
+                if (!trigger || acceptedHere.has(trigger.id)) return [];
+                const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
+                    eventRef: { pluginId: trigger.eventPluginId, localId: trigger.eventLocalId },
+                    sourceSelectorId: trigger.sourceSelectorId, occurredAt: rejection.occurredAt,
+                    occurrenceId: rejection.occurrenceId, payload: {},
+                });
+                const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId: trigger.id, evidence });
+                const { id: triggerId, automationId } = trigger;
+                const ordinary = { triggerId, automationId, occurrenceKey: deriveAutomationOccurrenceKeyV1({
+                    triggerId, evidence: { ...evidence, occurrenceId: rejection.ordinaryOccurrenceId },
+                }) };
+                return [{ trigger, triggerId, automationId, occurrenceKey, ordinary }];
+            });
+            // An earlier delivery may have used ordinary admission, which has its own occurrence ID.
+            const settledRuns = await findAutomationOccurrencesTx({
+                tx, accountId, occurrences: rejected.flatMap(item => [item, item.ordinary]), select: existingEventOccurrenceSelect,
+            });
+            const settled = indexExistingOccurrenceRows(settledRuns);
+            const hasRun = ({ automationId, occurrenceKey }: { automationId: string; occurrenceKey: string }) =>
+                settled.has(occurrenceLookupKey(automationId, occurrenceKey));
+            const withoutRun = rejected.filter(item => !hasRun(item) && !hasRun(item.ordinary));
+            const dispositions = await readEventOccurrenceDispositionsTx(tx, withoutRun.flatMap(item => [item, item.ordinary]));
+            for (const item of withoutRun) {
+                if (dispositions.has(eventOccurrenceDispositionId(item)) || dispositions.has(eventOccurrenceDispositionId(item.ordinary))) continue;
+                collectTriggerDisposition(entries, item.trigger, skipped('filtered'), { id: filteredEventOccurrenceId(item) });
+            }
+        }
+        const admitted = starts.length ? await admitAutomationRunsTx({ tx, accountId, accountFence,
+            preloadedTriggers: new Map(starts.map(({ trigger }) => [trigger.id, toPreloadedAdmissionTrigger(trigger)])),
+            admissions: starts.map(start => start.admission),
+        }) : [];
         for (const [index, result] of admitted.entries()) {
             if (result) collectTriggerRunDisposition(entries, starts[index]!.trigger, result,
                 { key: starts[index]!.admission.cause.occurrenceKey });

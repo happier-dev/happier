@@ -124,9 +124,15 @@ export const BrokerHostedPushJobV1Schema = lazyZodSchema(() => z.strictObject({
 }).check(z.refine(job => !job.observe || !job.cancel)));
 export type BrokerHostedPushJobV1 = z.output<typeof BrokerHostedPushJobV1Schema>;
 
+const BrokerWebhookFilterRejectedTriggerV1Schema = lazyZodSchema(() => z.pick(BrokerEventWorkflowTriggerV1Schema, {
+    automationId: true, triggerId: true, triggerRevision: true,
+}));
+export type BrokerWebhookFilterRejectedTriggerV1 = z.output<typeof BrokerWebhookFilterRejectedTriggerV1Schema>;
+
 export const BrokerWebhookEventResultV1Schema = lazyZodSchema(() => z.extend(BrokerWebhookVerificationResultV1Schema, {
     workflowTriggers: z.array(BrokerEventWorkflowTriggerV1Schema),
     rentalEvents: z.optional(z.array(BrokerRentalEventProofV1Schema)),
+    filterRejectedTriggers: z.optional(z.array(BrokerWebhookFilterRejectedTriggerV1Schema)),
     hostedPush: z.optional(z.array(BrokerHostedPushAdmissionV1Schema)),
     hostedPushApprovals: z.optional(z.array(BrokerHostedPushApprovalV1Schema)),
 }));

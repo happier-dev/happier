@@ -1092,9 +1092,24 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             await db.automationRun.update({ where: { id: runsAfterFirst[0]!.id }, data: { state: "succeeded", finishedAt: new Date() } });
             expect((await postSigned("msg_http_2", nextEvent)).statusCode).toBe(202);
             await expect(db.automationRun.count({ where: { automationId: fixture.automation.id } })).resolves.toBe(1);
+            const { revision } = await db.automationTrigger.findUniqueOrThrow({
+                where: { id: fixture.triggerId }, select: { revision: true },
+            });
+            const reference = { automationId: fixture.automation.id, triggerId: fixture.triggerId, triggerRevision: revision };
+            // Exercise the Home boundary for an authenticated answer alongside the real ordinary admission path.
+            for (const body of [rawBody, nextEvent]) {
+                await expect(admitVerifiedSep3415WebhookEndpointV1({
+                    endpoint, rawBody: body, brokerTriggers: [], brokerFilterRejectedTriggers: [reference],
+                })).resolves.toEqual({ kind: "receiptAccepted" });
+            }
             const freshEvent = Buffer.from(JSON.stringify({ ...event, eventId: "evt_http_route_003", cursor: "cur_http_3" }));
-            expect((await postSigned("msg_http_3", freshEvent)).statusCode).toBe(202);
+            await expect(admitVerifiedSep3415WebhookEndpointV1({
+                endpoint, rawBody: freshEvent, brokerTriggers: [reference], brokerFilterRejectedTriggers: [reference],
+            })).resolves.toMatchObject({ kind: "accepted" });
             await expect(db.automationRun.count({ where: { automationId: fixture.automation.id } })).resolves.toBe(2);
+            await expect(db.automationTriggerDisposition.count({
+                where: { triggerId: fixture.triggerId, disposition: "filter_rejected" },
+            })).resolves.toBe(0);
             await expect(db.automationRun.count({ where: { automationId: other.automation.id } })).resolves.toBe(0);
         } finally {
             await app.close();

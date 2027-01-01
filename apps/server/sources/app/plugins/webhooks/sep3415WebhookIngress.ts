@@ -1,8 +1,11 @@
+import { deriveBrokerRentalEventId } from '@/app/deployments/privateBroker/brokerRentalEventId';
 import { readPrivateDeploymentBrokerOrigin } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import type { BrokerEventWorkflowTriggerV1, BrokerRentalEventProofV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import type { BrokerWebhookFilterRejectedTriggerV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { parseSep3415WebhookPayload } from './sep3415WebhookPayload';
 import { randomUUID } from "node:crypto";
 import {
+    buildSep3415EventDedupeKeyV1,
     buildSep3415EventSourceIdentityV1 as buildCanonicalSep3415EventSourceIdentityV1,
     buildSep3415EventSourceInstanceIdV1,
     createMcp2026HttpRequestHeadersV1,
@@ -126,6 +129,7 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
     rawBody: Uint8Array;
     brokerTriggers?: readonly BrokerEventWorkflowTriggerV1[];
     brokerRentalEvents?: readonly BrokerRentalEventProofV1[];
+    brokerFilterRejectedTriggers?: readonly BrokerWebhookFilterRejectedTriggerV1[];
     now?: Date;
     io?: MachineDaemonPresenceSocketServer;
 }>): Promise<Sep3415WebhookEndpointResult> {
@@ -139,16 +143,24 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
         return { kind: "rejected", statusCode: 400, code: "invalid_payload" };
     }
     if (payload.kind !== "event") return { kind: "control", control: payload };
+    const parsedEvent = payload.event;
+    const sourceIdentity = params.endpoint.sep3415SourceIdentity ?? params.endpoint.sourceInstanceId;
     const rentalEvents = params.brokerRentalEvents;
-    if (rentalEvents?.length) {
+    const rejectedTriggers = params.brokerFilterRejectedTriggers;
+    if (rentalEvents?.length || rejectedTriggers?.length) {
         const result = await admitBrokerRentalWebhookEvents({
-            accountId: params.endpoint.accountId, endpointId: params.endpoint.endpointId, events: rentalEvents, now,
+            accountId: params.endpoint.accountId, endpointId: params.endpoint.endpointId, events: rentalEvents ?? [], now,
+            ...(rejectedTriggers?.length ? { rejection: {
+                triggers: rejectedTriggers, ordinaryTriggers: params.brokerTriggers ?? [],
+                occurrenceId: deriveBrokerRentalEventId(params.endpoint.endpointId, parsedEvent.eventId),
+                ordinaryOccurrenceId: buildSep3415EventDedupeKeyV1(sourceIdentity, parsedEvent.eventId),
+                occurredAt: parseEventOccurredAtMs(parsedEvent.timestamp, now),
+            } } : {}),
         });
         if (result === 'unavailable') return { kind: 'rejected', statusCode: 503, code: 'unavailable' };
         if (result === 'quotaExceeded') return { kind: 'rejected', statusCode: 429, code: 'quotaExceeded' };
     }
     if (params.brokerTriggers?.length === 0) return { kind: "receiptAccepted" };
-    const parsedEvent = payload.event;
     const cursor = parsedEvent.cursor;
     if (params.endpoint.sep3415EncryptedAccount) {
         return {
@@ -164,7 +176,7 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
     }
 
     const untrustedEvent = wrapSep3415UntrustedExternalEventV1({
-        sourceIdentity: params.endpoint.sep3415SourceIdentity ?? params.endpoint.sourceInstanceId,
+        sourceIdentity,
         event: parsedEvent,
         receivedAtMs: now.getTime(),
     });

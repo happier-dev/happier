@@ -6,7 +6,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { lookup } from 'node:dns';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
-import { request as requestHttp } from 'node:http';
+import { request as requestHttp, type IncomingMessage } from 'node:http';
+import { PRIVATE_WEBHOOK_VERIFICATION_PATH_V1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { createServer } from 'node:https';
 import type { LookupFunction } from 'node:net';
 import { Readable } from 'node:stream';
@@ -184,7 +185,8 @@ const base64 = (bytes: Uint8Array) => encodeBase64(bytes, 'base64url');
 
 async function startHttpsTestTransport(app: Pick<FastifyInstance, 'listen' | 'server'>,
     cleanups: Array<() => void | Promise<void>>, hostname = '127.0.0.1',
-    dropAnswer?: (path: string, status: number) => boolean | Promise<boolean>, dropRequest?: (path: string) => boolean) {
+    dropAnswer?: (path: string, status: number) => boolean | Promise<boolean>, dropRequest?: (path: string) => boolean,
+    observeAnswer?: (path: string, incoming: IncomingMessage) => void) {
     const existing = app.server.address();
     const upstreamOrigin = existing && typeof existing !== 'string'
         ? `http://127.0.0.1:${existing.port}`
@@ -213,6 +215,7 @@ async function startHttpsTestTransport(app: Pick<FastifyInstance, 'listen' | 'se
                 return;
             }
             response.writeHead(incoming.statusCode ?? 503, incoming.headers);
+            observeAnswer?.(request.url!, incoming);
             incoming.pipe(response);
         });
         upstream.on('error', () => response.destroy());
@@ -576,7 +579,12 @@ describe('a Broker-made computer\'s first start', () => {
                         resolveProviderAddresses: async () => ['1.1.1.1'],
                     });
                     closeBroker.push(() => broker.close());
+                    const webhookAnswers: Record<string, unknown>[] = [];
+                    let beforeWebhookAnswer: (() => Promise<void>) | undefined;
                     const origin = await startHttpsTestTransport(broker.app, closeBroker, '127.0.0.1', async (path, status) => {
+                        if (path === PRIVATE_WEBHOOK_VERIFICATION_PATH_V1 && status === 200) {
+                            await beforeWebhookAnswer?.();
+                        }
                         if (path === delayReplyFor && status === (mode === 'manual-review-fallback' ? 409 : 200)) {
                             delayReplyFor = undefined;
                             replyArrived.resolve();
@@ -599,6 +607,11 @@ describe('a Broker-made computer\'s first start', () => {
                         if (path !== BROKER_RENTAL_HOME_PATH_V1 || cutRenewal !== 'request') return false;
                         cutRenewal = undefined;
                         return true;
+                    }, (path, incoming) => {
+                        if (mode !== 'event' || path !== PRIVATE_WEBHOOK_VERIFICATION_PATH_V1 || incoming.statusCode !== 200) return;
+                        const chunks: Buffer[] = [];
+                        incoming.on('data', chunk => chunks.push(chunk));
+                        incoming.on('end', () => webhookAnswers.push(JSON.parse(Buffer.concat(chunks).toString('utf8'))));
                     });
                     if (!docker) for (const [name, value] of Object.entries(homeGuestCliEnv())) vi.stubEnv(name, value);
                     vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', origin);
@@ -701,7 +714,8 @@ describe('a Broker-made computer\'s first start', () => {
                         vi.stubEnv('HAPPIER_COMPUTE_ACCESS', JSON.stringify({ who: 'everyone' }));
                         vi.stubEnv('HAPPIER_COMPUTE_PROVIDER_KEYS', '{}');
                     }
-                    return { key, origin, receiptPublicKey, enrolledEntries, operatorId: operator.id, store, editTerms,
+                    return { key, origin, receiptPublicKey, enrolledEntries, operatorId: operator.id, store, editTerms, webhookAnswers,
+                        setBeforeWebhookAnswer: (update?: () => Promise<void>) => { beforeWebhookAnswer = update; },
                         providerResourceIds: () => [...web.sandboxes.keys()],
                         loseProviderComputer: (managedId: string) => {
                             const sandbox = [...web.sandboxes].find(([, candidate]) => candidate.managedId === managedId);
@@ -1939,7 +1953,7 @@ describe('a Broker-made computer\'s first start', () => {
                     });
                 }
                 async function proveSignedEventStart() {
-                    const { key, origin, receiptPublicKey, enrolledEntries, store } = await prepareBrokerProviders();
+                    const { key, origin, receiptPublicKey, enrolledEntries, store, webhookAnswers, setBeforeWebhookAnswer } = await prepareBrokerProviders();
                     const homeHost = new URL(unsigned.home.canonicalServerUrl).hostname;
                     const serverUrl = await startHttpsTestTransport(app, closeBroker, homeHost);
                     mapAppHomeTransport(homeHost, closeBroker);
@@ -2013,15 +2027,19 @@ describe('a Broker-made computer\'s first start', () => {
                         if (isActionExecuteFailure(result)) throw new Error(JSON.stringify(result));
                         return WorkflowTriggerWriteResultV1Schema.parse(result);
                     };
+                    const maximumObservationAgeMs = 60 * 60_000;
+                    const eventDefinition = {
+                        kind: 'pluginEvent', eventRef, sourceInstanceId: buildSep3415EventSourceInstanceIdV1(source),
+                        sourceConfig: source, sourceContractVersion: 1, displayLabel: 'Opened issues', maximumObservationAgeMs,
+                    } as const;
                     const saved = await write('workflow.trigger.add', {
                         target: { kind: 'inline', definition: material.definition.inlineDefinition },
                         project: { machineId: ownMachineId, directory: '/work', sessionPlacement: { kind: 'preset', homeId, presetId } },
                         executionTarget: { kind: 'session' }, armingCustody: 'hosted', armingIssuer: 'private_provision_broker',
-                        trigger: { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: buildSep3415EventSourceInstanceIdV1(source),
-                            sourceConfig: source, sourceContractVersion: 1, displayLabel: 'Opened issues',
+                        trigger: { ...eventDefinition, enabled: true,
                             observationTransport: { kind: 'checkpointedPull',
                                 watcherMaterializationRef: { machineId: ownMachineId, pluginId: manifest.id, materializationId } },
-                            filter: null, maximumObservationAgeMs: null },
+                            filter: { v: 1, all: [{ field: '/data/issueId', op: 'eq', value: 'ENG-777' }] } },
                     });
                     expect(saved).not.toHaveProperty('postWriteFailure');
                     expect(JSON.stringify(saved)).not.toContain('brokerEventRental');
@@ -2033,11 +2051,11 @@ describe('a Broker-made computer\'s first start', () => {
 
                     // A source repeats the same event, so every delivery of one id carries the same time.
                     const timestamp = new Date().toISOString();
-                    const deliver = async (eventId: string, secret: string | null = signingSecret) => {
-                        const rawBody = Buffer.from(JSON.stringify({ eventId, name: source.eventName, timestamp,
-                            data: { issueId: 'ENG-777' } }));
+                    const deliver = async (eventId: string, secret: string | null = signingSecret, issueId = 'ENG-777', eventTime = timestamp) => {
+                        const rawBody = Buffer.from(JSON.stringify({ eventId, name: source.eventName, timestamp: eventTime,
+                            data: { issueId } }));
                         const webhookId = randomUUID();
-                        const webhookTimestamp = String(Math.trunc(Date.now() / 1_000));
+                        const webhookTimestamp = String(Math.ceil(Date.now() / 1_000));
                         return app.inject({ method: 'POST', url: new URL(callbackUrl).pathname, payload: rawBody, headers: {
                             'content-type': 'application/json', 'webhook-id': webhookId, 'webhook-timestamp': webhookTimestamp,
                             ...(secret === null ? {} : { 'webhook-signature': signStandardWebhook({ webhookId, webhookTimestamp, rawBody,
@@ -2053,10 +2071,69 @@ describe('a Broker-made computer\'s first start', () => {
                     });
 
                     for (const secret of [null, `whsec_${randomBytes(32).toString('base64')}`]) {
-                        expect((await deliver('evt_unverified', secret)).statusCode).toBe(401);
+                        expect((await deliver('evt_unverified', secret, 'OTHER-123')).statusCode).toBe(401);
                     }
                     await sweep();
                     expect([await readRuns(), readProviderCreations?.()]).toEqual([[], 0]);
+
+                    const { listAutomationTriggerDispositionsInSnapshot } = await import('@/app/automations/automationTriggerDispositionStore');
+                    const readHistory = () => listAutomationTriggerDispositionsInSnapshot(db, { accountId, triggerId: eventTriggerId });
+                    const readBrokerOperations = async () => (await store.database.query(
+                        'SELECT operation_id FROM broker_operation ORDER BY operation_id')).rows;
+                    const brokerOperations = await readBrokerOperations();
+                    const oldTime = new Date(Date.parse(timestamp) - maximumObservationAgeMs - 1).toISOString();
+                    const oldDelivery = await deliver('evt_old', signingSecret, 'OTHER-123', oldTime);
+                    expect(oldDelivery.statusCode, oldDelivery.body).toBe(202);
+                    expect(webhookAnswers.at(-1)).not.toHaveProperty('filterRejectedTriggers');
+                    expect(await readHistory()).toEqual([]);
+                    const liveTrigger = await db.automationTrigger.findUniqueOrThrow({
+                        where: { id: eventTriggerId },
+                        select: {
+                            revision: true, enabled: true, definitionEnvelope: true,
+                            observationTransport: true, webhookEndpointId: true, observationStartsAt: true,
+                        },
+                    });
+                    const { revision } = liveTrigger;
+                    const rejection = [{ automationId: savedAutomationId, triggerId: eventTriggerId, triggerRevision: revision }];
+                    const expectRejectedAnswer = () => expect(webhookAnswers.at(-1)).toEqual({
+                        ok: true, occurrenceId: expect.any(String), signedAt: expect.any(Number),
+                        workflowTriggers: [], filterRejectedTriggers: rejection,
+                    });
+                    for (const delivery of [1, 2]) {
+                        const accepted = await deliver('evt_filtered', signingSecret, 'OTHER-123');
+                        expect(accepted.statusCode, `${delivery}: ${accepted.body}`).toBe(202);
+                        expectRejectedAnswer();
+                    }
+                    await sweep();
+                    expect([await readRuns(), attemptedProviders, readProviderCreations?.(), await db.hostedSandboxLease.count()])
+                        .toEqual([[], [], 0, 0]);
+                    expect(await readBrokerOperations()).toEqual(brokerOperations);
+                    const history = await readHistory();
+                    expect(history).toMatchObject([{ disposition: 'filter_rejected', reasonCode: 'filtered' }]);
+                    await expect(db.automationTriggerDisposition.findMany({
+                        where: { triggerId: eventTriggerId },
+                        select: { missedIssueEvidenceEnvelope: true, runId: true },
+                    })).resolves.toEqual([{ missedIssueEvidenceEnvelope: null, runId: null }]);
+
+                    // The Broker has already selected the saved revision when Home changes or removes it.
+                    for (const [eventId, data] of [
+                        ['evt_changed_trigger', { revision: { increment: 1 } }],
+                        ['evt_deleted_trigger', {
+                            revision, deletedAt: new Date(), enabled: false, definitionEnvelope: null,
+                            observationTransport: null, webhookEndpointId: null, observationStartsAt: null,
+                        }],
+                    ] as const) {
+                        setBeforeWebhookAnswer(async () => {
+                            await db.automationTrigger.update({ where: { id: eventTriggerId }, data });
+                        });
+                        expect((await deliver(eventId, signingSecret, 'OTHER-123')).statusCode).toBe(202);
+                        setBeforeWebhookAnswer();
+                        expectRejectedAnswer();
+                        expect(await readHistory()).toEqual(history);
+                        await db.automationTrigger.update({
+                            where: { id: eventTriggerId }, data: { ...liveTrigger, deletedAt: null },
+                        });
+                    }
 
                     for (const delivery of [1, 2]) {
                         const accepted = await deliver('evt_rental');
@@ -2101,15 +2178,55 @@ describe('a Broker-made computer\'s first start', () => {
                     expect((await readRuns())[0]?.admittedPresetPlacement)
                         .toMatchObject({ brokerRentalEndsAt: proof.occurrence.verifiedAt + maxLeaseSeconds * 1_000 });
 
+                    // The source repeats an event that started a Run before the person changed the filter.
+                    const editAndReplay = async () => {
+                        const savedTrigger = saved.set.triggers.find(trigger => trigger.id === eventTriggerId);
+                        if (savedTrigger?.kind !== 'pluginEvent' || savedTrigger.observation.kind !== 'durablePush') {
+                            throw new Error('Expected the saved webhook trigger');
+                        }
+                        const { webhookEndpointId, endpointMaterializationRef } = savedTrigger.observation;
+                        const endpoint = await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: webhookEndpointId } });
+                        if (!endpoint.sourceInstanceId) throw new Error('Expected the webhook routing source');
+                        const edited = await write('workflow.trigger.update', {
+                            automationId: savedAutomationId, triggerId: eventTriggerId, expectedRevision: saved.set.revision,
+                            armingCustody: 'hosted', armingIssuer: 'private_provision_broker',
+                            patch: { trigger: { ...eventDefinition,
+                                observationTransport: { kind: 'durablePush', webhookEndpointId,
+                                    ...(endpointMaterializationRef ? { endpointMaterializationRef } : {}),
+                                    webhookRoutingSourceInstanceId: endpoint.sourceInstanceId },
+                                filter: { v: 1, all: [{ field: '/data/issueId', op: 'eq', value: 'ENG-888' }] } } },
+                        });
+                        expect(edited).not.toHaveProperty('postWriteFailure');
+                        const editedTrigger = edited.set.triggers.find(trigger => trigger.id === eventTriggerId);
+                        expect(editedTrigger).toMatchObject({
+                            revision: expect.any(Number), observation: { kind: 'durablePush', webhookEndpointId },
+                        });
+                        expect(editedTrigger!.revision).toBeGreaterThan(revision);
+                        const replay = await deliver('evt_rental');
+                        expect(replay.statusCode, replay.body).toBe(202);
+                        expect(webhookAnswers.at(-1)).toEqual({
+                            ok: true, occurrenceId: expect.any(String), signedAt: expect.any(Number), workflowTriggers: [],
+                            filterRejectedTriggers: [{ automationId: savedAutomationId, triggerId: eventTriggerId,
+                                triggerRevision: editedTrigger!.revision }],
+                        });
+                        expect((await readRuns()).map(existing => existing.id)).toEqual([runId]);
+                        expect((await readHistory()).filter(entry => entry.disposition === 'filter_rejected')).toEqual(history);
+                        return { expectedRevision: edited.set.revision, triggerRevision: editedTrigger!.revision };
+                    };
+
                     // The person ends the rule while the computer works on this Run.
-                    const withdraw = async () => {
+                    const withdraw = async ({ expectedRevision, triggerRevision }: Awaited<ReturnType<typeof editAndReplay>>) => {
                         const off = await write('workflow.trigger.update', { automationId: savedAutomationId, triggerId: eventTriggerId,
-                            expectedRevision: saved.set.revision, patch: { enabled: false } });
+                            expectedRevision, patch: { enabled: false } });
                         expect(off).not.toHaveProperty('postWriteFailure');
-                        expect((await store.database.query(`SELECT withdrawn FROM broker_credential_binding WHERE resource_id = $1`,
-                            [`permission:${permission.permissionId}`])).rows).toEqual([{ withdrawn: true }]);
-                        await deliver('evt_after_withdrawal');
+                        expect((await store.database.query(`
+                            SELECT withdrawn FROM broker_credential_binding
+                            WHERE target #>> '{permission,subject,trigger,triggerId}' = $1
+                                AND target #>> '{permission,subject,trigger,triggerRevision}' = $2
+                        `, [eventTriggerId, String(triggerRevision)])).rows).toEqual([{ withdrawn: true }]);
+                        await deliver('evt_after_withdrawal', signingSecret, 'OTHER-123');
                         await deliver('evt_rental');
+                        expect((await readHistory()).filter(entry => entry.disposition === 'filter_rejected')).toEqual(history);
                         await sweep();
                         expect(await readRuns()).toMatchObject([{ id: runId, state: 'claimed', errorCode: null }]);
                         expect(readProviderCreations?.()).toBe(1);
@@ -2129,7 +2246,7 @@ describe('a Broker-made computer\'s first start', () => {
                             claimRun: claims.claimRun, heartbeatRun: claims.heartbeatRun, failRun: claims.failRun,
                             coordinate: async (_claim, start) => {
                                 started = start.definition.workspace;
-                                await withdraw();
+                                await withdraw(await editAndReplay());
                                 return { state: 'succeeded' };
                             } });
                     });
@@ -2565,7 +2682,7 @@ describe('a Broker-made computer\'s first start', () => {
         }, [], 'schedule');
     }, 120_000);
 
-    it('starts one rented computer for one signed event while every own computer is off', async () => {
+    it('records a signed filter rejection once and starts one computer for a matching event', async () => {
         await onBrokerGuest(async () => {}, [], 'event');
     }, 120_000);
 
