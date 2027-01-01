@@ -1,23 +1,24 @@
 /* Home, Happier in six postage stamps. A stamp's sides are whole numbers of teeth (14 px), so its perforation closes at every corner. */
 .proof { position: relative; z-index: 1; overflow-x: clip; padding: clamp(56px, 7vw, 92px) 0 clamp(84px, 9vw, 132px); --ink: #e2553f; }
 .stp__h { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.stp { --w: 182px; --h: 238px; display: grid; grid-template-columns: repeat(6, var(--w)); justify-content: center; gap: 14px; margin: 0; padding: 0; list-style: none; }
+.stp { --w: 182px; --h: 266px; --v: 36px; --v2: 24.500px; --l: 18px; display: grid; grid-template-columns: repeat(6, var(--w)); justify-content: center; gap: 14px; margin: 0; padding: 0; list-style: none; }
 .stp__i { position: relative; transform: rotate(var(--r)); transition: transform .35s cubic-bezier(.3, 1.4, .5, 1); }
 .stp__i:nth-child(1) { --r: -2.2deg; } .stp__i:nth-child(2) { --r: 1.4deg; margin-top: 10px; } .stp__i:nth-child(3) { --r: -1deg; } .stp__i:nth-child(4) { --r: 2deg; margin-top: 8px; } .stp__i:nth-child(5) { --r: -1.6deg; } .stp__i:nth-child(6) { --r: 1.8deg; margin-top: 6px; }
 .stp__i > a { position: relative; display: block; width: var(--w); height: var(--h); color: inherit; text-decoration: none; filter: drop-shadow(0 14px 16px rgba(0, 0, 0, .32)); }
 .stp__i > a:focus-visible { outline: 2px solid var(--ink); outline-offset: 6px; }
-.stp__p { box-sizing: border-box; display: flex; flex-direction: column; width: 100%; height: 100%; padding: 22px 21px 19px; background: linear-gradient(var(--f), var(--f)) 50% / calc(100% - 24px) calc(100% - 24px) no-repeat, #fffaf0; color: var(--t);
+.stp__p { position: relative; display: block; box-sizing: border-box; width: 100%; height: 100%; padding: 23px 15px 0 21px; background: linear-gradient(var(--f), var(--f)) 50% / calc(100% - 24px) calc(100% - 24px) no-repeat, #fffaf0; color: var(--t);
   -webkit-mask: radial-gradient(circle, transparent 4.200px, #000 4.800px) -7px -7px / 14px 14px, linear-gradient(#000 0 0) 50% / calc(100% - 13px) calc(100% - 13px) no-repeat; mask: radial-gradient(circle, transparent 4.200px, #000 4.800px) -7px -7px / 14px 14px, linear-gradient(#000 0 0) 50% / calc(100% - 13px) calc(100% - 13px) no-repeat; }
-.stp__p > b { font-size: 34px; font-weight: 600; line-height: 1; letter-spacing: -.045em; font-variant-numeric: tabular-nums; }
-.stp__a { flex: 1; min-height: 0; width: 100%; margin: 7px 0 8px; overflow: visible; } .stp__p > span { font-size: 14px; font-weight: 500; line-height: 1.22; letter-spacing: -.01em; text-wrap: balance; }
-.stp__i--agents { --f: #f5a742; --t: #2b1704; } .stp__i--plugins { --f: #1f6b58; --t: #fff6e2; } .stp__i--anywhere { --f: #8fdcd6; --t: #0d3338; } .stp__i--anywhere .stp__p > b { font-size: 29px; line-height: 34px; } .stp__i--downloads { --f: #3555b5; --t: #fff6e2; } .stp__i--open { --f: #f08aa6; --t: #3d0d1d; } .stp__i--sealed { --f: #d8cff7; --t: #251a4d; }
-.stp__m { position: absolute; right: -38px; top: -38px; width: 118px; color: var(--ink); opacity: .95; transform: rotate(-13deg); overflow: visible; } .stp__m text { font: 700 13px/1 var(--sans); }
+.stp__p > b { display: block; font-size: var(--v); font-weight: 600; line-height: var(--v); letter-spacing: -.045em; white-space: nowrap; font-variant-numeric: tabular-nums; } :is(.stp__i--anywhere, .stp__i--open, .stp__i--sealed) .stp__p > b { font-size: var(--v2); }
+.stp__p > span { display: block; margin-top: 3px; font-size: var(--l); font-weight: 600; line-height: 1.16; letter-spacing: -.02em; text-wrap: balance; } .stp__p i { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.stp__a { position: absolute; left: 12px; bottom: 12px; width: calc(100% - 24px); overflow: hidden; }
+.stp__i--agents { --f: #f5a742; --t: #2b1704; } .stp__i--plugins { --f: #1f6b58; --t: #fff6e2; } .stp__i--anywhere { --f: #8fdcd6; --t: #0d3338; } .stp__i--downloads { --f: #3555b5; --t: #fff6e2; } .stp__i--open { --f: #f08aa6; --t: #3d0d1d; } .stp__i--sealed { --f: #d8cff7; --t: #251a4d; }
+.stp__m { position: absolute; right: -28px; bottom: -30px; width: 130px; color: var(--ink); opacity: .95; transform: rotate(-13deg); overflow: visible; } .stp__m text { font: 700 12px/1 var(--sans); }
 :is(.stp__fall, .stp__drop, .stp__up, .stp__big, .stp__lap, .stp__env) { transform-box: fill-box; transform-origin: 50% 50%; }
 @media (hover: hover) { .stp__i:hover { z-index: 2; transform: translateY(-8px) scale(1.04); } }
-@media (min-width: 1500px) { .stp { --w: 210px; --h: 280px; gap: 24px; } .stp__p { padding: 24px 24px 21px; } .stp__p > b { font-size: 40px; } .stp__i--anywhere .stp__p > b { font-size: 34px; line-height: 40px; } .stp__p > span { font-size: 15.500px; } .stp__m { right: -44px; top: -46px; width: 138px; } }
-@media (max-width: 1199px) { .stp { --w: 210px; --h: 266px; grid-template-columns: repeat(3, var(--w)); gap: 24px 30px; } }
-@media (max-width: 759px) { .stp { --w: 168px; --h: 224px; grid-template-columns: repeat(2, var(--w)); gap: 14px 10px; } .stp__p { padding: 20px 19px 17px; } .stp__p > b { font-size: 31px; } .stp__i--anywhere .stp__p > b { font-size: 26px; line-height: 31px; } .stp__p > span { font-size: 13.500px; } .stp__m { right: -15px; top: -42px; width: 96px; } }
-@media (max-width: 359px) { .stp { --w: 140px; --h: 210px; } .stp__i--anywhere .stp__p > b { font-size: 21px; } }
+@media (min-width: 1500px) { .stp { --w: 224px; --h: 322px; --v: 46px; --v2: 31px; --l: 22px; gap: 20px; } .stp__p { padding: 25px 17px 0 23px; } .stp__m { right: -46px; bottom: -42px; width: 158px; } }
+@media (max-width: 1199px) { .stp { --w: 210px; --h: 308px; --v: 42px; --v2: 28.500px; --l: 20px; grid-template-columns: repeat(3, var(--w)); gap: 24px 30px; } }
+@media (max-width: 759px) { .stp { --w: 168px; --h: 252px; --v: 34px; --v2: 22.500px; --l: 17px; grid-template-columns: repeat(2, var(--w)); gap: 14px 10px; } .stp__p { padding: 21px 13px 0 19px; } .stp__m { right: -14px; bottom: -34px; width: 106px; } }
+@media (max-width: 359px) { .stp { --w: 140px; --h: 224px; --v: 30px; --v2: 18px; --l: 15px; } .stp__p { padding-left: 17px; } }
 @media (prefers-reduced-motion: no-preference) {
   .stp[data-at="waiting"] .stp__i, .stp[data-at="waiting"] .stp__m { opacity: 0; }
   .stp[data-at="stuck"] .stp__i { animation: stick .42s calc(var(--n) * 70ms) cubic-bezier(.3, 1.3, .5, 1) backwards; } .stp[data-at="stuck"] .stp__m { animation: thump .34s .86s cubic-bezier(.3, 0, .4, 1.3) backwards; }

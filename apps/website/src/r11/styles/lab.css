@@ -209,6 +209,7 @@ code, kbd, .mono { font-family: var(--mono); font-size: 0.9em; letter-spacing: 0
 .nav--mega .nav__bar { background-color: var(--glass-fill-strong); border-color: var(--edge); border-top-color: var(--edge-top); border-bottom-color: var(--edge-bottom);
   -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter); }
 @media (max-width: 1080px) { .nav__links .hide-md { display: none; } }
+@media (max-width: 940px) { .nav__link { padding: 0 7px; } .nav__cta { padding: 0 13px; } }
 @media (max-width: 860px) { .nav__links { display: none; } .nav__burger { display: grid; } .nav__bar { padding-left: 16px; } .mega { display: none !important; } }
 
 /* ── Features mega-menu (lab.js armMega). The panel hangs under the bar; its 10 px top padding is the hover bridge. ── */
