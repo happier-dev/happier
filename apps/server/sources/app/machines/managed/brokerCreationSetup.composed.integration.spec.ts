@@ -36,6 +36,7 @@ import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { fetchAutomationAccountCurrentnessWitnessTx } from '@/app/automations/automationAccountCurrentness';
+import { BROKER_RENTAL_HOME_PATH_V1 } from '@/app/deployments/privateBroker/privateBrokerRentalWire';
 import { computeProviderSettings } from '@/app/deployments/privateBroker/privateProvisionBroker.testFixture';
 import { createPrivateProvisionBrokerReceipt } from '@/app/deployments/privateBroker/privateProvisionBrokerEffect';
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
@@ -180,8 +181,12 @@ describe('a Broker-made computer\'s first start', () => {
                 // The Home's worker asks the Broker for the computer and takes in what it signed.
                 vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.test');
                 vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', 'worker-submit-token');
-                vi.stubGlobal('fetch', async (_url: URL, init: RequestInit) => {
-                    if (JSON.parse(String(init.body)).operation === 'managed.provision') return Response.json(receipt);
+                vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+                    const body = JSON.parse(String(init.body));
+                    if (url.pathname === BROKER_RENTAL_HOME_PATH_V1 && body.command === 'due' && body.managedIds.length === 0) {
+                        return Response.json({ ok: true, result: { standingManagedIds: [] } });
+                    }
+                    if (body.operation === 'managed.provision') return Response.json(receipt);
                     await db.machine.updateMany({ where: { accountId }, data: { active: true, lastActiveAt: new Date() } });
                     return Response.json({ state: 'completed' });
                 });

@@ -30,6 +30,7 @@ import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryp
 import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
 import { recordSandboxCreditEntryInTx, reserveHostedSandboxLease } from '@/app/sandboxes/sandboxLedger';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
+import { BROKER_RENTAL_HOME_PATH_V1 } from '@/app/deployments/privateBroker/privateBrokerRentalWire';
 import { createPrivateProvisionBrokerReceipt } from '@/app/deployments/privateBroker/privateProvisionBrokerEffect';
 import { computeProviderSettings } from '@/app/deployments/privateBroker/privateProvisionBroker.testFixture';
 import { db } from '@/storage/db';
@@ -220,6 +221,12 @@ describe('Private hosted preset enrollment', () => {
                     && init.method === 'GET'
                     && new URLSearchParams(address.searchParams.get('metadata') ?? '').get('happier-home-id') === homeId;
                 if (inventory) return Response.json([]);
+                if (address.pathname === BROKER_RENTAL_HOME_PATH_V1) {
+                    const body = JSON.parse(String(init.body));
+                    if (body.command === 'due' && body.managedIds.length === 0) {
+                        return Response.json({ ok: true, result: { standingManagedIds: [] } });
+                    }
+                }
                 return brokerCalls(address, init);
             });
             const workerErrors: unknown[] = [];
