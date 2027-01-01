@@ -117,7 +117,8 @@ describe('daemon control server quiescing producer routes', () => {
       admissionDrain,
       verifyRunMaterializeToken: (token) => token === 'run-token',
       handleConnectedServiceTurnLifecycle: async (request) => {
-        if (request.event === 'admit_recovery_continuation' || request.event === 'foreground_stop_requested') {
+        if (request.event === 'admit_recovery_continuation' || request.event === 'foreground_stop_requested'
+          || request.event === 'foreground_stop_settled') {
           throw new Error(`Unexpected turn lifecycle event: ${request.event}`);
         }
         return {
