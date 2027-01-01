@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { WorkflowRepositoryDefinitionGetResultV1Schema, type WorkflowActionIdV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { projectWorkflowRequesterConfirmationInputV1, WorkflowRepositoryDefinitionGetResultV1Schema, type WorkflowActionIdV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
@@ -15,18 +15,24 @@ import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/a
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import type { ActionExecutorDeps, WorkflowActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { createWorkflowRunBirthKeysV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { addWorkflowFileConsentV1, readReviewedWorkflowFilesV1, readProjectRequestRowsScopeV1, selectProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createMachineInstallationIdentityFixture } from '../../../../../packages/tests/src/testkit/machineIdentity';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { admitRequesterAccountActionContext, prepareRequesterAccountActionContext, readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import * as installationStore from '@/daemon/identity/store';
+import { createMachineAccessReadFixture } from '@/daemon/workflows/machineAccessRead.testkit';
+import { createWorkflowRequesterCustody } from '@/daemon/workflows/requesterCustody';
+import { installationRecipientFixture, installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createEncryptedWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from '@/daemon/workflows/workflowRunStorage.testkit';
 import { bindHeldWorkflowRun } from '@/persistence';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
@@ -284,6 +290,10 @@ describe('workflowFamily addressed repository definitions', () => {
     // The computer's live connection to the Home brings the guest's signed recipient without asking for it.
     app.addHook('preHandler', async request => { request.query = { recipient: ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 }; });
     registerAccountHomeHttp(app, { accountId: 'guest', serverId, encryptionMode: 'e2ee', contentKeyFingerprint, sealRecipient });
+    app.get('/v1/machines/:machineId/access', async () => createMachineAccessReadFixture({
+      machineId, custodianAccountId: 'owner', effectiveAccessClass: 'full',
+    }));
+    app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(WORKFLOW_RUN_START_ACTION_ID_V1), async () => ({ ok: true }));
     app.get('/v1/artifacts', async () => artifactKindListResponse([{
       id: 'guest-saved-workflow', ownerAccountId: 'guest', access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none',
       header: 'opaque-encrypted-header', dataEncryptionKey: 'opaque-encrypted-key',
@@ -299,8 +309,9 @@ describe('workflowFamily addressed repository definitions', () => {
     const input = { runId, source: files ? { kind: 'repo' as const, workflow: `repo:${Object.keys(files)[0]}` } : { kind: 'inline' as const, definition: { version: 1 as const,
       blocks: [{ kind: 'wait' as const, id: 'review', document: { text: 'Review', references: [], attachments: [] } }] } } };
     const runDataKey = new Uint8Array(32).fill(41);
+    const guestPublicKey = Buffer.from(sealRecipient.signedXWingRecipient.binding.xWingDraft11Pk, 'base64url');
     const credentials = bindHeldWorkflowRun({ token: makeJwt('guest'), encryption: null,
-      accountXWingPublicKey: new Uint8Array(Buffer.from(sealRecipient.signedXWingRecipient.binding.xWingDraft11Pk, 'base64url')) },
+      accountXWingPublicKey: guestPublicKey },
     { runId, birth: { runDataKey: encodeBase64(runDataKey),
       dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'workflow-run', contentRoot, dataKey: runDataKey, randomBytes })),
       launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } } });
@@ -372,7 +383,60 @@ describe('workflowFamily addressed repository definitions', () => {
         context: { ...context, externalActionTarget: selectedTarget, externalActionExecutionAuthorization: authorization },
       }));
     };
-    return { start, press, read, runId, rootPath, storage };
+    const pressWithSealedBirth = async (changedText?: string) => {
+      const installationPublicKey = Buffer.from(installation.publicKeyBase64, 'base64url');
+      const installationPrivateKey = Buffer.from(installation.privateKeyBase64, 'base64url');
+      vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed')
+        .mockImplementation(async () => installationXWingSeedFixture(installationPublicKey));
+      const startInput = changedText ? { runId, source: { kind: 'inline' as const, definition: { version: 1 as const,
+        blocks: [{ kind: 'wait' as const, id: 'review', document: { text: changedText, references: [], attachments: [] } }] } } } : input;
+      const root = { actionId, accountId: 'guest', custodianAccountId: 'owner', serverIdentityId: serverId,
+        machineId, installationId: installation.installationId, accountEncryptionMode: 'e2ee' as const,
+        authentication: { kind: 'account' as const, tokenEpoch: 0 }, requestId: 'guest-replay', requestEnvelopeDigest: 'a'.repeat(43),
+        target, fullRequesterStart: true, admittedMachineRole: 'use' } as const;
+      const confirmation = projectWorkflowRequesterConfirmationInputV1(root, startInput);
+      if (!confirmation) throw new Error('Expected the signed Workflow start identity');
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-root', binding: {
+        ...root, workflowRequesterConfirmation: { ...confirmation, requesterDisclosure: {
+          custodianAccountId: 'owner', effectiveAccessClass: 'full',
+        } },
+      } });
+      const purpose = { kind: 'external_action' } as const;
+      const sealed = sealExternalActionRequesterAccountContextV1({ authorization, purpose,
+        workflowRunBirth: {
+          ...createWorkflowRunBirthKeysV1({ dataKey: randomBytes(32), contentRoot, homeId: serverId, runId, randomBytes }),
+          launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
+        },
+        credentials: { token: credentials.token, accountXWingPublicKey: encodeBase64(guestPublicKey) },
+        invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
+          requesterPolicy: { actionId, requestId: root.requestId, approvalRequired: false,
+            projectRows: selectProjectRequestRowsV1({ workspaceRefs: [own], organizations: [] }, machineId) } },
+        transportMaterial: { type: 'dataKey', machineKey: randomBytes(32) },
+        ...installationRecipientFixture({ publicKey: installationPublicKey, secretKey: installationPrivateKey }, installation.installationId),
+        randomBytes,
+      });
+      return runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+        const admitted = await prepareRequesterAccountActionContext({ authorization: sealed, purpose, machineId,
+          installationId: installation.installationId, installationPrivateKey, serverId, serverIdentityId: serverId, serverHttpBaseUrl,
+          ownCredentials: owner, isCurrent: async () => true, createExecutor: () => ({ execute: unused('requester fallback executor') }),
+        });
+        if (!admitted) throw new Error('Expected the guest’s sealed birth to be admitted');
+        onTestFinished(() => admitted.dispose());
+        const requester = readRequesterAccountActionContext(admitted.authorization);
+        if (!requester) throw new Error('Expected admitted requester context');
+        const requesterFamily = createCliWorkflowFamily(
+          { token: requester.credentials.token, credentials: requester.credentials, installedCredentials: owner,
+            workflowRequesterCustody: createWorkflowRequesterCustody({ credentials: requester.credentials,
+              happyHomeDir: rootPath, homeServerIdentityId: serverId, serverHttpBaseUrl,
+              attribution: { serverId, accountId: root.accountId, machineId, installationId: installation.installationId } }),
+            serverId, serverIdentityId: serverId, serverHttpBaseUrl, sessionId: 'cli-global', mode: 'plain', ctx: null },
+          createHost({ rootPath, serverId, token: owner.token }),
+          { workflowRunServerHttpBaseUrl: serverHttpBaseUrl, createWorkflowRunStorage: () => storage, workflowRunStorage: storage });
+        return requesterFamily.workflowActionPort({ actionId, input: startInput,
+          context: { ...context, externalActionExecutionAuthorization: admitted.authorization } });
+      });
+    };
+    return { start, press, pressWithSealedBirth, read, runId, rootPath, storage };
   }
 
   it('reads an encrypted guest’s checkout and refuses another person’s workspace address', async () => {
@@ -405,6 +469,17 @@ describe('workflowFamily addressed repository definitions', () => {
     expect(started, JSON.stringify(started)).toMatchObject({ admission: 'created', run: { id: guest.runId } });
     // The Home still gets the Run's content sealed.
     expect(guest.storage.acceptedEnvelope()).not.toContain(guest.rootPath);
+  });
+
+  it('reopens the accepted encrypted guest Run when the same press sends a fresh sealed birth', async () => {
+    const guest = await startAsEncryptedGuest();
+    const first = await guest.pressWithSealedBirth();
+    expect(first).toMatchObject({ admission: 'created', run: { id: guest.runId, ownerAccountId: 'guest' } });
+    const replay = await guest.pressWithSealedBirth();
+    expect(replay).toMatchObject({ admission: 'existing', run: { id: guest.runId, ownerAccountId: 'guest' } });
+    const refused = await guest.pressWithSealedBirth('Different Workflow');
+    expect(refused).toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
+    expect(guest.storage.operations().filter(operation => operation === 'admit')).toHaveLength(1);
   });
 
   it('starts an encrypted guest\'s Workflow file there once they agreed to exactly that file', async () => {

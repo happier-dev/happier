@@ -1,4 +1,4 @@
-import { EXECUTION_RUN_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, REVIEW_FOLLOW_UP_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, REVIEW_COMMENT_TRANSITION_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { EXECUTION_RUN_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, REVIEW_FOLLOW_UP_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, REVIEW_COMMENT_TRANSITION_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { BROWSER_VIEW_OPEN_ACTION_ID_V1, REVIEW_TRY_IT_BROWSER_ACTION_IDS_V1 } from '../actions/actionIdsBrowser.js';
 import { BROWSER_RECORDING_ACTION_IDS_V1 } from '../actions/recordingActionIds.js';
 import { BrowserHttpOriginV1Schema } from '../browser/url.js';
@@ -26,6 +26,9 @@ export function readReviewRunRequestV1(actionId: string, input: unknown): Readon
   }
   if (actionId === 'execution.run.action' && request.actionId === REVIEW_FOLLOW_UP_ACTION_ID_V1) {
     return { kind: 'follow_up', runId: typeof request.runId === 'string' ? request.runId : null };
+  }
+  if (actionId === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1) {
+    return { kind: 'start', discussionId: typeof request.reviewId === 'string' ? request.reviewId : null };
   }
   if (actionId !== EXECUTION_RUN_START_ACTION_ID_V1 || request.intent !== 'review') return null;
   const round = ReviewRoundBindingV1Schema.safeParse(readRecord(request.intentInput).reviewRound);

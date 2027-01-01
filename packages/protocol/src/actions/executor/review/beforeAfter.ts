@@ -8,6 +8,7 @@ import type { JsonObject } from '../../../json/strictJsonValue.js';
 import type { ReviewTryItComparisonAddressV1, ReviewTryItComparisonStartV1 } from '../../../reviews/reviewTryItV1.js';
 import { captureReviewComparisonWorkflowV1, selectReviewComparisonScenariosV1 } from '../../../workflows/workflowReviewCaptureV1.js';
 import { WorkflowRunStartResultV1Schema, type WorkflowRunStartRequestV1 } from '../../../workflows/actionsV1.js';
+import { readWorkflowStartRunIdV1 } from '../../../workflows/workflowInvocationIdentityV1.js';
 import { invokeHostReviewedChildV1 } from '../deploymentRoleChild.js';
 import { normalizeActionExecutorThrownError } from '../normalizeActionExecutorThrownError.js';
 import { isDeferredApprovalResult } from '../resultProjection.js';
@@ -38,6 +39,9 @@ export async function dispatchReviewBeforeAfterV1(
     }
 
     const start = input as ReviewTryItComparisonStartV1;
+    const binding = context.externalActionExecutionAuthorization?.binding;
+    const runId = binding?.actionId === actionId ? readWorkflowStartRunIdV1(binding) : globalThis.crypto.randomUUID();
+    if (!runId) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable', effectAttempted: false };
     const target = context.externalActionTarget;
     const machineTarget = target?.kind === 'machine' ? target : undefined;
     const machineId = machineTarget?.machineId ?? (target === undefined ? start.machineId : undefined);
@@ -56,7 +60,7 @@ export async function dispatchReviewBeforeAfterV1(
       const captured = captureReviewComparisonWorkflowV1(report, recovered, start.baseUrl, scenarios);
       if (!captured) return { ok: false, errorCode: 'artifact_content_unavailable', error: 'artifact_content_unavailable' };
       const runInput: WorkflowRunStartRequestV1 = {
-        runId: globalThis.crypto.randomUUID(),
+        runId,
         source: { kind: 'inline', definition: captured.definition },
         inputs: captured.inputs,
         keepPassedTestFilms: true,

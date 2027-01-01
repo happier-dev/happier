@@ -14,7 +14,7 @@ import { isWorkflowMachineVitalsReadActionIdV1 } from './specs/machineVitalsActi
 import { ExternalActionActionIdV1Schema, type ExternalActionActionIdV1 } from './externalActionRequestId.js';
 import { isOriginalAccountSessionSpawnCustodyV1, isOriginalSessionInputExternalActionCustody } from './externalActionBindingAuthority.js';
 import { AutomationRunNowSocialTargetSchema } from '../automations/automationApiV3.js';
-import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1 } from './actionIds.js';
+import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1 } from './actionIds.js';
 import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '../providers/providerActionIdsV1.js';
 import { isExternalSessionCloudReadActionIdV1 } from './actionIds.js';
 import { requestsExternalSessionCloudAccountV1 } from '../sessions/external/sourceCatalog.js';
@@ -2076,7 +2076,8 @@ function requiresWorkflowRequesterConfirmationV1(binding: Readonly<{
   actionId: string; accountId: string; custodianAccountId: string; serverIdentityId: string; requestId: string;
   sessionActionOrigin?: unknown; workflowActionOrigin?: unknown; managedContinuation?: unknown; restrictedWorkflowStart?: true;
 }>, runId: string): boolean {
-  return readWorkflowStartRunIdV1(binding, runId) === runId
+  return binding.actionId !== REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1
+    && readWorkflowStartRunIdV1(binding, runId) === runId
     && (binding.restrictedWorkflowStart === true || binding.accountId !== binding.custodianAccountId)
     && !binding.sessionActionOrigin && !binding.workflowActionOrigin && !binding.managedContinuation;
 }
@@ -2341,7 +2342,8 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || value.fullRequesterStart && !placesFullForeignRun && value.authentication.kind !== 'account'
     || value.restrictedSessionSpawnCodec && (value.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || value.accountEncryptionMode !== 'e2ee')
     || value.fullRequesterStart && (value.restrictedTarget || value.restrictedSessionSpawnCodec
-      || !placesFullForeignRun && !value.workflowRequesterConfirmation)
+      || !placesFullForeignRun && value.actionId !== REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1
+        && !value.workflowRequesterConfirmation)
     || !startsWithoutRequesterAccountKeyV1(value) || value.target.kind !== 'machine'
     || value.target.machineId !== value.machineId || value.sessionActionOrigin || value.sessionActionSource
     || value.workflowActionOrigin || value.managedAdmission || value.managedContinuation

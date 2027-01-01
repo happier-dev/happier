@@ -1308,6 +1308,39 @@ describe('requester bootstrap installation confidentiality', () => {
     expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ ...input, workflowRunBirth: undefined })).toThrow();
     expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ ...input, credentials: { token: credentials.token } })).toThrow();
 
+    const guestReviewKey = { discussionId: 'selected-review', reviewDataKey: encodeBase64(runDataKey),
+      dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'review',
+        recipientPublicKey: accountRecipient.publicKey, kem, dataKey: runDataKey, randomBytes: tweetnacl.randomBytes })) };
+
+    const { workflowRequesterConfirmation: _confirmedWorkflow, ...comparisonBinding } = authorization.binding;
+    const comparisonAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...authorization, binding: {
+      ...comparisonBinding, actionId: 'review.tryIt.compare.start',
+    } });
+    const { deriveWorkflowReplacementId } = await import('../../workflows/workflowInvocationIdentityV1.js');
+    const { actionId, serverIdentityId, accountId, requestId } = comparisonAuthorization.binding;
+    const runId = deriveWorkflowReplacementId([actionId, serverIdentityId, accountId, requestId]);
+    const wrongRunId = deriveWorkflowReplacementId([actionId, serverIdentityId, accountId, 'another-request']);
+    // Reusing a real birth and Review on a different press or other Action cannot confer custody.
+    const comparisonBirth = { ...workflowRunBirth, runId, reviewKey: guestReviewKey };
+    expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ ...input, workflowRunBirth: comparisonBirth })).toThrow();
+    expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({
+      ...input, authorization: comparisonAuthorization, workflowRunBirth: { ...comparisonBirth, runId: wrongRunId },
+    })).toThrow('A comparison birth binds the Run of its signed request');
+    const ownerReviewKey = { ...guestReviewKey, dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      suite: 'self', purpose: 'review', contentRoot, dataKey: runDataKey, randomBytes: tweetnacl.randomBytes,
+    })) };
+    expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({
+      ...input, authorization: comparisonAuthorization, workflowRunBirth: comparisonBirth, reviewRunKey: ownerReviewKey,
+    })).toThrow();
+    const comparison = bootstrap.sealExternalActionRequesterAccountContextV1({
+      ...input, authorization: comparisonAuthorization, workflowRunBirth: comparisonBirth,
+    });
+    const reopened = bootstrap.openExternalActionRequesterAccountContextV1({ ...route,
+      installationXWing: { recipient, kem }, authorization: comparison });
+    expect(reopened?.workflowRunBirth?.reviewKey?.discussionId).toBe('selected-review');
+    expect(reopened?.workflowRunBirth?.reviewKey?.dataEncryptionKey === guestReviewKey.dataEncryptionKey).toBe(true);
+    expect(JSON.stringify(comparison).includes(guestReviewKey.dataEncryptionKey)).toBe(false);
+
     // A Plain Account has no Run key. A start signed as Plain never takes a Run key.
     const plainStart = ExternalActionExecutionAuthorizationV1Schema.parse({ ...authorization,
       binding: { ...authorization.binding, accountEncryptionMode: 'plain' } });

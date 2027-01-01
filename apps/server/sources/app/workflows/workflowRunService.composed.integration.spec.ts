@@ -61,6 +61,9 @@ import {
     signExternalActionMachineRequestV1,
 } from "@happier-dev/protocol/actions";
 
+import { REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { readWorkflowStartRunIdV1 } from "@happier-dev/protocol/workflows/workflowInvocationIdentityV1";
+
 import { db } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -510,6 +513,108 @@ describe("workflowRunService (integration)", () => {
             .toEqual(claim === "claimed" ? { ...scope, endedAt: finishedAt.getTime() } : scope);
     });
 
+    it.each([
+        { scenario: "encrypted guest", mode: "e2ee", rootKind: "comparison" },
+        { scenario: "owner", mode: "plain", rootKind: "comparison" },
+        { scenario: "plain guest", mode: "plain", rootKind: "comparison" },
+        { scenario: "encrypted direct", mode: "e2ee", rootKind: "direct" },
+        { scenario: "plain direct", mode: "plain", rootKind: "direct" },
+        { scenario: "another Run", mode: "e2ee", rootKind: "comparison", error: "invalid_input" },
+        { scenario: "another Machine", mode: "e2ee", rootKind: "comparison", error: "invalid_input" },
+        { scenario: "another installation", mode: "e2ee", rootKind: "comparison", error: "target_unavailable" },
+        { scenario: "withdrawn access", mode: "e2ee", rootKind: "comparison", error: "target_unavailable" },
+        { scenario: "missing Full admission", mode: "e2ee", rootKind: "comparison", error: "target_unavailable" },
+        { scenario: "another Account", mode: "e2ee", rootKind: "comparison", error: "invalid_input" },
+    ] as const)("replays the verified Workflow storage start for $scenario", async (example) => {
+        const { scenario, mode, rootKind } = example;
+        const { registerWorkflowRunStorageRoutes } = await import("@/app/api/routes/automations/registerWorkflowRunStorageRoutes");
+        const owner = await seed();
+        const keyPair = tweetnacl.sign.keyPair();
+        const { machineId } = owner;
+        const installationId = await readMachineInstallationId(machineId);
+        await db.machine.update({ where: { id: machineId }, data: {
+            installationPublicKey: new Uint8Array(keyPair.publicKey),
+        } });
+        const grantAccess = async (accountId: string) => {
+            const grant = { actorAccountId: owner.accountId, machineId, principal: { kind: "account" as const, accountId } };
+            await makeShareEligibleForTest(owner.accountId, accountId);
+            expect(await inTx(tx => setMachineAccessGrantInTx(tx, { ...grant, level: "view", accessClass: "full" })))
+                .toMatchObject({ kind: "saved" });
+            return grant;
+        };
+        const requester = scenario === "owner" ? owner.accountId
+            : mode === "e2ee" ? (await createEnrolledE2eeFixtureAccount()).id : (await seed()).accountId;
+        const grant = requester !== owner.accountId ? await grantAccess(requester) : undefined;
+        const accountId = scenario === "another Account" ? (await createEnrolledE2eeFixtureAccount()).id : requester;
+        if (accountId !== requester) await grantAccess(accountId);
+        const binding = {
+            actionId: rootKind === "direct" ? WORKFLOW_RUN_START_ACTION_ID_V1 : REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1,
+            accountId: requester, custodianAccountId: owner.accountId, serverIdentityId: await getOrCreateServerIdentityId(),
+            machineId: scenario === "another Machine" ? (await seed()).machineId : machineId,
+            installationId: scenario === "another installation" ? randomUUID() : installationId,
+            requestId: randomUUID(), requestEnvelopeDigest: "a".repeat(43),
+            accountEncryptionMode: mode,
+            authentication: { kind: "account" as const, tokenEpoch: 0 },
+            target: { kind: "machine" as const, machineId },
+            ...(mode === "e2ee" && scenario !== "missing Full admission" ? { fullRequesterStart: true as const } : {}),
+        };
+        const directRunId = randomUUID();
+        const signedRunId = readWorkflowStartRunIdV1(binding, directRunId);
+        if (!signedRunId) throw new Error("Expected a Workflow start Run id");
+        const runId = scenario === "another Run" ? randomUUID() : signedRunId;
+        if (scenario === "withdrawn access" && grant) await inTx(tx => removeMachineAccessGrantInTx(tx, grant));
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        // Supply the authentication boundary's verified claims, including mismatches that must fail at storage.
+        // The real installation publisher proof, route, admission and database are exercised below.
+        app.decorate("authenticate", async (request) => {
+            request.userId = accountId;
+            request.externalActionExecutionAuthorized = true;
+            request.externalActionEffectActionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+            request.externalActionExecutionAuthorizationBinding = rootKind === "direct" ? { ...binding,
+                workflowRequesterConfirmation: { runId: directRunId, inputDigest: "a".repeat(43),
+                    requesterDisclosure: { custodianAccountId: owner.accountId, effectiveAccessClass: "full" } },
+            } : binding;
+        });
+        registerWorkflowRunStorageRoutes(app);
+        const path = "/v3/automations/runs/workflow-storage";
+        const body = { operation: "admit", runId, machineId, publisherMachineId: machineId,
+            origin: { kind: "direct" }, accountCurrentness: await accountCurrentness(accountId),
+            acceptedEnvelope: await acceptedEnvelope({ accountId, runId, machineId, mode }),
+            ...(mode === "e2ee" ? { recipientKeyEnvelopes: [await encryptedRunOwnerEnvelope(accountId)] } : {}) };
+        const send = () => app.inject({ method: "POST", url: path, payload: body,
+            headers: { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                keyPair, machineId, installationId, path, body }) } });
+        const wake = observeWorkflowMachineWake(owner.accountId, machineId);
+        try {
+            const response = await send();
+            if ("error" in example) {
+                expect(await db.automationRun.count({ where: { id: { in: [runId, signedRunId] } } })).toBe(0);
+                expect(response.statusCode).toBe(422);
+                expect(response.json()).toMatchObject({ error: example.error });
+                return;
+            }
+            expect(response.statusCode, response.statusCode === 200 ? undefined : response.json().error).toBe(200);
+            expect(response.json()).toMatchObject({ kind: "created", run: { id: runId, ownerAccountId: accountId } });
+            expect((await send()).json()).toMatchObject({ kind: "existing", run: { id: runId } });
+            expect(await db.automationRun.count({ where: { accountId } })).toBe(1);
+            if (mode === "e2ee") {
+                expect(await db.automationRunAssignment.findFirst({ where: { runId } })).toMatchObject({
+                    machineId, admittedMachineInstallationId: installationId,
+                });
+                expect(wake.updates.map(update => update.body)).toEqual([expect.objectContaining({
+                    t: "automation-run-updated", runId, targetMachineId: machineId,
+                    requesterScope: { kind: "workflow_trigger", id: runId },
+                })]);
+                const claimed = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000, scope: "workflow",
+                    claimRequest: { machineInstallationId: installationId, nonce: randomUUID(),
+                        expiresAt: new Date(Date.now() + 60_000) } });
+                expect(claimed.run?.id).toBe(runId);
+            }
+        } finally { wake.close(); await app.close(); }
+    });
+
     it('resolves only the admitted guest Workflow origin for its live assigned installation', async () => {
         const custodian = await seed();
         const guest = await seed();
@@ -569,11 +674,9 @@ describe("workflowRunService (integration)", () => {
                 origin: { kind: 'direct' as const },
                 acceptedEnvelope: await acceptedEnvelope({ accountId: guest.accountId, machineId: owner.machineId, runId }),
             };
-            const requesterConfirmation = { installationId, accountId: guest.accountId, machineId: owner.machineId,
-                workflowRequesterConfirmation: { runId, inputDigest: 'a'.repeat(43), requesterDisclosure: {
-                    custodianAccountId: owner.accountId, effectiveAccessClass: 'full' as const,
-                } } };
-            return { request, confirmed: { ...request, requesterConfirmation } };
+            const signedStart = { runId, installationId, accountId: guest.accountId, machineId: owner.machineId,
+                custodianAccountId: owner.accountId, fullRequesterStart: false };
+            return { request, confirmed: { ...request, signedStart } };
         };
         const first = await prepare();
         await expect(admitWorkflowRun(first.confirmed)).resolves.toMatchObject({ kind: 'created' });
@@ -581,7 +684,7 @@ describe("workflowRunService (integration)", () => {
         expect(await db.automationRun.count({ where: { accountId: guest.accountId } })).toBe(1);
 
         const other = await prepare();
-        await expect(admitWorkflowRun({ ...other.request, requesterConfirmation: first.confirmed.requesterConfirmation }))
+        await expect(admitWorkflowRun({ ...other.request, signedStart: first.confirmed.signedStart }))
             .rejects.toMatchObject({ code: 'invalid_input' });
         await db.machineGrant.deleteMany({ where: { machineId: owner.machineId } });
         await expect(admitWorkflowRun(other.confirmed)).rejects.toMatchObject({ code: 'target_unavailable' });

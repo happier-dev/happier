@@ -38,7 +38,7 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectExternalActionMachineAdmissionRefusalCause, resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
-import { AGENT_MODELS_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { AGENT_MODELS_LIST_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_LIFECYCLE_ACTION_SPECS } from '@happier-dev/protocol/actions/actionSpecs';
 import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACTIVITY_CANCEL_ACTION_ID_V1, DATABASE_CELL_READ_ACTION_ID_V1,
     DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1,
@@ -302,6 +302,46 @@ describe('Machine current access (real SQLite)', () => {
         expect(await admit(owner.id, 'full')).not.toHaveProperty('requesterStart');
         await db.machineGrant.deleteMany({ where: { machineId: machine.id } });
         expect(await admit(guestId, 'restricted')).toEqual({ kind: 'denied', code: 'access_denied' });
+    });
+
+    it('retains the owner and plain guest Before/After on a Restricted computer', async () => {
+        const { owner, machine } = await fixture();
+        const guest = await account();
+        await grant(owner.id, machine.id, guest.id);
+        await db.machine.update({ where: { id: machine.id }, data: { accessClass: 'restricted' } });
+        const operation = { machineId: machine.id, actionId: REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1 };
+        expect(await access.resolveMachineAdmission({ ...operation, actorAccountId: owner.id }))
+            .toMatchObject({ kind: 'admitted' });
+        expect(await access.resolveMachineAdmission({ ...operation, actorAccountId: guest.id }))
+            .toMatchObject({ kind: 'admitted' });
+    });
+
+    it('leaves an encrypted owner’s Before/After on their own Restricted computer as any other of their Actions', async () => {
+        const { owner, machine } = await fixture('e2ee');
+        await db.machine.update({ where: { id: machine.id }, data: { accessClass: 'restricted' } });
+        const operation = { machineId: machine.id, actorAccountId: owner.id, actionId: REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1 };
+        const pressed = await inTx(tx => access.resolveMachineAdmissionInTx(tx, { ...operation, requesterStart: { kind: 'session', signIn: 'account' } }));
+        expect(pressed).toMatchObject({ kind: 'admitted' });
+        expect(pressed).not.toHaveProperty('requesterStart');
+    });
+
+    it('admits the encrypted App guest Before/After only with Full access on a Full computer', async () => {
+        const { owner, machine } = await fixture();
+        const { accountId } = await createRotatedE2eeAccount({ seed: 125 });
+        await makeShareEligibleForTest(owner.id, accountId);
+        const share = (accessClass: 'full' | 'restricted') => inTx(tx => access.setMachineAccessGrantInTx(tx, {
+            actorAccountId: owner.id, machineId: machine.id, principal: { kind: 'account', accountId }, level: 'view', accessClass,
+        }));
+        const admit = () => inTx(tx => access.resolveMachineAdmissionInTx(tx, { machineId: machine.id,
+            actorAccountId: accountId, actionId: REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1,
+            requesterStart: { kind: 'session', signIn: 'account' },
+        }));
+        expect(await share('restricted')).toMatchObject({ kind: 'saved' });
+        expect(await admit()).toMatchObject({ kind: 'denied' });
+        expect(await share('full')).toMatchObject({ kind: 'saved' });
+        expect(await admit()).toMatchObject({ kind: 'admitted', requesterStart: { placement: 'full' } });
+        await db.machine.update({ where: { id: machine.id }, data: { accessClass: 'restricted' } });
+        expect(await admit()).toMatchObject({ kind: 'denied' });
     });
 
     it('admits reviewed combined Setup in Full placement for a guest with Full access and Manage', async () => {

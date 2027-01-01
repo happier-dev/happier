@@ -35,7 +35,7 @@ import { canObserveLostWorkflowActionOperationV1 } from '@happier-dev/protocol/w
 import { WORKFLOW_RUN_WORKER_REPORT_STATES_V1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTextV1, readKeysetCursorTimeV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isRestrictedWorkflowStartBindingV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isRestrictedWorkflowStartBindingV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { WorkflowRunProviderSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { BrokerRentalWorkflowRunV1 } from '@happier-dev/protocol/broker/brokerRentalStartV1';
 import { readPressedManualBrokerRentalWorkflowInTx } from '@/app/automations/manualBrokerRentalWorkflow';
@@ -654,9 +654,15 @@ export async function setQueuedWorkflowRunWaitInTx(tx: Tx, params: Readonly<{
 
 export type AdmitWorkflowRunInput = Readonly<{
     accountId: string;
-    /** The signed start this Run belongs to; the seal of an encrypted person's Run key names this exact Run. */
-    requesterConfirmation?: Pick<ExternalActionExecutionAuthorizationBindingV1, 'accountId' | 'machineId' | 'installationId' | 'fullRequesterStart'>
-        & Readonly<{ workflowRequesterConfirmation: NonNullable<ExternalActionExecutionAuthorizationBindingV1['workflowRequesterConfirmation']> }>;
+    /** The verified start this Run belongs to; the seal of an encrypted person's Run key names this exact Run. */
+    signedStart?: Readonly<{
+        runId: string;
+        accountId: string;
+        machineId: string;
+        installationId: string;
+        custodianAccountId: string;
+        fullRequesterStart: boolean;
+    }>;
     /** Exact Home-verified start and the requester's optional installation seal from the signed admit request. */
     pressedWorkflowStart?: ExternalActionExecutionAuthorizationV1;
     brokerRental?: BrokerRentalWorkflowRunV1;
@@ -770,7 +776,7 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, 
                 artifactAuthentication: params.artifactAuthentication,
                 ...(params.visibleTeamId === undefined ? {} : { visibleTeamId: params.visibleTeamId }) } } : {}),
         }));
-        const { requesterConfirmation, pressedWorkflowStart, workflowRunProviderSignIns, subjectIndex } = params;
+        const { signedStart, pressedWorkflowStart, workflowRunProviderSignIns, subjectIndex } = params;
         const pressed = pressedWorkflowStart?.binding;
         if (pressedWorkflowStart && (!pressed || !isRestrictedWorkflowStartBindingV1(pressed)
             || pressed.accountId !== params.accountId || pressed.machineId !== params.machineId
@@ -789,8 +795,8 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, 
             const refusal = readPressedWorkflowSignInsRefusal();
             if (refusal) throw new WorkflowRunServiceError(refusal);
         }
-        if (requesterConfirmation && (requesterConfirmation.workflowRequesterConfirmation.runId !== params.runId
-            || requesterConfirmation.accountId !== params.accountId || requesterConfirmation.machineId !== params.machineId)) {
+        if (signedStart && (signedStart.runId !== params.runId
+            || signedStart.accountId !== params.accountId || signedStart.machineId !== params.machineId)) {
             throw new WorkflowRunServiceError('invalid_input');
         }
         const existing = await tx.automationRun.findUnique({
@@ -834,9 +840,8 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, 
             }
             const admitted = await resolveMachineAdmissionFromFactsInTx(tx, machine,
                 { actorAccountId: params.accountId, machineId: params.machineId, purpose: 'workflow',
-                    ...(requesterConfirmation?.fullRequesterStart === true ? { requesterStart: { kind: 'signed' as const, placement: 'full' as const,
-                            installationId: requesterConfirmation.installationId,
-                            custodianAccountId: requesterConfirmation.workflowRequesterConfirmation.requesterDisclosure.custodianAccountId } } : {}),
+                    ...(signedStart?.fullRequesterStart ? { requesterStart: { kind: 'signed' as const, placement: 'full' as const,
+                            installationId: signedStart.installationId, custodianAccountId: signedStart.custodianAccountId } } : {}),
                 });
             return admitted.kind === 'admitted' && admitted.availability === 'available' ? admitted : null;
         };

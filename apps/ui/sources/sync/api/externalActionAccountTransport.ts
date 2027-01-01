@@ -25,7 +25,7 @@ import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient';
 import { createScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/createScopedSocketConnectParams';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import { LOCAL_SERVICE_START_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1, isScopedDetachedRunActionIdV1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { LOCAL_SERVICE_START_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1, isScopedDetachedRunActionIdV1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { HomeCloudModelsListSelection } from '@happier-dev/protocol/actions/specs/agentCatalog';
 import { readActionOperationTerminalResultV1, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
@@ -110,7 +110,7 @@ import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionAccountAuthenticatio
     type ExternalActionRequestEnvelopeV2, type ExternalActionWorkflowPreparationV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionAuthorizationBoundToEnvelope, encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isDeploymentReadOnlyCarrierAdmissionV1, isRestrictedDeploymentCarrierCodecV1, readRestrictedDeploymentDatabaseWriteRefusalV1, readRestrictedDeploymentTeamPickerV1, sealExternalActionOwnInstallationInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { ReviewRunKeyV1Schema, attachSavedProviderDescribeV1, readManagedFiniteWakeControllerOwnerAccountIdV1, hasRestrictedProjectCopySourceV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, isPlainRestrictedBackgroundStartBindingV1, usesManagedControllerExternalActionCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1, savedProviderDescribeTargetV1,
+import { ReviewRunKeyV1Schema, WorkflowRunReviewKeyV1Schema, attachSavedProviderDescribeV1, readManagedFiniteWakeControllerOwnerAccountIdV1, hasRestrictedProjectCopySourceV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, isPlainRestrictedBackgroundStartBindingV1, usesManagedControllerExternalActionCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1, savedProviderDescribeTargetV1,
     type InstallationKeyPinV1, type ExternalActionRequesterInvocationV1, type InstallationRecipientV1, type RequestedSecretAnswerV1, type RestrictedSessionBirthV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 import { projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -1953,9 +1953,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const scopedDetachedCandidate = custody?.sessionStart === 'scoped'
         && (!foreignGuest || custody.accessClass !== 'full' || params.startsWithoutSignIn === true)
         && binding.target.kind === 'machine' && binding.target.machineId === receivingMachineId
-        && readDirectMachineRunOrReviewKindV1({ actionId: binding.actionId, input: requestedInput, target: binding.target }) !== undefined;
+        && readDirectMachineRunOrReviewKindV1({ actionId: binding.actionId, input: requestedInput, target: binding.target,
+            caller: params.invocation?.caller, surface: params.invocation?.surface ?? 'ui' }) !== undefined;
     const scopedDetachedRunCandidate = scopedDetachedCandidate && isScopedDetachedRunActionIdV1(binding.actionId);
-    const scopedReviewCandidate = scopedDetachedCandidate && binding.actionId === REVIEW_START_ACTION_ID_V1;
+    const scopedReviewCandidate = scopedDetachedCandidate
+        && (binding.actionId === REVIEW_START_ACTION_ID_V1 || binding.actionId === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1);
     const plainScopedReview = scopedReviewCandidate && custody.accountMode === 'plain';
     const plainGuestBackgroundStart = foreignGuest && custody.accountMode === 'plain'
         && (restrictedWorkflowCandidate || scopedReviewCandidate
@@ -2881,6 +2883,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const scopedDetachedRun = isScopedDetachedRunBindingV1(root);
         if (scopedDetachedRun !== scopedDetachedRunCandidate) return failure('admission_unavailable');
         const encryptedScopedRun = scopedDetachedRun && root.accountEncryptionMode === 'e2ee';
+        const encryptedComparisonWorkflow = foreignGuest && root.accountEncryptionMode === 'e2ee'
+            && requiresWorkflowRunBirthV1(root)
+            && root.actionId === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1;
         if (transportMaterial && !plainDeploymentRead && !signedForeign && !encryptedRestrictedWorkflow
             && !isRestrictedDeploymentCarrierCodecV1(root)) {
             const credentialRefusal = backupHistoryCarrier && readRestrictedRequesterAccountRefusalV1(root, 'account_credentials');
@@ -2898,7 +2903,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             || params.movesSession?.handoff && root.sealsRequesterSignIn
             || (plainRecapMove || plainScopedReview) && root.restrictedTarget !== true
             || Boolean(root.restrictedReviewStartCodec) !== encryptedReviewStart
-            || (reviewRun !== null && reviewRun.kind !== 'follow_up' || !scopedDetachedRun && (resumeReceipt
+            || (reviewRun !== null && reviewRun.kind !== 'follow_up' && !encryptedComparisonWorkflow || !scopedDetachedRun && (resumeReceipt
                 || foreignGuest && custody.accountMode === 'e2ee' && isAttachedExecutionRunStartV1(binding.actionId, input)))
                 && !startsEncryptedForeignRunV1(root)
             || encryptedRestrictedSpawn && !sameStrictJsonValue(root.restrictedSpawnBeforeActionSelection, params.restrictedSpawnBeforeActionSelection)) {
@@ -2972,11 +2977,15 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         }
         let startRecipient: InstallationRecipientV1 | undefined;
         const openReviewKey = async (id: string) => {
-            const discussion = await account.openArtifactForCarriedAsk(id, params.signal);
+            // Only a comparison may carry the key of somebody else's Review that this person can edit.
+            const discussion = encryptedComparisonWorkflow
+                ? await account.openArtifactForCarriedAsk(id, params.signal, { allowSharedReview: true })
+                : await account.openArtifactForCarriedAsk(id, params.signal);
             if (!discussion || !isReviewArtifactHeaderV1(discussion.artifact.rawHeader, id)) return null;
-            const key = ReviewRunKeyV1Schema.safeParse({ discussionId: id, reviewDataKey: encodeBase64(discussion.dataKey),
+            const schema = encryptedComparisonWorkflow ? WorkflowRunReviewKeyV1Schema : ReviewRunKeyV1Schema;
+            const key = schema.safeParse({ discussionId: id, reviewDataKey: encodeBase64(discussion.dataKey),
                 dataEncryptionKey: discussion.dataEncryptionKey });
-            if (!key.success || !await (await account.resolveAccountEncryption(params.signal)).encryption?.decryptEncryptionKey(
+            if (!key.success || !encryptedComparisonWorkflow && !await (await account.resolveAccountEncryption(params.signal)).encryption?.decryptEncryptionKey(
                 key.data.dataEncryptionKey, { dataKeyPurpose: 'review', workClass: 'interactive' })) return null;
             account.assertCurrent();
             return key.data;
@@ -3087,7 +3096,20 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 );
                 if (!contentRoot) return failure('requester_account_material_unavailable');
                 const dataKey = restrictedSessionDataKey ?? getRandomBytes(32);
-                if (encryptedReviewStart) {
+                if (encryptedComparisonWorkflow) {
+                    requesterRawSettings ??= (await readExternalActionRequesterSettingsSnapshot(account, params.signal)).raw;
+                    requesterSettings ??= settingsParse(requesterRawSettings);
+                    const reviewKey = reviewDiscussionId ? await openReviewKey(reviewDiscussionId) : undefined;
+                    if (!reviewKey) return { ...failure('review_record_unavailable'), effectAttempted: false };
+                    const runId = readWorkflowStartRunIdV1(root);
+                    if (!runId) return { ...failure('admission_unavailable'), effectAttempted: false };
+                    workflowRunBirth = {
+                        ...createWorkflowRunBirthKeysV1({ contentRoot, dataKey, homeId: root.serverIdentityId, runId, randomBytes: getRandomBytes }),
+                        runId,
+                        launchFacts: projectWorkflowMaterializationLaunchFacts(requesterSettings),
+                        reviewKey,
+                    };
+                } else if (encryptedReviewStart) {
                     const birth = await createGuestReviewBirth({
                         contentRoot, dataKey, randomBytes: getRandomBytes, request: account.request,
                         homeId: root.serverIdentityId, accountId: root.accountId, signal: params.signal, assertCurrent: account.assertCurrent,
@@ -3450,7 +3472,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const managedControllerCodec = usesManagedControllerExternalActionCodecV1(root);
         const scopedRunWork = signedForeign && root.accountEncryptionMode === 'e2ee' && root.target.kind === 'machine'
             && root.target.machineId === root.machineId
-            && (readDirectMachineRunOrReviewKindV1({ actionId: root.actionId, input: requestedInput, target: root.target }) !== undefined
+            && (readDirectMachineRunOrReviewKindV1({ actionId: root.actionId, input: requestedInput, target: root.target,
+                caller: invocation?.caller, surface: invocation?.surface ?? 'ui' }) !== undefined
                 || isAttachedExecutionRunStartV1(root.actionId, requestedInput));
         if (managedControllerCodec !== Boolean(controllerCodecMaterial)) return failure('admission_unavailable');
         const plainScopedBackgroundStart = custody?.accountMode === 'plain' && isPlainRestrictedBackgroundStartBindingV1(root);
@@ -4377,7 +4400,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const pressedWorkflow = params.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && !workflowPlacement?.retainedRoot;
     const reviewedWorkflow = pressedWorkflow ? params.workflowRequesterDisclosure : undefined;
     const directMachineRunOrReview = !scopedController && target.kind === 'machine' && target.machineId === params.machineId
-        && readDirectMachineRunOrReviewKindV1({ actionId: params.actionId, input: params.input, target }) !== undefined;
+        && readDirectMachineRunOrReviewKindV1({ actionId: params.actionId, input: params.input, target, caller, surface }) !== undefined;
     const needsAccessClass = directSpawn || actsOnSession || pressedWorkflow || teamPickerRead !== undefined
         || (requestedShellTarget !== undefined && isSessionShellTargetV1(params.actionId, requestedShellTarget));
     const isDeploymentCarrierRead = backupHistoryCarrier !== undefined || isDeploymentReadOnlyCarrierAdmissionV1(deploymentReadScope);

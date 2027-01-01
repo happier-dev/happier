@@ -17,7 +17,7 @@ import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/mac
 import { MACHINE_AGENT_ISOLATION_PREVIEW_ACTION_ID_V1, MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1, isManagedEnrollmentRecoveryChildV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
-import { ACTION_INVOKE_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1, isScopedDetachedRunActionIdV1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1, isScopedDetachedRunActionIdV1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readExternalActionRequestPrincipal } from './requestPrincipal';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DEFAULT_SPAWN_INITIAL_INPUT_ADMISSION_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
@@ -1409,7 +1409,11 @@ export function registerExternalActionRoutes(
                 || !pressedRun.binding.workflowRequesterConfirmation?.lentTeamModels?.some(lent => sameStrictJsonValue(lent, stepTeamModel)))) {
                 return sendExternalActionHttpError(reply, 'credential_scope_denied', body.data.envelope.requestId);
             }
-            const personRootStart = !enrolledWorkflowRunStep && isScopedStartAction && directMachineRoot
+            const appComparisonStart = actionId.data === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1
+                && requesterMode?.mode === 'e2ee' && signIn === 'account' && requestPrincipal === principal
+                && isVerifiedPresentPersonRequest(request) && !isMachineCliSignIn(request) && !request.authOtherComputer
+                && !body.data.sessionActionSource && !body.data.startsWithoutSignIn;
+            const personRootStart = !enrolledWorkflowRunStep && (isScopedStartAction || appComparisonStart) && directMachineRoot
                 && (actionId.data === REVIEW_START_ACTION_ID_V1 || !body.data.sessionActionOrigin);
             const scopedSessionOriginStart = directMachineRoot && !enrolledWorkflowRunStep
                 && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && admittedSource !== undefined
@@ -1420,7 +1424,8 @@ export function registerExternalActionRoutes(
             const workflowConfirmation = body.data.workflowRequesterConfirmation;
             const workflowDisclosure = workflowConfirmation?.requesterDisclosure;
             const requestId = body.data.envelope.requestId;
-            const startsConfirmedWorkflow = workflowConfirmation && requestId && readWorkflowStartRunIdV1({
+            const startsConfirmedWorkflow = actionId.data !== REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1
+                && workflowConfirmation && requestId && readWorkflowStartRunIdV1({
                 actionId: actionId.data, accountId: principal.accountId, serverIdentityId: homeId, requestId,
             }, workflowConfirmation.runId) === workflowConfirmation.runId;
             const continuesRun = isKeptRunContinuationActionIdV1(actionId.data);
@@ -1636,7 +1641,8 @@ export function registerExternalActionRoutes(
                             machineId: receivingMachineId, installationId: installationRecipient.installationId,
                             ...(scopedDetachedRun || restrictedReviewTarget ? { restrictedTarget: true } : {}),
                             ...(restrictedReviewStartCodec ? { restrictedReviewStartCodec: true } : {}),
-                            ...(fullRequesterStart && workflowConfirmation ? { fullRequesterStart: true, workflowRequesterConfirmation: workflowConfirmation } : {}),
+                            ...(fullRequesterStart && (workflowConfirmation || actionId.data === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1)
+                                ? { fullRequesterStart: true, ...(workflowConfirmation ? { workflowRequesterConfirmation: workflowConfirmation } : {}) } : {}),
                             ...(enrolledWorkflowRunStep ? { enrolledWorkflowRunStep } : {}),
                             ...(restrictedWorkflowStart ? { restrictedWorkflowStart: true } : {}) },
                         managedId: request.authRestrictedMachine?.managedEnrollment?.managedId,

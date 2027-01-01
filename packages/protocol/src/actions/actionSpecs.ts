@@ -175,6 +175,7 @@ import {
   PLUGIN_DEV_LOOP_ACTION_IDS_V1,
   REVIEW_NEW_ROUND_ACTION_ID_V1,
   REVIEW_START_ACTION_ID_V1,
+  REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1,
   isKeptRunContinuationActionIdV1,
   type ActionId,
   type PluginDevLoopActionIdV1,
@@ -2363,6 +2364,7 @@ export function readDirectMachineRunOrReviewKindV1(request: Parameters<typeof is
   'detached' | 'attached_run_observation' | undefined {
   const { actionId, input, target } = request;
   if (target?.kind !== 'machine' || !(isScopedDetachedRunActionIdV1(actionId) || actionId === REVIEW_START_ACTION_ID_V1
+    || actionId === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1 && request.surface === 'ui' && (!request.caller || request.caller.kind === 'host')
     || actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && readRecord(readRecord(input).target).kind === 'detached'
     || actionId === SESSION_DELETE_ACTION_ID_V1 && typeof readRecord(input).runId === 'string')) return undefined;
   if (!isActionAboutSessionV1(request)) return 'detached';
@@ -2412,6 +2414,8 @@ export function bringsPersonSignInToFullMachineV1(request: SessionMachineRequest
         && request.credential === 'account'
         && isActionAboutSessionV1(request)
         && !requiresReviewWorkflowCompositionV1(readRecord(request.input)))
+      || (request.actionId === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1
+        && request.credential === 'account' && request.surface === 'ui')
       || readReviewRunRequestV1(request.actionId, request.input)?.kind === 'follow_up'
       || (isBackgroundRunRequestV1(request.actionId)
         && (readReviewRunRequestV1(request.actionId, request.input) !== null

@@ -1,7 +1,7 @@
 import { BrokerRunCredentialRefreshV1Schema } from '../../broker/brokerMachineCredentialV1.js';
 import { ReviewDocumentEditionV1Schema } from '../../reviews/reviewKindsV1.js';
 import { resolveWorkspaceWritesV1 } from '../../prompts/roles/roleWorkspaceWritesV1.js';
-import { requiresWorkflowRunBirthV1 } from '../../workflows/workflowInvocationIdentityV1.js';
+import { readWorkflowStartRunIdV1, requiresWorkflowRunBirthV1 } from '../../workflows/workflowInvocationIdentityV1.js';
 import { TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1 } from '../../deployments/deploymentTelemetryV1.js';
 import { isWorkflowMachineVitalsReadActionIdV1 } from '../../actions/specs/machineVitalsActionIdsV1.js';
 import { installationKeyRefusedMessage, type INSTALLATION_KEY_REFUSAL_CODES_V1 } from './sessionMachineEncryptionAdmission.js';
@@ -42,7 +42,7 @@ import { ContentPublicKeyFingerprintSchema } from '../../machines/identity/conte
 import type { AccountEncryptionCurrentnessResponse } from '../../account/encryptionMode.js';
 import { requireAccountSealCurrentnessProofV1, requireOwnAccountSealRecipientV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { createRequesterAccountKeyProofV1, createScopedWorkProofsV1, RequesterAccountKeyProofV1Schema, ScopedWorkProofsV1Schema, type AccountProofKeysV1, type RequesterAccountKeyProofV1 } from '../../crypto/accountKeyProofV1.js';
-import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { isValidEd25519PublicKey } from '../../crypto/ed25519.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { SessionHandoffPrepareTargetPrivateRequestV1Schema, SessionHandoffExistingStateCheckRequestV3Schema } from '../control/handoff/handoffSchemas.js';
@@ -83,7 +83,7 @@ import { MachineSetupPlanInputV1Schema, MachineSetupRequesterPresetV1Schema, typ
 import { isBackupReceiverSetupChildOperandV1, isSessionWorkspaceReturnCaptureChildOperandV1, readReviewedMachineRpcChildFamilyV1 } from '../../machines/peer/mediation/rpc/reviewedChildFamilyV1.js';
 import { HostReviewedParentV1Schema, type HostReviewedParentV1 } from '../../actions/approvedOperationV1.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, isManagedControlAdmissionActionIdV1, isManagedCreationContinuationRootV1, isManagedCreationMutationActionIdV1 } from '../../machines/managed/actionIdsV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ActionIdSchema, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ActionIdSchema, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../../actions/actionIds.js';
 import { SessionCreationTagV1Schema, type SessionCreationTagV1 } from './sessionCreationIdentityV1.js';
 import { getActionSpec } from '../../actions/actionSpecs.js';
 import { DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
@@ -570,6 +570,8 @@ const WorkflowRunOriginSelectionV1Schema: z.ZodMiniType<WorkflowRunOriginSelecti
 }));
 
 export const WorkflowRunBirthV1Schema = lazyZodSchema(() => z.strictObject({
+  /** Before/After's App identifies the Run these keys were prepared for. Ordinary Workflow starts already declare it. */
+  runId: z.optional(WorkflowRunIdV1Schema),
   /** The Run key sealed to the guest's own Account; the Home stores it with the Run. */
   dataEncryptionKey: z.string().check(z.refine(value => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG)),
   runDataKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)),
@@ -587,7 +589,7 @@ export const WorkflowRunBirthV1Schema = lazyZodSchema(() => z.strictObject({
   /** Custom Action policies chosen for this Run and opened on the requester's device. */
   approvalProfiles: z.optional(z.array(SessionApprovalProfilePolicyV1Schema)),
   /** Only the existing Discussion this composed Review uses. */
-  reviewKey: z.optional(ReviewRunKeyV1Schema),
+  reviewKey: z.optional(WorkflowRunReviewKeyV1Schema),
   startChoicesReceipt: z.optional(z.string().check(z.base64())),
   /** The Roles its steps name; the other computer can't open this Account. */
   roles: z.optional(RequesterRolesV1Schema),
@@ -612,7 +614,7 @@ const WorkflowReplaySourceKeyV1Schema = lazyZodSchema(() => z.strictObject({
 export type WorkflowReplaySourceKeyV1 = Readonly<z.infer<typeof WorkflowReplaySourceKeyV1Schema>>;
 
 const RestrictedWorkflowBirthV1Schema = lazyZodSchema(() => z.strictObject({
-  birth: WorkflowRunBirthV1Schema,
+  birth: z.extend(WorkflowRunBirthV1Schema, { reviewKey: z.optional(ReviewRunKeyV1Schema) }),
   accountXWingPublicKey: RequesterBootstrapPublicKeyV1Schema,
   accountXWingPublicKeyFingerprint: ContentPublicKeyFingerprintSchema,
   stepApprovalAccountMlDsa65Pk: z.optional(z.string()),
@@ -634,6 +636,14 @@ export const ReviewRunKeyV1Schema = lazyZodSchema(() => z.strictObject({
   discussionId: z.string().check(z.minLength(1)), ...reviewDataKeyShape(),
 }));
 export type ReviewRunKeyV1 = Readonly<z.infer<typeof ReviewRunKeyV1Schema>>;
+
+/** A comparison may carry the Review owner's copy for the guest in its signed Workflow start. */
+export const WorkflowRunReviewKeyV1Schema = lazyZodSchema(() => z.extend(ReviewRunKeyV1Schema, {
+  dataEncryptionKey: z.string().check(z.refine(value => {
+    const tag = readEncryptedDataKeyEnvelopeV1Base64Tag(value);
+    return tag === ENCRYPTED_DATA_KEY_SELF_TAG || tag === ENCRYPTED_DATA_KEY_OTHER_TAG;
+  })),
+}));
 
 /** The value a person sends for one requested secret. It names no request: the signed decision it travels with does. */
 const RequestedSecretAnswerV1Schema = lazyZodSchema(() => z.strictObject({ value: z.string().check(z.minLength(1)) }));
@@ -688,6 +698,13 @@ const RequesterAccountContextPlaintextV1Schema = lazyZodSchema(() => z.strictObj
   { message: 'This Action binding cannot carry requester Account credentials' }),
 z.refine(({ authorization, purpose, workflowRunBirth }) =>
   carriesWorkflowRunBirthV1(authorization.binding, purpose.kind) === (workflowRunBirth !== undefined)),
+z.refine(({ authorization: { binding }, workflowRunBirth }) => !workflowRunBirth
+  || (binding.actionId === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1
+    ? workflowRunBirth.runId === readWorkflowStartRunIdV1(binding)
+    : workflowRunBirth.runId === undefined), { message: 'A comparison birth binds the Run of its signed request' }),
+z.refine(({ authorization: { binding }, workflowRunBirth }) =>
+  workflowRunBirth?.reviewKey === undefined || binding.actionId === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1
+    || ReviewRunKeyV1Schema.safeParse(workflowRunBirth.reviewKey).success),
 z.refine(({ workflowRunSources, workflowRunBirth }) => !workflowRunSources || workflowRunBirth !== undefined),
 z.refine(({ authorization: { binding }, workflowReplaySourceKey, workflowRunBirth }) => !workflowReplaySourceKey
   || workflowRunBirth !== undefined && binding.workflowRequesterConfirmation !== undefined

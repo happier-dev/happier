@@ -3,7 +3,7 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import type { WorkflowDefinitionV1 } from './workflowV1.js';
 import type { ActionId } from '../actions/actionIds.js';
-import { REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 import { isDeploymentBackupConfigureNativeAdmissionV1 } from '../deployments/deploymentCandidatePublicationV1.js';
 import type { ExternalActionExecutionAuthorizationBindingV1, ReviewedActionChildHttpProofV1 } from '../actions/externalActionApi.js';
@@ -26,7 +26,7 @@ export function deriveMachineSetupCombinedRunIdV1(input: Readonly<{
     ...(input.reviewedChild ? ['reviewed-action-child', input.reviewedChild.role, input.reviewedChild.inputDigest] : [])]);
 }
 
-/** The direct start declares its Run; Setup and rollout have exactly one Run per original invocation. */
+/** A direct Workflow start declares its Run. Setup, rollout and Before/After derive theirs from the signed request. */
 export function readWorkflowStartRunIdV1(
   binding: Readonly<{ actionId: string; serverIdentityId: string; accountId: string; requestId: string }>,
   declaredRunId?: string,
@@ -35,13 +35,18 @@ export function readWorkflowStartRunIdV1(
   if (isMachineSetupCombinedActionIdV1(actionId)) {
     return deriveMachineSetupCombinedRunIdV1({ actionId, homeId, accountId, requestId });
   }
+  if (actionId === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1) {
+    return deriveWorkflowReplacementId([actionId, homeId, accountId, requestId]);
+  }
   return actionId === WORKFLOW_RUN_START_ACTION_ID_V1 ? declaredRunId : undefined;
 }
 
 /** On an E2EE Account the signed Full Workflow start needs that Run's key; a Plain Account has none to send. */
 export function requiresWorkflowRunBirthV1(binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
-  'fullRequesterStart' | 'accountEncryptionMode' | 'workflowRequesterConfirmation'>): boolean {
-  return binding.fullRequesterStart === true && binding.accountEncryptionMode === 'e2ee' && binding.workflowRequesterConfirmation !== undefined;
+  'actionId' | 'fullRequesterStart' | 'accountEncryptionMode' | 'workflowRequesterConfirmation'>): boolean {
+  return binding.fullRequesterStart === true && binding.accountEncryptionMode === 'e2ee'
+    && (binding.workflowRequesterConfirmation !== undefined
+      || binding.actionId === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1);
 }
 
 /** The Backup Setup Run belongs to the exact reviewed root and installed receiver. */

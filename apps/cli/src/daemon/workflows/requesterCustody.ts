@@ -12,7 +12,7 @@ import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requ
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { WorkflowActionAdmission } from './workflowActionAdmission';
 import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
-import { copyStoredCredentialWithRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
+import { lendStoredCredentialRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
 import { removeProtectedLocalStateAtomicScratchSiblings } from '@/utils/fs/protectedLocalState';
 import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
 import { z } from 'zod/mini';
@@ -183,12 +183,17 @@ export function createWorkflowRequesterCustody(input: Omit<Parameters<typeof ret
         ...input.attribution, scopeId: scope.scopeId, signal: options?.signal });
     },
     readRunCredentials: async runId => {
-      if (input.credentials.heldWorkflowRun) return undefined;
+      const incoming = input.credentials.heldWorkflowRun;
+      if (incoming && incoming.runId !== runId) return undefined;
       const held = await readHeldWorkflowRun({ ...input.attribution, happyHomeDir: input.happyHomeDir,
         homeServerIdentityId: input.homeServerIdentityId, scopeId: runId });
-      return held && bindHeldWorkflowRun(copyStoredCredentialWithRecoveryHistory(input.credentials), {
-        runId, birth: held.birth, requesterAccountId: input.attribution.accountId,
-      });
+      if (!held) return undefined;
+      // A repeated start can carry a fresh birth for an already accepted Run.
+      // Keep the admitted requester's bearer and use the accepted Run's birth.
+      const { heldWorkflowRun: _incoming, ...descriptors } = Object.getOwnPropertyDescriptors(input.credentials);
+      const credentials = lendStoredCredentialRecoveryHistory(input.credentials,
+        Object.defineProperties({ ...input.credentials }, descriptors));
+      return bindHeldWorkflowRun(credentials, { runId, birth: held.birth, requesterAccountId: input.attribution.accountId });
     },
   } satisfies CliWorkflowRequesterCustody;
 }

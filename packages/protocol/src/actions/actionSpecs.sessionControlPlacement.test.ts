@@ -46,9 +46,26 @@ describe('Session control catalog initialization', () => {
       !actionId.startsWith('devices.'));
   });
 
+  it('classifies a comparison as a direct Machine Review only when requested from the App', () => {
+    if (!catalog) throw new Error('The Action catalog did not initialize');
+    const request = {
+      actionId: 'review.tryIt.compare.start',
+      input: { reviewId: 'review', machineId: 'm', cwd: '/repo' },
+      target: { kind: 'machine', machineId: 'm' },
+      caller: { kind: 'host' },
+      surface: 'ui',
+    } as const;
+    const classify = catalog.readDirectMachineRunOrReviewKindV1;
+    expect(classify(request)).toBe('detached');
+    expect(classify({ ...request, surface: 'cli' })).toBeUndefined();
+    expect(classify({ ...request, caller: { kind: 'session' } })).toBeUndefined();
+    expect(classify({ ...request, target: { kind: 'session', sessionId: 's' } })).toBeUndefined();
+  });
+
   const asked = { accessClass: 'full', credential: 'account', authority: 'present_user', caller: { kind: 'host' }, surface: 'ui' } as const;
   it.each([
     ['a person in the App', {}, true],
+    ['a person in a CLI with an Account sign-in', { surface: 'cli' }, true],
     ['a person in their terminal', { credential: 'terminal', surface: 'cli', caller: undefined }, true],
     ['a Restricted Machine', { accessClass: 'restricted' }, false],
     ['a Home that gives no answer', { accessClass: undefined }, false],
@@ -59,6 +76,8 @@ describe('Session control catalog initialization', () => {
     ['an Agent', { surface: 'agent' }, false],
     ['a Session', { caller: { kind: 'session' } }, false],
     ['a Workflow', { caller: { kind: 'workflowRun' } }, false],
+    ['a scheduled start', { caller: { kind: 'workflowRun' }, authority: 'account_automation' }, false],
+    ['a webhook', { surface: 'api', authority: 'account_automation' }, false],
     ['a plugin', { caller: { kind: 'plugin' }, surface: 'plugin' }, false],
     ['the Voice agent', { surface: 'voice' }, false],
   ] as const)('lets only a person sign in for Reviews, Runs or deleting their Session on a Machine with full access (%s)', (_who, change, allowed) => {
@@ -69,6 +88,9 @@ describe('Session control catalog initialization', () => {
       reviewers: [{ kind: 'engine', engineId: 'codex' }] };
     expect(bringsPersonSignInToFullMachineV1({ ...request, actionId: 'review.start', input: attachedReview }))
       .toBe(allowed && request.credential === 'account');
+    expect(bringsPersonSignInToFullMachineV1({ ...request, actionId: 'review.tryIt.compare.start',
+      input: { reviewId: 'review', machineId: 'm', cwd: '/repo' } }))
+      .toBe(allowed && request.credential === 'account' && request.surface === 'ui');
     for (const [actionId, input] of [['session.delete', { sessionId: 's' }], ['execution.run.start', { sessionId: 's', intent: 'review' }],
       ['execution.run.start', { sessionId: 's', intent: 'delegate', childSelection: 'agentDefault' }],
       ['execution.run.start', { sessionId: 's', intent: 'delegate', backendTarget: { kind: 'configuredAcpBackend', backendId: 'mine' } }],

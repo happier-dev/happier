@@ -49,7 +49,7 @@ import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/ext
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 
-import { ArtifactEncryptionMaterialUnavailableError, createAccountArtifactStore, createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore, encodeAccountArtifactListCursor, type ArtifactRequestAuthorizationHeaders } from './accountArtifactStore';
+import { ArtifactEncryptionMaterialUnavailableError, createAccountArtifactStore, createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore, encodeAccountArtifactListCursor, projectRequesterReviewArtifactKey, type ArtifactRequestAuthorizationHeaders } from './accountArtifactStore';
 import { createArtifactOwnerRecipientFixture, readArtifactMutationKind, readCarrierMutation } from './accountArtifactStore.testkit';
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -2109,6 +2109,36 @@ describe('createAccountArtifactStore', () => {
     expect(mockGet).not.toHaveBeenCalled();
     expect(mockPost).toHaveBeenCalledTimes(1);
     expect(authorityReads.every(usage => usage === 'identity')).toBe(true);
+  });
+
+  it('only opens the admitted Review with the exact envelope delivered to its guest', async () => {
+    const dataKey = randomBytes(32);
+    const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const [recipient, kem] = await Promise.all([createXWingDraft11Recipient(randomBytes(32)), loadXWingDraft11()]);
+    const seal = () => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'review', suite: 'other', dataKey, recipientPublicKey: recipient.publicKey, kem, randomBytes,
+    }));
+    const dataEncryptionKey = seal();
+    const reviewKey = projectRequesterReviewArtifactKey({
+      discussionId: 'selected', reviewDataKey: encodeBase64(dataKey), dataEncryptionKey,
+    });
+    const store = createAccountArtifactStore({ reviewKey,
+      accountContent: { accountId: 'guest', encryption: null }, getAccountEncryptionMode: async () => 'e2ee',
+    });
+    const options = { prepareRecipients: false, authorizationHeaders: async () => ({ authorization: 'signed-artifact-read' }) };
+    const header = { v: 1, kind: 'review.v1', reviewId: 'selected', title: 'Review' };
+    const stored = { id: 'selected', ownerAccountId: 'owner', access: 'edit', encryptionMode: 'e2ee', publicAudience: 'none',
+      header: encodeBase64(encryptWithDataKey(header, dataKey)),
+      body: encodeBase64(encryptWithDataKey({ body: JSON.stringify({ v: 1, rounds: [] }) }, dataKey)),
+      dataEncryptionKey, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+    mockGet.mockResolvedValueOnce({ status: 200, data: stored });
+    expect(await store.read('selected', options)).toMatchObject({ header });
+    mockGet.mockResolvedValueOnce({ status: 200, data: { ...stored, dataEncryptionKey: seal() } });
+    await expect(store.read('selected', options))
+      .rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
+    mockGet.mockResolvedValueOnce({ status: 200, data: { ...stored, id: 'another' } });
+    await expect(store.read('another', options))
+      .rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
   });
 
   it.each(['plain', 'e2ee'] as const)('opens only an exact %s header while retaining mode, recipient and cancellation checks', async mode => {

@@ -106,6 +106,7 @@ import { recordArtifactVersionChecksV1, type ArtifactRevisionProvenanceV1 } from
 import type { ReturnedCheckV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { ArtifactHttpReadV1Schema, canWriteArtifactRevisionProvenanceV1, type ArtifactAccessRecipientCensusResponseV1, type ArtifactHttpReadV1, type ArtifactReadAudienceV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { REVIEW_ARTIFACT_KIND_V1, artifactDataKeyOpeningPurposesV1, type ArtifactDataKeyOpeningPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { computeReviewContentArtifactTagV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
@@ -1565,6 +1566,8 @@ type ArtifactBodyReadParams = {
     signal?: AbortSignal;
     /** Signed decision preparation may read current content, never repair its audience. */
     prepareRecipientKeys?: boolean;
+    /** A guest with edit access can carry this one Review key from their App to the receiving computer. */
+    allowSharedReview?: true;
     /** Whom the share being made now names. Omitted: the person's own record. */
     readShareAdmissions?: ReadArtifactShareAdmissions;
 };
@@ -1631,10 +1634,16 @@ export async function openArtifactForCarriedAskFromApi(params: ArtifactBodyReadP
         if (error instanceof HappyError && error.status === 404) return null;
         throw error;
     }
-    if (artifact.access !== 'owner' || artifact.encryptionMode !== 'e2ee' || typeof artifact.body !== 'string'
+    const sharedReview = params.allowSharedReview === true && artifact.access !== 'owner'
+        && hasResourceAccessLevelV1(artifact.access, 'edit');
+    if ((artifact.access !== 'owner' && !sharedReview) || artifact.encryptionMode !== 'e2ee' || typeof artifact.body !== 'string'
         || artifact.bodyVersion === undefined) return null;
-    const dataKey = await resolveArtifactDataKey({ artifact, encryption: params.encryption,
-        artifactDataKeys: params.artifactDataKeys, workClass: 'interactive' });
+    const dataKey = params.allowSharedReview
+        ? await params.encryption?.decryptEncryptionKey(artifact.dataEncryptionKey, {
+            dataKeyPurpose: 'review', workClass: 'interactive', signal: params.signal,
+        })
+        : await resolveArtifactDataKey({ artifact, encryption: params.encryption,
+            artifactDataKeys: params.artifactDataKeys, workClass: 'interactive' });
     throwIfAborted(params.signal);
     // This Account's own encrypted Ask exists but its key cannot be opened: refuse here, before anything is sent.
     const keyUnavailable = () => Object.assign(new Error('approval_context_unavailable'), { code: 'approval_context_unavailable' });

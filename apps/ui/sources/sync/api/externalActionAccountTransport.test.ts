@@ -4897,6 +4897,9 @@ describe('captured Account Action response decoding', () => {
         { name: 'a detached Review with a secret Preset', request: 'detached' },
         { name: 'a new round', request: 'round' },
         { name: 'a fresh follow-up attached to the guest’s Session', request: 'follow_up' },
+        { name: 'a comparison start with the Review owner’s copy', request: 'comparison', sealedByOther: true },
+        { name: 'a comparison start for which the Home serves another Review', request: 'comparison', sealedByOther: true,
+            header: { kind: 'review.v1', v: 1, reviewId: 'another-discussion', title: 'Review' }, refused: 'review_record_unavailable' },
         { name: 'a Review start whose key copy was not made for Reviews', request: 'start', keyPurpose: 'artifact', refused: 'review_record_unavailable' },
         { name: 'a Review start the Home signed without an installation', request: 'start', sealed: false, refused: 'admission_unavailable' },
         { name: 'a Review start sealed to another installation', request: 'start', installation: 'another-installation', refused: 'admission_unavailable' },
@@ -4926,7 +4929,9 @@ describe('captured Account Action response decoding', () => {
             artifact: { rawHeader: 'header' in scenario ? scenario.header : { kind: 'review.v1', v: 1, reviewId: discussionId, title: 'Review' } } };
         const openDiscussion = vi.spyOn(captured, 'openArtifactForCarriedAsk').mockResolvedValue(opened as never);
         const followUp = scenario.request === 'follow_up';
-        const actionId = scenario.request === 'round' ? 'review.new_round' : followUp ? 'execution.run.action' : 'execution.run.start';
+        const comparison = scenario.request === 'comparison';
+        const actionId = comparison ? 'review.tryIt.compare.start' : scenario.request === 'round' ? 'review.new_round'
+            : followUp ? 'execution.run.action' : 'execution.run.start';
         const detached = scenario.request === 'detached';
         const detachedProfile = 'detached-preset';
         const detachedValue = 'fixture-detached-token';
@@ -4949,7 +4954,9 @@ describe('captured Account Action response decoding', () => {
                     record: { v: 1, phase: 'active', sourceSettingsVersion: 4, migratedLogicalRevision: 4, inventory: [] } }) },
             } });
         }
-        const input = scenario.request === 'round' ? { sessionId: 'session-1', runId: 'run-1' }
+        const input = comparison ? { reviewId: discussionId, roundOrdinal: 1, reviewerId: 'tester',
+            baseUrl: 'https://base.example/', machineId, cwd: '/project' }
+            : scenario.request === 'round' ? { sessionId: 'session-1', runId: 'run-1' }
             : followUp ? { sessionId: 'session-1', runId: 'run-1', actionId: 'review.follow_up',
                 input: { findingIds: ['finding-1'], messageMarkdown: 'How does this fail?' } }
             : { ...(detached ? { launchProfileId: detachedProfile } : { sessionId: 'session-1' }), intent: 'review', instructions: 'Check this',
@@ -4989,11 +4996,23 @@ describe('captured Account Action response decoding', () => {
             return;
         }
         expect(received, JSON.stringify(dispatched)).toHaveBeenCalledOnce();
-        expect(openDiscussion).toHaveBeenCalledWith(discussionId, undefined);
+        if (comparison) expect(openDiscussion).toHaveBeenCalledWith(discussionId, undefined, { allowSharedReview: true });
+        else expect(openDiscussion).toHaveBeenCalledWith(discussionId, undefined);
         const address = { authorization: received.mock.calls[0]![0], machineId, installationId, serverIdentityId: root.serverIdentityId,
             installationXWing: installationXWingFixture(installation.secretKey), purpose: { kind: 'external_action' as const }, includeInvocation: true as const };
         const box = openExternalActionRequesterAccountContextV1(address);
-        expect(box?.reviewRunKey).toEqual({ discussionId, reviewDataKey: encodeBase64(discussionKey), dataEncryptionKey });
+        const reviewKey = { discussionId, reviewDataKey: encodeBase64(discussionKey), dataEncryptionKey };
+        if (comparison) {
+            const sent = box?.workflowRunBirth?.reviewKey;
+            expect(sent?.discussionId).toBe(discussionId);
+            expect(sent?.reviewDataKey === reviewKey.reviewDataKey).toBe(true);
+            expect(sent?.dataEncryptionKey === dataEncryptionKey).toBe(true);
+            const wire = JSON.stringify(received.mock.calls[0]![0]);
+            expect(wire.includes(reviewKey.reviewDataKey) || wire.includes(dataEncryptionKey)).toBe(false);
+            expect(box?.reviewRunKey).toBeUndefined();
+        } else {
+            expect(box?.reviewRunKey).toEqual(reviewKey);
+        }
         if (followUp) expect(box?.runSignIns).toBeUndefined();
         if (detached) {
             const environments = box?.runSignIns?.startEnvironments;

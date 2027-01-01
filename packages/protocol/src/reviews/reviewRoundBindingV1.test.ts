@@ -4,7 +4,19 @@ import {
   matchesAdmittedReviewVerificationAction,
   matchesAdmittedReviewVerificationSuggestion,
   ReviewVerificationScopeV1Schema,
+  readReviewRunRequestV1,
 } from './reviewRoundBindingV1.js';
+
+describe('the admitted Review run binding', () => {
+  it('binds a comparison start to exactly its named Review', () => {
+    expect(readReviewRunRequestV1('review.tryIt.compare.start', { reviewId: 'review-1' })).toEqual({
+      kind: 'start', discussionId: 'review-1',
+    });
+    expect(readReviewRunRequestV1('review.tryIt.compare.start', {})).toEqual({
+      kind: 'start', discussionId: null,
+    });
+  });
+});
 
 describe('the admitted Browser verification scope', () => {
   const tryIt = {

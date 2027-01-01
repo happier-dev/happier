@@ -3,7 +3,7 @@ import { WorkflowRunStorageHttpOperationSchema } from '@/app/workflows/runs/work
 import { sendWorkflowHomeOriginInput } from '@/app/workflows/sendWorkflowHomeOriginInput';
 import { createDiscussionInTx, prepareDiscussionCreationMutationAccounts } from '@/app/discussions/mutations';
 import { statusForDiscussionFailure } from '../discussions/registerDiscussionRoutes';
-import { WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     isRestrictedWorkflowStartBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -11,6 +11,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { isTransactionStorageError, readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { z } from "zod/mini";
 import { isWorkflowRunExecutorStorageOperationV1, WORKFLOW_RUN_STORAGE_HTTP_PATH as PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { readWorkflowStartRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { WorkflowStarterOriginV1Schema } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { WORKFLOW_RUN_RECIPIENT_KEY_NEXT_STEP_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
@@ -234,12 +235,18 @@ export function registerWorkflowRunStorageRoutes(
                 case "run-key.census": return await inReadSnapshot(tx => readWorkflowRunRecipientCensusInTx(tx, { ...body, actorAccountId: request.userId, authentication, artifactAuthentication: readArtifactAuthentication() }), { transactionClass: "workflow-run-key-census" });
                 case "run-key.commit": return await inTx(tx => commitWorkflowRunRecipientKeyEnvelopesInTx(tx, { ...body, actorAccountId: request.userId, authentication: readArtifactAuthentication() }), { transactionClass: "workflow-run-key-commit" });
                 case "admit": {
-                    const root = request.externalActionExecutionAuthorizationBinding;
-                    const workflowRequesterConfirmation = root?.workflowRequesterConfirmation;
-                    const requesterConfirmation = root && workflowRequesterConfirmation ? { ...root, workflowRequesterConfirmation } : undefined;
+                    const root = signedRoot;
+                    const comparisonStart = root?.actionId === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1
+                        && root.fullRequesterStart === true && request.externalActionEffectActionId === WORKFLOW_RUN_START_ACTION_ID_V1;
+                    const runId = comparisonStart ? readWorkflowStartRunIdV1(root) : root?.workflowRequesterConfirmation?.runId;
+                    if (comparisonStart && runId === undefined) throw new WorkflowRunServiceError('invalid_input');
+                    const signedStart = root && runId !== undefined ? {
+                        runId, accountId: root.accountId, machineId: root.machineId, installationId: root.installationId,
+                        custodianAccountId: root.custodianAccountId, fullRequesterStart: root.fullRequesterStart === true,
+                    } : undefined;
                     const continuation = root?.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 ? root.managedContinuation : undefined;
                     const heldCreation = continuation && !continuation.controller ? continuation : undefined;
-                    return await admitWorkflowRun({ accountId: request.userId, runId: body.runId, requesterConfirmation, pressedWorkflowStart, brokerRental: pressedWorkflowStart?.binding.workflowRequesterConfirmation?.brokerRental,
+                    return await admitWorkflowRun({ accountId: request.userId, runId: body.runId, signedStart, pressedWorkflowStart, brokerRental: pressedWorkflowStart?.binding.workflowRequesterConfirmation?.brokerRental,
                         workflowRunProviderSignIns: pressedWorkflowEnvelope?.workflowRunProviderSignIns, requireOwnedAdmission: !root && !request.restrictedMachineRunAdmission, origin: body.origin, machineId: body.machineId, heldCreation, ...(body.managedCreation ? { managedCreation: body.managedCreation } : {}), subjectIndex: body.subjectIndex, observationComparison: body.observationComparison, sourceArtifactId: body.sourceArtifactId, repositoryWorkflowLookupKey, starterOrigin, visibleTeamId: body.visibleTeamId, executionAdmission: body.executionAdmission, authentication, artifactAuthentication: readArtifactAuthentication(), recipientKeyEnvelopes: body.recipientKeyEnvelopes, accountCurrentness: body.accountCurrentness, acceptedEnvelope: body.acceptedEnvelope, hasCleanup: body.hasCleanup, ...(body.displayEnvelope ? { displayEnvelope: body.displayEnvelope } : {}), ...(body.discussionRoundPattern ? { discussionRoundPattern: body.discussionRoundPattern } : {}), ...(body.resultDelivery ? { resultDelivery: body.resultDelivery } : {}), ...(body.discussionTargetSessionIds ? { discussionTargetSessionIds: body.discussionTargetSessionIds } : {}), ...(body.origin.discussion ? { discussionAuthentication: readSessionAccessAuthenticationFromRequest(request) } : {}) }, await readRequestHomeEnv(request));
                 }
                 case "invocations.record_admission":

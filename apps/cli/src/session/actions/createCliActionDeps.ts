@@ -2769,7 +2769,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const sealedStart = isProvenLimitedTokenReview(authorization, REVIEW_START_ACTION_ID_V1) ? authorization.binding : sealedWorkflow;
       const reviewCredentials = sealedWorkflow ? params.installedCredentials ?? params.credentials : params.installedCredentials;
       const comparison = binding && isReviewTryItComparisonActionIdV1(binding.actionId);
-      const requesterStore = comparison && binding.accountId === homeAccountId ? roleArtifactStore : undefined;
+      const requesterStore = comparison && !heldReviewKey && binding.accountId === homeAccountId ? roleArtifactStore : undefined;
       const store = requesterStore ?? (sealedStart && reviewCredentials
         ? createCredentialedAccountArtifactStore(reviewCredentials, {
           serverIdentityId: sealedStart.serverIdentityId, getAccountEncryptionMode: async () => 'e2ee',

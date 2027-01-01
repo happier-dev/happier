@@ -335,7 +335,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 Promise<PromiseSettledResult<ArtifactContentRead | null>[]> => artifactUnavailable(),
             readArtifactContents: async (_ids: readonly string[], _options?: ArtifactContentReadOptions):
                 Promise<PromiseSettledResult<ArtifactContentRead | null>[]> => artifactUnavailable(),
-            openArtifactForCarriedAsk: async (_artifactId: string, _signal?: AbortSignal): Promise<Awaited<ReturnType<typeof openArtifactForCarriedAskFromApi>> | null> => artifactUnavailable(),
+            openArtifactForCarriedAsk: async (_artifactId: string, _signal?: AbortSignal, _options?: Readonly<{ allowSharedReview?: true }>): Promise<Awaited<ReturnType<typeof openArtifactForCarriedAskFromApi>> | null> => artifactUnavailable(),
             createArtifact: async (_header: Readonly<Record<string, unknown>>, _body: string) => unavailable(),
             createArtifactDocument: async (_input: ArtifactCreateOperation) => artifactUnavailable(),
             updateArtifactDocument: async (_input: ArtifactUpdateOperation) => artifactUnavailable(),
@@ -1548,11 +1548,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             fetchArtifact,
             readArtifact,
             /** This Account's own encrypted Ask, exactly as stored, to carry its one content key to another person's Machine. */
-            openArtifactForCarriedAsk: (artifactId: string, operationSignal?: AbortSignal) =>
+            openArtifactForCarriedAsk: (artifactId: string, operationSignal?: AbortSignal, options?: Readonly<{ allowSharedReview?: true }>) =>
                 withArtifactReadSignal(operationSignal, async borrowerSignal => {
                     const params = await artifactParams();
                     if (params.accountMode !== 'e2ee') return null;
-                    const opened = await openArtifactForCarriedAskFromApi({ ...params, artifactId, signal: borrowerSignal });
+                    const opened = await openArtifactForCarriedAskFromApi({ ...params, artifactId, signal: borrowerSignal,
+                        allowSharedReview: options?.allowSharedReview });
                     assertCurrent();
                     return opened;
                 }),

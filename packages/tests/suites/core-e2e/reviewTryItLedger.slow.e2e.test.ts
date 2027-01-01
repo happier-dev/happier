@@ -7,7 +7,6 @@ import { REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1 as compareStart, REVIEW_TRY_IT
 import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readReviewWorkflowStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import type { ReviewBeforeAfterReadV1 } from '@happier-dev/protocol';
 import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
@@ -427,11 +426,14 @@ it.each(['plain', 'e2ee'] as const)('keeps Ledger checks, recording and finding 
   });
   const runIds = async (execute: Parameters<typeof readComparison>[0]) => WorkflowRunListResultV1Schema.parse(requireResult(
     await execute('workflow.run.list', {}), 'list requester Runs')).runs.map(item => item.id).sort();
-  if (encryptionMode === 'plain') await guest.withPersonActionClient(async execute => {
+  await guest.withPersonActionClient(async execute => {
     const before = await runIds(execute);
     const denied = await execute(compareStart, start(base.url));
-    expect.soft(denied, JSON.stringify(denied)).toMatchObject({ ok: false, errorCode: 'artifact_view_only' });
-    expect.soft(await runIds(execute)).toEqual(before);
+    // The encrypted App refuses before lending a key. Plain reaches the Review writer.
+    expect(denied).toMatchObject({ ok: false,
+      errorCode: encryptionMode === 'e2ee' ? 'review_record_unavailable' : 'artifact_view_only',
+    });
+    expect(await runIds(execute)).toEqual(before);
   });
   await owner.withPersonActionClient(async execute => {
     requireResult(await execute('artifact.access.grants.set', {
@@ -439,16 +441,46 @@ it.each(['plain', 'e2ee'] as const)('keeps Ledger checks, recording and finding 
     }), 'grant Review edit access');
   });
 
-  if (encryptionMode === 'e2ee') await guest.withPersonActionClient(async execute => {
+  const encryptedGuestRunId = encryptionMode === 'e2ee' ? await guest.withPersonActionClient(async execute => {
     const before = await runIds(execute);
-    const denied = await execute(compareStart, start(base.url));
-    expect.soft(denied, JSON.stringify(denied)).toMatchObject({
-      ok: false,
-      errorCode: PQ_ACCOUNT_FOREIGN_MACHINE,
-      effectAttempted: false,
+    const failed = requireComparison(await execute(compareStart, start(closedBase.url)), 'press Before/After as the encrypted guest');
+    expect(failed).toMatchObject({ runId: expect.any(String), baseUrl: closedBase.url });
+    const first = failed as { runId: string };
+    expect(requireResult(await execute('workflow.run.wait', { runId: first.runId, conditions: ['terminal'] }),
+      'wait for the first encrypted guest Run')).toMatchObject({ observation: 'terminal' });
+
+    const actionRequestId = randomUUID();
+    const press = () => execute(compareStart, start(base.url), { actionRequestId });
+    const started = requireComparison(await press(), 'press Before/After again as the encrypted guest');
+    expect(started).toMatchObject({ runId: expect.any(String), baseUrl: base.url });
+    const { runId } = started as { runId: string };
+    expect(runId).not.toBe(first.runId);
+    expect(requireComparison(await press(), 'replay the encrypted guest’s second press')).toEqual(started);
+    expect(WorkflowRunGetResultV1Schema.parse(requireResult(
+      await execute('workflow.run.get', { runId }), 'open the encrypted guest’s Run')).run)
+      .toMatchObject({ id: runId, ownerAccountId: guestId });
+    expect(requireResult(await execute('workflow.run.wait', { runId, conditions: ['terminal'] }),
+      'wait for the encrypted guest’s Run')).toMatchObject({ observation: 'terminal' });
+    expect(await runIds(execute)).toEqual([...before, first.runId, runId].sort());
+    return runId;
+  }) : undefined;
+  if (encryptedGuestRunId) {
+    await guest.withPersonActionClient(async execute => {
+      await waitForApi(async () => {
+        const reopened = await readComparison(execute);
+        expect(reopened.base).toMatchObject({ url: base.url, revision: null, run: { id: encryptedGuestRunId } });
+        const pictures = reopened.steps.find(step => step.address.scenarioId === invoices.scenarioId && step.address.stepId === invoices.stepId);
+        return pictures?.before.kind === 'workflow_film' && pictures.after.kind === 'session_recording';
+      }, { failFast: true, context: 'the encrypted guest reopens both sides of their saved comparison' });
     });
-    expect.soft(await runIds(execute)).toEqual(before);
-  });
+    await owner.withPersonActionClient(async execute => {
+      const reopened = await readComparison(execute);
+      expect(reopened.base).toMatchObject({ kind: 'unavailable', reason: 'run_not_found' });
+      expect(reopened.steps.find(step => step.address.scenarioId === invoices.scenarioId && step.address.stepId === invoices.stepId))
+        .toMatchObject({ address: invoices, before: { kind: 'unavailable', reason: 'run_not_found' },
+          after: { kind: 'session_recording' } });
+    });
+  }
 
   if (encryptionMode === 'plain') await guest.withPersonActionClient(async execute => {
     const unavailable = await readComparison(execute);

@@ -2122,6 +2122,10 @@ describe('admitted requester Action projection', () => {
   });
 
   it.each([
+    { name: 'a comparison for its own Discussion', actionId: 'review.tryIt.compare.start',
+      input: { reviewId: 'discussion-x' }, refused: null },
+    { name: 'a comparison for another Discussion', actionId: 'review.tryIt.compare.start',
+      input: { reviewId: 'discussion-y' }, refused: 'review_key_mismatch' },
     { name: 'a start for its own Discussion', input: { intent: 'review', intentInput: { reviewRound: { reviewId: 'discussion-x', roundOrdinal: 1 } } }, refused: null },
     { name: 'a start for another Discussion', input: { intent: 'review', intentInput: { reviewRound: { reviewId: 'discussion-y', roundOrdinal: 1 } } }, refused: 'review_key_mismatch' },
     { name: 'other Run work', input: { intent: 'delegate' }, refused: 'review_key_mismatch' },
@@ -2139,7 +2143,7 @@ describe('admitted requester Action projection', () => {
       input: { sessionId: 'session', runId: 'run-other', actionId: 'review.follow_up', input: { findingIds: ['finding'], messageMarkdown: 'Why?' } }, refused: 'review_record_unavailable' },
     { name: 'a general follow-up without a key', actionId: 'execution.run.action',
       input: { sessionId: 'session', runId: 'run-x', actionId: 'review.follow_up', input: { findingIds: [], messageMarkdown: 'Why?' } }, keyless: true, refused: null },
-  ] satisfies { name: string; actionId?: 'review.new_round' | 'execution.run.action'; input: unknown; keyless?: boolean; refused: string | null }[])('lets an encrypted guest’s Discussion key serve only the Review it was sent for ($name)', async ({ actionId = 'execution.run.start' as const, input, keyless, refused }) => {
+  ] satisfies { name: string; actionId?: 'review.new_round' | 'execution.run.action' | 'review.tryIt.compare.start'; input: unknown; keyless?: boolean; refused: string | null }[])('lets an encrypted guest’s Discussion key serve only the Review it was sent for ($name)', async ({ actionId = 'execution.run.start' as const, input, keyless, refused }) => {
     const { createArtifactOwnerRecipientFixture } = await import('@/api/artifacts/accountArtifactStore.testkit');
     const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
     const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
@@ -2175,7 +2179,19 @@ describe('admitted requester Action projection', () => {
     const reviewRunKey = { discussionId: 'discussion-x', reviewDataKey: encodeBase64(reviewDataKey), dataEncryptionKey: encodeBase64(
       sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'artifact', contentRoot: accountSecret, dataKey: reviewDataKey, randomBytes: nacl.randomBytes })) };
     const purpose = { kind: 'external_action' } as const;
-    const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose, ...(keyless ? {} : { reviewRunKey }),
+    const comparison = actionId === 'review.tryIt.compare.start';
+    const { createWorkflowRunBirthKeysV1 } = await import('@happier-dev/protocol/workflows/workflowRunDataKeyV1');
+    const { readWorkflowStartRunIdV1 } = await import('@happier-dev/protocol/workflows/workflowInvocationIdentityV1');
+    const runId = comparison ? readWorkflowStartRunIdV1(root.binding) : undefined;
+    if (comparison && !runId) throw new Error('Missing the comparison Run identity');
+    const workflowRunBirth = runId ? {
+      ...createWorkflowRunBirthKeysV1({ contentRoot: accountSecret, dataKey: nacl.randomBytes(32), homeId, runId, randomBytes: nacl.randomBytes }),
+      runId,
+      launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
+      reviewKey: reviewRunKey,
+    } : undefined;
+    const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose, workflowRunBirth,
+      ...(keyless || comparison ? {} : { reviewRunKey }),
       credentials: { token: fixtureAccountToken('bob', 'bob-guest'),
         accountXWingPublicKey: encodeBase64(Buffer.from(homeProof.signedXWingRecipient.binding.xWingDraft11Pk, 'base64url')) },
       invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
@@ -2200,7 +2216,8 @@ describe('admitted requester Action projection', () => {
       if (!prepared) throw new Error('Missing the admitted guest Review');
       try {
         const admitted = requesterAccountOwner.readRequesterAccountActionContext(prepared.authorization);
-        expect(admitted?.reviewRunKey).toEqual(keyless ? undefined : reviewRunKey);
+        expect(admitted?.reviewRunKey).toEqual(keyless || comparison ? undefined : reviewRunKey);
+        if (comparison) expect(admitted?.credentials.heldWorkflowRun?.runId).toBe(runId);
         // Whatever prints or forwards the sign-in never carries the Discussion's key.
         expect(inspect(admitted?.credentials, { depth: null })).not.toContain(reviewRunKey.reviewDataKey);
         const refusal = await readReviewRunKeyRefusal(actionId, input, prepared.authorization);
