@@ -12565,7 +12565,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.ready.showHidden'
     | 'plugins.triage.tasks.ready.take'
     | 'plugins.triage.tasks.ready.takeNamed'
-    | 'plugins.triage.tasks.ready.takenFirst'
     | 'plugins.triage.tasks.relations.addBlocker'
     | 'plugins.triage.tasks.relations.done'
     | 'plugins.triage.tasks.relations.more'
@@ -25569,7 +25568,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.ready.showHidden",
   "plugins.triage.tasks.ready.take",
   "plugins.triage.tasks.ready.takeNamed",
-  "plugins.triage.tasks.ready.takenFirst",
   "plugins.triage.tasks.relations.addBlocker",
   "plugins.triage.tasks.relations.done",
   "plugins.triage.tasks.relations.more",

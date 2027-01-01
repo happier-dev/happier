@@ -3453,6 +3453,7 @@
 | `./protocol` | `buildDeploymentPreviewEnvironmentQueryV1` | value | any |
 | `./protocol` | `buildDiscussionPublicReviewDisplayV1` | value | any |
 | `./protocol` | `buildTranscriptAnnotationPresentationV1` | value | any |
+| `./protocol` | `canPickUpTodoV1` | value | any |
 | `./protocol` | `classifyAcceptedDeploymentObservationFailureV1` | value | any |
 | `./protocol` | `computeCanonicalDomainSeparatedDigest` | value | any |
 | `./protocol` | `computeSha256HexDigest` | value | any |
