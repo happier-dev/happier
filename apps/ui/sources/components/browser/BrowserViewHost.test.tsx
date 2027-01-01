@@ -282,7 +282,9 @@ function createReachableCollectorFrame(origin: string) {
     const host = new EventTarget();
     vi.stubGlobal('window', host);
     const events: Array<{ target: string; type: string; key?: string }> = [];
+    let activeElement: EventTarget | null = null;
     const focus = vi.fn(function (this: EventTarget): void {
+        activeElement = this;
         this.dispatchEvent(new Event('focus'));
     });
     const input = Object.assign(new EventTarget(), {
@@ -331,6 +333,7 @@ function createReachableCollectorFrame(origin: string) {
             );
         } },
     });
+    Object.defineProperty(documentBoundary, 'activeElement', { get: () => activeElement });
     const frame = Object.assign(new EventTarget(), {
         document: documentBoundary, location: { href: `${origin}/`, origin },
         getComputedStyle: () => ({ visibility: 'visible' }),
