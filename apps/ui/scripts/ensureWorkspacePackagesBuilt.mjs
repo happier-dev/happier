@@ -1,4 +1,4 @@
-import { dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readdirSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
@@ -278,8 +278,9 @@ export function watchUiSourcePluginInventory({ metroServer, metroConfig, uiPacka
       batch = [...changes.values()];
       changes.clear();
       const { isWorkspaceBuildInputIgnoredPath } = await import('../../stack/scripts/utils/fs/workspaceBuildInputs.mjs');
+      // An installed or replaced package brings its package.json; some packages also rewrite a file of their own.
       const installedChange = batch.some(({ filePath }) => filePath === dependencyMarker
-        || relative(repoRoot, filePath).split(sep).includes('node_modules'));
+        || (basename(filePath) === 'package.json' && relative(repoRoot, filePath).split(sep).includes('node_modules')));
       const relevant = batch.filter(({ filePath }) => !isWorkspaceBuildInputIgnoredPath(relative(repoRoot, filePath)));
       if (!installedChange && relevant.length === 0) return;
       // The published inventory can serve immediately. Only edits need this graph.

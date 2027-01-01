@@ -566,6 +566,10 @@ test('Metro file-map changes republish source inventory only when observed input
   assert.equal(await observe(localeSource, 'modified'), 1, 'a same-bytes rewrite is not an input change');
   // Asset inputs refresh without compiling Plugin UI.
   const beforeLocaleEdit = pluginCompilations;
+  // expo-alternate-app-icons writes its own types each time the App's configuration is read.
+  const selfWritten = join(repoRoot, 'node_modules/expo-alternate-app-icons/src/AlternateAppIconsType.ts');
+  await write(selfWritten, 'export type AlternateAppIcons = never;');
+  await observe(selfWritten, 'modified');
   await write(localeSource, 'export const en = 2;\n');
   assert.equal(await observe(localeSource, 'modified', true), 2, 'an edited input prepares');
   assert.equal(pluginCompilations, beforeLocaleEdit, 'translation changes must not compile Plugin UI');
