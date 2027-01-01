@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import type {
+    VoiceDictationDelivery,
     VoiceDictationFailure,
     VoiceDictationSnapshot,
     VoiceDictationToggleResult,
@@ -21,6 +22,7 @@ export function useVoiceDictation(
     isPresented = true,
     isEditable = true,
     transcriptionSessionId?: string | null,
+    deliver?: VoiceDictationDelivery,
 ): Readonly<{
     cancel: () => Promise<void>;
     discard: () => Promise<void>;
@@ -29,7 +31,7 @@ export function useVoiceDictation(
     dismissFailure: (failureId: number) => void;
     failure: VoiceDictationFailure | null;
     status: VoiceDictationSnapshot['status'];
-    toggle: (invocation?: ActionExecutorContext) => Promise<VoiceDictationToggleResult>;
+    toggle: (invocation?: ActionExecutorContext, canStartAfterFinish?: () => boolean) => Promise<VoiceDictationToggleResult>;
 }> {
     // The capture runtime retains its historical `sessionId` field name, but
     // Dictation only needs one exact live Composer correlation identity. It may
@@ -49,25 +51,29 @@ export function useVoiceDictation(
         readPresentedSnapshot,
     );
 
-    React.useEffect(() => {
+    React.useLayoutEffect(() => {
         if (!normalizedSessionId) return;
         if (!voiceEnabled || !isEditable) {
             void voiceDictationController.cancel(normalizedSessionId);
             return;
         }
+        if (deliver) return voiceDictationController.attachComposer(normalizedSessionId, deliver);
+    }, [deliver, isEditable, normalizedSessionId, voiceEnabled]);
+
+    React.useEffect(() => {
+        if (!normalizedSessionId) return;
         return () => {
             void voiceDictationController.releaseComposer(normalizedSessionId);
         };
-    }, [isEditable, normalizedSessionId, voiceEnabled]);
+    }, [normalizedSessionId]);
 
-    // Hiding the field gives the microphone back. A finished recording no longer holds it, so it is still written.
     React.useEffect(() => {
-        if (!normalizedSessionId || isPresented) return;
-        const { sessionId, status } = voiceDictationController.getSnapshot();
-        if (sessionId === normalizedSessionId && status !== 'transcribing') void voiceDictationController.cancel(normalizedSessionId);
+        if (normalizedSessionId && !isPresented) {
+            void voiceDictationController.releaseComposer(normalizedSessionId);
+        }
     }, [isPresented, normalizedSessionId]);
 
-    const toggle = React.useCallback(async (invocation?: ActionExecutorContext) => {
+    const toggle = React.useCallback(async (invocation?: ActionExecutorContext, canStartAfterFinish?: () => boolean) => {
         if (!normalizedSessionId || !voiceEnabled || !isPresented || !isEditable) {
             return { kind: 'cancelled' } as const;
         }
@@ -78,7 +84,7 @@ export function useVoiceDictation(
             transcriptionSessionId: transcriptionSessionId === undefined
                 ? normalizedSessionId
                 : transcriptionSessionId?.trim() || null,
-        }, invocation);
+        }, invocation, canStartAfterFinish);
     }, [isEditable, isPresented, normalizedSessionId, transcriptionSessionId, voiceEnabled]);
 
     const dismissFailure = React.useCallback((failureId: number) => {
@@ -87,7 +93,8 @@ export function useVoiceDictation(
 
     const cancel = React.useCallback(() => voiceDictationController.cancel(normalizedSessionId), [normalizedSessionId]);
     const discard = React.useCallback(() => voiceDictationController.discard(normalizedSessionId), [normalizedSessionId]);
-    const retry = React.useCallback((invocation?: ActionExecutorContext) => voiceDictationController.retry(normalizedSessionId, invocation), [normalizedSessionId]);
+    const retry = React.useCallback((invocation?: ActionExecutorContext) =>
+        voiceDictationController.retry(normalizedSessionId, invocation), [normalizedSessionId]);
 
     return {
         cancel,

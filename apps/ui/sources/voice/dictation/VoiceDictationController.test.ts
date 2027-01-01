@@ -659,7 +659,7 @@ describe('createVoiceDictationController', () => {
         }
     });
 
-    it('keeps a finished recording when another field starts, while it is written and while it waits for Retry', async () => {
+    it('keeps the failed recording for Retry when another field is waiting to start', async () => {
         const captureOwner = createRealCaptureBoundary();
         const deleteRecordedAudio = vi.fn(async () => {});
         const firstReply = createDeferred<string>();
@@ -674,11 +674,12 @@ describe('createVoiceDictationController', () => {
         await controller.toggle('first-field');
         const completion = controller.toggle('first-field');
         await transcribeRecordedAudio.entered;
-        await expect(controller.toggle('second-field')).rejects.toMatchObject({ code: 'voice_capture_busy_dictation' });
+        const otherStart = expect(controller.toggle('second-field')).rejects.toMatchObject({ code: 'voice_capture_busy_dictation' });
         expect(controller.getSnapshot()).toMatchObject({ sessionId: 'first-field', status: 'transcribing' });
 
         firstReply.reject(new Error('speech service unavailable'));
         await expect(completion).resolves.toEqual({ kind: 'cancelled' });
+        await otherStart;
         await expect(controller.toggle('second-field')).rejects.toMatchObject({ code: 'voice_capture_busy_dictation' });
         expect(deleteRecordedAudio).not.toHaveBeenCalled();
         await expect(controller.retry('first-field')).resolves.toEqual({ kind: 'completed', text: 'kept words' });
@@ -865,8 +866,8 @@ describe('createVoiceDictationController', () => {
         }));
     });
 
-    it('returns streaming device text without creating a recorded-audio transcription', async () => {
-        const captureOwner = createRealCaptureBoundary({ recognizedText: () => ' device transcript ' });
+    it.each(['finish', 'leave', 'leave-empty'] as const)('settles streaming device dictation on %s without recorded-audio transcription', async (operation) => {
+        const captureOwner = createRealCaptureBoundary({ recognizedText: () => '' });
         const transcribeRecordedAudio = createTranscriptionProbe();
         const controller = createVoiceDictationController({
             captureOwner,
@@ -887,10 +888,32 @@ describe('createVoiceDictationController', () => {
         });
 
         await controller.toggle('session-1');
-        await expect(controller.toggle('session-1')).resolves.toEqual({
-            kind: 'completed',
-            text: 'device transcript',
-        });
+        if (operation !== 'leave-empty') {
+            physicalRecognition.listeners.get('result')?.({ isFinal: true, results: [{ transcript: ' device transcript ' }] });
+        }
+        if (operation === 'finish') {
+            await expect(controller.toggle('session-1')).resolves.toEqual({ kind: 'completed', text: 'device transcript' });
+        } else {
+            const starts = physicalRecognition.start.mock.calls.length;
+            await controller.releaseComposer('session-1');
+            expect(physicalRecognition.start).toHaveBeenCalledTimes(starts);
+            if (operation === 'leave') {
+                await controller.toggle('session-1');
+                physicalRecognition.listeners.get('result')?.({ isFinal: true, results: [{ transcript: 'more words' }] });
+                await controller.releaseComposer('session-1');
+            }
+            const deliver = vi.fn(() => true);
+            controller.attachComposer('other-field', deliver)();
+            expect(deliver).not.toHaveBeenCalled();
+            controller.attachComposer('session-1', deliver)();
+            controller.attachComposer('session-1', deliver)();
+            if (operation === 'leave') {
+                expect(deliver).toHaveBeenCalledExactlyOnceWith({ kind: 'completed', text: 'device transcript more words' });
+            } else {
+                expect(deliver).not.toHaveBeenCalled();
+            }
+        }
+        expect(controller.getSnapshot()).toEqual({ sessionId: null, status: 'idle' });
         expect(transcribeRecordedAudio).not.toHaveBeenCalled();
     });
 

@@ -935,6 +935,11 @@ describe('AgentInput mounts the Voice composer', () => {
         expect(recording.starts).toBe(1);
         await act(async () => { getStorage().getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
             actions: { 'ui.voice_global.dictation.finish': { disabledSurfaces: ['ui'] } } }) }); });
+        // Without Finish the control still offers Cancel, so a running recording can always be ended.
+        expect(screen.findByTestId(testID)?.props.disabled).not.toBe(true);
+        await act(async () => { getStorage().getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+            actions: { 'ui.voice_global.dictation.finish': { disabledSurfaces: ['ui'] },
+                'ui.voice_global.dictation.cancel': { disabledSurfaces: ['ui'] } } }) }); });
         expect(screen.findByTestId(testID)?.props.disabled).toBe(true);
         expect(voiceDictationController.getSnapshot().status).toBe('listening');
         await screen.unmount();

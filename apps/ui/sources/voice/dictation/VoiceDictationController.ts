@@ -155,10 +155,18 @@ function readUnrecognisedDictationLanguage(
     }).unrecognisedSpeechLanguage;
 }
 
+type VoiceDictationCompletion = Readonly<{
+    kind: 'completed';
+    text: string | null;
+    cleanupFailure?: VoiceDictationCleanupFailure;
+}>;
+
 export type VoiceDictationToggleResult =
     | Readonly<{ kind: 'started' }>
-    | Readonly<{ kind: 'completed'; text: string | null; cleanupFailure?: VoiceDictationCleanupFailure }>
+    | VoiceDictationCompletion
     | Readonly<{ kind: 'cancelled' }>;
+
+export type VoiceDictationDelivery = (completion: VoiceDictationCompletion) => boolean;
 
 export type VoiceDictationTarget = Readonly<{
     /** Exact live capture/control owner. This need not be a Session. */
@@ -191,7 +199,7 @@ type ActiveDictation = {
     cancelled: boolean;
     failed: boolean;
     retryableRecording: boolean;
-    accountRetirement: ReturnType<ServerAccountScopeLifetime['onRetire']> | null;
+    finishPromise: Promise<VoiceDictationToggleResult> | null;
     stopCapturePromise: Promise<Awaited<ReturnType<DictationCaptureOwner['stopCapture']>>> | null;
     stopCaptureSettled: boolean;
     stopSessionPromise: Promise<void> | null;
@@ -218,6 +226,7 @@ export type FinalizedDictationCleanup = (input: Readonly<{
 
 export type VoiceDictationController = Readonly<{
     cancel: (sessionId?: string | null) => Promise<void>;
+    attachComposer: (sessionId: string, deliver: VoiceDictationDelivery) => () => void;
     releaseComposer: (sessionId: string) => Promise<void>;
     discard: (sessionId: string) => Promise<void>;
     retry: (sessionId: string, invocation?: ActionExecutorContext) => Promise<VoiceDictationToggleResult>;
@@ -228,7 +237,11 @@ export type VoiceDictationController = Readonly<{
     reportPartialTranscript: (partial: Readonly<{ controlSessionId: string; transcript: string }>) => void;
     reportCaptureError: (error: VoiceDictationCaptureError) => void;
     subscribe: (listener: () => void) => () => void;
-    toggle: (target: string | VoiceDictationTarget, invocation?: ActionExecutorContext) => Promise<VoiceDictationToggleResult>;
+    toggle: (
+        target: string | VoiceDictationTarget,
+        invocation?: ActionExecutorContext,
+        canStartAfterFinish?: () => boolean,
+    ) => Promise<VoiceDictationToggleResult>;
 }>;
 
 export function createVoiceDictationController(deps: Readonly<{
@@ -256,6 +269,8 @@ export function createVoiceDictationController(deps: Readonly<{
     let latestAttemptGeneration = 0;
     let nextFailureId = 1;
     let nativeLifecycleWork = Promise.resolve();
+    const composers = new Map<string, { deliver?: VoiceDictationDelivery; pendingText?: string }>();
+    let accountRetirement: ReturnType<ServerAccountScopeLifetime['onRetire']> | null = null;
 
     const publish = (next: VoiceDictationSnapshot): void => {
         if (partialSessionId !== null && (next.status === 'idle' || next.sessionId !== partialSessionId)) {
@@ -328,7 +343,6 @@ export function createVoiceDictationController(deps: Readonly<{
             void stopCapture(attempt).catch(() => {});
         }
         attempt.cleanupPromise ??= (async () => {
-            attempt.accountRetirement?.dispose();
             const artifactCleanup = cleanupArtifact(attempt);
             await stopSessionAfterCapture(attempt);
             if (active !== attempt) return;
@@ -479,6 +493,7 @@ export function createVoiceDictationController(deps: Readonly<{
         attempt: ActiveDictation,
         invocation?: ActionExecutorContext,
     ): Promise<VoiceDictationToggleResult> => {
+        if (attempt.cancelled || attempt.failed) return { kind: 'cancelled' };
         attempt.phase = 'transcribing';
         publish({
             sessionId: attempt.sessionId,
@@ -580,6 +595,13 @@ export function createVoiceDictationController(deps: Readonly<{
             }
             if (result.kind === 'cancelled') return result;
             const { captureError, ...completed } = result;
+            if (completed.text) {
+                const composer = composers.get(attempt.sessionId) ?? {};
+                if (!composer.deliver?.(completed)) {
+                    composer.pendingText = composer.pendingText ? `${composer.pendingText} ${completed.text}` : completed.text;
+                    composers.set(attempt.sessionId, composer);
+                }
+            }
             if (captureError) failAttempt(attempt, resolveDictationCaptureFailure(captureError));
             return completed;
         } catch (error) {
@@ -613,6 +635,11 @@ export function createVoiceDictationController(deps: Readonly<{
         }
     };
 
+    const finish = (attempt: ActiveDictation, invocation?: ActionExecutorContext): Promise<VoiceDictationToggleResult> => {
+        attempt.finishPromise ??= Promise.resolve().then(() => finishAttempt(attempt, invocation));
+        return attempt.finishPromise;
+    };
+
     const cancel = async (
         sessionId?: string | null,
         options: Readonly<{ awaitTeardown?: boolean }> = {},
@@ -644,8 +671,8 @@ export function createVoiceDictationController(deps: Readonly<{
         // The earlier stop kept the recording for Retry; this one lets it go.
         if (attempt.retryableRecording) attempt.stopSessionPromise = null;
         const cleanupPromise = cleanup(attempt);
-        // A listening recorder may take time to finalize its URI. Navigation
-        // cancellation remains prompt, while a caller that immediately starts
+        // A listening recorder may take time to finalize its URI. Cancellation
+        // remains prompt, while a caller that immediately starts
         // another session waits for the existing admission to release.
         if (
             options.awaitTeardown === true
@@ -701,7 +728,7 @@ export function createVoiceDictationController(deps: Readonly<{
             cancelled: false,
             failed: false,
             retryableRecording: false,
-            accountRetirement: null,
+            finishPromise: null,
             stopCapturePromise: null,
             stopCaptureSettled: false,
             stopSessionPromise: null,
@@ -710,8 +737,13 @@ export function createVoiceDictationController(deps: Readonly<{
             cleanupPromise: null,
         };
         active = attempt;
-        attempt.accountRetirement = deps.captureAccountLifetime?.()?.onRetire(() => {
-            if (active === attempt) void cancel(sessionId);
+        accountRetirement ??= deps.captureAccountLifetime?.()?.onRetire(() => {
+            accountRetirement = null;
+            for (const [id, composer] of composers) {
+                if (composer.deliver) delete composer.pendingText;
+                else composers.delete(id);
+            }
+            void cancel();
         }) ?? null;
         publish({ sessionId, status: 'starting' });
         try {
@@ -776,9 +808,27 @@ export function createVoiceDictationController(deps: Readonly<{
 
     return {
         cancel,
+        attachComposer: (sessionId, deliver) => {
+            const id = sessionId.trim();
+            const composer = composers.get(id) ?? {};
+            composer.deliver = deliver;
+            composers.set(id, composer);
+            const text = composer.pendingText;
+            if (text && deliver({ kind: 'completed', text })) delete composer.pendingText;
+            return () => {
+                if (composer.deliver !== deliver) return;
+                delete composer.deliver;
+                if (!composer.pendingText) composers.delete(id);
+            };
+        },
         releaseComposer: async (sessionId) => {
-            if (active?.sessionId === sessionId.trim() && active.retryableRecording) return;
-            await cancel(sessionId);
+            const attempt = active;
+            if (!attempt || attempt.sessionId !== sessionId.trim() || attempt.cancelled || attempt.failed) return;
+            if (attempt.phase === 'starting') {
+                await cancel(sessionId);
+            } else if (attempt.phase === 'listening') {
+                await finish(attempt).catch(() => {});
+            }
         },
         discard: (sessionId) => cancel(sessionId, { awaitTeardown: true }),
         retry: async (sessionId, invocation) => {
@@ -791,6 +841,7 @@ export function createVoiceDictationController(deps: Readonly<{
             }
             attempt.failed = false;
             attempt.retryableRecording = false;
+            attempt.finishPromise = null;
             attempt.abortController = new AbortController();
             if (attempt.provider === 'hosted') {
                 attempt.stopCapturePromise = null;
@@ -818,7 +869,7 @@ export function createVoiceDictationController(deps: Readonly<{
                     throw error;
                 }
             }
-            return await finishAttempt(attempt, invocation);
+            return await finish(attempt, invocation);
         },
         dismissFailure: (failureId) => {
             // Only Discard releases a recording that can still be retried.
@@ -859,7 +910,7 @@ export function createVoiceDictationController(deps: Readonly<{
                 listeners.delete(listener);
             };
         },
-        toggle: async (requestedTarget, invocation) => {
+        toggle: async (requestedTarget, invocation, canStartAfterFinish) => {
             const sessionId = (typeof requestedTarget === 'string'
                 ? requestedTarget
                 : requestedTarget.controlId).trim();
@@ -874,7 +925,7 @@ export function createVoiceDictationController(deps: Readonly<{
                 return await start(sessionId, transcriptionSessionId);
             }
             if (attempt.cancelled) {
-                // Navigation cancellation is intentionally prompt while a
+                // Cancellation is intentionally prompt while a
                 // recorder finalizes. A deliberate retry must instead wait
                 // for that same attempt-owned teardown before reacquiring the
                 // capture admission.
@@ -888,8 +939,12 @@ export function createVoiceDictationController(deps: Readonly<{
                 }
                 return await start(sessionId, transcriptionSessionId);
             }
-            // Another field's finished recording is still being written, or kept for its Retry: starting here would delete it.
-            if (attempt.sessionId !== sessionId && attempt.phase === 'transcribing') {
+            if (attempt.sessionId !== sessionId && (attempt.finishPromise || attempt.phase === 'transcribing')) {
+                // Finish hands back the microphone and the words before a new field starts.
+                await attempt.finishPromise?.catch(() => {});
+                if (attempt.cancelled || canStartAfterFinish?.() === false) return { kind: 'cancelled' };
+                if (active === null) return await start(sessionId, transcriptionSessionId);
+                if (active !== attempt) return { kind: 'cancelled' };
                 throw new VoiceCaptureBusyError('dictation');
             }
             if (attempt.failed) {
@@ -901,7 +956,7 @@ export function createVoiceDictationController(deps: Readonly<{
                 return await start(sessionId, transcriptionSessionId);
             }
             if (snapshot.status === 'listening') {
-                return await finishAttempt(attempt, invocation);
+                return await finish(attempt, invocation);
             }
             if (snapshot.status === 'transcribing') {
                 await cancel(sessionId, { awaitTeardown: true });

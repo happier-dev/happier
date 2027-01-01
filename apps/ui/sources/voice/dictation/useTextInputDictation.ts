@@ -5,6 +5,7 @@ import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { t } from '@/text';
 import { useVoiceDictation } from './useVoiceDictation';
+import type { VoiceDictationDelivery } from './VoiceDictationController';
 import { presentVoiceDictationFailure, resolveVoiceDictationStartErrorTranslationKey,
     voiceDictationFailureNeedsSetup } from './voiceDictationErrorCopy';
 import { useCurrentUiContextFocusedCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -59,12 +60,27 @@ export function useTextInputDictation(input: Readonly<{
     onTranscription(text: string): void;
 }>): TextInputDictation {
     const authorityRef = React.useRef(input);
-    authorityRef.current = input;
-    React.useEffect(() => () => {
+    React.useLayoutEffect(() => {
+        authorityRef.current = input;
+    });
+    React.useLayoutEffect(() => () => {
         if (authorityRef.current.controlId !== input.controlId) return;
         authorityRef.current = { ...authorityRef.current, controlId: '', enabled: false, presented: false, editable: false };
     }, [input.controlId]);
-    const dictation = useVoiceDictation(input.controlId || undefined, input.presented, input.enabled && input.editable, input.transcriptionSessionId);
+    const [notice, setNotice] = React.useState<TextInputDictationNotice | null>(null);
+    const showMessage = React.useCallback((title: string) => setNotice({ kind: 'message', title, action: null }), []);
+    const deliver = React.useCallback<VoiceDictationDelivery>(({ text, cleanupFailure }) => {
+        const owner = authorityRef.current;
+        if (!text || owner.controlId !== input.controlId || !owner.enabled || !owner.editable) return false;
+        owner.onTranscription(text);
+        if (cleanupFailure) {
+            showMessage(t(presentProviderError(cleanupFailure.providerError ?? cleanupFailure.errorCode).titleKey));
+        }
+        return true;
+    }, [input.controlId, showMessage]);
+    const dictation = useVoiceDictation(
+        input.controlId || undefined, input.presented, input.enabled && input.editable, input.transcriptionSessionId, deliver,
+    );
     const cancelsListening = useSettingsSelector(settings => {
         const available = (operation: 'finish' | 'cancel') => resolveActionSurfaceAvailability({
             actionId: `ui.voice_global.dictation.${operation}`, surface: 'ui', settings: settings.actionsSettingsV1,
@@ -87,14 +103,12 @@ export function useTextInputDictation(input: Readonly<{
     const commands = useCurrentUiContextFocusedCommands(input.controlId);
     const execute = React.useMemo(() => createFrontDoorActionExecute(), []);
     const router = useRouter();
-    const [notice, setNotice] = React.useState<TextInputDictationNotice | null>(null);
     const onDismissNotice = React.useCallback(() => setNotice(null), []);
     const onOpenSetup = React.useCallback(() => {
         setNotice(null);
         router.push(SETTINGS_ROUTES.voiceDictation as never);
     }, [router]);
     const pressRef = React.useRef<() => Promise<void>>(async () => {});
-    const showMessage = React.useCallback((title: string) => setNotice({ kind: 'message', title, action: null }), []);
     const showMicrophoneRefused = React.useCallback((account = captureActiveServerAccountScopeLifetime()) => {
         setNotice({ kind: 'microphone', title: t('voiceMoments.setupMicrophoneDeniedTitle'), action: resolveMicrophoneSettingsOpener() === null
             // A browser can ask again from the same press; a device's refusal is undone in its settings.
@@ -115,29 +129,13 @@ export function useTextInputDictation(input: Readonly<{
         if (!input.enabled || !input.presented || !input.editable) commands?.clear();
     }, [input.enabled, input.presented, input.editable, commands]);
 
-    const toggleAndInsert = React.useCallback(async (isCurrent: () => boolean, retry: boolean, invocation: ActionExecutorContext) => {
-        const result = await (retry ? dictation.retry(invocation) : dictation.toggle(invocation));
-        const owner = authorityRef.current;
-        const inserted = result.kind === 'completed' && Boolean(result.text)
-            && owner.controlId === input.controlId && owner.enabled && owner.editable && isCurrent();
-        if (inserted && result.kind === 'completed' && result.text) {
-            owner.onTranscription(result.text);
-            if (result.cleanupFailure) {
-                showMessage(t(presentProviderError(result.cleanupFailure.providerError ?? result.cleanupFailure.errorCode).titleKey));
-            }
-        }
-        return { result, inserted };
-    }, [dictation.retry, dictation.toggle, input.controlId, showMessage]);
-    const deliveryRef = React.useRef(toggleAndInsert);
-    deliveryRef.current = toggleAndInsert;
-
     const invokeField = React.useCallback(async (
         operation: VoiceDictationOperation, key: string, account: ActiveServerAccountScopeLifetime, invocation: ActionExecutorContext,
     ): Promise<VoiceDictationActionResult> => {
         const { signal } = invocation;
         captureErrorRef.current = null;
         const unavailable = (code: Extract<VoiceDictationActionResult, { status: 'unavailable' }>['code']): VoiceDictationActionResult => ({ status: 'unavailable', code });
-        // A finished recording is written into its field even when that is hidden or left meanwhile.
+        // An admitted Finish can write into this field while it is hidden.
         const writable = () => account.isCurrent() && authorityRef.current.controlId === key
             && authorityRef.current.enabled && authorityRef.current.editable;
         const current = () => writable() && !signal?.aborted && authorityRef.current.presented;
@@ -162,9 +160,12 @@ export function useTextInputDictation(input: Readonly<{
         const cancel = () => { if (controller.getSnapshot().status !== 'transcribing') void controller.cancel(); };
         signal?.addEventListener('abort', cancel, { once: true });
         try {
-            const delivery = await deliveryRef.current(writable, retry, invocation);
-            if (!(operation === 'start' ? current() : writable()) || delivery.result.kind === 'cancelled') return unavailable('dictation_cancelled');
-            return { status: 'completed', dictationStatus: controller.getSnapshot().status, inserted: delivery.inserted };
+            const result = await (retry ? controller.retry(invocation) : controller.toggle(invocation, current));
+            if (!(operation === 'start' ? current() : writable()) || result.kind === 'cancelled') return unavailable('dictation_cancelled');
+            return {
+                status: 'completed', dictationStatus: controller.getSnapshot().status,
+                inserted: result.kind === 'completed' && Boolean(result.text),
+            };
         } catch (error) {
             captureErrorRef.current = error;
             if (error instanceof Error && error.message === 'mic_permission_denied') return unavailable('dictation_consent_required');

@@ -4,7 +4,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createMachineFixture, createPlainMachineRowFixture, createRootLayoutFeaturesResponse, pressTestInstanceAsync, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createPlainMachineRowFixture, createRootLayoutFeaturesResponse, pressTestInstanceAsync, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
@@ -162,13 +162,17 @@ describe('mounted field Dictation Actions', () => {
             }) });
 
         let transcriptionFails = true;
+        let spokenWords = dictatedWords;
+        let pendingTranscription: Promise<void> | undefined;
         machineRpc.mockImplementation(async ({ method }: { method: string }) => {
             if (method.endsWith('upload.init')) return { success: true, uploadId: 'dictation-upload', chunkSizeBytes: 65536 };
             if (method.endsWith('upload.chunk') || method.endsWith('upload.abort')) return { success: true };
             if (method.endsWith('upload.finalize')) return { success: true, uploadId: 'dictation-upload', path: '/tmp/dictation.webm', sizeBytes: blob.size, sha256: 'abc' };
             if (method.endsWith('stt.transcribe')) {
                 if (transcriptionFails) throw new Error('speech service unavailable');
-                return { ok: true, requestId: 'dictation-request', text: dictatedWords, language: 'en', modelPackId: null };
+                const text = spokenWords;
+                await pendingTranscription;
+                return { ok: true, requestId: 'dictation-request', text, language: 'en', modelPackId: null };
             }
             throw new Error(`Unexpected Dictation RPC: ${method}`);
         });
@@ -442,12 +446,13 @@ describe('mounted field Dictation Actions', () => {
         await act(async () => { await field.getCurrent().onPress(); });
         expect(voiceDictationController.getSnapshot()).toMatchObject({ sessionId: 'mounted-field', status: 'listening' });
         const stopsBeforeHide = recording.stops;
+        transcriptionFails = false;
         await act(async () => { field.getCurrent().setPresented(false); });
         await waitForHomeGovernance(() => {
             expect(voiceDictationController.getSnapshot()).toEqual({ sessionId: null, status: 'idle' });
             expect(recording.stops).toBe(stopsBeforeHide + 1);
         });
-        expect(words === `draft ${dictatedWords}`).toBe(true);
+        expect.soft(words === `draft ${dictatedWords} ${dictatedWords}`).toBe(true);
         await act(async () => { field.getCurrent().setEnabled(false); });
         expect(await execute('ui.current_context.read', {}, ui)).toMatchObject({ ok: true, result: { entity: pageEntity } });
         // Removing the production AppShell registration must disconnect the
@@ -467,10 +472,12 @@ describe('mounted field Dictation Actions', () => {
         const { router } = await import('expo-router');
         const { SETTINGS_ROUTES } = await import('@/components/settings/catalog/routes');
         let setInSetup!: React.Dispatch<React.SetStateAction<boolean>>;
-        let sessionWords = 'Session draft';
-        function SessionDictation() {
-            const dictation = useTextInputDictation({ controlId: 'session-reply', enabled: true,
-                presented: true, editable: true, transcriptionSessionId: 'words', onTranscription: text => { sessionWords += ` ${text}`; } });
+        let setDraft!: React.Dispatch<React.SetStateAction<'grove' | 'orchard' | 'birch'>>;
+        const drafts = { grove: 'Maple Grove', orchard: 'Maple Orchard', birch: 'Birch' };
+        function SessionDictation({ draft }: { draft: keyof typeof drafts }) {
+            const dictation = useTextInputDictation({ controlId: draft, enabled: true,
+                presented: true, editable: true, transcriptionSessionId: null,
+                onTranscription: text => { drafts[draft] += ` ${text}`; } });
             return <>
                 <AgentInputDictationButton status={dictation.status} onPress={dictation.onPress}
                     disabled={!dictation.available} cancelsListening={dictation.cancelsListening} />
@@ -480,7 +487,9 @@ describe('mounted field Dictation Actions', () => {
         function SessionRoute() {
             const [inSetup, setSetup] = React.useState(false);
             setInSetup = setSetup;
-            return inSetup ? null : <SessionDictation />;
+            const [draft, selectDraft] = React.useState<keyof typeof drafts>('grove');
+            setDraft = selectDraft;
+            return inSetup ? null : <SessionDictation key={draft} draft={draft} />;
         }
         const screen = await renderScreen(<SessionRoute />, { wrapper });
         const openSetup = async () => {
@@ -491,6 +500,62 @@ describe('mounted field Dictation Actions', () => {
             await screen.pressByTestIdAsync('agent-input-dictation-recovery-setup');
             expect(screen.findByTestId('agent-input-dictation')).toBeNull();
         };
+        const expectNoRecovery = () => {
+            expect(screen.findByTestId('agent-input-dictation-recovery-retry')).toBeNull();
+            expect(screen.findByTestId('agent-input-dictation-recovery-discard')).toBeNull();
+        };
+        const countTranscriptions = () => machineRpc.mock.calls.filter(([request]) => request.method.endsWith('stt.transcribe')).length;
+        for (const phase of ['listening', 'transcribing'] as const) {
+            const delayed = createDeferred<void>();
+            const beforeFinish = countTranscriptions();
+            const previousGrove = drafts.grove;
+            const previousOrchard = drafts.orchard;
+            const groveSpeech = `Grove words from ${phase}`;
+            const orchardSpeech = `Orchard words from ${phase}`;
+            spokenWords = groveSpeech;
+            pendingTranscription = delayed.promise;
+            try {
+                await screen.pressByTestIdAsync('agent-input-dictation');
+                expect(voiceDictationController.getSnapshot()).toMatchObject({ status: 'listening', sessionId: 'grove' });
+                const stopsBeforeSwitch = recording.stops;
+                if (phase === 'transcribing') {
+                    await act(async () => { screen.pressByTestId('agent-input-dictation'); });
+                    await waitForHomeGovernance(() => {
+                        expect(countTranscriptions()).toBe(beforeFinish + 1);
+                        expect(voiceDictationController.getSnapshot()).toMatchObject({ status: 'transcribing', sessionId: 'grove' });
+                    });
+                }
+                await act(async () => { setDraft('orchard'); });
+                expect(recording.stops).toBe(stopsBeforeSwitch + 1);
+                expectNoRecovery();
+                const startsBeforeOrchard = recording.starts;
+                await act(async () => { screen.pressByTestId('agent-input-dictation'); });
+                expect(recording.starts).toBe(startsBeforeOrchard);
+                expect(drafts).toMatchObject({ grove: previousGrove, orchard: previousOrchard });
+                await act(async () => { delayed.resolve(); });
+                await waitForHomeGovernance(() => {
+                    expect(voiceDictationController.getSnapshot()).toMatchObject({ status: 'listening', sessionId: 'orchard' });
+                });
+                spokenWords = orchardSpeech;
+                await screen.pressByTestIdAsync('agent-input-dictation');
+                expect(drafts.orchard).toBe(`${previousOrchard} ${orchardSpeech}`);
+                expect(countTranscriptions()).toBe(beforeFinish + 2);
+                await act(async () => { setDraft('grove'); });
+                expect(drafts.grove).toBe(`${previousGrove} ${groveSpeech}`);
+                expectNoRecovery();
+                await act(async () => { setDraft('orchard'); });
+                await act(async () => { setDraft('grove'); });
+                expect(drafts.grove).toBe(`${previousGrove} ${groveSpeech}`);
+                expect(countTranscriptions()).toBe(beforeFinish + 2);
+            } finally {
+                pendingTranscription = undefined;
+                delayed.resolve();
+            }
+        }
+        const groveBeforeRetry = drafts.grove;
+        spokenWords = dictatedWords;
+
+        transcriptionFails = true;
         await screen.pressByTestIdAsync('agent-input-dictation');
         expect(voiceDictationController.getSnapshot().status).toBe('listening');
         await screen.pressByTestIdAsync('agent-input-dictation');
@@ -502,7 +567,8 @@ describe('mounted field Dictation Actions', () => {
         await act(async () => { setInSetup(false); });
         expect(screen.findByTestId('agent-input-dictation-recovery-retry')).toBeTruthy();
         await screen.pressByTestIdAsync('agent-input-dictation-recovery-retry');
-        expect(sessionWords === `Session draft ${dictatedWords}`).toBe(true);
+        expect(drafts.grove === `${groveBeforeRetry} ${dictatedWords}`).toBe(true);
+        const groveAfterRetry = drafts.grove;
         expect(recording.starts).toBe(startsBeforeSetup);
         expect(screen.findByTestId('agent-input-dictation-recovery-retry')).toBeNull();
 
@@ -514,21 +580,36 @@ describe('mounted field Dictation Actions', () => {
                 actions: { 'ui.voice_global.dictation.finish': { disabledSurfaces: ['ui'] } } }) }); });
             await screen.pressByTestIdAsync('agent-input-dictation');
             expect(voiceDictationController.getSnapshot()).toEqual({ sessionId: null, status: 'idle' });
-            expect(sessionWords === `Session draft ${dictatedWords}`).toBe(true);
+            expect(drafts.grove === groveAfterRetry).toBe(true);
         } finally {
             await act(async () => { storage.getState().applySettingsLocal({ actionsSettingsV1: actionsBeforeCancel }); });
         }
 
+        await screen.pressByTestIdAsync('agent-input-dictation');
+        await act(async () => { setDraft('orchard'); });
+        await waitForHomeGovernance(() => {
+            expect(voiceDictationController.getSnapshot()).toEqual({ sessionId: null, status: 'idle' });
+        });
+        expect(drafts.grove === groveAfterRetry).toBe(true);
+
         transcriptionFails = true;
         await screen.pressByTestIdAsync('agent-input-dictation');
-        await screen.pressByTestIdAsync('agent-input-dictation');
+        await act(async () => { setDraft('birch'); });
+        await waitForHomeGovernance(() => {
+            expect(voiceDictationController.getSnapshot().failure).toMatchObject({ sessionId: 'orchard', canRetry: true });
+        });
+        // Keep the genuine STT failure and a different field's successful words across the same Account end.
+        await act(async () => { setDraft('orchard'); });
+        expect(screen.findByTestId('agent-input-dictation-recovery-retry')).toBeTruthy();
         await openSetup();
         const revoke = vi.spyOn(URL, 'revokeObjectURL');
         try {
             await act(async () => { retireActiveServerAccountScopeLifetime(); });
             await waitForHomeGovernance(() => { expect(revoke).toHaveBeenCalledWith('blob:dictation-action'); });
             expect(voiceDictationController.getSnapshot()).toEqual({ sessionId: null, status: 'idle' });
-            expect(sessionWords === `Session draft ${dictatedWords}`).toBe(true);
+            await act(async () => { setDraft('grove'); setInSetup(false); });
+            expect(drafts.grove === groveAfterRetry).toBe(true);
+            expectNoRecovery();
         } finally {
             revoke.mockRestore();
             await screen.unmount();
