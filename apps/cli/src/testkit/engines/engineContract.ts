@@ -824,9 +824,11 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
         .find(choice => choice.id === nativeChoice?.choiceId)?.decision;
       await conversation.answer('denied');
       expect(await denied).toBe('refused');
-      // Some vendors offer an abort in place of a tool-only denial.
+      // Some vendors offer an abort in place of a tool-only denial. In the Session it stops the turn;
+      // a background Run that ends without an answer after it counts as stopped.
       if (offeredDecision !== 'abort') await vendor.say('Then I leave it.');
-      await vendor.finishTurn();
+      if (offeredDecision === 'abort' && surface !== 'background Run') await waitFor(() => expect(vendor.stops).toBe(1));
+      else await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual(
         offeredDecision === 'abort' ? { ...COMPLETED, status: 'cancelled' } : COMPLETED,
       );
