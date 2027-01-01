@@ -220,8 +220,9 @@ const workflowRunProjectionSelect = {
     _count: { select: { workflowInvocations: { where: { lifecycle: "waiting_for_review" } } } },
 } satisfies Prisma.AutomationRunSelect;
 const workflowRunListSelect = {
-    ...workflowRunProjectionSelect,
+    // Read the large snapshot first so SQLite can reuse its overflow pages for later columns.
     workflowAcceptedSnapshotEnvelope: true,
+    ...workflowRunProjectionSelect,
     startedAt: true,
     detachedOwnerCurrentness: true,
 } satisfies Prisma.AutomationRunSelect;

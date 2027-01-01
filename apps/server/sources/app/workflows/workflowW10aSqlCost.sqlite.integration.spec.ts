@@ -1,16 +1,20 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as privacyKit from "privacy-kit";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol";
+import { sealWorkflowRunAcceptedEnvelopesV1 } from "@happier-dev/protocol/workflows";
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests, selectsField } from "@/testkit/observeSqliteRequests";
+import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { getWorkflowPublicationAudienceInTx } from "./workflowPublicationAudience";
 import { publishWorkflowRunMachineWakeInTx } from "./workflowRunMachineRouting";
 import { readWorkflowRunFrontierContinuationsInTx } from "./workflowRunFrontierContinuation";
 import { readWorkflowRunAttentionIndexInTx } from "./workflowRunAttention";
-import { listWorkflowRunInvocations } from "./workflowRunService";
+import { listWorkflowRunInvocations, listWorkflowRuns } from "./workflowRunService";
 
 function countTableSql(
     summary: Awaited<ReturnType<typeof captureSqlTelemetry>>["summary"],
@@ -107,6 +111,60 @@ describe("W10-A server Workflow SQL cost and portable-bind contracts (sqlite)", 
             includeManagedWakes: false,
         }));
         expect(chunked.accountIds).toContain(ownerId);
+    });
+
+    it.runIf(process.platform === "linux")("reads the accepted snapshot overflow pages once when listing answered reviews", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: "test", metadataVersion: 1 } });
+        const runId = randomUUID();
+        const now = new Date();
+        const snapshot = await materializeWorkflowAcceptedSnapshotFixture({
+            definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: "wait", id: "answer",
+                document: { text: "Answer ".repeat(1_000_000), references: [], attachments: [] }, result: { kind: "text" } }] },
+            context: { source: { kind: "inline" }, inputs: {}, machineId: machine.id, executionTarget: { kind: "session" },
+                workspaceTarget: { project: { machineId: machine.id, directory: "/repo", checkoutRootPath: "/repo" } },
+                origin: { kind: "direct" }, authorization: { principal: { kind: "host" } } },
+        });
+        const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({
+            mode: "plain", accountId: owner.id, runId, acceptedSnapshot: snapshot,
+        });
+        await db.automationRun.create({ data: {
+            id: runId, accountId: owner.id, originKind: "direct", causeKind: null, state: "succeeded", scheduledAt: now, dueAt: now,
+            workflowCustodyState: "settled", workflowAcceptedSnapshotEnvelope: acceptedEnvelope, workflowDisplaySummaryEnvelope: displayEnvelope,
+        } });
+        await db.automationRunAssignment.create({ data: { runId, machineId: machine.id, priority: 0 } });
+
+        // rchar counts bytes returned by read syscalls even when the OS has cached the file.
+        const readCharacters = () => {
+            const match = /^rchar:\s+(\d+)$/m.exec(readFileSync("/proc/self/io", "utf8"));
+            if (!match) throw new Error("Missing Linux read byte count");
+            return Number(match[1]);
+        };
+        let start = 0;
+        const statementBytes: number[] = [];
+        const stop = observeSqliteRequests({
+            before(request) {
+                if (request.model === "AutomationRun" && request.action === "findMany" && selectsField(request, "workflowAcceptedSnapshotEnvelope")) {
+                    start = readCharacters();
+                }
+            },
+            after(request) {
+                if (request.model === "AutomationRun" && request.action === "findMany" && selectsField(request, "workflowAcceptedSnapshotEnvelope")) {
+                    statementBytes.push(readCharacters() - start);
+                }
+            },
+        });
+        try {
+            const payloadBytes = Buffer.byteLength(acceptedEnvelope);
+            const page = await listWorkflowRuns({ accountId: owner.id, limit: 1, includeAnsweredReviews: true, pageByteLimit: payloadBytes * 2 });
+            expect(page.runs.map(run => run.id)).toEqual([runId]);
+            expect(page.acceptedEnvelopesByRunId?.[runId] === acceptedEnvelope).toBe(true);
+            expect(statementBytes).toHaveLength(1);
+            expect(statementBytes[0]).toBeGreaterThanOrEqual(payloadBytes);
+            expect(statementBytes[0]).toBeLessThan(payloadBytes * 1.5);
+        } finally {
+            stop();
+        }
     });
 
     it("issues 0 Machine SQL queries in publishWorkflowRunMachineWakeInTx when a Run has no assignments", async () => {
