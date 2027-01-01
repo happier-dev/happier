@@ -332,6 +332,7 @@
   "plugins.social.state.failed": "未能發出",
   "plugins.social.state.failed.reason": "開啟以查看下一步該怎麼做",
   "plugins.social.detail.failed.reason": "選擇「立即發佈」重試，或取消這則貼文。",
+  "plugins.social.detail.failed.accessReplaced": "為這則貼文核准的存取權已被取代或移除，因此沒有傳送任何內容。選擇「重新排程…」，用該帳號目前的存取權傳送。",
   "plugins.social.settings.cap.unlimited": "無長度限制",
   "plugins.social.settings.cap.length": "最多 {count} 個字元",
   "plugins.social.settings.cap.threads": "多則貼文串文",

@@ -332,6 +332,7 @@
   "plugins.social.state.failed": "Non envoyée",
   "plugins.social.state.failed.reason": "Ouvre-la pour voir quoi faire ensuite",
   "plugins.social.detail.failed.reason": "Choisissez « Publier maintenant » pour réessayer ou utilisez « Annuler la publication ».",
+  "plugins.social.detail.failed.accessReplaced": "L’accès approuvé pour cette publication a été remplacé ou retiré : rien n’a été envoyé. Choisissez « Reprogrammer… » pour l’envoyer avec l’accès actuel du compte.",
   "plugins.social.settings.cap.unlimited": "Pas de limite de longueur",
   "plugins.social.settings.cap.length": "Jusqu’à {count} caractères",
   "plugins.social.settings.cap.threads": "Fils de plusieurs publications",

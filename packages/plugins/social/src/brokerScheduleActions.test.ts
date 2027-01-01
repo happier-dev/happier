@@ -155,6 +155,43 @@ it('replaces the approval on a time-only edit and stops only after the current s
     expect(fixture.isEnabled()).toBe(false);
 });
 
+it.each(['broker_credential_replaced', 'broker_credential_withdrawn'] as const)(
+    'schedules a failed post with the current profile after %s',
+    async code => {
+        const fixture = harness();
+        const context = fixture.context(1000);
+        const original = { permissionId: 'original-permission', permissionDigest: 'original-digest' };
+        const replacement = { permissionId: 'current-permission', permissionDigest: 'current-digest' };
+        const stop = { t: 'plain' as const, v: null };
+        let currentProfile = 'original-profile';
+        const review = vi.fn(async () => ({
+            brokerId: 'broker-1', permission: currentProfile === 'original-profile' ? original : replacement,
+            stop, entryDigests: [currentProfile],
+        }));
+        const press = { ...context, services: { ...context.services,
+            actions: { ...context.services.actions, cloudSocialSchedule: { review, withdraw: vi.fn() } },
+        } };
+        const { scheduledPostId } = await actions[SOCIAL_ACTIONS.schedule].run({
+            account, project, siteId: 'site-1', parts: [{ text: 'Approved copy' }], scheduledAt: 2000,
+        }, press);
+        const saved = fixture.cloudPosts.get(scheduledPostId)!;
+        fixture.cloudPosts.set(scheduledPostId, { ...saved, value: { ...saved.value, outcome: { status: 'failed', code } } });
+        currentProfile = 'current-profile';
+        review.mockClear();
+
+        await expect(actions[SOCIAL_ACTIONS.scheduledUpdate].run({
+            scheduledPostId, account, scheduledAt: 3000,
+        }, press)).resolves.toMatchObject({ scheduledAt: 3000 });
+        expect(review).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            replaces: original, targets: [{ account, parts: [{ text: 'Approved copy' }] }],
+        }));
+        expect(selectedScheduledDraft(fixture.cloudPosts.get(scheduledPostId)!.value, 1)).toMatchObject({
+            brokerPublication: { entryDigest: 'current-profile', permission: replacement },
+        });
+        expect(fixture.cloudPosts.get(scheduledPostId)?.value.outcome).toBeNull();
+    },
+);
+
 it.each(['plugin_collection_conflict', 'outcome_unknown'] as const)(
     'ends the predecessor only once the Home has accepted the edit (%s)',
     async code => {
@@ -427,6 +464,56 @@ it('stages a group without its stopped member and reuses the replacement when a 
     expect(fixture.active()).toMatchObject({
         triggerRevision: 2, cloudGrowth: { scheduledPostId: second, additionalScheduledPostIds: [third] },
     });
+});
+
+it.each([false, true])('finishes staging the same approved group after an interrupted edit (reverse: %s)', async reverse => {
+    const fixture = harness();
+    const context = fixture.context(1000);
+    const bob = { ...account, accountId: 'bob' };
+    const accounts = reverse ? [bob, account] : [account, bob];
+    let enrollments = 0;
+    const review = vi.fn(async () => {
+        enrollments += 1;
+        return { brokerId: 'broker-1',
+            permission: { permissionId: 'permission-' + enrollments, permissionDigest: 'digest-' + enrollments },
+            stop: { t: 'plain' as const, v: null }, entryDigests: accounts.map(member => member.accountId) };
+    });
+    const withdraw = vi.fn(async () => {});
+    let stopSecondWrite = false;
+    const execute = vi.fn(async (...args: Parameters<typeof fixture.execute>) => {
+        const [id, , options] = args;
+        const row = options?.cloudSocialPost?.value as SavedPostValue | undefined;
+        if (stopSecondWrite && id === 'growth.social.post.put' && row?.account.accountId === 'bob') {
+            stopSecondWrite = false;
+            throw new PluginError({ code: 'outcome_unknown' });
+        }
+        return fixture.execute(...args);
+    });
+    const press = { ...context, services: { ...context.services,
+        actions: { execute, cloudSocialSchedule: { review, withdraw } },
+    } };
+    const scheduled = await actions[SOCIAL_ACTIONS.schedule].run({
+        project, siteId: 'site-1', scheduledAt: 2000,
+        targets: accounts.map(account => ({ account, parts: [{ text: 'Original' }] })),
+    }, press);
+    if (!('targets' in scheduled)) throw new Error('Expected the group schedule');
+    const scheduledPostId = scheduled.targets[reverse ? 1 : 0]!.outcome.scheduledPostId!;
+    const edit = { scheduledPostId, scheduledAt: 3000, parts: [{ text: 'Approved edit' }] };
+    stopSecondWrite = true;
+    await expect(actions[SOCIAL_ACTIONS.scheduledUpdate].run(edit, press)).rejects.toMatchObject({ code: 'outcome_unknown' });
+    expect(fixture.active().triggerRevision).toBe(0);
+    expect(withdraw).not.toHaveBeenCalled();
+    await expect(actions[SOCIAL_ACTIONS.scheduledUpdate].run({ ...edit, parts: [{ text: 'Different copy' }] }, press))
+        .rejects.toMatchObject({ code: 'scheduled_post_revision_conflict' });
+    expect(review).toHaveBeenCalledTimes(2);
+    expect(fixture.active().triggerRevision).toBe(0);
+    await expect(actions[SOCIAL_ACTIONS.scheduledUpdate].run(edit, press)).resolves.toMatchObject({ scheduledAt: 3000 });
+    expect(fixture.active().triggerRevision).toBe(1);
+    const drafts = scheduled.targets.map(target =>
+        selectedScheduledDraft(fixture.cloudPosts.get(target.outcome.scheduledPostId!)!.value, 1));
+    expect(drafts.map(draft => draft?.parts[0]?.text)).toEqual(reverse ? ['Original', 'Approved edit'] : ['Approved edit', 'Original']);
+    expect(drafts[0]?.brokerPublication?.permission).toEqual(drafts[1]?.brokerPublication?.permission);
+    expect(withdraw).toHaveBeenCalledTimes(1);
 });
 
 it.each([SOCIAL_ACTIONS.schedule, SOCIAL_ACTIONS.scheduledUpdate, SOCIAL_ACTIONS.publish])(

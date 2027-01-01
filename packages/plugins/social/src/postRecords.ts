@@ -104,6 +104,13 @@ export function recordedPosts(outcome: Record<string, unknown>): readonly Post[]
     return outcome.posts === undefined ? [] : postRefs.parse(outcome.posts);
 }
 
+export function isReschedulableBrokerCredentialFailure(outcome: unknown): boolean {
+    const failure = asObject(outcome);
+    return failure.status === 'failed'
+        && (failure.code === 'broker_credential_withdrawn' || failure.code === 'broker_credential_replaced')
+        && recordedPosts(failure).length === 0;
+}
+
 export const scheduledPosts = defineAccountCollection({
     id: 'scheduled-posts', schemaVersion: 3, readableSchemaVersions: [1, 2, 3],
     rowIdField: 'id', identityFields: ['id'], serverReadable: ['id'], indexes: [],

@@ -431,6 +431,26 @@ describe('Social native surfaces', () => {
     expect(await page.getByRole('button', { name: 'Post now' })).toBeDefined();
   });
 
+  it('offers a new time after the approved access was replaced', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const saved = { id: 'replaced-access', account: nativeAccount, scheduledAt: NOW,
+      parts: [{ text: 'Release approved with earlier access' }], automation: null,
+      outcome: { status: 'failed', code: 'broker_credential_replaced' } };
+    const page = await mountNative(surface, {
+      executeAction: ({ action }) => {
+        if (action === 'action.spec.get') throw new Error('unknown_action');
+        if (action === 'connectedServices.accounts.list') return nativeAccounts;
+        if (typeof action === 'object' && action.localId === 'account-info/list') return null;
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.scheduledList) return { items: [saved], nextCursor: null };
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.draftsList) return { items: [] };
+        throw new Error('Unexpected Social Posts Action');
+      },
+    });
+    await page.press(await buttonNamed(page, 'Release approved with earlier access'));
+    expect(byTestId('social.detail.reschedule')).toBeTruthy();
+    expect(byTestId('social.post.detail.replaced-access')?.textContent).toContain('so nothing was sent. Choose Reschedule');
+  });
+
   it('shows an unconfirmed claim without offering a second send', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const calls: Called = [];

@@ -332,6 +332,7 @@
   "plugins.social.state.failed": "未能发出",
   "plugins.social.state.failed.reason": "打开查看下一步该怎么做",
   "plugins.social.detail.failed.reason": "选择「立即发布」重试，或取消这条帖子。",
+  "plugins.social.detail.failed.accessReplaced": "为这条帖子批准的访问权限已被替换或移除，因此没有发送任何内容。选择「重新安排时间…」，用该账号当前的访问权限发送。",
   "plugins.social.settings.cap.unlimited": "无长度限制",
   "plugins.social.settings.cap.length": "最多 {count} 个字符",
   "plugins.social.settings.cap.threads": "多条帖子的串帖",

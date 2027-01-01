@@ -332,6 +332,7 @@
   "plugins.social.state.failed": "No ha sortit",
   "plugins.social.state.failed.reason": "Obre-la per veure què cal fer ara",
   "plugins.social.detail.failed.reason": "Tria Publica ara per tornar-ho a provar o cancel·la la publicació.",
+  "plugins.social.detail.failed.accessReplaced": "L’accés aprovat per a aquesta publicació s’ha substituït o retirat, així que no s’ha enviat res. Tria Reprograma… per enviar-la amb l’accés actual del compte.",
   "plugins.social.settings.cap.unlimited": "Sense límit de longitud",
   "plugins.social.settings.cap.length": "Fins a {count} caràcters",
   "plugins.social.settings.cap.threads": "Fils de diverses publicacions",

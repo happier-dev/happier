@@ -313,7 +313,10 @@ export function QueuedPostDetail(
   const attentionReason = post.attention?.kind === 'failed'
     ? [
         ...(post.attention.code === 'provider_rejected' ? [rejectedWords(t, post.account)] : []),
-        t('plugins.social.detail.failed.reason', 'Choose Post now to try again, or cancel the post.'),
+        reschedulable ? t(
+          'plugins.social.detail.failed.accessReplaced',
+          'The access approved for this post was replaced or removed, so nothing was sent. Choose Reschedule\u2026 to send it with the account\u2019s current access.',
+        ) : t('plugins.social.detail.failed.reason', 'Choose Post now to try again, or cancel the post.'),
       ].join(' ')
     : attention?.reason;
   const preview = published ? (

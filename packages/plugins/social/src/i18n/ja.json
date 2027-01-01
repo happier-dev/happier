@@ -332,6 +332,7 @@
   "plugins.social.state.failed": "公開されませんでした",
   "plugins.social.state.failed.reason": "開いて次の対応を確認してください",
   "plugins.social.detail.failed.reason": "「今すぐ投稿」で再試行するか、「投稿をキャンセル」を選んでください。",
+  "plugins.social.detail.failed.accessReplaced": "この投稿に承認されたアクセス権が変更または削除されたため、何も送信されていません。「再スケジュール…」を選ぶと、アカウントの現在のアクセス権で送信できます。",
   "plugins.social.settings.cap.unlimited": "文字数制限なし",
   "plugins.social.settings.cap.length": "最大 {count} 文字",
   "plugins.social.settings.cap.threads": "複数投稿のスレッド",

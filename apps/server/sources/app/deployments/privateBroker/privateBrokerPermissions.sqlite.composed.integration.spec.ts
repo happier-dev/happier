@@ -1740,12 +1740,14 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                 expect(await runPinned([publishedSiblingId], pressSibling.press)).toMatchObject([{ status: 'published' }]);
                 const siblingHistory = await store.readScheduledSocialPost(publishedSiblingId);
                 expect(siblingHistory?.value.outcome).toMatchObject({ status: 'published', brokerOperationId: expect.any(String) });
-                xProfileId = 'different-provider-user';
-                try {
-                    await connect('connected-x-two', connected.entryDigest);
-                } finally {
-                    xProfileId = 'fixture-user';
-                }
+                const replacementProfile = await (async () => {
+                    xProfileId = 'different-provider-user';
+                    try {
+                        return await connect('connected-x-two', connected.entryDigest);
+                    } finally {
+                        xProfileId = 'fixture-user';
+                    }
+                })();
                 const beforeReplacedDue = sends.length;
                 await expect(runPinned([replacedPostId, publishedSiblingId])).resolves
                     .toMatchObject([{ status: 'failed', code: 'broker_credential_replaced' }, { status: 'failed' }]);
@@ -1753,6 +1755,15 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                     .toMatchObject({ status: 'failed', code: 'broker_credential_replaced' });
                 expect(await store.readScheduledSocialPost(publishedSiblingId)).toEqual(siblingHistory);
                 expect(sends).toHaveLength(beforeReplacedDue);
+                expect(replacementProfile.entryDigest).not.toBe(connected.entryDigest);
+                const renewed = await enrollment({
+                    replaces: scheduledWithOldProfile.ref, triggerRevision: 1, slot: scheduledFor + 15_000,
+                    entryDigests: [replacementProfile.entryDigest],
+                    draft: { targets: [{ ...reconnectInput.targets[0]!, entryDigest: replacementProfile.entryDigest }] },
+                });
+                expect(renewed.body.permission.entries).toEqual([{ entryDigest: replacementProfile.entryDigest }]);
+                const acceptedRenewal = await fromHome(HOME_BROKER_PERMISSIONS_PATH_V1, renewed.body);
+                expect(acceptedRenewal.statusCode, acceptedRenewal.body).toBe(201);
             } finally {
                 transport.mockRestore();
                 await mediaApi.close();

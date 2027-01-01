@@ -332,6 +332,7 @@
   "plugins.social.state.failed": "Nie został opublikowany",
   "plugins.social.state.failed.reason": "Otwórz go, aby zobaczyć, co dalej",
   "plugins.social.detail.failed.reason": "Wybierz „Opublikuj teraz”, aby spróbować ponownie, lub anuluj post.",
+  "plugins.social.detail.failed.accessReplaced": "Dostęp zatwierdzony dla tego posta został zastąpiony lub usunięty, więc nic nie wysłano. Wybierz „Zmień termin…”, aby wysłać go z obecnym dostępem konta.",
   "plugins.social.settings.cap.unlimited": "Bez limitu długości",
   "plugins.social.settings.cap.length": "Do {count} znaków",
   "plugins.social.settings.cap.threads": "Wątki z wielu postów",

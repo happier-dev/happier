@@ -344,6 +344,7 @@
   "plugins.social.state.failed": "Didn’t go out",
   "plugins.social.state.failed.reason": "Open it to see what to do next",
   "plugins.social.detail.failed.reason": "Choose Post now to try again, or cancel the post.",
+  "plugins.social.detail.failed.accessReplaced": "The access approved for this post was replaced or removed, so nothing was sent. Choose Reschedule… to send it with the account’s current access.",
   "plugins.social.settings.cap.unlimited": "No length limit",
   "plugins.social.settings.cap.length": "Up to {count} characters",
   "plugins.social.settings.cap.threads": "Multi-post threads",

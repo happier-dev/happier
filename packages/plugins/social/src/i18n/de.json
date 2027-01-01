@@ -332,6 +332,7 @@
   "plugins.social.state.failed": "Nicht rausgegangen",
   "plugins.social.state.failed.reason": "Öffne ihn, um zu sehen, wie es weitergeht",
   "plugins.social.detail.failed.reason": "Wähle „Jetzt posten“, um es erneut zu versuchen, oder wähle „Post abbrechen“.",
+  "plugins.social.detail.failed.accessReplaced": "Der für diesen Beitrag freigegebene Zugang wurde ersetzt oder entfernt, deshalb wurde nichts gesendet. Wähle „Neu planen…“, um ihn mit dem aktuellen Zugang des Kontos zu senden.",
   "plugins.social.settings.cap.unlimited": "Keine Längenbegrenzung",
   "plugins.social.settings.cap.length": "Bis zu {count} Zeichen",
   "plugins.social.settings.cap.threads": "Threads aus mehreren Posts",

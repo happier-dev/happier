@@ -332,6 +332,7 @@
   "plugins.social.state.failed": "No salió",
   "plugins.social.state.failed.reason": "Ábrela para ver qué hacer a continuación",
   "plugins.social.detail.failed.reason": "Elige Publicar ahora para volver a intentarlo o cancela la publicación.",
+  "plugins.social.detail.failed.accessReplaced": "El acceso aprobado para esta publicación se sustituyó o se retiró, así que no se envió nada. Elige Reprogramar… para enviarla con el acceso actual de la cuenta.",
   "plugins.social.settings.cap.unlimited": "Sin límite de longitud",
   "plugins.social.settings.cap.length": "Hasta {count} caracteres",
   "plugins.social.settings.cap.threads": "Hilos de varias publicaciones",

@@ -332,6 +332,7 @@
   "plugins.social.state.failed": "Не вышла",
   "plugins.social.state.failed.reason": "Откройте её, чтобы узнать, что делать дальше",
   "plugins.social.detail.failed.reason": "Выберите «Опубликовать сейчас», чтобы повторить попытку, или отмените публикацию.",
+  "plugins.social.detail.failed.accessReplaced": "Доступ, одобренный для этой публикации, заменён или удалён, поэтому ничего не отправлено. Выберите «Перенести…», чтобы отправить её с текущим доступом аккаунта.",
   "plugins.social.settings.cap.unlimited": "Без ограничения длины",
   "plugins.social.settings.cap.length": "До {count} символов",
   "plugins.social.settings.cap.threads": "Цепочки из нескольких публикаций",

@@ -19,7 +19,7 @@ import {
 } from './posts/SocialComposer.js';
 import { PublishedReplies } from './posts/PublishedReplies.js';
 import { SOCIAL_POSTS_TABS, SocialPostsPage, type SocialPostsTab } from './posts/SocialPostsPage.js';
-import { recordedPublicationTime, scheduledCopyUpdateReceipt, type StoredAttachment } from '../postRecords.js';
+import { isReschedulableBrokerCredentialFailure, recordedPublicationTime, scheduledCopyUpdateReceipt, type StoredAttachment } from '../postRecords.js';
 import {
   DESIGN_HOME_SURFACE, GROWTH_SURFACE, automationProject, projectSocialReadRecovery, providerOperand, readPublishedReplies, readRepliesInbox, readSeoSites, scheduledRowOperand, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialDrafts, useSocialRead,
   type HistoryRow, type RepliesInboxPage,
@@ -285,7 +285,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     const automationId = row.automation?.automationId;
     if (!automationId) return [row];
     return rows.filter(sibling => sibling.automation?.automationId === automationId &&
-      (sibling.id === row.id || sibling.outcome === null));
+      (sibling.id === row.id || sibling.outcome === null || isReschedulableBrokerCredentialFailure(sibling.outcome)));
   }
 
   const rowsById = useMemo(() => new Map(rows.map(row => [row.id, row])), [rows]);

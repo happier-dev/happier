@@ -332,6 +332,7 @@
   "plugins.social.state.failed": "Non pubblicato",
   "plugins.social.state.failed.reason": "Aprilo per vedere cosa fare dopo",
   "plugins.social.detail.failed.reason": "Scegli Pubblica ora per riprovare oppure annulla il post.",
+  "plugins.social.detail.failed.accessReplaced": "L’accesso approvato per questo post è stato sostituito o rimosso, quindi non è stato inviato nulla. Scegli Ripianifica… per inviarlo con l’accesso attuale dell’account.",
   "plugins.social.settings.cap.unlimited": "Nessun limite di lunghezza",
   "plugins.social.settings.cap.length": "Fino a {count} caratteri",
   "plugins.social.settings.cap.threads": "Thread con più post",

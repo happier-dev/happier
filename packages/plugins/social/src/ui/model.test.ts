@@ -9,6 +9,7 @@ import {
 } from './fixtures.testSupport.js';
 import {
   applySocialConditionEdit,
+  canRescheduleSocialPost,
   countUnansweredReplies,
   describeSocialWhen,
   projectSocialCalendar,
@@ -37,6 +38,21 @@ const queue = projectSocialQueue({
 });
 
 describe('the Social queue', () => {
+  it.each([
+    ['broker_credential_replaced', true],
+    ['broker_credential_withdrawn', true],
+    ['provider_refused', false],
+  ] as const)('offers a new schedule for eligible profile failures (%s)', (code, eligible) => {
+    const [post] = projectSocialQueue({
+      accounts: ACCOUNTS, now: NOW, timeZone: ZONE,
+      posts: [{
+        ...SCHEDULED[1]!, occurrence: undefined, automationEnabled: false,
+        outcome: { status: 'failed', code },
+      }],
+    });
+    expect(canRescheduleSocialPost(post!)).toBe(eligible);
+  });
+
   it('uses the exact missing file from a persisted outcome while Automation state catches up', () => {
     const [post] = projectSocialQueue({
       accounts: ACCOUNTS, now: NOW, timeZone: ZONE,

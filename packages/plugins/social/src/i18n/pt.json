@@ -332,6 +332,7 @@
   "plugins.social.state.failed": "Não foi ao ar",
   "plugins.social.state.failed.reason": "Abra para ver o que fazer em seguida",
   "plugins.social.detail.failed.reason": "Escolha Publicar agora para tentar novamente ou cancele a publicação.",
+  "plugins.social.detail.failed.accessReplaced": "O acesso aprovado para esta publicação foi substituído ou removido, então nada foi enviado. Escolha Reagendar… para enviá-la com o acesso atual da conta.",
   "plugins.social.settings.cap.unlimited": "Sem limite de tamanho",
   "plugins.social.settings.cap.length": "Até {count} caracteres",
   "plugins.social.settings.cap.threads": "Threads com várias publicações",
