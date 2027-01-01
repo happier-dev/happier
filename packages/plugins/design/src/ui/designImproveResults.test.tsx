@@ -360,6 +360,10 @@ it('builds the selected round when an earlier preview finishes first', async () 
     chosen = latest;
     await act(async () => panel.button('Build this')!.click());
     for (const preview of waiting.values()) await act(async () => preview.resolve());
+    // The latest version wasn't shown yet when Build was pressed, so the person sees it first.
+    expect(panel.onImplement).not.toHaveBeenCalled();
+    expect(panel.element.textContent).toContain('This design changed since you reviewed it');
+    await act(async () => panel.button('Build this')!.click());
     expect(panel.onImplement).toHaveBeenCalledOnce();
     expect(panel.onImplement.mock.calls[0]![0]).toMatchObject({ ref: { revision: latest }, round: { runId, round: 2 } });
     expect(panel.onImplement.mock.calls[0]![0].opened.work.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Latest edit' });
