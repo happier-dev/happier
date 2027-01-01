@@ -390,7 +390,8 @@ export type ReviewTryItMomentV1 = Readonly<{
   recording: ReviewTryItRecordingV1;
   startMs: number;
   atMs: number;
-  stillAtMs: number;
+  /** Where the step's picture is; null when its deciding check wasn't recorded, so no other moment stands in for what it said. */
+  stillAtMs: number | null;
 }>;
 
 /** The latest retained chapter for the original Browser or other recorded target. */
@@ -399,7 +400,7 @@ export function readReviewTryItMomentV1(report: ReviewTryItReportV1, step: Revie
     const recording = report.recordings.find(item => item.recordingId === moment.recordingId && item.targetId === step.targetId);
     const chapter = recording?.mediaRef && recording.chapters.find(item => item.chapterId === moment.chapterId);
     if (recording && chapter) return { recording, startMs: chapter.startOffsetMs, atMs: chapter.endOffsetMs,
-      stillAtMs: readBrowserRecordingChapterStillOffsetMsV1(chapter) };
+      stillAtMs: step.verification === 'checked' && chapter.actionKind !== 'check' ? null : readBrowserRecordingChapterStillOffsetMsV1(chapter) };
   }
   return null;
 }

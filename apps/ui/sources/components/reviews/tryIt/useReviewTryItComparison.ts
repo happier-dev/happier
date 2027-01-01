@@ -141,7 +141,7 @@ export function useTryItBeforeAfter(input: Readonly<{
       : missing ? { kind: 'without' as const, state: missing.going ? 'loading' as const : 'empty' as const, words: missing.words }
       : failure ? { kind: 'without' as const, state: 'error' as const, words: failure, onRetry: retry }
       : read ? { kind: 'without' as const, state: 'empty' as const, words: t('reviewWalkthrough.detail.tryIt.compare.notRepeated') } : LOADING,
-    after: moment ? side(afterStill, media) : { kind: 'without' as const, state: 'empty' as const, words: t('reviewWalkthrough.detail.tryIt.compare.noPicture') },
+    after: moment && moment.stillAtMs !== null ? side(afterStill, media) : { kind: 'without' as const, state: 'empty' as const, words: t('reviewWalkthrough.detail.tryIt.compare.noPicture') },
     beforeInput: stillInput(beforeStill),
     afterInput: stillInput(afterStill),
     /** What the step's own check found in the app before the change. */

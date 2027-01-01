@@ -84,6 +84,7 @@ export async function readReviewBeforeAfterRunV1(
   const reached = report.steps.flatMap<{
     address: ReturnType<typeof normalizeReviewTryItStepAddressV1>;
     requestIds: string[];
+    decidedBy?: string | null;
     reason?: ReviewBeforeAfterUnavailableV1['reason'];
     beforeCheck?: ReviewBeforeAfterReadV1['steps'][number]['beforeCheck'];
   }>(step => {
@@ -120,12 +121,10 @@ export async function readReviewBeforeAfterRunV1(
       // The first unmet check decides. While all checks are met, keep the latest one.
       if (deciding?.check.met !== false) deciding = { check, withheld: action.withheldOperand !== undefined, requestId };
     }
-    // The picture is the last request's: the one the deciding check looked at.
-    const decidedBy = deciding?.requestId;
-    if (decidedBy !== undefined) requestIds.push(...requestIds.splice(requestIds.indexOf(decidedBy), 1));
-    if (!deciding || protectedCheck || deciding.withheld) return [{ address, requestIds, reason }];
+    const replay = { address, requestIds, reason, ...(deciding ? { decidedBy: deciding.requestId ?? null } : {}) };
+    if (!deciding || protectedCheck || deciding.withheld) return [replay];
     const { met, observed } = deciding.check;
-    return [{ address, requestIds, reason, beforeCheck: { met, observed } }];
+    return [{ ...replay, beforeCheck: { met, observed } }];
   });
   return { ok: true, result: projectReviewBeforeAfterV1(report, {
     base, invocationId, film, reached, ...(setupFailure ? { setupFailure: WORKFLOW_NOT_SET_UP } : {}),

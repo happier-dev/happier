@@ -137,17 +137,19 @@ export function joinReviewTryItReport(input: Readonly<{
     const stepActions = unmet ? actions.filter(action => !met.some(entry => entry.action === action)) : actions;
     const reason = [step.reason, check?.kind ? check.reason : undefined, ...(missing.length ? [`Browser evidence unavailable for request IDs: ${missing.join(', ')}.`] : [])]
       .filter(Boolean).join(' ');
-    // The step is shown by its last moment: the one in which the deciding check looked at the page.
-    const decidedAt = deciding?.timelineEntryId;
-    const shownIds = decidedAt === undefined ? timelineEntryIds : [...timelineEntryIds.filter(id => id !== decidedAt), decidedAt];
-    const moments = (recordingsByTarget.get(address.targetId) ?? []).flatMap(({ recordingId, chapters }) =>
-      shownIds.flatMap(chapterId => {
-        if (!chapters.get(chapterId)) return [];
+    // The step is shown by its last moment: the one in which the deciding check looked at the page. Without it no other check stands there.
+    const films = recordingsByTarget.get(address.targetId) ?? [];
+    const isDeciding = (id: string) => id === deciding?.timelineEntryId;
+    const decidedOnFilm = !deciding || films.some(({ chapters }) => [...chapters].some(([id, chapter]) => chapter && isDeciding(id)));
+    const otherChecks = new Set(decidedOnFilm ? [] : checks.map(entry => entry.timelineEntryId));
+    const moments = [false, true].flatMap(decides => films.flatMap(({ recordingId, chapters }) =>
+      timelineEntryIds.flatMap(chapterId => {
+        if (!chapters.get(chapterId) || isDeciding(chapterId) !== decides || otherChecks.has(chapterId)) return [];
         const linked = linkedChapters.get(recordingId) ?? new Set<string>();
         linked.add(chapterId);
         linkedChapters.set(recordingId, linked);
         return [{ recordingId, chapterId }];
-      }));
+      })));
     const protectedCheck = actions.some(action => action.actionId === BROWSER_AUTOMATION_CHECK_ACTION_ID_V1
       && action.withheldOperand?.protection === 'protected');
     const expected = protectedCheck ? undefined : check?.expected ?? step.expected ?? check?.kind;

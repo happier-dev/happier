@@ -226,7 +226,8 @@ describe('capturing a comparison Run', () => {
     expect(capture.readReviewComparisonOmissionV1(captured?.inputs, source.steps[1])).toBeUndefined();
   });
 
-  it.each([false, true])('reads the deciding Browser checks from Workflow history, and shows them where a film was kept (%s)', async filmed => {
+  it.each(['absent', 'complete', 'missing check', 'duplicate check'] as const)(
+    'reads the deciding Browser checks from Workflow history with a %s film', async filmCase => {
     const check = {
       ...stored(request('check', { locator: '#name', expect: { kind: 'text', match: 'equals', value: 'Head text' } })),
       actionId: BROWSER_AUTOMATION_CHECK_ACTION_ID_V1,
@@ -323,9 +324,13 @@ describe('capturing a comparison Run', () => {
               frontier: { nextBlockOrdinal: 1, paused: false } },
           } };
         case 'workflow.run.invocations.get':
-          // One moment per request, in order: what was pictured last is not what decided.
-          return { ok: true, result: { invocation: root, ...(filmed ? { film: { status: 'kept', download,
-            chapters: details.map((_, index) => filmChapter(`moment-${index + 1}`, `action-${index + 1}`, 10 * (index + 1))) } } : {}) } };
+          // Only the check that observed "All invoice statuses" is missing or ambiguous.
+          const chapters = details.map((_, index) => filmChapter(`moment-${index + 1}`, `action-${index + 1}`, 10 * (index + 1)));
+          if (filmCase === 'missing check') chapters.splice(1, 1);
+          if (filmCase === 'duplicate check') chapters.push(filmChapter('duplicate-check', 'action-2', 120));
+          return { ok: true, result: { invocation: root, ...(filmCase !== 'absent' ? {
+            film: { status: 'kept', download, chapters },
+          } : {}) } };
         case 'workflow.run.invocations.list':
           expect(input).toMatchObject({ runId: base.run.id, includeContent: true });
           return { ok: true, result: { invocations: details.map(detail => detail.index), invocationDetails: details, parentRevision: 0 } };
@@ -335,8 +340,12 @@ describe('capturing a comparison Run', () => {
     });
     if (!opened.ok) throw new Error(opened.error);
     const result = ReviewBeforeAfterReadV1Schema.parse(opened.result);
-    if (filmed) expect(result.steps.slice(0, 2).map(value => value.before)).toMatchObject([{ atMs: 20 }, { atMs: 30 }]);
+    if (filmCase === 'complete') expect(result.steps[0]?.before).toMatchObject({ atMs: 20 });
     else expect(result.steps[0]?.before).toEqual({ kind: 'unavailable', reason: 'capture_unavailable' });
+    if (filmCase !== 'absent') {
+      expect(result.steps[1]?.before).toMatchObject({ atMs: 30 });
+      expect(result.steps[6]?.before).toMatchObject({ atMs: 100 });
+    }
     expect(result.steps.map(value => 'beforeCheck' in value ? value.beforeCheck : undefined)).toEqual([
       { met: true, observed: 'All invoice statuses' },
       { met: false, observed: 'No saved filters on main' },

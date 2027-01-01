@@ -80,6 +80,8 @@ export type ReviewBeforeAfterReadV1 = z.infer<typeof ReviewBeforeAfterReadV1Sche
 type StepReplay = Readonly<{
   address: ReviewTryItStepAddressV1;
   requestIds: readonly string[];
+  /** The request whose check decided: its picture, or none. */
+  decidedBy?: string | null;
   reason?: ReviewBeforeAfterUnavailableV1['reason'];
   beforeCheck?: ReviewBeforeAfterReadV1['steps'][number]['beforeCheck'];
 }>;
@@ -117,7 +119,7 @@ export function projectReviewBeforeAfterV1(
     steps: report.steps.map(step => {
       const address = normalizeReviewTryItStepAddressV1(step);
       const moment = readReviewTryItMomentV1(report, step);
-      const after = moment?.recording.sessionId && moment.recording.mediaRef
+      const after = moment?.recording.sessionId && moment.recording.mediaRef && moment.stillAtMs !== null
         ? { kind: 'session_recording' as const, sessionId: moment.recording.sessionId, recordingId: moment.recording.recordingId,
             mediaRef: moment.recording.mediaRef,
             startMs: moment.startMs, atMs: moment.stillAtMs }
@@ -135,7 +137,7 @@ function readBaseMoments({ invocationId, film, reached, setupFailure }: OpenedCo
     if (!film || !invocationId) return unavailable('capture_unavailable');
     if (film.status === 'saving') return unavailable('saving');
     if (film.status !== 'kept') return unavailable(film.reason);
-    for (const requestId of [...step.requestIds].reverse()) {
+    for (const requestId of step.decidedBy === undefined ? [...step.requestIds].reverse() : step.decidedBy === null ? [] : [step.decidedBy]) {
       const chapter = chapters?.get(requestId);
       if (chapter) return { kind: 'workflow_film', invocationId, download: film.download,
         startMs: chapter.startOffsetMs, atMs: readBrowserRecordingChapterStillOffsetMsV1(chapter) };
