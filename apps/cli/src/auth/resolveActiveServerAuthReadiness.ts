@@ -99,6 +99,11 @@ export async function resolveActiveServerAuthReadiness(
       credentials = await renewStoredProfileCredential(serverId, stored, { serverHttpBaseUrl, signal: deps.signal })
         .catch(handleCredentialReadError);
       return credentials?.token ?? '';
+    }, deps.preview ? undefined : async (serverHttpBaseUrl, refusedToken) => {
+      const { renewRefusedStoredSignIn } = await import('./refreshStoredCredentials');
+      const renewed = await renewRefusedStoredSignIn(serverId, refusedToken, serverHttpBaseUrl).catch(handleCredentialReadError);
+      if (renewed) credentials = renewed;
+      return renewed?.token;
     });
     deps.signal?.throwIfAborted();
     if (credentials) signIn = { credentials, validation };

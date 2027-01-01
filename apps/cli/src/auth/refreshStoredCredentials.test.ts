@@ -21,6 +21,133 @@ describe('stored CLI refresh credential', () => {
     await removeTempDir(home);
   });
 
+  it.each(['ready', 'refused', 'away', 'forbidden'] as const)('handles an early refusal with a saved sign-in (%s)', async (mode) => {
+    const now = Math.floor(Date.now() / 1000);
+    const old = token(now + 3600);
+    const next = token(now + 86400);
+    let renewals = 0;
+    let available = mode !== 'away';
+    const homeServer = createServer((request, response) => {
+      const reply = (status: number, body: unknown) =>
+        response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+      if (request.url === '/v1/auth/refresh-credential') {
+        renewals++;
+        if (!available) return request.socket.destroy();
+        if (mode === 'refused') return reply(401, { error: 'invalid_refresh_credential' });
+        return reply(200, { token: next, refreshCredential: 'hpr1.signin.next' });
+      }
+      if (request.headers.authorization === `Bearer ${next}`) return reply(200, { id: 'account' });
+      return reply(mode === 'forbidden' ? 403 : 401, { error: 'invalid_token' });
+    });
+    await new Promise<void>(resolve => homeServer.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(homeServer.address() as AddressInfo).port}`;
+    applyEnvValues({ HAPPIER_SERVER_URL: origin, HAPPIER_WEBAPP_URL: origin, HAPPIER_ACTIVE_SERVER_ID: 'refusal-home' });
+    vi.resetModules();
+    try {
+      const { readStoredCredentials, writeCredentialsTokenOnly } = await import('@/persistence');
+      const { resolveActiveServerAuthReadiness } = await import('./resolveActiveServerAuthReadiness');
+      const { createAccountSessionClientTransport } = await import('@/api/client/createAccountSessionClientTransport');
+      const { default: axios } = await import('@/api/client/credentialAxios');
+      await writeCredentialsTokenOnly({ token: old, refreshCredential: 'hpr1.signin.old' });
+
+      const session = createAccountSessionClientTransport(old);
+      const release = session.holdSignIn?.();
+      const sessionRequest = () => axios.get(`${origin}/v1/session-fixture`, {
+        headers: { Authorization: `Bearer ${old}` },
+      }).then(response => response.status, error => error.response?.status ?? error.code);
+      try {
+        expect((await resolveActiveServerAuthReadiness({ preview: true })).authenticated).toBe(false);
+        expect(renewals).toBe(0);
+        if (mode === 'ready') {
+          const [first, second, readiness] = await Promise.all([
+            sessionRequest(), sessionRequest(), resolveActiveServerAuthReadiness(),
+          ]);
+          expect([first, second, readiness.authenticated]).toEqual([200, 200, true]);
+          expect(renewals).toBe(1);
+          expect(await session.resolveToken?.() === next).toBe(true);
+        } else {
+          const readiness = await resolveActiveServerAuthReadiness();
+          expect(readiness.credentialState).toBe(mode === 'away' ? 'unknown' : 'invalid');
+          expect((await readStoredCredentials())?.token === old).toBe(true);
+          if (mode === 'away') {
+            available = true;
+            expect(await sessionRequest()).toBe(200);
+            expect(renewals).toBe(2);
+          } else {
+            expect(await sessionRequest()).toBe(mode === 'refused' ? 401 : 403);
+            expect((await resolveActiveServerAuthReadiness()).credentialState).toBe('invalid');
+            if (mode === 'refused') {
+              vi.useFakeTimers({ toFake: ['Date'] });
+              try {
+                vi.setSystemTime((now + 7200) * 1000);
+                expect((await resolveActiveServerAuthReadiness()).credentialState).toBe('invalid');
+              } finally {
+                vi.useRealTimers();
+              }
+            }
+            expect(renewals).toBe(mode === 'refused' ? 1 : 0);
+          }
+        }
+      } finally {
+        release?.();
+      }
+    } finally {
+      await new Promise<void>(resolve => { homeServer.close(() => resolve()); homeServer.closeAllConnections(); });
+    }
+  }, 60_000);
+
+  it('reconnects a running Machine socket with the same Machine ID after an early refusal', async () => {
+    const { Server: SocketIoServer } = await import('socket.io');
+    const now = Math.floor(Date.now() / 1000);
+    const old = token(now + 3600);
+    const next = token(now + 86400);
+    let refuse = false;
+    let renewals = 0;
+    let lastMachine: unknown;
+    const homeServer = createServer((request, response) => {
+      if (request.url !== '/v1/auth/refresh-credential') {
+        return response.writeHead(404).end();
+      }
+      renewals++;
+      response.writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ token: next, refreshCredential: 'hpr1.signin.next' }));
+    });
+    const sockets = new SocketIoServer(homeServer, { path: '/v1/updates/' });
+    sockets.use((socket, nextMiddleware) => {
+      if (refuse && socket.handshake.auth.token !== next) {
+        nextMiddleware(Object.assign(new Error('invalid-token'), { data: { statusCode: 401, error: 'invalid-token' } }));
+      } else {
+        lastMachine = socket.handshake.auth.machineId;
+        nextMiddleware();
+      }
+    });
+    await new Promise<void>(resolve => homeServer.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(homeServer.address() as AddressInfo).port}`;
+    applyEnvValues({ HAPPIER_SERVER_URL: origin, HAPPIER_WEBAPP_URL: origin, HAPPIER_ACTIVE_SERVER_ID: 'refusal-home' });
+    vi.resetModules();
+    try {
+      const { writeCredentialsTokenOnly } = await import('@/persistence');
+      const { createMachineSocketTransport } = await import('@/api/machine/connection/createMachineSocketTransport');
+      await writeCredentialsTokenOnly({ token: old, refreshCredential: 'hpr1.signin.old' });
+      const { transport } = createMachineSocketTransport({
+        token: old, machineId: 'same-machine', serverUrl: origin, transports: ['websocket'], env: {},
+      });
+      try {
+        await transport.connect();
+        await transport.disconnect({ intentional: true });
+        refuse = true;
+        await transport.connect();
+        expect(lastMachine).toBe('same-machine');
+        expect(renewals).toBe(1);
+      } finally {
+        await transport.destroy();
+      }
+    } finally {
+      homeServer.closeAllConnections();
+      await sockets.close();
+    }
+  }, 60_000);
+
   it('silently rotates a paired daemon after 60 days and preserves its private file', async () => {
     const { configuration } = await import('@/configuration');
     const { readStoredCredentials, writeCredentialsTokenOnly } = await import('@/persistence');

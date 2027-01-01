@@ -30,6 +30,8 @@ import { resolveCurrentCliHomeTarget, resolveCurrentCliHomeTargetWithProfile, wi
 import { configuration } from '@/configuration';
 import { tokenExpiresSoon } from '@/cloud/decodeJwtPayload';
 import { assertSavedHttpHomeAnswering, forgetSavedHttpHomeAnswer, readSavedHttpHomeIdentityIds, SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
+import { HttpStatusError } from '@/api/client/httpStatusError';
+import { isStoredSignInBearerRefusal, renewRefusedStoredSignIn, StoredSignInRenewalUnavailable } from '@/auth/refreshStoredCredentials';
 import { assertDaemonHomeCertificateProcessAccess, fetchHomeConnectionObservation, hasConfiguredHomeCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import {
   getServerProfile,
@@ -48,6 +50,7 @@ type ProbeInput = Readonly<{
   serverUrl: string;
   token: string;
   expectedServerIdentityId: string;
+  signInServerId?: string;
   signal?: AbortSignal;
 }>;
 
@@ -379,9 +382,17 @@ async function prepareDaemonHomeIrohTransportOnce(
   const observeHomeBinding = async (serverUrl: string, token: string) => {
     if (profile.id && needsHomeBinding) {
       const { observeServerProfileHomeConnection } = await import('@/server/profileObservation');
-      const observed = await observeServerProfileHomeConnection({
+      const observation = {
         profileId: profile.id, serverUrl, token, signal: input.signal,
-        ...(!descriptor ? { fetchImpl: fetchHomeConnectionObservation, readGatewayRefusal: true } : {}),
+        ...(!descriptor ? { fetchImpl: fetchHomeConnectionObservation, readGatewayRefusal: true as const } : {}),
+      };
+      const observed = await observeServerProfileHomeConnection(observation).catch(async (error: unknown) => {
+        if (!(error instanceof HttpStatusError) || !('code' in error)
+          || !isStoredSignInBearerRefusal(error.response.status, { error: error.code })) throw error;
+        const next = await renewRefusedStoredSignIn(observation.profileId, token, serverUrl);
+        input.signal?.throwIfAborted();
+        if (!next) throw error;
+        return await observeServerProfileHomeConnection({ ...observation, token: next.token });
       });
       authenticatedHomeServerIdentityId = observed.serverIdentityId ?? authenticatedHomeServerIdentityId;
       if (observed.descriptorOutcome !== 'unavailable') needsHomeBinding = false;
@@ -397,18 +408,19 @@ async function prepareDaemonHomeIrohTransportOnce(
       // Every start and reconnect is a new connection.
       forgetSavedHttpHomeAnswer(serverUrl);
       // The observation reads any failure as an unreadable Home, so ask the gate for the reason first.
-      const away = await assertSavedHttpHomeAnswering(serverUrl, { signal: input.signal, serverId: profile.id, token: input.token })
-        .then(() => null, (error: unknown) => {
-          if (error instanceof SavedHttpHomeUnavailableError) return error.readiness;
-          throw error;
-        });
-      if (!away) {
+      try {
+        await assertSavedHttpHomeAnswering(serverUrl, { signal: input.signal, serverId: profile.id, token: input.token });
         const token = readToken();
         if (token) await observeHomeBinding(serverUrl, token);
+      } catch (error) {
+        if (!(error instanceof SavedHttpHomeUnavailableError || error instanceof StoredSignInRenewalUnavailable)) throw error;
+        const away: ReadinessProbeResult = error instanceof SavedHttpHomeUnavailableError
+          ? error.readiness
+          : { status: 'server_unreachable', errorMessage: error.message };
+        // Local control stays available while this Home is away. A connection to it still needs the right answer.
+        if (options.superviseReadiness) input.observeUnavailable?.(away);
+        else throw new DaemonHomeReadinessError(away);
       }
-      // Local control stays available while this Home is away. A connection to it still needs the right answer.
-      else if (options.superviseReadiness) input.observeUnavailable?.(away);
-      else throw new DaemonHomeReadinessError(away);
     }
     return {
       carrier: 'standard',
@@ -428,7 +440,9 @@ async function prepareDaemonHomeIrohTransportOnce(
   const expectedHomeServerIdentityId = resolvedTarget.homeServerIdentityId;
   if (!expectedHomeServerIdentityId) throw new Error('Resolved daemon Home target has no stable identity');
 
-  const probe = input.probe ?? (async (probeInput: ProbeInput) => await defaultProbe({ ...probeInput, signal: input.signal }));
+  const probe = input.probe ?? (async (probeInput: ProbeInput) => await defaultProbe({
+    ...probeInput, signInServerId: profile.id, signal: input.signal,
+  }));
   const identityProbe = input.identityProbe ?? (
     input.probe
       ? async ({ serverUrl, expectedServerIdentityId }: IdentityProbeInput) => await input.probe!({
