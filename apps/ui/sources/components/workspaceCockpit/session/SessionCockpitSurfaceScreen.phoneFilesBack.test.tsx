@@ -202,7 +202,7 @@ it.each(['clean', 'file', 'blame', 'blame-unavailable', 'retained', 'retained-pa
     if (addressFileDraft) {
         vi.stubGlobal('addEventListener', browser.window.addEventListener.bind(browser.window));
         vi.stubGlobal('removeEventListener', browser.window.removeEventListener.bind(browser.window));
-        onTestFinished(() => vi.unstubAllGlobals());
+        onTestFinished(() => { vi.unstubAllGlobals(); });
     }
     if (resizeDraft) {
         // The test DOM cannot run the external AMD engine. Use the real fallback editor.
@@ -497,7 +497,7 @@ it.each(['clean', 'file', 'blame', 'blame-unavailable', 'retained', 'retained-pa
         }
 
         if (windowFileDraft) {
-            const owner = () => Object.values(paneUiState.readAll()).find(pane => pane.details.tabsByKey[`file:${filePath}`]);
+            const owner = () => Object.values(paneUiState.readAll()).find(pane => pane.details.tabState[`file:${filePath}`]);
             const draft = () => owner()?.details.tabState[`file:${filePath}`];
             await act(async () => { browser.window.dispatchEvent(new Event('pagehide')); });
             expect(draft(), 'the clean window must leave the edited draft available after pagehide').toMatchObject({ editorText: wideDraft });
