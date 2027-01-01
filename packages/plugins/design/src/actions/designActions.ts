@@ -1134,7 +1134,8 @@ export const designActions = {
         }, { frameIds: input.fromWork.frameIds, parentId: input.parentId, frameRevision: nextWorkRevision(basis) });
         const viewports = insert.hasFixedViewport ? await inheritedViewportsBeforeFixedFrame(context, basis) : basis.work.viewports;
         const copied = editDesignWithLinkedTokens({ ...basis.work, viewports }, linkedTokenModes(basis), insert.copyTo);
-        return { ...await save(context, basis, copied.work, undefined, copied.media), frameIds: copied.frameIds };
+        return { ...await save(context, basis, copied.work, undefined, copied.media), frameIds: copied.frameIds,
+            ...('repoSaveBasis' in basis && copied.media ? { includesCopiedMedia: true } : {}) };
     }, { invokingUi: true, editsRefArtifact: true, settings: true, checkoutDestination: 'ref' }),
     [ids.layout]: action(ids.layout, { key: 'plugins.design.actions.layout.update', fallback: 'Update frame layout' }, z.strictObject({
         ...frameMutation, styles: z.record(z.string(), z.union([z.string(), z.null()])),

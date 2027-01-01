@@ -2265,8 +2265,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const diagnostics = DesignRepoReadResultSchema.shape.diagnostics.optional().parse(result.diagnostics);
     if (stopped()) return false;
     acceptRepoSave(basis, result.workspaceFileWrite, diagnostics);
-    if ([...collectDesignSceneAssetIds(next)].some(id => !media?.assets.has(id))) {
-      // The write landed. Keep the visible scene until its pictures can be read.
+    if (result.includesCopiedMedia === true || [...collectDesignSceneAssetIds(next)].some(id => !media?.assets.has(id))) {
+      // The write landed. Keep the visible scene until its media can be read.
       const read = async () => {
         const current = await readRepoDesignEditor(input.executeAction, checkout.ref, input.signal);
         if (stopped()) return;

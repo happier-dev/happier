@@ -5396,7 +5396,7 @@ describe('Studio tools on a brand-new Work', () => {
     });
 
 
-    async function checkoutStudioFixture(image?: ReturnType<typeof createDesignPackageAssetV1>) {
+    async function checkoutStudioFixture(image?: ReturnType<typeof createDesignPackageAssetV1>, template?: Uint8Array) {
         const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
         const { tmpdir } = await import('node:os');
         const { openLocalWorktreeCheckout } = await import('../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout');
@@ -5437,6 +5437,12 @@ describe('Studio tools on a brand-new Work', () => {
         const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
             actions: { async execute(id, value, options) {
                 if (typeof id !== 'string') return daemon.invokeAction(id.localId, value, { surface: 'plugin', requesterAccount: { accountId } });
+                if (id === 'artifact.get' && template) {
+                    const work = DesignWorkV1Schema.parse(JSON.parse(decodeDesignPackageV1(template).snapshot));
+                    options?.artifactBinaryTransfer?.opened?.('template', template);
+                    return { artifact: { artifactId: 'template', header: { kind: work.kind, title: 'Launch kit' }, access: 'owner',
+                        body: { mime: DESIGN_PACKAGE_MIME_V1 }, revision: { headerVersion: 1, bodyVersion: 1 } } };
+                }
                 if (id !== 'artifact.create' || !value || typeof value !== 'object' || Array.isArray(value)) throw new Error(String(id));
                 const artifactId = typeof value.artifactId === 'string' ? value.artifactId : 'copy';
                 const upload = typeof value.uploadHandle === 'string'
@@ -5538,6 +5544,108 @@ describe('Studio tools on a brand-new Work', () => {
         expect(save?.label).toBe('Save draft');
         await act(async () => save!.run());
         expect(await stored(siblingId)).toMatchObject({ text: 'Local checkout' });
+    });
+
+    it.each(['font', 'Reset picture'] as const)('keeps the inserted template’s %s in an offline checkout recovery copy', async choice => {
+        const work = createPricingWork();
+        const sourceFrame = 'pricing-page';
+        const frame = work.frames[sourceFrame]!;
+        const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50));
+        const face = { family: 'Recovery Serif', assetId: font.assetId };
+        const registeredFonts = Object.assign(new Set<{ family: string; source: ArrayBuffer }>(), {
+            addEventListener() {}, removeEventListener() {},
+        });
+        if (choice === 'font') {
+            const previous = Object.getOwnPropertyDescriptor(document, 'fonts');
+            const originalFontFace = globalThis.FontFace;
+            Object.defineProperty(document, 'fonts', { configurable: true, value: registeredFonts });
+            vi.stubGlobal('FontFace', class {
+                constructor(readonly family: string, readonly source: ArrayBuffer) {}
+                async load() { return this; }
+            });
+            onTestFinished(() => {
+                if (previous) Object.defineProperty(document, 'fonts', previous);
+                else Reflect.deleteProperty(document, 'fonts');
+                vi.stubGlobal('FontFace', originalFontFace);
+            });
+        }
+        const original = createDesignPackageAssetV1('image/png', checkoutPictures[0]!);
+        const active = createDesignPackageAssetV1('image/png', checkoutPictures[1]!);
+        if (choice === 'font') {
+            frame.layerTree = importDesignHtml('<h1 style="font-family: Recovery Serif">Template headline</h1>');
+            work.assets = [font.assetId];
+        } else {
+            const placed = placeDesignBlock({ id: 'hero', revision: 1, title: 'Hero',
+                parameters: [{ key: 'photo', kind: 'image', label: 'Photo', required: false }],
+                layerTree: { roots: ['photo'], nodes: { photo: { kind: 'element', namespace: 'html', tag: 'img', children: [],
+                    attributes: { alt: 'Template picture', 'data-design-param': 'photo' }, styles: {}, assetId: original.assetId } } },
+            }, 'library', id => 'placed-' + id);
+            const id = placed.layerTree.roots[0]!;
+            const layer = placed.layerTree.nodes[id]!;
+            if (layer.kind !== 'element') throw new Error('Expected the placed picture.');
+            frame.layerTree = { ...placed.layerTree, nodes: { [id]: { ...layer, assetId: active.assetId } } };
+            work.parameters = placed.parameters;
+            work.assets = [original.assetId, active.assetId];
+        }
+        const template = encodeDesignPackageV1({ snapshot: JSON.stringify(work),
+            assets: choice === 'font' ? [font] : [original, active], fontFaces: choice === 'font' ? [face] : [] });
+        const { open, read, invoke, editFrameFile, frameId, siblingId, copies } = await checkoutStudioFixture(choice === 'font' ? undefined : active, template);
+        if (choice === 'Reset picture') {
+            const tree = importDesignHtml('<img alt="Already loaded">');
+            const layer = tree.nodes[tree.roots[0]!]!;
+            if (layer.kind !== 'element') throw new Error('Expected a picture.');
+            layer.assetId = active.assetId;
+            await editFrameFile(frameId, tree);
+        }
+        const opened = await open();
+        let offline = false;
+        const placement = Promise.withResolvers<unknown>();
+        const studio = await mountBlank({ opened, readTemplate: async () => ({ work, revision: { headerVersion: 1, bodyVersion: 1 } }), executeAction: async (id, value) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === 'artifact.list') return { items: [{ artifactId: 'template', access: 'owner', filing: {}, header: { kind: work.kind, title: 'Launch kit' } }], nextCursor: null };
+            if (offline && (id === DESIGN_ACTION_IDS.edit || id === DESIGN_ACTION_IDS.read)) {
+                throw new PluginError({ code: 'source_unavailable', message: 'Checkout is offline.' });
+            }
+            const result = invoke(id, value);
+            if (id === DESIGN_ACTION_IDS.frame) void result.then(placement.resolve, placement.resolve);
+            return result;
+        } });
+        const panel = await openInsertPanel(studio.host, 'templates');
+        await act(async () => (await vi.waitFor(() => insertChoice(panel, 'Launch kit'))).click());
+        const insert = [...panel.querySelectorAll('button')].find(button => button.textContent?.trim() === `Insert all ${Object.keys(work.frames).length}`)!;
+        await act(async () => insert.click());
+        const receipt = await placement.promise;
+        expect(receipt).toMatchObject({ frameIds: expect.any(Array) });
+        const saved = await read();
+        await vi.waitFor(() => expect([...studio.host.querySelectorAll('[data-dce-placement]')].some(node =>
+            Object.keys(saved.work.frames).filter(id => !opened.work.frames[id]).some(id =>
+                node.getAttribute('data-dce-placement')?.startsWith(id + ':')))).toBe(true));
+        const inserted = Object.keys(saved.work.frames).filter(id => !opened.work.frames[id]);
+        expect(inserted, studio.host.dataset.status).toHaveLength(Object.keys(work.frames).length);
+        const required = choice === 'font' ? font : original;
+        expect(saved.media?.assets).toContainEqual(expect.objectContaining({ assetId: required.assetId }));
+        if (choice === 'font') {
+            const headline = inserted.map(id => checkoutLayer(studio.host, id, 'h1')).find(node => node?.textContent === 'Template headline');
+            expect(headline).toBeDefined();
+            expect.soft([...registeredFonts].find(registered => registered.family === face.family)?.source)
+                .toEqual(font.bytes.slice().buffer);
+        }
+        offline = true;
+        await typeCheckoutHeading(checkoutLayer(studio.host, siblingId, 'h1[data-sc-layer]'), 'Offline draft');
+        await vi.waitFor(() => expect(studio.button('Save copy to Happier Home')).toBeDefined());
+        await act(async () => studio.button('Save copy to Happier Home').click());
+        await vi.waitFor(() => expect(copies.size).toBe(1));
+        const copy = [...copies.values()][0]!;
+        expect(copy.media?.assets.get(required.assetId)?.bytes).toEqual(required.bytes);
+        if (choice === 'font') expect(copy.media?.fontFaces).toContainEqual(face);
+        else {
+            const { planDesignPlacementParameterReset } = await import('../artifacts/designParameters.js');
+            const id = inserted.find(id => Object.values(copy.work.frames[id]!.layerTree.nodes)
+                .some(node => node.kind === 'element' && node.assetId === active.assetId))!;
+            const root = copy.work.frames[id]!.layerTree.roots[0]!;
+            const plan = planDesignPlacementParameterReset(copy.work, id, root, work.parameters![0]!.key);
+            expect(plan.operations).toContainEqual(expect.objectContaining({ op: 'set_asset', assetId: original.assetId }));
+        }
     });
 
     it('retries the read after a committed checkout picture Undo', async () => {
