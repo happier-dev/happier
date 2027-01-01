@@ -31,7 +31,7 @@ const NAME_MARK = 0xe000;
  * The answer's words, read from the helper's own Session: whoever can't open that one sees only that it was answered.
  * One answer is said in the line; several stay behind the link.
  */
-function useRecordedAnswer(event: SessionWorkEventV1, serverId: string | null, at: number): string | null {
+function useRecordedAnswer(event: SessionWorkEventV1, serverId: string | null): string | null {
     const requestId = event.kind === 'answered' ? event.requestId : undefined;
     const helperId = requestId ? event.helpers[0]?.sessionId ?? '' : '';
     const completion = useSessionSelector(helperId, serverId, session => session && requestId
@@ -39,11 +39,12 @@ function useRecordedAnswer(event: SessionWorkEventV1, serverId: string | null, a
     // The hydration owner reads only a helper that isn't here yet, or only from a list.
     useHydrateSession(completion === undefined ? helperId : '', 'session-work-event.answer', { serverId: serverId ?? undefined, hydrateMessages: false, includeTurnsProjection: false });
     return React.useMemo(() => {
-        // A helper may ask again under the same number: what it asked after this line isn't what the line is about.
-        if (!isRecord(completion) || (typeof completion.createdAt === 'number' && completion.createdAt > at)) return null;
+        // A helper may ask again under the same id, even before this line is written: only the question's own time tells
+        // which one the line is about. Without it, the line says no words.
+        if (!isRecord(completion) || event.requestCreatedAt === undefined || completion.createdAt !== event.requestCreatedAt) return null;
         const answers = Object.values(readCompletedQuestionAnswer(completion as Completion).described ?? {}).filter(Boolean);
         return answers.length === 1 ? answers[0]!.replace(/\s+/gu, ' ').trim() : null;
-    }, [completion, at]);
+    }, [completion, event.requestCreatedAt]);
 }
 
 /** What a person did with the helpers, in the chat with their lead. */
@@ -55,7 +56,7 @@ export function SessionWorkEventRow(props: Readonly<{ event: SessionWorkEventV1;
     const { actor, viewerScope } = useKnownAccountActor(serverId, event.accountId);
     const who = viewerScope?.accountId === event.accountId ? null
         : actor ? resolveAccountActorPresentation(actor, viewerScope).name : resolveUnknownAccountActorName('value');
-    const answer = useRecordedAnswer(event, serverId, at);
+    const answer = useRecordedAnswer(event, serverId);
     const { standstill } = useWorkStops();
     const silent = event.kind === 'stopped_all' && standstill && at >= standstill.stoppedAtMs ? standstill.silent : [];
     const words = stepInTranslations[getPreferredLanguage()].event;

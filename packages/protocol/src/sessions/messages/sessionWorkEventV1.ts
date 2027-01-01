@@ -33,6 +33,8 @@ export const SessionWorkEventV1Schema = lazyZodSchema(() => z.strictObject({
    * whoever may read that one sees them.
    */
   requestId: z.optional(z.string().check(z.minLength(1))),
+  /** When that question was asked: a helper may ask again under the same id, and only this tells the two apart. */
+  requestCreatedAt: z.optional(z.number()),
 }));
 export type SessionWorkEventV1 = z.infer<typeof SessionWorkEventV1Schema>;
 

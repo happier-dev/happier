@@ -80,6 +80,27 @@ it('does not say the answer to a question asked again later under the same numbe
     const again = question() as unknown as { completedRequests: { ask: Record<string, unknown> } };
     Object.assign(again.completedRequests.ask, { createdAt: 1_700_000_060_000, completedAt: 1_700_000_070_000 });
     hold({ agentState: again as unknown as Session['agentState'] });
+    const screen = await show({ kind: 'answered', accountId: 'sam', helpers: checkout, requestId: 'ask', requestCreatedAt: 1 });
+    expect(screen.getTextContent()).toContain('answered Checkout');
+    expect(screen.getTextContent()).not.toContain('Physical');
+});
+
+it('keeps the words of a question asked before its line was written out of it, and says those of its own', async () => {
+    hold({ agentState: question() });
+    recordHelperWorkEvent({ kind: 'answered', sessionId: 'checkout', serverId: 'home', requestId: 'ask', requestCreatedAt: 0 });
+    recordHelperWorkEvent({ kind: 'answered', sessionId: 'checkout', serverId: 'home', requestId: 'ask', requestCreatedAt: 1 });
+    await flushHookEffects();
+    // Both lines are written after the second question began, and the helper keeps only that one's answer.
+    const [first, second] = boundary.persist.mock.calls.map(([call]) => readSessionWorkEventV1(call.data)!);
+    const earlier = await show(first!);
+    expect(earlier.getTextContent()).toContain('You answered Checkout');
+    expect(earlier.getTextContent()).not.toContain('Physical');
+    await earlier.unmount();
+    expect((await show(second!)).getTextContent()).toContain('Physical cards only');
+});
+
+it('says no words for a line that does not tell which question it was about', async () => {
+    hold({ agentState: question() });
     const screen = await show({ kind: 'answered', accountId: 'sam', helpers: checkout, requestId: 'ask' });
     expect(screen.getTextContent()).toContain('answered Checkout');
     expect(screen.getTextContent()).not.toContain('Physical');
@@ -94,7 +115,7 @@ it('writes nothing for a Session without a lead', async () => {
 
 it('says "You" to whoever pressed, and reads the answer from the helper’s own chat', async () => {
     hold({ agentState: question() });
-    const screen = await show({ kind: 'answered', accountId: 'nora', helpers: checkout, requestId: 'ask' });
+    const screen = await show({ kind: 'answered', accountId: 'nora', helpers: checkout, requestId: 'ask', requestCreatedAt: 1 });
     expect(screen.getTextContent()).toMatch(/You answered Checkout ?: Physical cards only/);
 });
 
@@ -107,19 +128,19 @@ it('loads the helper it knows only from a list, and then says the answer', async
         hold({ agentState: question(), metadataVersion: row.metadataVersion + 1, agentStateVersion: row.agentStateVersion + 1 });
         return { kind: 'available', sessionId: 'checkout', serverId: 'home' };
     });
-    const screen = await show({ kind: 'answered', accountId: 'nora', helpers: checkout, requestId: 'ask' });
+    const screen = await show({ kind: 'answered', accountId: 'nora', helpers: checkout, requestId: 'ask', requestCreatedAt: 1 });
     expect(boundary.read).toHaveBeenCalledWith('checkout', expect.objectContaining({ hydrateMessages: false }));
     expect(screen.getTextContent()).toContain('Physical cards only');
 });
 
 it('keeps a secret answer, and one from a chat this person cannot open, out of the line', async () => {
     hold({ agentState: question(true) });
-    const secret = await show({ kind: 'answered', accountId: 'nora', helpers: checkout, requestId: 'ask' });
+    const secret = await show({ kind: 'answered', accountId: 'nora', helpers: checkout, requestId: 'ask', requestCreatedAt: 1 });
     expect(secret.getTextContent()).toContain('You answered Checkout');
     expect(secret.getTextContent()).not.toContain('Physical');
     await secret.unmount();
     hold(null);
-    const closed = await show({ kind: 'answered', accountId: 'nora', helpers: checkout, requestId: 'ask' });
+    const closed = await show({ kind: 'answered', accountId: 'nora', helpers: checkout, requestId: 'ask', requestCreatedAt: 1 });
     expect(closed.getTextContent()).not.toContain(':');
 });
 
