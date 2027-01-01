@@ -4151,6 +4151,8 @@ describe('workflow Session step executor', () => {
 
   it.each([
     { kind: 'fresh', retainedPermission: null },
+    { kind: 'fresh', retainedPermission: null, authoredPermission: 'yolo', triggerAsks: true },
+    { kind: 'fresh', retainedPermission: null, authoredPermission: 'yolo' },
     { kind: 'existing_session', retainedPermission: 'read-only' },
     { kind: 'existing_session', retainedPermission: null },
     { kind: 'existing_session', retainedPermission: 'yolo', authoredPermission: 'read-only' },
@@ -4158,7 +4160,8 @@ describe('workflow Session step executor', () => {
   ] as const)('carries the turn ceiling at real Session input admission (%j)', async (scenario) => {
     const { kind, retainedPermission } = scenario;
     const authoredPermission = 'authoredPermission' in scenario ? scenario.authoredPermission : undefined;
-    const escalates = authoredPermission === 'yolo';
+    const triggerAsks = 'triggerAsks' in scenario;
+    const escalates = kind === 'existing_session' && authoredPermission === 'yolo';
     installSessionCreationTransport();
     const read = readiness.get.getMockImplementation()!;
     readiness.get.mockImplementation(async (url: string) => {
@@ -4188,6 +4191,7 @@ describe('workflow Session step executor', () => {
     });
     await expect(execute({
       runId: 'run-1',
+      ...(triggerAsks ? { origin: { kind: 'direct' as const, triggerAsks: true } } : {}),
       step: { kind: 'step', id: 'work', document: { text: 'work', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
       invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: 'inv-1' },
       input: { text: 'work', references: [], attachments: [], values: [] },
@@ -4202,7 +4206,7 @@ describe('workflow Session step executor', () => {
       expect(machineAdmissionTransport).not.toHaveBeenCalled();
       return;
     }
-    const permission = authoredPermission ?? retainedPermission;
+    const permission = triggerAsks ? 'default' : authoredPermission ?? retainedPermission;
     const request = machineAdmissionTransport.mock.calls[0]?.[0];
     expect(request?.content).toMatchObject({ t: 'plain', v: { meta: { happierInputRequestV1: {
       permission: permission ? { requestedPermissionCeiling: permission } : {},

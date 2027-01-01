@@ -103,7 +103,8 @@ import { resolveSessionModeOverrideValue } from '@/agent/runtime/permissions/mod
 import type { SessionSpawnNewSelectionV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewSelectionV2';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
-import { askBeforeSessionStepInput, describeSessionStepAsk, readHeldSessionStepAsk, sessionStepAsksFirst, settleSessionStepAsk } from './sessionStepAsk';
+import { askBeforeSessionStepInput, describeSessionStepAsk, readHeldSessionStepAsk, resolveWorkflowAskSessionPermission,
+  sessionStepAsksFirst, settleSessionStepAsk, workflowTriggerRequiresAsk } from './sessionStepAsk';
 import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials } from './enrolledStepSession';
 import { needsWorkflowSessionResultMaterialization, projectWorkflowSessionReviewResult, readWorkflowLocatorRepairSessionStep, readWorkflowSessionReviewStep, type WorkflowSessionReviewInput } from './reviewSessionStep';
 import { projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
@@ -1369,7 +1370,11 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     };
     // The authored permission is a turn ceiling. Session admission compares it
     // with the live Session policy, while resume keeps the saved preference.
-    const permissionMode = requestedPermissionCeiling === undefined ? runtime?.permissionMode?.value : requestedPermissionCeiling;
+    const requestedMode = requestedPermissionCeiling === undefined ? runtime?.permissionMode?.value : requestedPermissionCeiling;
+    // The trigger already constrains this new Session's launch. Carry the same ceiling on its first input.
+    const permissionMode = requestedMode && prepared.freshSession && workflowTriggerRequiresAsk(params.origin, params.automationCause)
+      ? resolveWorkflowAskSessionPermission(requestedMode)
+      : requestedMode;
     if (!params.observationOnly && params.step.inputMode !== 'none' && prepared.existing
       // Without a mode of its own the input runs in the Session's.
       && sessionStepAsksFirst(params, prepared.existing, (prepared.inputPath === 'origin_session' ? null : permissionMode) ?? runtime?.permissionMode?.value)) {
