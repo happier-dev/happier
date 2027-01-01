@@ -74,7 +74,10 @@ export function LeveledSettingRow<Value>(props: Readonly<{
     const [menuOpen, setMenuOpen] = React.useState(false);
     const [whyOpen, setWhyOpen] = React.useState(false);
     const [bindingOpen, setBindingOpen] = React.useState(false);
-    const { state, takeOut, words, testID, shared = false } = props;
+    const { state, takeOut, words, testID } = props;
+    // Something above this page fixed the value: then the page says that, not what its own document leaves open.
+    const fixedAbove = props.shared === true && state.status === 'ready' && state.counts.lock !== null && !state.binding?.fixed;
+    const shared = props.shared === true && !fixedAbove;
     // Just added and nothing chosen yet: its answers open at once, and the field says what counts until one is taken.
     const added = takeOut !== undefined && state.status === 'ready' && state.own.state === 'unset';
     const opensAtOnce = React.useRef(added);
@@ -120,7 +123,7 @@ export function LeveledSettingRow<Value>(props: Readonly<{
             onSelect={chosenId => { setBindingOpen(false); void binding.setFixed(chosenId === 'fixed'); }} />
             : binding.fixed ? <UnderLine testID={`${testID}.binding`} mark="lock" text={t('leveledSettings.binding.fixed')} /> : null}
         {source ? <UnderLine testID={`${testID}.source`} open={whyOpen} accessibilityLabel={t('leveledSettings.source.seeWhy', { value: source })}
-            onPress={() => setWhyOpen(open => !open)} mark={counts.lock ? 'lock' : unreadable ? 'key' : answer.behind.length + answer.apart.length} text={source} /> : null}
+            onPress={fixedAbove ? undefined : () => setWhyOpen(open => !open)} mark={counts.lock ? 'lock' : unreadable ? 'key' : answer.behind.length + answer.apart.length} text={source} /> : null}
     </>;
     const fan = source && whyOpen ? <LeveledSettingAnswer testID={testID} state={state} answer={answer} words={words} names={names}
         onChooseMine={control ? undefined : () => setMenuOpen(true)} botMark={props.botMark} ask={ask} /> : null;
@@ -144,7 +147,7 @@ export function LeveledSettingRow<Value>(props: Readonly<{
     return <Item testID={editable ? undefined : testID} title={props.title} subtitle={props.subtitle} subtitleLines={0} mode="info" showChevron={false}
         contentAlign="start" accessoryLayout={props.started || takeOut?.at === 'title' ? 'stacked' : 'adaptive'} fieldAccessory bottomElement={below} bottomElementOutsidePressable
         {...(takeOut?.at === 'title' ? { titleMeta: cross, titleLines: 0 } : {})} fieldAccessorySiblingPx={crossByField}
-        rightElement={<FieldColumn beside={takeOut?.at === 'field' ? cross : null}>
+        rightElement={<FieldColumn started={props.started} beside={takeOut?.at === 'field' ? cross : null}>
             {editable ? <LeveledSettingField testID={testID} title={props.title} subtitle={props.subtitle} detail={detail} quiet={shown === undefined || unset !== null}
                 secondary={unset === null && !shared && counts.source === 'default' && !unreadable && detail !== t('common.default') ? t('common.default') : null}
                 options={options.map(({ value, ...option }) => ({ ...option, title: words.field(value) }))} selectedId={selectedId}
@@ -170,19 +173,19 @@ export function TakeOutCross(props: Readonly<{ testID: string; at: 'field' | 'ti
 }
 
 /** The field with its lines under it: a fixed column beside the words, the whole row on a phone. */
-function FieldColumn(props: Readonly<{ beside?: React.ReactNode; children: React.ReactNode }>) {
+function FieldColumn(props: Readonly<{ started?: boolean; beside?: React.ReactNode; children: React.ReactNode }>) {
     const layout = React.useContext(HappierPageRowFieldLayoutContext);
     const width = layout?.stacked ? '100%' : Math.min(FIELD_BOX_METRICS.inlineMinWidthPx, layout?.maxWidthPx ?? Infinity);
     // Beside the words the row lends its own padding to what stands at its end; this column starts with the title.
     const paddingVertical = layout?.stacked ? 0 : HAPPIER_PAGE_METRICS.rowPaddingVerticalPx;
-    if (!props.beside) return <View style={{ width, paddingVertical }}>{props.children}</View>;
+    if (!props.beside) return <View style={[{ width, paddingVertical }, props.started ? styles.started : null]}>{props.children}</View>;
     return <View style={[styles.beside, { paddingVertical }]}><View style={layout?.stacked ? styles.fill : { width }}>{props.children}</View>{props.beside}</View>;
 }
 
 /** What nobody can change here is words, not a field. */
 function PlainValue(props: Readonly<{ text: string; set: boolean }>) {
     const stacked = React.useContext(HappierPageRowFieldLayoutContext)?.stacked === true;
-    return <View style={[styles.plain, stacked ? null : styles.plainEnd]}>
+    return <View style={stacked ? null : [styles.plain, styles.plainEnd]}>
         <Text variant="label" emphasis={props.set ? 'medium' : undefined} style={[props.set ? styles.plainSet : styles.plainUnset, stacked ? null : styles.plainTextEnd]}>{props.text}</Text>
     </View>;
 }
@@ -228,6 +231,8 @@ function Pile(props: Readonly<{ others: number }>) {
 
 const styles = StyleSheet.create((theme) => ({
     plain: { minHeight: 32, justifyContent: 'center' },
+    // Without a field's frame only the space says which value belongs to which title.
+    started: { marginTop: -theme.space.s4, paddingBottom: theme.space.s12 },
     plainEnd: { alignItems: 'flex-end' },
     plainTextEnd: { textAlign: 'right' },
     plainSet: { color: theme.colors.text.primary },

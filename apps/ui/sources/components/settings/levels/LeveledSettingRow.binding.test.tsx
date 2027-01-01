@@ -15,11 +15,10 @@ type State = LeveledSettingState<LeveledSettingValueV1<typeof id>>;
 
 afterEach(() => { standardCleanup(); });
 
-async function renderTeamRow(state: Pick<State, 'own' | 'binding' | 'canEdit'>) {
-    const counts = resolveLeveledSettingV1({ id });
+async function renderTeamRow(state: Pick<State, 'own' | 'binding' | 'canEdit'>, counts: State['counts'] = resolveLeveledSettingV1({ id })) {
     return renderScreen(<LeveledSettingRow<LeveledSettingValueV1<typeof id>> testID="row" title="Quiet helper" subtitle="Helper" shared
         options={HELPER_QUIET_REPORT_OPTIONS} words={helperQuietReportWords}
-        state={{ status: 'ready', counts, next: counts, candidates: [], names: {}, lock: null, saving: false, failure: null,
+        state={{ status: 'ready', counts, next: counts, candidates: [], names: { teamName: counts.lock?.organization }, lock: counts.lock, saving: false, failure: null,
             choose: async () => {}, reset: async () => {}, retry: async () => {}, ...state }} />);
 }
 
@@ -66,3 +65,13 @@ it('says nothing about fixing while the Team has set nothing', async () => {
     const screen = await renderTeamRow({ own: { state: 'unset' }, canEdit: true, binding: null });
     expect(screen.findByTestId('row.binding')).toBeNull();
 });
+
+it.each([['nothing', { state: 'unset' }], ['another value', { state: 'chosen', value: { afterMinutes: 30 } }]] as const)(
+    'says on a Group or Project where %s stands that the Team fixed it', async (_, own) => {
+        const counts = resolveLeveledSettingV1({ id, primaryTeamId: 'team', teamName: 'Little Kiln',
+            teamDefaults: { team: { fixedSettings: { [id]: { afterMinutes: 20 } } }, groups: {} } });
+        const screen = await renderTeamRow({ own, canEdit: false, binding: null }, counts);
+        expect(screen.getTextContent()).toContain(helperQuietReportWords.field({ afterMinutes: 20 }));
+        expect(screen.findByTestId('row.source')).toBeTruthy();
+        expect(screen.findByTestId('row.source')?.props.onPress).toBeUndefined();
+    });
