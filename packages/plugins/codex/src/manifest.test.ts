@@ -236,7 +236,7 @@ describe('Codex plugin manifest', () => {
       exclusiveGroup: 'model',
       service: 'openai-codex',
       required: false,
-      accountSwitchTiming: 'turn_end',
+      accountSwitchTiming: 'mid_turn',
       credentialKinds: ['oauth'],
       materializationKinds: ['files'],
     },

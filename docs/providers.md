@@ -2693,6 +2693,8 @@ shared conversation storage for a change of account needs it here too.
 A manual Codex subscription account change waits for the
 current answer to finish. The latest choice takes effect before the next message,
 including a message already in the queue. An idle Session changes accounts immediately.
+An automatic Codex pool switch takes effect immediately, and an answer or manual compaction
+interrupted by that switch resumes once in the same conversation.
 When the Agent explicitly refuses a queued message before accepting it because
 the account ran out of allowance, the Home releases that same message after the
 pool moves to a usable account. It keeps its place in the queue, its sender, and

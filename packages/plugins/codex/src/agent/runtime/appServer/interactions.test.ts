@@ -444,6 +444,7 @@ describe('Codex app-server canonical interaction bridge', () => {
       itemId: 'file-1',
       changes: patchChanges,
     });
+    fixture.publish('turn/completed', { threadId: 'thread-1', turn: { id: 'old-turn', status: 'failed' } });
     await expect(fixture.invoke('item/fileChange/requestApproval', {
       threadId: 'thread-1',
       turnId: 'turn-1',

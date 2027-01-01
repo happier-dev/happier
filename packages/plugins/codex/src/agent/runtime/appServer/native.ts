@@ -72,6 +72,7 @@ import {
   buildCodexAgentRuntimeDescriptorV1,
   readCanonicalCodexAgentRuntimeDescriptorV1,
   readCodexCloudThreadId,
+  readCodexNativeTurnCheckpoint,
   readExactCodexProviderSessionId,
   supportsCodexNativeResetCreditRuntime,
 } from '../../../protocol/runtimeDescriptorV1.js';
@@ -1129,7 +1130,7 @@ export async function openCodexNativeAppServerConversation(
     if (!forkSource) throw new PluginError({ code: 'agent_session_fork_unavailable', retryable: false,
       message: 'Codex fork requires an exact provider checkpoint.' });
     const target = admission.scope === 'session' ? admission.request.source.target : undefined;
-    const lastTurnId = target ? readExactCodexProviderSessionId(target.providerCheckpoint) : null;
+    const lastTurnId = target ? readCodexNativeTurnCheckpoint(target.providerCheckpoint).at(-1) : undefined;
     if (target && !lastTurnId) {
       throw new PluginError({ code: 'agent_session_fork_unavailable', retryable: false,
         message: 'Codex point fork requires a native turn identifier.' });

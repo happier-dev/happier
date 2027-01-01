@@ -82,9 +82,9 @@ function classifyProbeError(error: unknown): Readonly<{
   };
 }
 
-/** App-server sign-in can revoke the network permission of a running answer. */
-export function readCodexAccountSwitchTiming(serviceId: RuntimeAuthTargetInput['selection']['serviceId']): 'mid_turn' | 'turn_end' | undefined {
-  return serviceId === CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY ? 'turn_end' : undefined;
+/** App-server resumes a root answer if an in-process sign-in interrupts it. */
+export function readCodexAccountSwitchTiming(serviceId: RuntimeAuthTargetInput['selection']['serviceId']): 'mid_turn' | undefined {
+  return serviceId === CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY ? 'mid_turn' : undefined;
 }
 
 export function createCodexConnectedServiceRuntimeAuthAdapter(): CodexConnectedServiceRuntimeAuthAdapter {

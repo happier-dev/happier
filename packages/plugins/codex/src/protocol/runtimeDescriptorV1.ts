@@ -134,6 +134,16 @@ export function readExactCodexProviderSessionId(value: unknown): string | null {
   return value;
 }
 
+/** An ordinary checkpoint names one native turn. A continued turn spans its first and last attempts. */
+export function readCodexNativeTurnCheckpoint(value: unknown): readonly string[] {
+  const turnId = readExactCodexProviderSessionId(value);
+  if (turnId) return [turnId];
+  const span = asRecord(value);
+  const first = readExactCodexProviderSessionId(span?.firstNativeTurnId);
+  const last = readExactCodexProviderSessionId(span?.lastNativeTurnId);
+  return first && last ? [first, last] : [];
+}
+
 export const CODEX_CLOUD_THREAD_ID_PATTERN = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 
 export function readCodexCloudThreadId(value: unknown): string | null {

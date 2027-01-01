@@ -289,7 +289,10 @@ describe('createCodexAppServerClient', () => {
         expect(capture.connections).toEqual([]);
     });
 
-    it('opens a historical native fork with Session MCP credentials scoped to its RPC', async () => {
+    it.each([
+        'codex-turn-2',
+        { firstNativeTurnId: 'cut-turn', lastNativeTurnId: 'codex-turn-2' },
+    ])('opens a historical native fork at checkpoint %j with Session MCP credentials scoped to its RPC', async (providerCheckpoint) => {
         const capture = createCapturingExec({
             async request(method, params): Promise<JsonValue> {
                 capture.requests.push({ method, params });
@@ -312,7 +315,7 @@ describe('createCodexAppServerClient', () => {
             source: {
                 sessionId: 'source-session',
                 providerSessionId: '11111111-1111-4111-8111-111111111111',
-                target: { turnId: 'host-turn-2', providerCheckpoint: 'codex-turn-2' },
+                target: { turnId: 'host-turn-2', providerCheckpoint },
             },
             launchEnvironment: { values: { CODEX_HOME: osBoundary.home, CODEX_SQLITE_HOME: osBoundary.home }, unset: [] },
             mcpServers: { happier: { command: 'fixture-bridge', env: { HAPPIER_SESSION_MCP_BEARER: 'fixture-fork-mcp-bearer' } } },

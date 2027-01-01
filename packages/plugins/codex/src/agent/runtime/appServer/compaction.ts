@@ -21,6 +21,7 @@ export function createCodexCompactionOperation(
   return {
     get phase() { return phase; },
     finish,
+    restartNativeItemObservation(): void { nativeItemId = null; },
     observeItem(itemId: string, completed: boolean): void {
       if (nativeItemId !== null && nativeItemId !== itemId) return;
       nativeItemId = itemId;

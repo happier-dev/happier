@@ -13,10 +13,13 @@ import type {
   AgentExecutionRunRuntimeContextV1,
   AgentSessionConversationRollbackRequest,
   AgentSessionRuntimeEvent,
+  AgentSessionRuntimeAuthApplyRequest,
+  AgentSessionRuntimeAuthApplyResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { createSessionTaskSnapshotPublisher, type WorkStatePublisher } from '@happier-dev/plugin-sdk/sessions/work-state';
+import { createCodexConnectedServiceRuntimeAuthAdapter } from '../../auth/services/runtime/control/runtimeAuthAdapter.js';
 import type { CodexAppServerEvent } from './core.js';
 import { createCodexAppServerRpcError } from './compatibility.js';
 import { commitRuntimeTurnCancellationMarker } from '../../../../../../agent-session-host/src/projectRuntimeTranscriptEvent.js';
@@ -32,6 +35,7 @@ const clientState = vi.hoisted(() => {
     options?: Readonly<{ timeoutMs?: number | null }>;
   }> = [];
   let turnStartCount = 0;
+  let deferEmptyStart = false;
   let rejectNextSteer: Error | null = null;
   let rejectNextInterrupt: Error | null = null;
   let rejectNextTurnStart: Error | null = null;
@@ -66,12 +70,16 @@ const clientState = vi.hoisted(() => {
   let nextThreadResumeResult: unknown | null = null;
   let rejectNextThreadRead: Error | null = null;
   let rejectNextThreadRevert: Error | null = null;
+  let threadRollbackHistory: { id: string }[] | undefined;
   let deferNextLoginStart = false;
   let rejectNextLoginStart: Error | null = null;
   let deferredLoginStart: {
     promise: Promise<unknown>;
     resolve: (value: unknown) => void;
   } | null = null;
+
+  let heldApprovalReset: ReturnType<typeof createDeferred> | undefined;
+  let holdApprovalResetAfterStart = false;
 
   const createDeferred = (): {
     promise: Promise<unknown>;
@@ -111,6 +119,9 @@ const clientState = vi.hoisted(() => {
       cleanBackgroundTerminals.mockReset();
       requests.length = 0;
       turnStartCount = 0;
+      heldApprovalReset = undefined;
+      holdApprovalResetAfterStart = false;
+      deferEmptyStart = false;
       rejectNextSteer = null;
       rejectNextInterrupt = null;
       rejectNextTurnStart = null;
@@ -144,10 +155,13 @@ const clientState = vi.hoisted(() => {
       nextThreadResumeResult = null;
       rejectNextThreadRead = null;
       rejectNextThreadRevert = null;
+      threadRollbackHistory = undefined;
       deferNextLoginStart = false;
       rejectNextLoginStart = null;
       deferredLoginStart = null;
     },
+    holdPostStartApprovalReset() { holdApprovalResetAfterStart = true; },
+    releasePostStartApprovalReset() { heldApprovalReset?.resolve({}); },
     setGoalRead(read: () => unknown) {
       readGoal = read;
     },
@@ -169,6 +183,9 @@ const clientState = vi.hoisted(() => {
     },
     rejectNextThreadStart(error: Error) {
       rejectNextThreadStart = error;
+    },
+    delayEmptyStart() {
+      deferEmptyStart = true;
     },
     deferTurnStartForPrompt(prompt: string) {
       delayedTurnStartPrompt = prompt;
@@ -209,6 +226,10 @@ const clientState = vi.hoisted(() => {
     },
     setThreadReadResult(value: unknown) {
       threadReadResult = value;
+    },
+    setThreadRollbackHistory(turns: { id: string }[]) {
+      threadRollbackHistory = turns;
+      threadReadResult = { thread: { id: 'thread-1', turns } };
     },
     setThreadTurnsListResults(values: readonly unknown[]) {
       threadTurnsListResults = [...values];
@@ -294,6 +315,13 @@ const clientState = vi.hoisted(() => {
           : {};
         return { threadId: record.threadId ?? 'thread-resumed' };
       }
+      if (method === 'thread/settings/update') {
+        if (holdApprovalResetAfterStart && turnStartCount > 0) {
+          heldApprovalReset = createDeferred();
+          return await heldApprovalReset.promise;
+        }
+        return {};
+      }
       if (method === 'thread/name/set') {
         return {};
       }
@@ -308,6 +336,7 @@ const clientState = vi.hoisted(() => {
       if (method === 'thread/turns/list') {
         return threadTurnsListResults.shift() ?? threadReadResult;
       }
+      if (method === 'thread/compact/start') return {};
       if (method === 'thread/revert') {
         if (rejectNextThreadRevert) {
           const error = rejectNextThreadRevert;
@@ -317,6 +346,10 @@ const clientState = vi.hoisted(() => {
         return { thread: { id: 'thread-1', turns: [] } };
       }
       if (method === 'thread/rollback') {
+        if (threadRollbackHistory && params && typeof params === 'object'
+          && 'numTurns' in params && typeof params.numTurns === 'number') {
+          threadRollbackHistory.splice(-params.numTurns);
+        }
         return {};
       }
       if (method === 'experimentalFeature/list') {
@@ -341,11 +374,16 @@ const clientState = vi.hoisted(() => {
           throw error;
         }
         turnStartCount += 1;
-        if (readPromptText(params) === delayedTurnStartPrompt) {
+        if ((deferEmptyStart && readPromptText(params) === null)
+          || (delayedTurnStartPrompt !== null && readPromptText(params) === delayedTurnStartPrompt)) {
+          deferEmptyStart = false;
           delayedTurnStart = createDeferred();
           return await delayedTurnStart.promise;
         }
-        return { turnId: `turn-${turnStartCount}` };
+        return {
+          turnId: `turn-${turnStartCount}`,
+          ...(readPromptText(params) === 'ordinary start' ? { model: 'gpt-5.5' } : {}),
+        };
       }
       if (method === 'turn/steer') {
         if (rejectNextSteer) {
@@ -444,6 +482,7 @@ import {
   isCodexAppServerOversizedJsonFrameError,
 } from './client.js';
 import { fetchCodexRateLimitResetCredits } from '../../auth/services/quota/rateLimitResetCreditsClient.js';
+import { prepareCodexConnectedAccountLaunchEnvironment } from '../connectedAccountKeys.js';
 import { computeCodexAccessTokenFingerprint } from './connectedServiceRuntimeIdentity.js';
 
 const providerBindingMaterialization = {
@@ -534,13 +573,17 @@ function createCodexTestContextFixture(params: Readonly<{
 
 function createRuntime(overrides: Readonly<{
   ctx?: CodexTestContextOverrides;
+  defaultApproval?: boolean;
+  catalogHost?: Pick<CodexAppServerRuntimeHost, 'models' | 'modes'>;
+  initialPermissionMode?: Parameters<typeof createCodexAppServerRuntime>[0]['initialPermissionMode'];
   accountUsage?: CodexTestAccountUsageService;
   happierSessionId?: string;
   processEnv?: Readonly<Record<string, string | undefined>>;
   initialModelId?: string;
   connectedAccountService?: Readonly<{ pluginId: string; localId: string }>;
   initialCollaborationModeId?: string;
-  initialProviderBinding?: typeof providerBindingMaterialization.engineConfig;
+  initialProviderBinding?: Parameters<typeof createCodexAppServerRuntime>[0]['initialProviderBinding'];
+  initialProviderConnectionId?: string;
   publishGeneratedMedia?: (candidate: import('./media/generatedMedia.js').CodexGeneratedMediaCandidate) => Promise<void>;
   observeGoal?: (payload: unknown) => void | Promise<void>;
   observePlan?: Parameters<typeof createCodexAppServerRuntime>[0]['observePlan'];
@@ -559,6 +602,7 @@ function createRuntime(overrides: Readonly<{
     ...(overrides.mcpServers ? { mcpServers: overrides.mcpServers } : {}),
     host: overrides.host ?? {
       baseProcessEnv: ctx.env.list(),
+      ...overrides.catalogHost,
       ...(codexHome ? {
         nativeHome: {
           root: codexHome,
@@ -603,9 +647,12 @@ function createRuntime(overrides: Readonly<{
       : { happierSessionId: overrides.happierSessionId ?? 'session-1' }),
     processEnv: overrides.processEnv,
     initialModelId: overrides.initialModelId,
+    initialPermissionMode: overrides.initialPermissionMode,
+    ...(overrides.defaultApproval ? { resolveCurrentPolicy: () => ({ approvalPolicy: 'untrusted', sandbox: 'workspace-write' }) } : {}),
     connectedAccountService: overrides.connectedAccountService,
     initialCollaborationModeId: overrides.initialCollaborationModeId,
     initialProviderBinding: overrides.initialProviderBinding,
+    initialProviderConnectionId: overrides.initialProviderConnectionId,
     ...(overrides.observeGoal ? { observeGoal: overrides.observeGoal } : {}),
     ...(overrides.observePlan ? { observePlan: overrides.observePlan } : {}),
   });
@@ -1106,6 +1153,82 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       usage('turn-2');
       expect(events.filter(event => event.kind === 'usage-observed').at(-1)).toMatchObject({ attribution: {
         v: 1, turnId: 'host-next', source: { kind: 'native', connectedAccount: { service, accountId: 'account-b' } } } });
+    } finally { await runtime.dispose(); await rm(codexHome, { recursive: true, force: true }); }
+  });
+
+  it.each(['workspace', 'api key', 'provider', 'adopted answer', 'adopted answer cut twice', 'adopted review', 'adopted standalone compaction'] as const)(
+    'handles a switched native attempt (%s)', async (mode) => {
+    const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-retry-attribution-'));
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const apiKeyEnvironment = mode === 'api key' ? await prepareCodexConnectedAccountLaunchEnvironment({
+      modelId: 'gpt-5.4', purposes: ['openai-api-key'],
+      launchEnvironment: { values: { HAPPIER_CONNECTED_OPENAI_API_KEY: 'test-key' }, unset: [] },
+    }) : undefined;
+    const engine = apiKeyEnvironment?.materialization;
+    const runtime = createRuntime({
+      processEnv: { CODEX_HOME: codexHome, ...apiKeyEnvironment?.launchEnvironment?.values },
+      initialModelId: 'gpt-5.4', connectedAccountService: service,
+      ...(mode === 'provider' ? { initialProviderConnectionId: 'other-payer',
+        initialProviderBinding: providerBindingMaterialization.engineConfig } : {}),
+      ...(engine?.kind === 'engineConfig' ? { initialProviderBinding: engine.engineConfig } : {}),
+    });
+    clientState.setAccountReadResult({ account: { type: 'chatgpt', planType: 'team' } });
+    const events: CodexAppServerEvent[] = [];
+    runtime.events.subscribe(event => events.push(event));
+    const apply = (profileId: string) => runtime.runtimeAuth.apply({ serviceId: service.localId,
+      authGeneration: { credential: buildConnectedCodexCredential(profileId), credentialRevision: 'csr_abcdefghijklmnopqrstuv',
+        forcedWorkspaceId: 'acct_target', selection: { kind: 'profile', serviceId: service.localId, profileId } } });
+    try {
+      expect(await apply('account-a')).toMatchObject({ ok: true });
+      const adopted = mode.startsWith('adopted ');
+      if (adopted) {
+        await startCodexAppServerRuntime(runtime);
+        emitNotification('turn/started', { threadId: 'thread-1', turn: { id: 'adopted-1' } });
+        emitNotification('item/started', { threadId: 'thread-1', turnId: 'adopted-1',
+          item: mode === 'adopted review' ? { id: 'review', type: 'enteredReviewMode', review: 'Review changes' }
+            : mode === 'adopted standalone compaction' ? { id: 'compact', type: 'contextCompaction' }
+              : { id: 'message', type: 'agentMessage', text: '' } });
+      } else {
+        await runtime.send({ v: 1, text: 'answer cut by a pool switch' }, { turnId: 'host-turn' });
+      }
+      expect(await apply('account-b')).toMatchObject({ ok: true });
+      emitNotification('turn/completed', failedCapacityTurn(adopted ? 'adopted-1' : 'turn-1', 'Fatal error: application network permission was revoked'));
+      if (mode === 'adopted review' || mode === 'adopted standalone compaction') {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(clientState.requests.filter(({ method }) => method === 'turn/start')).toEqual([]);
+        expect(runtime.isTurnInFlight()).toBe(false);
+        return;
+      }
+      await waitForRequestCount('turn/start', adopted ? 1 : 2);
+      if (adopted) {
+        expect(clientState.requests.find(({ method }) => method === 'turn/start')).toMatchObject({
+          params: { threadId: 'thread-1', input: [] },
+        });
+        emitNotification('turn/started', { threadId: 'thread-1', turn: { id: 'turn-1' } });
+        if (mode === 'adopted answer cut twice') {
+          expect(await apply('account-c')).toMatchObject({ ok: true });
+          emitNotification('turn/completed', failedCapacityTurn('turn-1', 'Fatal error: application network permission was revoked'));
+          await waitForRequestCount('turn/start', 2);
+          expect(clientState.requests.filter(({ method }) => method === 'turn/start')).toEqual([
+            expect.objectContaining({ params: { threadId: 'thread-1', input: [] } }),
+            expect.objectContaining({ params: { threadId: 'thread-1', input: [] } }),
+          ]);
+          emitNotification('turn/started', { threadId: 'thread-1', turn: { id: 'turn-2' } });
+          emitNotification('turn/completed', completedTurn('turn-2'));
+        } else {
+          emitNotification('turn/completed', completedTurn('turn-1'));
+        }
+        return;
+      }
+      emitNotification('turn/started', { threadId: 'thread-1', turn: { id: 'turn-2' } });
+      emitNotification('rawResponse/completed', { threadId: 'thread-1', turnId: 'turn-2',
+        responseId: 'replacement-response', usage: { totalTokens: 3, inputTokens: 2, outputTokens: 1 } });
+      expect(events.find(event => event.kind === 'usage-observed')).toMatchObject({
+        turnId: 'host-turn', attribution: { source: mode === 'workspace'
+          ? { kind: 'native', accountScope: 'workspace', connectedAccount: { service, accountId: 'account-b' } }
+          : { kind: 'native', connectedAccount: null } },
+      });
+      emitNotification('turn/completed', completedTurn('turn-2'));
     } finally { await runtime.dispose(); await rm(codexHome, { recursive: true, force: true }); }
   });
 
@@ -3173,6 +3296,84 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         effort: 'high',
       }),
     });
+  });
+
+  it.each([
+    ['reply', false, false], ['activity', false, false], ['reply', true, false],
+    ['activity', true, false], ['activity', true, true],
+  ] as const)('preserves ordinary native start events (%s, default approval %s, early terminal %s)', async (first, approval, earlyTerminal) => {
+    const trace: unknown[] = [];
+    const runtime = createRuntime({
+      initialCollaborationModeId: approval ? 'default' : 'plan', initialPermissionMode: 'default', initialModelId: 'gpt-5.4', defaultApproval: approval,
+      catalogHost: {
+        models: { bind: source => source.subscribe(snapshot => { trace.push(['model', snapshot.currentModelId]); }) },
+        modes: { bind: source => source.subscribe(snapshot => { trace.push(['mode', snapshot.currentModeId]); }) },
+      },
+    });
+    runtime.events.subscribe(event => trace.push(Object.fromEntries(
+      Object.entries(event).filter(([key]) => key !== 'emittedAtMs'),
+    )));
+    if (first === 'activity') clientState.deferTurnStartForPrompt('ordinary start');
+    if (approval) clientState.holdPostStartApprovalReset();
+    const sent = runtime.send({ v: 1, text: 'ordinary start', structuredInput: {
+      v: 1, skillMentions: [{ id: 'review', name: 'review', path: '/skills/review/SKILL.md' }],
+    } }, { turnId: 'ordinary-host-turn', followsSessionPolicy: approval });
+    try {
+      await waitForRequestCount('turn/start', 1);
+      const activity = () => emitNotification('turn/started', { threadId: 'thread-1', turn: { id: 'turn-1' } });
+      if (first === 'activity') activity();
+      if (earlyTerminal) emitNotification('turn/completed', completedTurn('turn-1'));
+      if (approval) {
+        try {
+          await waitForRequestCount('thread/settings/update', 2);
+          if (first === 'reply') activity();
+          if (!earlyTerminal) emitNotification('turn/completed', completedTurn('turn-1'));
+        } finally { clientState.releasePostStartApprovalReset(); }
+      }
+      await sent;
+      if (!approval) emitNotification('turn/completed', completedTurn('turn-1'));
+      await waitForCodexAppServerRuntimeTurnCompletion(runtime);
+      const sessionId = 'session-1';
+      const turnId = 'ordinary-host-turn';
+      const agentTurnId = 'turn-1';
+      const identity = [
+        { kind: 'session-id-publish', publishedSessionId: 'thread-1', source: 'codex-app-server', sessionId },
+        { kind: 'turn-agent-id-observed', turnId, agentTurnId, sessionId },
+      ];
+      const terminal = [
+        { kind: 'turn-complete', turnId, agentTurnId, sessionId },
+        { kind: 'turn-rollback-boundary-observed', turnId, agentTurnId, providerCheckpoint: 'turn-1', sessionId },
+      ];
+      const skill = { kind: 'skill-usage', turnId, agentTurnId, sessionId, skills: [{ name: 'review', path: '/skills/review/SKILL.md' }] };
+      expect(trace).toEqual([
+        ['mode', undefined], ['mode', 'default'], ['model', 'gpt-5.4'],
+        { kind: 'turn-start', turnId, startedBy: 'user', sessionId },
+        ...(approval
+          ? [...identity, ...terminal, ...(first === 'reply' ? [['model', 'gpt-5.5']] : []), skill]
+          : first === 'reply'
+            ? [['mode', 'plan'], ['model', 'gpt-5.5'], ...identity, skill, ...terminal]
+            : [...identity, ['mode', 'plan'], skill, ...terminal]),
+      ]);
+    } finally { await runtime.dispose(); }
+  });
+
+  it('uses the ordinary legacy undo without reading history', async () => {
+    const runtime = createRuntime();
+    try {
+      await runtime.send({ v: 1, text: 'ordinary undo' }, { turnId: 'ordinary-undo' });
+      emitNotification('turn/completed', completedTurn('turn-1'));
+      await waitForCodexAppServerRuntimeTurnCompletion(runtime);
+      const unavailable = createCodexAppServerRpcError({ method: 'thread/revert', code: -32601 });
+      unavailable.name = 'JsonRpcApplicationError';
+      clientState.rejectNextThreadRevert(unavailable);
+      clientState.rejectNextThreadRead(new Error('history unavailable'));
+      await expect(runtime.rollbackNativeConversation({
+        operationId: 'undo-ordinary', providerSessionId: 'thread-1', runtimeIncarnationId: 'runtime-1',
+        target: { kind: 'beforeTurn', turnId: 'ordinary-undo' },
+        affectedTurns: [{ turnId: 'ordinary-undo', providerCheckpoint: 'turn-1' }],
+      })).resolves.toEqual({ status: 'applied' });
+      expect(clientState.requests.at(-1)).toEqual({ method: 'thread/rollback', params: { threadId: 'thread-1', numTurns: 1 } });
+    } finally { await runtime.dispose(); }
   });
 
   it('applies a discovered collaboration mode to the next turn request', async () => {
@@ -5248,6 +5449,211 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       const continued = waitForCodexAppServerRuntimeTurnCompletion(runtime);
       emitNotification('turn/completed', completedTurn('turn-2'));
       await continued;
+    } finally {
+      await runtime.dispose();
+      await rm(codexHome, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['answer', 'continue'], ['answer', 'stop'], ['answer', 'refused'],
+    ['compaction', 'continue'], ['compaction', 'stop'], ['compaction', 'refused'],
+    ['answer', 'later login refused'], ['answer', 'stop after dispatch'],
+    ['answer', 'reply lost'], ['answer', 'rollback'], ['answer', 'steered'],
+    ['answer', 'stop before cut'], ['answer', 'rollback missing span'], ['answer', 'rollback unreadable span'],
+    ['answer', 'stop in gap with readable history'], ['answer', 'stop in gap with unreadable history'],
+  ] as const)('handles a revoked %s after its live login (%s)', async (operation, action) => {
+    const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-live-login-revocation-'));
+    const runtime = asConnectedServiceAuthRuntime(createRuntime({ processEnv: { CODEX_HOME: codexHome } }));
+    const events: CodexAppServerEvent[] = [];
+    runtime.events.subscribe(event => events.push(event));
+    try {
+      const outputSchema = { type: 'object', properties: { result: { type: 'string' } } };
+      const compacting = operation === 'compaction';
+      const compactItem = (turnId: string) => ({
+        threadId: 'thread-1', turnId, item: { id: `compact-${turnId}`, type: 'contextCompaction' },
+      });
+      const nativeStarts = () => clientState.requests.filter(({ method }) =>
+        method === 'turn/start' || method === 'thread/compact/start');
+      if (compacting) {
+        await startCodexAppServerRuntime(runtime);
+        await expect(runtime.compact({ compactionId: 'original-host-turn', trigger: 'manual' }))
+          .resolves.toEqual({ status: 'admitted' });
+      } else {
+        await runtime.send({ v: 1, text: 'original prompt', outputSchema }, { turnId: 'original-host-turn' });
+      }
+      emitNotification('turn/started', { threadId: 'thread-1', turn: { id: 'turn-1' } });
+      if (compacting) emitNotification('item/started', compactItem('turn-1'));
+      const completion = waitForCodexAppServerRuntimeTurnCompletion(runtime).then(() => null, (error: unknown) => error);
+      if (action === 'refused') clientState.rejectNextLoginStart(new Error('workspace incompatible'));
+      else clientState.deferNextLoginStart();
+      const adapter = createCodexConnectedServiceRuntimeAuthAdapter();
+      const selection = {
+        kind: 'group', serviceId: CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY,
+        groupId: 'team', activeProfileId: 'target', generation: 2, applyReason: 'pre_turn_group_policy',
+      } as const;
+      const switchTo = (profileId: string, generation: number) => adapter.hotApply({
+        target: { agentId: 'codex', targetId: 'session-1' },
+        selection: { ...selection, activeProfileId: profileId, generation },
+        applySelectedAuthGeneration: () => (runtime.runtimeAuth.apply as (
+          request: AgentSessionRuntimeAuthApplyRequest,
+        ) => Promise<AgentSessionRuntimeAuthApplyResult>)({
+          serviceId: 'openai-codex',
+          authGeneration: {
+            credential: buildConnectedCodexCredential(profileId),
+            credentialRevision: generation === 2 ? 'csr_abcdefghijklmnopqrstuv' : 'csr_bcdefghijklmnopqrstuvw',
+            forcedWorkspaceId: 'acct_target',
+            selection: { ...selection, activeProfileId: profileId, generation },
+          },
+        }),
+        materializeNativeAuth: async () => ({ status: 'verified', providerAccountId: 'acct_target' }),
+      });
+      const steering = action === 'steered' ? runtime.send({ v: 1, text: 'one steer' }, {
+        deliverAs: 'steer', localInputId: 'steer-47', userMessageSeq: 47, turnId: 'original-host-turn',
+      }) : undefined;
+      if (steering) {
+        await waitForRequestCount('turn/steer', 1);
+      }
+      const apply = switchTo('target', 2);
+      if (action === 'refused') {
+        await expect(apply).resolves.toMatchObject({ applied: false });
+        emitNotification('turn/completed', completedTurn('turn-1'));
+        expect(await completion).toBeNull();
+        expect(nativeStarts()).toHaveLength(1);
+        expect(events.filter(event => event.kind === 'turn-failed')).toEqual([]);
+        if (compacting) expect(events.filter(event => event.kind === 'context-compaction').map(event => event.phase))
+          .toEqual(['started', 'completed']);
+        return;
+      }
+      await waitForRequestCount('account/login/start', 1);
+      const message = 'Fatal error: application network permission was revoked';
+      if (action === 'later login refused') {
+        clientState.resolveDeferredLoginStart();
+        await expect(apply).resolves.toMatchObject({ applied: true });
+        clientState.rejectNextLoginStart(new Error('workspace incompatible'));
+        await expect(switchTo('third', 3)).resolves.toMatchObject({ applied: false });
+        expect(clientState.requests.filter(({ method }) => method === 'account/login/start')).toHaveLength(2);
+      }
+      const earlyStop = action === 'stop before cut' ? runtime.cancel() : undefined;
+      if (earlyStop) await waitForRequestCount('turn/interrupt', 1);
+      emitNotification('error', { threadId: 'thread-1', turnId: 'turn-1', willRetry: false, error: {
+        message, codexErrorInfo: 'other', additionalDetails: null,
+      } });
+      const terminal = failedCapacityTurn('turn-1', message);
+      emitNotification('turn/completed', steering ? {
+        ...(terminal as { turn: object }),
+        turn: { ...(terminal as { turn: object }).turn,
+          items: [{ id: 'native-steer-47', type: 'userMessage', clientId: 'steer-47' }] },
+      } : terminal);
+      if (action === 'reply lost') clientState.delayEmptyStart();
+      const stopInGap = action.startsWith('stop in gap');
+      const cancellation = earlyStop ?? (action === 'stop' || stopInGap ? runtime.cancel() : undefined);
+      try {
+        if (cancellation) await vi.waitFor(async () => {
+          expect(await Promise.race([cancellation, Promise.resolve('waiting')])).toEqual({ status: 'cancelled' });
+        }, { timeout: 500 });
+      } finally {
+        if (action !== 'later login refused') clientState.resolveDeferredLoginStart();
+      }
+      await expect(apply).resolves.toMatchObject({ applied: true });
+
+      if (cancellation) {
+        await expect(cancellation).resolves.toEqual({ status: 'cancelled' });
+      } else {
+        await vi.waitFor(() => expect(nativeStarts()).toHaveLength(2));
+        if (compacting) {
+          expect(nativeStarts()[1]).toMatchObject({ method: 'thread/compact/start', params: { threadId: 'thread-1' } });
+          emitNotification('turn/started', { threadId: 'thread-1', turn: { id: 'turn-2' } });
+          emitNotification('item/started', compactItem('turn-2'));
+          emitNotification('item/completed', compactItem('turn-2'));
+          expect(events.filter(event => event.kind === 'context-compaction').map(event => event.phase))
+            .toEqual(['started', 'completed']);
+        }
+        if (action === 'stop after dispatch' || action === 'reply lost') {
+          emitNotification('turn/started', { threadId: 'thread-1', turn: { id: 'turn-2' } });
+        }
+        if (action === 'reply lost') {
+          // A broken reply channel can't end an attempt whose approval or stream proved its start.
+          await new Promise<void>(resolve => setImmediate(resolve));
+          clientState.rejectDeferredTurnStart(new Error('lost start reply'));
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expect(events.filter(event => event.kind === 'turn-failed')).toEqual([]);
+        }
+        // A duplicate terminal event from the abandoned native request cannot end its continuation.
+        emitNotification('turn/completed', failedCapacityTurn('turn-1', message));
+        const stopNewAttempt = action === 'stop after dispatch' ? runtime.cancel() : undefined;
+        if (stopNewAttempt) await waitForRequestCount('turn/interrupt', 1);
+        emitNotification('turn/completed', completedTurn('turn-2'));
+        if (stopNewAttempt) await stopNewAttempt;
+      }
+      expect(await completion).toBeNull();
+      if (stopInGap) {
+        const boundary = events.find(event => event.kind === 'turn-rollback-boundary-observed');
+        expect(boundary?.providerCheckpoint).toBeDefined();
+        const unavailable = createCodexAppServerRpcError({ method: 'thread/revert', code: -32601 });
+        unavailable.name = 'JsonRpcApplicationError';
+        clientState.rejectNextThreadRevert(unavailable);
+
+        const nativeHistory = [{ id: 'earlier-turn' }, { id: 'turn-1' }];
+        clientState.setThreadRollbackHistory(nativeHistory);
+        if (action === 'stop in gap with unreadable history') {
+          clientState.rejectNextThreadRead(new Error('history unavailable'));
+        }
+        const beforeUndo = clientState.requests.length;
+        await expect(runtime.rollbackNativeConversation({
+          operationId: 'undo-revoked-stopped-turn', providerSessionId: 'thread-1', runtimeIncarnationId: 'runtime-1',
+          target: { kind: 'beforeTurn', turnId: 'original-host-turn' },
+          affectedTurns: [{ turnId: 'original-host-turn', providerCheckpoint: boundary!.providerCheckpoint! }],
+        })).resolves.toEqual({ status: 'applied' });
+        expect(clientState.requests.slice(beforeUndo).map(({ method }) => method)).toEqual([
+          'thread/revert', 'thread/rollback',
+        ]);
+        expect(nativeHistory).toEqual([{ id: 'earlier-turn' }]);
+        expect(boundary?.providerCheckpoint).toBe('turn-1');
+      }
+      if (action.startsWith('rollback')) {
+        const boundary = events.find(event => event.kind === 'turn-rollback-boundary-observed');
+        expect(boundary).toMatchObject({ turnId: 'original-host-turn' });
+        expect(boundary?.providerCheckpoint).toBeDefined();
+        const unavailable = createCodexAppServerRpcError({ method: 'thread/revert', code: -32601 });
+        unavailable.name = 'JsonRpcApplicationError';
+        clientState.rejectNextThreadRevert(unavailable);
+        clientState.setThreadReadResult({ thread: { id: 'thread-1', turns: [
+          { id: 'earlier-turn' }, ...(action === 'rollback missing span' ? [] : [{ id: 'turn-1' }]), { id: 'turn-2' },
+        ] } });
+        if (action === 'rollback unreadable span') clientState.rejectNextThreadRead(new Error('history unavailable'));
+        await expect(runtime.rollbackNativeConversation({
+          operationId: 'undo-replacement', providerSessionId: 'thread-1', runtimeIncarnationId: 'runtime-1',
+          target: { kind: 'beforeTurn', turnId: 'original-host-turn' },
+          affectedTurns: [{ turnId: 'original-host-turn', providerCheckpoint: boundary!.providerCheckpoint! }],
+        })).resolves.toEqual(action === 'rollback' ? { status: 'applied' } : {
+          status: 'unavailable', retryable: false, diagnostic: { code: 'codex_rollback_checkpoint_unavailable', severity: 'error' },
+        });
+        expect(clientState.requests.filter(({ method }) => method === 'thread/rollback')).toEqual(
+          action === 'rollback' ? [{ method: 'thread/rollback', params: { threadId: 'thread-1', numTurns: 2 } }] : [],
+        );
+      }
+      if (steering) {
+        await expect(steering).resolves.toEqual({ status: 'accepted' });
+        expect(clientState.requests.filter(({ method }) => method === 'turn/steer')).toHaveLength(1);
+        expect(nativeStarts()[1]?.params).toMatchObject({ input: [] });
+      }
+      expect(nativeStarts()).toHaveLength(cancellation ? 1 : 2);
+      expect(events.filter(event => event.kind === 'turn-failed')).toEqual([]);
+      const terminalTurns = events.filter(event => event.kind === 'turn-complete' || event.kind === 'turn-cancelled');
+      if (compacting) {
+        expect(terminalTurns).toEqual([]);
+        expect(events.filter(event => event.kind === 'context-compaction').map(event => event.phase))
+          .toEqual(['started', action === 'stop' ? 'cancelled' : 'completed']);
+      } else {
+        if (action === 'continue') expect(nativeStarts()[1]).toMatchObject({
+          method: 'turn/start', params: { threadId: 'thread-1', input: [], outputSchema },
+        });
+        expect(terminalTurns).toEqual([
+          expect.objectContaining({ kind: cancellation || action === 'stop after dispatch' ? 'turn-cancelled' : 'turn-complete',
+            turnId: 'original-host-turn' }),
+        ]);
+      }
     } finally {
       await runtime.dispose();
       await rm(codexHome, { recursive: true, force: true });

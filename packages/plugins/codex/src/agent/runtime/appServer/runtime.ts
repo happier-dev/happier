@@ -89,6 +89,7 @@ import {
   mapCodexRateLimitSnapshotToProviderAccountUsageSnapshot,
 } from '../../auth/services/usage/snapshot.js';
 import {
+  readCodexNativeTurnCheckpoint,
   readExactCodexProviderSessionId,
 } from '../../../protocol/runtimeDescriptorV1.js';
 import {
@@ -313,13 +314,19 @@ export type CodexAppServerRuntime = CodexAppServerSession & Readonly<{
 type CodexAppServerAccountUsageService =
   AgentSessionRuntimeContext['session']['services']['accountUsage'];
 
+const CODEX_ACCOUNT_LOGIN_INTERRUPTION = 'Fatal error: application network permission was revoked';
+
 type PendingTurn = {
   compaction?: CodexCompactionOperation;
   promptCache?: Parameters<typeof resolvePromptCacheLastUseAtMs>[0];
   threadId: string;
   sessionTurnId: string;
   agentTurnId: string | null;
-  agentTurnIdObservation: Readonly<{
+  agentTurnIdObservation: {
+    dispatched?: true;
+    adoptedOperation?: 'answer' | 'review';
+    accountLogin?: Promise<boolean>;
+  } & Readonly<{
     promise: Promise<string | null>;
     settle: (agentTurnId: string | null) => void;
   }>;
@@ -353,6 +360,9 @@ type PendingTurn = {
   providerOperationIdentity: CodexProviderOperationIdentity | null;
   providerAccountScope: CodexActiveProviderAccount['accountScope'];
   failureSettling?: boolean;
+  loginInterruption?: { receipt: unknown };
+  firstInterruptedNativeTurnId?: string;
+  restartNativeAnswer?: () => Promise<void>;
   retryAttempt?: number;
   retrying?: boolean;
   /** Codex sends the limits of a refused request just before the turn's error. */
@@ -876,6 +886,21 @@ function readResumeId(options: Readonly<Record<string, unknown>> | undefined): s
     ?? trimStringValue(options?.sessionId);
 }
 
+function createNativeTurnObservation(): Pick<PendingTurn,
+  'agentTurnId' | 'agentTurnIdObservation' | 'providerStartAcknowledged' | 'nativeStarted' | 'deferredTerminalNotification'> {
+  let settle!: PendingTurn['agentTurnIdObservation']['settle'];
+  let resolve!: PendingTurn['nativeStarted']['resolve'];
+  const agentTurnId = new Promise<string | null>(accept => { settle = accept; });
+  const start = new Promise<string>(accept => { resolve = accept; });
+  return {
+    agentTurnId: null,
+    agentTurnIdObservation: { promise: agentTurnId, settle },
+    providerStartAcknowledged: false,
+    nativeStarted: { promise: start, resolve },
+    deferredTerminalNotification: null,
+  };
+}
+
 function createPendingTurn(
   threadId: string,
   sessionTurnId: string,
@@ -884,15 +909,9 @@ function createPendingTurn(
 ): PendingTurn {
   let resolve!: () => void;
   let reject!: (error: Error) => void;
-  let settleAgentTurnId!: (agentTurnId: string | null) => void;
-  let resolveNativeStart!: (agentTurnId: string) => void;
-  const nativeStarted = new Promise<string>(resolve => { resolveNativeStart = resolve; });
   const promise = new Promise<void>((resolvePromise, rejectPromise) => {
     resolve = resolvePromise;
     reject = rejectPromise;
-  });
-  const agentTurnIdPromise = new Promise<string | null>((resolvePromise) => {
-    settleAgentTurnId = resolvePromise;
   });
   const startUserMessageSeq = providerPrompt?.userMessageSeq ?? providerPrompt?.userMessageSeqs[0] ?? null;
   const userMessageSeqs = providerPrompt
@@ -904,15 +923,8 @@ function createPendingTurn(
   return {
     threadId,
     sessionTurnId,
-    agentTurnId: null,
-    agentTurnIdObservation: {
-      promise: agentTurnIdPromise,
-      settle: settleAgentTurnId,
-    },
-    providerStartAcknowledged: false,
-    nativeStarted: { promise: nativeStarted, resolve: resolveNativeStart },
+    ...createNativeTurnObservation(),
     nativePermissionPolicyKey: null,
-    deferredTerminalNotification: null,
     providerPrompt,
     startUserMessageSeq,
     userMessageSeqs,
@@ -1916,7 +1928,7 @@ export function createCodexAppServerRuntime(
 
   const { activeInput } = params;
   const canSteerPrompt = (): boolean => !disposed && pendingTurn !== null
-    && !pendingTurn.compaction && !pendingTurn.failureSettling;
+    && !pendingTurn.compaction && !pendingTurn.failureSettling && !pendingTurn.loginInterruption;
   let lastPublishedSteerAvailable: boolean | undefined;
   const publishSteerAvailability = (): void => {
     if (!activeInput) return;
@@ -1962,13 +1974,13 @@ export function createCodexAppServerRuntime(
     return role ? role.toLowerCase() : null;
   };
 
-  const correlateProviderUserMessage = (clientId: string, activeTurn: PendingTurn): boolean => {
+  const correlateProviderUserMessage = (clientId: string, activeTurn: PendingTurn, currentAttempt = true): boolean => {
     if (activeTurn.providerPrompt?.localInputIds[0] === clientId) return true;
     for (const prompt of pendingProviderPrompts) {
       if (prompt.hostTurnId !== activeTurn.sessionTurnId || prompt.localInputIds[0] !== clientId) continue;
       const acceptance = prompt.providerAcceptance;
       if (acceptance && !acceptance.settled) {
-        const answerItemId = activeTurn.openAnswerItemId;
+        const answerItemId = currentAttempt ? activeTurn.openAnswerItemId : undefined;
         if (answerItemId) {
           (activeTurn.answerItemsInterruptedBySteer ??= new Set()).add(answerItemId);
         }
@@ -2313,7 +2325,9 @@ export function createCodexAppServerRuntime(
       kind: 'turn-rollback-boundary-observed',
       turnId: activeTurn.sessionTurnId,
       agentTurnId,
-      providerCheckpoint: agentTurnId,
+      providerCheckpoint: activeTurn.firstInterruptedNativeTurnId && activeTurn.firstInterruptedNativeTurnId !== agentTurnId
+        ? { firstNativeTurnId: activeTurn.firstInterruptedNativeTurnId, lastNativeTurnId: agentTurnId }
+        : agentTurnId,
       ...(startUserMessageSeq === null
         ? {}
         : {
@@ -2516,6 +2530,7 @@ export function createCodexAppServerRuntime(
     settledPromptCache = null;
     observePendingTurnAgentTurnId(providerTurn, agentTurnId);
     providerTurn.providerStartAcknowledged = true;
+    providerTurn.agentTurnIdObservation.dispatched = true;
     if (nativeGoalStatus === 'active') {
       // Goal turns inherit the thread's permission policy. Keep this turn's
       // baseline when a selection changes the settings for the next turn.
@@ -2574,6 +2589,7 @@ export function createCodexAppServerRuntime(
   ): void => {
     if (!pendingTurn) return;
     if (!canSettleTerminalPendingTurn(notificationParams)) return;
+    if (pendingTurn.firstInterruptedNativeTurnId && pendingTurn.interruptionReason) status = 'interrupted';
     // Item notifications are the normal projection path, while the terminal
     // summary supplies the authoritative assistant item when those receipts are absent.
     if (status === 'completed') projectCompletedTurnSummaryItems(notificationParams);
@@ -2659,6 +2675,52 @@ export function createCodexAppServerRuntime(
     }
   };
 
+  const continueTurnAfterAccountLogin = (
+    turn: PendingTurn,
+    notificationParams: unknown,
+    nativeTurnId: string,
+    login: Promise<boolean>,
+    appServerClient: DisposableCodexAppServerClient,
+  ): void => {
+    const interrupted = turn.agentTurnIdObservation;
+    delete interrupted.accountLogin;
+    turn.firstInterruptedNativeTurnId ??= nativeTurnId;
+    const gap = { receipt: notificationParams };
+    turn.loginInterruption = gap;
+    terminatedProviderTurnIds.set(nativeTurnId, turn.sessionTurnId);
+    settlePendingTurnAgentTurnIdObservation(turn);
+    publishSteerAvailability();
+    assistantReasoningProjector.supersedeUnfinishedAssistantMessages({
+      sidechainId: null,
+      streamScopeId: turn.sessionTurnId,
+    });
+    turn.openAnswerItemId = undefined;
+
+    void (async () => {
+      const applied = await login;
+      await waitForConnectedServiceAuthApply();
+      if (disposed || pendingTurn !== turn || turn.loginInterruption !== gap) return;
+      if (turn.interruptionReason) {
+        finishPendingTurn('interrupted', gap.receipt);
+        return;
+      }
+      if (!applied) {
+        failPendingTurn(createErrorFromAppServerNotification(
+          gap.receipt, turn.providerOperationIdentity, params.initialProviderConnectionId,
+        ));
+        return;
+      }
+      if (turn.restartNativeAnswer) {
+        await turn.restartNativeAnswer();
+      } else {
+        const method = turn.compaction ? 'thread/compact/start' : 'turn/start';
+        const request = { threadId: turn.threadId, ...(turn.compaction ? {} : { input: [] }) };
+        const started = await dispatchNativeTurn(turn, appServerClient, method, request, undefined, undefined, true);
+        if (started && acknowledgeNativeTurnStart(turn, started)) replayDeferredTerminalNotification(turn);
+      }
+    })();
+  };
+
   const handleTurnCompletedNotification = (notificationParams: unknown, historyAlreadyRead = false): void => {
     const outcome = readCodexTerminalOutcome('turn/completed', notificationParams);
     const evidence = pendingTurn?.failureEvidence;
@@ -2683,6 +2745,28 @@ export function createCodexAppServerRuntime(
         return;
       }
       if (!canSettleTerminalPendingTurn(notificationParams)) return;
+      const turn = pendingTurn;
+      if (turn?.firstInterruptedNativeTurnId && turn.interruptionReason) {
+        finishPendingTurn('interrupted', notificationParams, undefined, historyAlreadyRead);
+        return;
+      }
+      const login = turn?.agentTurnIdObservation.accountLogin;
+      if (turn?.agentTurnId && login && client
+        && (turn.compaction || turn.restartNativeAnswer || turn.agentTurnIdObservation.adoptedOperation === 'answer')
+        && readCodexAppServerErrorPayload(notificationParams)?.message === CODEX_ACCOUNT_LOGIN_INTERRUPTION) {
+        const terminal = readRecord(readRecord(notificationParams)?.turn);
+        for (const item of Array.isArray(terminal?.items) ? terminal.items : []) {
+          if (readNormalizedProviderEventItemType({ item }) !== 'usermessage') continue;
+          const clientId = readProviderUserMessageClientId({ item });
+          if (clientId) correlateProviderUserMessage(clientId, turn, false);
+        }
+        if (turn.interruptionReason) {
+          finishPendingTurn('interrupted', notificationParams, undefined, historyAlreadyRead);
+          return;
+        }
+        continueTurnAfterAccountLogin(turn, notificationParams, turn.agentTurnId, login, client);
+        return;
+      }
       const failure = createErrorFromAppServerNotification(
         notificationParams,
         pendingTurn?.providerOperationIdentity ?? null,
@@ -2718,7 +2802,7 @@ export function createCodexAppServerRuntime(
     if (!activeTurn || activeTurn.agentTurnId || activeTurn.providerStartAcknowledged) return false;
     const terminalTurnId = readProviderEventTurnId(notificationParams, { allowTopLevelId: true })
       ?? readTurnId(notificationParams);
-    if (!terminalTurnId) return false;
+    if (!terminalTurnId || terminatedProviderTurnIds.has(terminalTurnId)) return false;
     activeTurn.deferredTerminalNotification = { method, params: notificationParams };
     return true;
   };
@@ -2858,6 +2942,7 @@ export function createCodexAppServerRuntime(
     }
     handleAsyncQuestionNotification = registerCodexAppServerInteractionHandlers({
       client: nextClient,
+      hasEndedNativeTurn: turnId => terminatedProviderTurnIds.has(turnId),
       ...(params.host.ui ? { ui: params.host.ui } : {}),
       ...(params.host.mcp ? { mcp: params.host.mcp } : {}),
       ...(params.host.sendUserMessage ? { sendUserMessage: params.host.sendUserMessage } : {}),
@@ -3088,8 +3173,10 @@ export function createCodexAppServerRuntime(
       const errorThreadId = readThreadId(notificationParams);
       const errorTurnId = readProviderEventTurnId(notificationParams, { allowTopLevelId: true })
         ?? readTurnId(notificationParams);
-      if (!errorThreadId || !errorTurnId) return;
+      if (!errorThreadId || !errorTurnId || terminatedProviderTurnIds.has(errorTurnId)) return;
       if (!notificationMatchesPendingTurn(notificationParams)) return;
+      if (pendingTurn?.agentTurnIdObservation.accountLogin
+        && readCodexAppServerErrorPayload(notificationParams)?.message === CODEX_ACCOUNT_LOGIN_INTERRUPTION) return;
       const providerError = createErrorFromAppServerNotification(
         notificationParams,
         pendingTurn?.providerOperationIdentity ?? null,
@@ -3158,10 +3245,19 @@ export function createCodexAppServerRuntime(
         const childNotification = nativeChildren.observe(method, notificationParams);
         if (childNotification) return childNotification;
         const providerTurnId = readProviderEventTurnId(notificationParams);
-        if ((method === 'item/completed' || method === 'rawResponseItem/completed')
-          && providerTurnId && terminatedProviderTurnIds.has(providerTurnId)) {
-          publishGeneratedMediaFromNotification(method, notificationParams, null);
-          publishToolEventsFromNotification(method, notificationParams);
+        const activeHostTurn = pendingTurn;
+        const retiredHostTurn = providerTurnId ? terminatedProviderTurnIds.get(providerTurnId) : undefined;
+        if (retiredHostTurn !== undefined) {
+          if (activeHostTurn?.sessionTurnId === retiredHostTurn && activeHostTurn.threadId === readThreadId(notificationParams)
+            && (method === 'item/started' || method === 'item/completed')
+            && readNormalizedProviderEventItemType(notificationParams) === 'usermessage') {
+            const clientId = readProviderUserMessageClientId(notificationParams);
+            if (clientId !== null) correlateProviderUserMessage(clientId, activeHostTurn, false);
+          }
+          if (method === 'item/completed' || method === 'rawResponseItem/completed') {
+            publishGeneratedMediaFromNotification(method, notificationParams, null);
+            publishToolEventsFromNotification(method, notificationParams);
+          }
           return;
         }
         const activeTurn = adoptProviderTurnFromActivity(notificationParams, {
@@ -3176,12 +3272,27 @@ export function createCodexAppServerRuntime(
           if (!pendingTurn) publishGeneratedMediaFromNotification(method, notificationParams, null);
           return;
         }
+        if (!activeTurn.compaction && !activeTurn.restartNativeAnswer) {
+          const attempt = activeTurn.agentTurnIdObservation;
+          const itemType = method === 'item/started' ? readNormalizedProviderEventItemType(notificationParams) : null;
+          if (itemType === 'enteredreviewmode') {
+            attempt.adoptedOperation = 'review';
+          } else if (!attempt.adoptedOperation && (
+            itemType === 'usermessage' || itemType === 'agentmessage' || itemType === 'reasoning' || itemType === 'plan'
+            || method === 'item/agentMessage/delta' || method === 'item/plan/delta'
+            || method === 'item/reasoning/summaryTextDelta' || method === 'item/reasoning/textDelta'
+          )) {
+            attempt.adoptedOperation = 'answer';
+          }
+        }
         if (activeTurn.compaction) {
           if (method === 'item/started' || method === 'item/completed') {
             const item = readRecord(readRecord(notificationParams)?.item);
             const itemId = trimStringValue(item?.id);
             if (item?.type === 'contextCompaction' && itemId) {
-              activeTurn.compaction.observeItem(itemId, method === 'item/completed');
+              if (!activeTurn.firstInterruptedNativeTurnId || !activeTurn.interruptionReason) {
+                activeTurn.compaction.observeItem(itemId, method === 'item/completed');
+              }
             }
           }
           return;
@@ -3839,6 +3950,109 @@ export function createCodexAppServerRuntime(
     });
   };
 
+  type NativeStart = {
+    observation: PendingTurn['agentTurnIdObservation'];
+    agentTurnId: string | null;
+    value?: unknown;
+  };
+
+  const ownsNativeStart = (
+    turn: PendingTurn,
+    observation: NativeStart['observation'],
+    allowSettled = false,
+  ): boolean => !disposed && turn.agentTurnIdObservation === observation && !turn.loginInterruption
+    && (pendingTurn === turn || (allowSettled && turn.agentTurnId !== null
+      && terminatedProviderTurnIds.get(turn.agentTurnId) === turn.sessionTurnId));
+
+  const acknowledgeNativeTurnStart = (turn: PendingTurn, started: NativeStart, allowSettled = false): boolean => {
+    if (!ownsNativeStart(turn, started.observation, allowSettled)) return false;
+    nativeReadyThreadId = turn.threadId;
+    publishThreadIdentity(turn.threadId);
+    turn.providerStartAcknowledged = true;
+    if (started.agentTurnId && observePendingTurnAgentTurnId(turn, started.agentTurnId) && !turn.compaction) {
+      publishRuntimeEvent({
+        kind: 'turn-agent-id-observed', turnId: turn.sessionTurnId, agentTurnId: started.agentTurnId,
+      });
+    }
+    return true;
+  };
+
+  const captureNativeRequestAccount = async (activeTurn: PendingTurn): Promise<void> => {
+    // Capture at native dispatch, after collaboration resolution and auth
+    // applications that settled while that resolution was awaiting.
+    await waitForConnectedServiceAuthApply();
+    const identity = latestConnectedServiceRuntimeIdentity;
+    activeTurn.providerOperationIdentity = apiKeyOperationIdentity ?? (params.initialProviderConnectionId ? null : identity);
+    activeTurn.providerAccountScope = undefined;
+    if (apiKeyOperationIdentity || params.initialProviderConnectionId || !params.connectedAccountService || !identity) return;
+    const liveAccount = await readLiveProviderAccount();
+    await waitForConnectedServiceAuthApply();
+    // Refresh/apply invalidates the incumbent attempt, even if application
+    // fails or returns to A. Never restore it from a later read/end state.
+    if (activeTurn.providerOperationIdentity !== identity
+      || isCodexRequestUsageIdentityContradicted(identity, liveAccount)) {
+      activeTurn.providerOperationIdentity = null;
+      return;
+    }
+    activeTurn.providerAccountScope = liveAccount?.accountScope;
+  };
+
+  const dispatchNativeTurn = async (
+    turn: PendingTurn,
+    appServerClient: DisposableCodexAppServerClient,
+    method: 'turn/start' | 'thread/compact/start',
+    request: Record<string, unknown>,
+    onDispatch?: () => void,
+    resetThread?: () => Promise<void>,
+    replacing = false,
+  ): Promise<NativeStart | undefined> => {
+    let observation = turn.agentTurnIdObservation;
+    const gap = turn.loginInterruption;
+    try {
+      await captureNativeRequestAccount(turn);
+      if (disposed || pendingTurn !== turn || turn.agentTurnIdObservation !== observation
+        || turn.loginInterruption !== gap) return;
+      if (gap) {
+        Object.assign(turn, createNativeTurnObservation());
+        observation = turn.agentTurnIdObservation;
+        delete turn.loginInterruption;
+        turn.compaction?.restartNativeItemObservation();
+        turn.rateLimits = undefined;
+        turn.failureEvidence = undefined;
+        turn.refusedRenewal = undefined;
+        turn.retryAttempt = undefined;
+        turn.retrying = undefined;
+      }
+      if (method === 'turn/start') observation.adoptedOperation = 'answer';
+      observation.dispatched = true;
+      onDispatch?.();
+      const responseWait = new AbortController();
+      const response = appServerClient.request(method, request, { signal: responseWait.signal })
+        .then(value => ({ value, agentTurnId: readTurnId(value) }));
+      publishSteerAvailability();
+      try {
+        const started = await Promise.race([
+          response,
+          observation.promise.then(async agentTurnId => agentTurnId ? { agentTurnId } : await response),
+        ]);
+        if (!('value' in started)) responseWait.abort();
+        if (ownsNativeStart(turn, observation, !replacing && method === 'turn/start')) return { ...started, observation };
+      } finally {
+        if (resetThread) await resetThread();
+      }
+    } catch (error) {
+      if (turn.agentTurnIdObservation !== observation || (turn.loginInterruption && turn.loginInterruption !== gap)) return;
+      if (!replacing) throw error;
+      if (disposed || pendingTurn !== turn) return;
+      if (onDispatch && !turn.loginInterruption && shouldRetryWithoutCodexAppServerPermissionProfile(error, request)) throw error;
+      if (turn.interruptionReason) {
+        finishPendingTurn('interrupted', { threadId: turn.threadId });
+      } else {
+        failPendingTurn(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+  };
+
   const startTurnPromptAttempt = async (
     input: CodexAppServerInput,
     options?: CodexAppServerSendOptions,
@@ -3986,67 +4200,33 @@ export function createCodexAppServerRuntime(
             }
           : {}),
       };
-      const captureRequestAccount = async (): Promise<void> => {
-        // Capture at native dispatch, after collaboration resolution and auth
-        // applications that settled while that resolution was awaiting.
-        await waitForConnectedServiceAuthApply();
-        const identity = latestConnectedServiceRuntimeIdentity;
-        activeTurn.providerOperationIdentity = apiKeyOperationIdentity ?? identity;
-        activeTurn.providerAccountScope = undefined;
-        if (apiKeyOperationIdentity || !params.connectedAccountService || !identity) return;
-        const liveAccount = await readLiveProviderAccount();
-        await waitForConnectedServiceAuthApply();
-        // Refresh/apply invalidates the incumbent attempt, even if application
-        // fails or returns to A. Never restore it from a later read/end state.
-        if (activeTurn.providerOperationIdentity !== identity
-          || isCodexRequestUsageIdentityContradicted(identity, liveAccount)) {
-          activeTurn.providerOperationIdentity = null;
-          return;
-        }
-        activeTurn.providerAccountScope = liveAccount?.accountScope;
-      };
-      const dispatchTurnStart = async (params: Record<string, unknown>) => {
-        await captureRequestAccount();
-        activeTurn.nativePermissionPolicyKey = serializeCodexAppServerPolicy(requestedPolicy);
-        activeTurn.nativeApprovalPolicyAtStart = trimStringValue(policy?.approvalPolicy) ?? undefined;
-        if (policy) {
-          const selectedMode = normalizeAcpPermissionIntent(requestedPermissionMode);
-          activeTurn.nativeRunningPermissionMode = (requestedModeId === 'plan' && selectedMode !== 'yolo') || policy.sandbox === 'read-only'
-            ? 'read-only'
-            : selectedMode;
-        }
-        activeTurn.approvalsReviewer = policy?.approvalsReviewer;
-        if (ownerDefaultApproval) activeTurn.ownerDefaultApproval = true;
-        if (requestedModeId === 'plan' || requestedPermissionMode === 'plan' || requestedPermissionMode === 'read-only'
-          || policy?.sandbox === 'read-only' || typeof policy?.approvalPolicy !== 'string' || policy.approvalPolicy === 'never') {
-          activeTurn.blocksLiveAutoReview = true;
-        }
-        turnStartDispatched = true;
-        const responseWait = new AbortController();
-        const response = appServerClient.request('turn/start', params, { signal: responseWait.signal })
-          .then(value => ({ value, agentTurnId: readTurnId(value) }));
-        // An owned native turn is acceptance evidence when the start response is lost.
-        // A terminal receipt alone cannot claim the turn.
-        let started: { value: unknown; agentTurnId: string | null } | { agentTurnId: string };
-        try {
-          started = await Promise.race([
-            response,
-            activeTurn.agentTurnIdObservation.promise.then(async (agentTurnId) => agentTurnId ? { agentTurnId } : await response),
-          ]);
-        } catch (error) {
-          if (ownerDefaultApproval) await resetOwnerDefaultThread();
-          throw error;
-        }
-        if (!('value' in started)) responseWait.abort();
-        if (ownerDefaultApproval) {
-          await resetOwnerDefaultThread();
-        }
-        return started;
-      };
-      const requestTurnStart = async (params: Record<string, unknown>) => {
-        return await dispatchTurnStart(params)
+      const dispatchTurnStart = (request: Record<string, unknown>, replacing = false) => dispatchNativeTurn(
+        activeTurn, appServerClient, 'turn/start', request, () => {
+          activeTurn.nativePermissionPolicyKey = serializeCodexAppServerPolicy(requestedPolicy);
+          activeTurn.nativeApprovalPolicyAtStart = trimStringValue(policy?.approvalPolicy) ?? undefined;
+          if (policy) {
+            const selectedMode = normalizeAcpPermissionIntent(requestedPermissionMode);
+            activeTurn.nativeRunningPermissionMode = (requestedModeId === 'plan' && selectedMode !== 'yolo') || policy.sandbox === 'read-only'
+              ? 'read-only'
+              : selectedMode;
+          }
+          activeTurn.approvalsReviewer = policy?.approvalsReviewer;
+          if (ownerDefaultApproval) activeTurn.ownerDefaultApproval = true;
+          if (requestedModeId === 'plan' || requestedPermissionMode === 'plan' || requestedPermissionMode === 'read-only'
+            || policy?.sandbox === 'read-only' || typeof policy?.approvalPolicy !== 'string' || policy.approvalPolicy === 'never') {
+            activeTurn.blocksLiveAutoReview = true;
+          }
+          turnStartDispatched = true;
+        },
+        ownerDefaultApproval ? resetOwnerDefaultThread : undefined,
+        replacing,
+      );
+      const requestTurnStart = async (params: Record<string, unknown>, replacing = false) => {
+        const observation = activeTurn.agentTurnIdObservation;
+        return await dispatchTurnStart(params, replacing)
           .then((result) => {
-            if (Object.prototype.hasOwnProperty.call(params, 'permissions')) {
+            if (result && ownsNativeStart(activeTurn, result.observation, !replacing)
+              && Object.prototype.hasOwnProperty.call(params, 'permissions')) {
               permissionSupport = 'supported';
             }
             return result;
@@ -4055,6 +4235,8 @@ export function createCodexAppServerRuntime(
             if (!policy || !shouldRetryWithoutCodexAppServerPermissionProfile(error, params)) {
               throw error;
             }
+            if (pendingTurn !== activeTurn || activeTurn.loginInterruption
+              || (!replacing && activeTurn.agentTurnIdObservation !== observation)) throw error;
             permissionSupport = 'legacy';
             const retryParams = { ...params };
             delete retryParams.permissions;
@@ -4062,24 +4244,23 @@ export function createCodexAppServerRuntime(
             return await dispatchTurnStart({
               ...retryParams,
               ...buildCodexAppServerLegacyPermissionParams({ policy, target: 'turn' }),
-            });
+            }, replacing);
           });
       };
+      activeTurn.restartNativeAnswer = async () => {
+        const { clientUserMessageId: _originalInput, ...continuation } = requestParams;
+        const started = await requestTurnStart({ ...continuation, input: [] }, true);
+        if (started && acknowledgeNativeTurnStart(activeTurn, started)) replayDeferredTerminalNotification(activeTurn);
+      };
       const started = await requestTurnStart(requestParams);
+      if (!started || !ownsNativeStart(activeTurn, started.observation, true)) {
+        clearPendingProviderPrompt(pendingProviderPrompt);
+        return;
+      }
       if (collaborationModePayload && requestedModeId) publishCurrentMode(requestedModeId);
       const observedModel = 'value' in started ? readModelId(started.value) : null;
       publishCurrentModel(observedModel, trimStringValue(requestParams.model), effectiveReasoningEffort);
-      const { agentTurnId } = started;
-      nativeReadyThreadId = activeTurn.threadId;
-      publishThreadIdentity(activeTurn.threadId);
-      activeTurn.providerStartAcknowledged = true;
-      if (agentTurnId && observePendingTurnAgentTurnId(activeTurn, agentTurnId)) {
-        publishRuntimeEvent({
-          kind: 'turn-agent-id-observed',
-          turnId: activeTurn.sessionTurnId,
-          agentTurnId,
-        });
-      }
+      acknowledgeNativeTurnStart(activeTurn, started, true);
       if (requestedPermissionMode !== currentPermissionMode || requestedModeId !== currentCollaborationModeId) {
         publishRunningPermissionMode(activeTurn);
         if (nativeGoalStatus === 'active' && requestedPermissionMode !== currentPermissionMode) {
@@ -4092,7 +4273,7 @@ export function createCodexAppServerRuntime(
         }
       }
       publishSkillMentions(activeTurn, turnInput);
-      replayDeferredTerminalNotification(activeTurn);
+      if (ownsNativeStart(activeTurn, started.observation)) replayDeferredTerminalNotification(activeTurn);
       clearPendingProviderPrompt(pendingProviderPrompt);
     } catch (error) {
       const classifiedFailure = createCodexAppServerTurnFailure({
@@ -4290,14 +4471,19 @@ export function createCodexAppServerRuntime(
         void requestCodexBackgroundTerminalCleanup({ client, logger: params.host.logger, threadId });
       }
     }
+    if (activeTurn.loginInterruption) {
+      finishPendingTurn('interrupted', activeTurn.loginInterruption.receipt);
+      return;
+    }
     // A turn/start reply identifies the turn. Only native start makes Stop actionable.
+    const observation = activeTurn.agentTurnIdObservation;
     const agentTurnId = await Promise.race([
       activeTurn.nativeStarted.promise,
       activeTurn.promise.then(() => null, () => null),
     ]);
     if (!agentTurnId) return;
     const appServerClient = client ?? await clientPromise;
-    if (!appServerClient || disposed || pendingTurn !== activeTurn || activeTurn.failureSettling) return;
+    if (!appServerClient || !ownsNativeStart(activeTurn, observation) || activeTurn.failureSettling) return;
     params.host.logger.debug('Codex app-server turn interrupt requested', {
       turnId: activeTurn.sessionTurnId,
       threadId: activeTurn.threadId,
@@ -4357,6 +4543,11 @@ export function createCodexAppServerRuntime(
     return activeTurn.cancellation ??= interruptPendingTurn(activeTurn);
   };
 
+  const rollbackCheckpointUnavailable = {
+    status: 'unavailable', retryable: false,
+    diagnostic: { code: 'codex_rollback_checkpoint_unavailable', severity: 'error' },
+  } as const;
+
   const rollbackNativeConversation = async (
     request: AgentSessionConversationRollbackRequest,
   ): Promise<AgentSessionConversationRollbackResult> => {
@@ -4367,14 +4558,10 @@ export function createCodexAppServerRuntime(
         diagnostic: { code: 'codex_rollback_session_unavailable', severity: 'error' },
       };
     }
-    const providerCheckpoints = request.affectedTurns.map((turn) => trimStringValue(turn.providerCheckpoint));
-    const beforeTurnId = providerCheckpoints[0] ?? null;
-    if (!beforeTurnId || providerCheckpoints.some((checkpoint) => !checkpoint)) {
-      return {
-        status: 'unavailable',
-        retryable: false,
-        diagnostic: { code: 'codex_rollback_checkpoint_unavailable', severity: 'error' },
-      };
+    const providerCheckpoints = request.affectedTurns.map(turn => readCodexNativeTurnCheckpoint(turn.providerCheckpoint));
+    const beforeTurnId = providerCheckpoints[0]?.[0];
+    if (!beforeTurnId || providerCheckpoints.some(checkpoint => checkpoint.length === 0)) {
+      return rollbackCheckpointUnavailable;
     }
     try {
       const appServerClient = await ensureClient();
@@ -4382,10 +4569,24 @@ export function createCodexAppServerRuntime(
         await appServerClient.request('thread/revert', { threadId, beforeTurnId });
       } catch (error) {
         if (!isCodexAppServerDefinitiveMethodNotFoundError(error, 'thread/revert')) throw error;
-        await appServerClient.request('thread/rollback', {
-          threadId,
-          numTurns: request.affectedTurns.length,
-        });
+        let numTurns = request.affectedTurns.length;
+        if (providerCheckpoints.some(checkpoint => checkpoint.length > 1)) {
+          const reply = await appServerClient.request('thread/read', { threadId, includeTurns: true }).catch(() => null);
+          const thread = readRecord(readRecord(reply)?.thread);
+          const turns = thread?.id === threadId && Array.isArray(thread.turns) ? thread.turns : [];
+          const nativeTurnIds = turns.map(turn => readRecord(turn)?.id);
+          const first = nativeTurnIds.indexOf(beforeTurnId);
+          const affected = providerCheckpoints.flat();
+          let next = first;
+          for (const id of affected) {
+            if (next < 0) break;
+            const index = nativeTurnIds.indexOf(id, next);
+            next = index < 0 ? -1 : index + 1;
+          }
+          if (next < 0) return rollbackCheckpointUnavailable;
+          numTurns = turns.length - first;
+        }
+        await appServerClient.request('thread/rollback', { threadId, numTurns });
       }
       return { status: 'applied' };
     } catch {
@@ -4406,17 +4607,11 @@ export function createCodexAppServerRuntime(
         diagnostic: { code: 'codex_rollback_session_unavailable', severity: 'error' },
       };
     }
-    const providerTurnIds = request.affectedTurns.map((turn) => trimStringValue(turn.providerCheckpoint));
-    if (providerTurnIds.some((checkpoint) => !checkpoint)) {
-      return {
-        status: 'unavailable',
-        retryable: false,
-        diagnostic: { code: 'codex_rollback_checkpoint_unavailable', severity: 'error' },
-      };
-    }
+    const providerCheckpoints = request.affectedTurns.map(turn => readCodexNativeTurnCheckpoint(turn.providerCheckpoint));
+    if (providerCheckpoints.some(checkpoint => checkpoint.length === 0)) return rollbackCheckpointUnavailable;
     try {
       const client = await ensureClient();
-      const affected = new Set(providerTurnIds as string[]);
+      const affected = new Set(providerCheckpoints.flat());
       const seenCursors = new Set<string>();
       let cursor: string | null = null;
       for (;;) {
@@ -4578,7 +4773,18 @@ export function createCodexAppServerRuntime(
       };
     }
     const applied = await applyCodexConnectedServiceAuthGeneration({
-      client: appServerClient,
+      client: {
+        request: (method, requestParams) => {
+          const attempt = pendingTurn?.loginInterruption ? undefined : pendingTurn?.agentTurnIdObservation;
+          const reply = appServerClient.request(method, requestParams);
+          if (method === 'account/login/start' && attempt?.dispatched) {
+            const accepted = reply.then(() => true, () => false);
+            const earlier = attempt.accountLogin;
+            attempt.accountLogin = earlier ? earlier.then(applied => applied || accepted) : accepted;
+          }
+          return reply;
+        },
+      },
       candidate: request.credential,
       forcedWorkspaceId: request.forcedWorkspaceId,
       forcedLoginMethod: request.forcedLoginMethod,
@@ -4910,10 +5116,9 @@ export function createCodexAppServerRuntime(
       operation.compaction = createCodexCompactionOperation(request, publishRuntimeEvent);
       pendingTurn = operation;
       try {
-        await appServerClient.request('thread/compact/start', { threadId: currentThreadId });
+        const started = await dispatchNativeTurn(operation, appServerClient, 'thread/compact/start', { threadId: currentThreadId });
         if (operation.compaction.phase === 'failed') throw new Error('Native compaction failed before acknowledgement');
-        operation.providerStartAcknowledged = true;
-        replayDeferredTerminalNotification(operation);
+        if (started && acknowledgeNativeTurnStart(operation, started)) replayDeferredTerminalNotification(operation);
         return { status: 'admitted' };
       } catch {
         if (operation.compaction.phase === 'started') operation.compaction.finish('failed');

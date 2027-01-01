@@ -294,6 +294,7 @@ function approvalOutcome(result: InteractionTransientApprovalResultV1): CodexApp
 }
 
 export function registerCodexAppServerInteractionHandlers(params: Readonly<{
+  hasEndedNativeTurn?: (turnId: string) => boolean;
   client: DisposableCodexAppServerClient;
   ui?: InteractionUi;
   mcp?: SessionMcp;
@@ -333,7 +334,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
   ) => Promise<unknown>;
   const pendingRequests = new Map<string, AbortController>();
   const handledAsyncQuestionItemIds = new Set<string>();
-  const approvalSubjectsByItem = new Map<string, Readonly<{ threadId: unknown; name: string; input: unknown }>>();
+  const approvalSubjectsByItem = new Map<string, Readonly<{ threadId: string; turnId: string; name: string; input: unknown }>>();
   const toolItemKey = (raw: RecordLike, itemId: string | null): string | null => {
     const threadId = readString(raw.threadId);
     const turnId = readString(raw.turnId);
@@ -344,6 +345,9 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
     raw: RecordLike,
     notificationParams: unknown = raw,
   ): void => {
+    const threadId = readString(raw.threadId);
+    const turnId = readString(raw.turnId);
+    if (!threadId || !turnId || params.hasEndedNativeTurn?.(turnId)) return;
     for (const event of projectCodexAppServerToolEventsFromNotification({
       method,
       notificationParams,
@@ -357,7 +361,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
       }
       if (event.type !== 'tool-call') continue;
       if (!event.name.startsWith('mcp__') && event.name !== 'Patch') continue;
-      approvalSubjectsByItem.set(key, { threadId: raw.threadId, name: event.name, input: event.input });
+      approvalSubjectsByItem.set(key, { threadId, turnId, name: event.name, input: event.input });
     }
   };
   // Approval requests carry only item identity. Admit their preceding native
@@ -375,8 +379,10 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
         item: { id: itemId, type: 'fileChange', changes: record.changes },
       });
     } else if (method === 'turn/completed') {
+      const turnId = readString(readRecord(record?.turn)?.id) ?? readString(record?.turnId);
+      if (!turnId) return;
       for (const [key, subject] of approvalSubjectsByItem) {
-        if (subject.threadId === record?.threadId) approvalSubjectsByItem.delete(key);
+        if (subject.threadId === record?.threadId && subject.turnId === turnId) approvalSubjectsByItem.delete(key);
       }
     }
   });
