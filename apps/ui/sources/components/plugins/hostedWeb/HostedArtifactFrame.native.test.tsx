@@ -3,7 +3,6 @@ import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/ar
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { CollectionToolbar } from '@happier-dev/plugin-ui';
 import { PluginUiHostPresentationScope, PluginUiProvider, PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
 import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import renderer, { act } from 'react-test-renderer';
@@ -387,13 +386,17 @@ describe('HostedArtifactFrame native adapter', () => {
         }));
         await vi.waitFor(() => expect(screen.findByTestId('native-artifact-cover-picture')).toBeTruthy());
 
-        const switchTo = (view: 'grid' | 'list') =>
-            act(async () => screen.findByType(CollectionToolbar).props.views.onChange(view));
-        await switchTo('list');
+        const switchTo = (view: 'Grid' | 'List') => act(async () => {
+            const choice = screen.root.findAll(node => node.props.accessibilityRole === 'radio'
+                && node.props.accessibilityLabel === view && typeof node.props.onPress === 'function').at(-1);
+            if (!choice) throw new Error(`Design Home offers no ${view} view`);
+            choice.props.onPress();
+        });
+        await switchTo('List');
         expect.soft(home() === originalHome, 'switching to list must keep Home mounted').toBe(true);
         expect.soft(search()?.props.value).toBe('pricing');
 
-        await switchTo('grid');
+        await switchTo('Grid');
         const beforeHostChange = home();
         await act(async () => remake());
         expect.soft(home() === beforeHostChange, 'a new presentation host must keep Home mounted').toBe(true);
