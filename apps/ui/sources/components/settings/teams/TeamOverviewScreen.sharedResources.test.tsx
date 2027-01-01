@@ -25,6 +25,7 @@ import {
   installHomeGovernanceBoundaries,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 
@@ -346,22 +347,16 @@ describe('Team overview: Shared with this Team', () => {
       capabilities: teamCapabilitiesFixture({ viewTeam: true, manageSettings: true }) });
     harness.answer(serverId, '/v1/teams/list', { body: { items: [team], nextCursor: null } });
     routeParams.current = { serverId, teamId: team.id };
-    // The browser editor's native mount can fall back without a Monaco instance.
-    const needsWindow = kind === 'skills' && globalThis.window === undefined;
-    if (needsWindow) Object.defineProperty(globalThis, 'window', { configurable: true, value: {} });
-    try {
-      const { WorkspaceRouteBody } = await loadRoute();
-      const screen = await renderScreen(<WorkspaceRouteBody />);
-      await vi.waitFor(() => {
-        const owner = screen.findHostByTestId(ownerField);
-        expect(owner?.props.accessibilityLabel ?? owner?.props['aria-label']).toContain(team.name);
-      });
-      await screen.pressByTestIdAsync(back);
-      expect(routerReplace).toHaveBeenLastCalledWith(`/settings/teams/${serverId}/${team.id}/shared?kind=${kind}`);
-      await screen.unmount();
-    } finally {
-      if (needsWindow) delete (globalThis as { window?: unknown }).window;
-    }
+    if (kind === 'documents' || kind === 'skills') stubBrowserEventWindowForTests('https://app.test');
+    const { WorkspaceRouteBody } = await loadRoute();
+    const screen = await renderScreen(<WorkspaceRouteBody />);
+    await vi.waitFor(() => {
+      const owner = screen.findHostByTestId(ownerField);
+      expect(owner?.props.accessibilityLabel ?? owner?.props['aria-label']).toContain(team.name);
+    });
+    await screen.pressByTestIdAsync(back);
+    expect(routerReplace).toHaveBeenLastCalledWith(`/settings/teams/${serverId}/${team.id}/shared?kind=${kind}`);
+    await screen.unmount();
   });
 
   it('creates a read-only Approval Profile from the selected Team Home’s rules', async () => {
