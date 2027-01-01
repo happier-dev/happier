@@ -3493,6 +3493,13 @@ function useInstalledProviderNames(): readonly string[] {
   }, [resolveProviderName, surface.targetedContributions]);
 }
 
+function describeChannelsLinking(t: Translate): string {
+  return t(
+    'plugins.channels.page.noBotsLinkDescription',
+    'Link a chat, a mailbox, a channel or an issue to a session. People there can ask the agent for help and get its replies, without installing Happier. The computer you choose for Channels has to be on.',
+  );
+}
+
 function ConversationsEmptyState(props: Readonly<{
   connections: readonly ChannelsConnection[];
   /** The settled refusal (no Machine yet): the state offers the mount's recovery in its primary's place. */
@@ -3517,10 +3524,7 @@ function ConversationsEmptyState(props: Readonly<{
           : t('plugins.channels.page.noBotsTitleProviders', 'Talk to your sessions from {providers}', {
             providers: formatNameList(providerNames, { locale, type: 'disjunction' }),
           })}
-        description={t(
-          'plugins.channels.page.noBotsLinkDescription',
-          'Link a chat, a mailbox, a channel or an issue to a session. People there can ask the agent for help and get its replies, without installing Happier. The computer you choose for Channels has to be on.',
-        )}
+        description={describeChannelsLinking(t)}
         resourceError={props.resourceError}
         action={(
           <Button
@@ -10590,11 +10594,13 @@ function AccountLocalBindingsSurface(props: Readonly<{
               bot" lands here). With connections listed, each row says what it waits for; an unavailable state below them
               would speak for the whole page and claim nothing is cached. */}
           {collectionRefusal === undefined && channels.connectionState === 'ready' && channels.sortedConnections.length === 0 ? (
-            <ErrorState
+            <EmptyState
               testID="channels-provider-setup-unavailable"
-              kind="unavailable"
+              layout="page"
+              scene="connectAccount"
               title={t('plugins.channels.surface.providerSetupTitle', 'Connect an app')}
-              description={t('plugins.channels.page.connectBotUnavailable', 'This isn’t available right now.')}
+              description={describeChannelsLinking(t)}
+              actionUnavailableReason={t('plugins.channels.page.connectBotUnavailable', 'This isn’t available right now.')}
               resourceError={props.resourceError}
             />
           ) : (

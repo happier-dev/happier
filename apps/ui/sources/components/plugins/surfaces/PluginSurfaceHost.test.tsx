@@ -4818,6 +4818,9 @@ describe('PluginSurfacePlacementHost', () => {
             }
             await vi.waitFor(() => expect(screen.getTextContent(), surfaceFixtureDiagnostics(screen, pluginId)).toContain(sentence));
             expect(screen.getTextContent()).toContain(label);
+            if (computers === 'none') {
+                expect(screen.getTextContent()).toContain('The computer you choose for Channels has to be on.');
+            }
             const action = screen.root.findAll(node => typeof node.props.onPress === 'function' && screen.getTextContent(node).trim() === label).at(-1);
             expect(action).toBeDefined();
             await act(async () => { action!.props.onPress(); });

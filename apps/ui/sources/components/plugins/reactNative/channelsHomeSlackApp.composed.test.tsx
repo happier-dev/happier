@@ -52,6 +52,12 @@ const adapters: ReturnType<typeof createCanonicalPluginReactNativeHostApiAdapter
 let serverId: string;
 const initialPlatform = Platform.OS;
 
+async function addHomeWithoutComputers(accountEncryptionMode: 'plain' | 'e2ee') {
+    serverId = await home.addHome({ name: 'Channels', serverUrl: 'https://channels-slack.test', serverIdentityId: HOME_ID,
+        accountId: 'owner', currentAccount: true, accountEncryptionMode });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, []);
+}
+
 beforeEach(async () => {
     Platform.OS = 'web';
     assignApproval.mockReset();
@@ -59,9 +65,7 @@ beforeEach(async () => {
     await home.reset();
     vi.stubGlobal('window', { ...globalThis.window, location: { pathname: '/channels', search: '?machineId=computer', assign: assignApproval } });
     resetScopedHomeActionExecutorsForTests();
-    serverId = await home.addHome({ name: 'Channels', serverUrl: 'https://channels-slack.test', serverIdentityId: HOME_ID,
-        accountId: 'owner', currentAccount: true });
-    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, []);
+    await addHomeWithoutComputers('plain');
 });
 
 afterEach(async () => {
@@ -168,6 +172,28 @@ async function mountPage(pluginId = SLACK, needsEndpoint = true, machineId: stri
 
 const HOME_ROW = `channels-provider-setup-${SLACK}-slack-provider-home`;
 const OWN_ROW = `channels-provider-setup-${SLACK}-slack-provider`;
+
+it.each(['plain', 'e2ee'] as const)('shows the computer prerequisite on open and reopen even when the Broker offers Slack (%s)', async mode => {
+    if (mode === 'e2ee') {
+        await home.reset();
+        await addHomeWithoutComputers(mode);
+    }
+    answerFeatures([SLACK], undefined, [SLACK]);
+
+    const page = await mountPage(SLACK, true, null);
+    await waitForHomeGovernance(() => expect(page.screen.findByTestId('channels-provider-setup-unavailable')).not.toBeNull());
+    expect(page.screen.getTextContent()).toContain('The computer you choose for Channels has to be on.');
+    expect(page.screen.findByTestId(HOME_ROW)).toBeNull();
+    await page.screen.unmount();
+
+    const reopened = await mountPage(SLACK, true, null);
+    await waitForHomeGovernance(() => expect(reopened.screen.findByTestId('channels-provider-setup-unavailable')).not.toBeNull());
+    expect(reopened.screen.getTextContent()).toContain('The computer you choose for Channels has to be on.');
+    expect(reopened.screen.findByTestId(HOME_ROW)).toBeNull();
+    expect(assignApproval).not.toHaveBeenCalled();
+    expect(reopened.selections).toEqual([]);
+    expect(reopened.creations).toEqual([]);
+});
 
 it.each([SLACK, DISCORD])('does not consume the %s Home approval on return without a connection target', async pluginId => {
     answerFeatures([SLACK, DISCORD]);
