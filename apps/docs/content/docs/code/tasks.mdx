@@ -1,0 +1,196 @@
+---
+title: Tasks
+description: Write down what needs doing, decide what waits for what, and give each piece to an Agent or a person.
+---
+
+A Task is one piece of work that stays where you can find it: what should
+happen, how it is tested, who does it and what came back. A chat scrolls on. A
+Task keeps its place until it is done.
+
+Tasks can stand alone, or together in a job. A job shows you what can start now,
+what waits for something else, and what came back for you to look at.
+
+<Callout type="info">
+  This guide describes the **Happier 0.3 development implementation**. It is
+  not a statement of availability in an earlier stable release.
+</Callout>
+
+You find your Tasks under **More → PRs & Issues**, in **Tasks**. To let an Agent
+work on one, you need a reachable machine with the Happier daemon and an Agent
+that is signed in there.
+
+## Write a Task
+
+Choose **New task** and give it a title. Under **Notes** say what you want.
+Under **How it is tested** say how you'll know that it's right; the Agent
+gets both.
+
+A Task has one of these statuses: **Backlog**, **To do**, **In progress**,
+**Ready for review**, **Done** or **Canceled**. Most of them change as the work
+goes on, and you can also set them yourself.
+
+On a Task's page you also find its sub-tasks, what it is **Blocked by**, and
+**Activity**: who took it, who brought it back, and what people wrote about it.
+Everybody who can open the Task can read those comments. To write one, a person
+needs **Can edit**.
+
+You don't have to start from an empty form:
+
+- Save the [plan an Agent shows you](/sessions/plans) as Tasks.
+- [Turn messages into a task](/organize/discussions#turn-messages-into-a-task)
+  from a discussion.
+- Start work on [an issue from GitHub or GitLab](/code/prs-and-issues#work-on-an-issue-as-a-task).
+  Happier makes the Task for it.
+
+## Put Tasks together in a job
+
+A job is a Task with other Tasks inside. You can sort them into phases, such as
+Prepare, Build and Check. Its page shows how many are done, a small picture of
+all its Tasks, and what matters now, for example which Tasks can start and which
+need you.
+
+Switch between three views of the same job:
+
+- **List** shows the phases with their Tasks.
+- **Board** sorts the Tasks by where they stand: **Needs you**, **Can start**,
+  **Working**, **Waiting**, **Ready for review** and **Done**.
+- **Flow** draws what waits for what. Press a phase to see its Tasks.
+
+In a job you may change, use **Add a phase** and **Add a Task** to build it up.
+You can rename things and move a Task to another phase. **Delete the phase**
+keeps its Tasks in the job, and **Delete the job** keeps its Tasks in your list.
+**Undo** is offered afterwards. A phase can't have phases inside it.
+
+### Say what waits for what
+
+In **Flow**, drag from the dot of one Task to another, and the other one waits
+for it. Press a line to take it away. On a Task's own page, **Add what it needs**
+and **Add what comes after** write a new Task in the right place.
+
+A Task can start once everything it needs is **Done**. Until then it says what it
+waits for. If that is a Task you have no access to, you only read **Waits for
+something you can't see here**.
+
+Happier refuses a circle, where two Tasks would wait for each other. Once work
+on a Task has begun, you can't make it wait for something new.
+
+A Task that follows another one builds on that Task's branch. If there is no
+branch to build on, nothing is sent, and you choose: **Start from the project's
+branch** or **Choose a branch…**
+
+### Start the work
+
+Press the start button of a phase, or of a job without phases. Every Task that
+can start gets its own Session. Tasks that couldn't start stay listed under
+**Not started** with the reason.
+
+If something is missing, the page says so before you press. A computer may be
+asleep, a key may be missing, or an Agent may be signed out. Use the button
+beside it, such as **Wake it** or **Use another computer**.
+
+### Pause new work
+
+**Pause new work** holds back every Task in the job that hasn't begun. Agents
+already working will finish. You can **Say why**, and **Allow new work** lifts
+the pause. People you gave only one Task of the job can still start it.
+
+## Give a Task to an Agent
+
+Press the start button, such as **Start with Claude**. Happier takes the Task for
+a new Session and sends the Agent what you wrote. The menu beside the button
+offers other ways:
+
+- **Add instructions…** to say something more first.
+- **Send to a Session…** to give it to a Session you already have.
+- **Only link it…** to connect a Session without asking it to do anything.
+- **Work on my own…** to work on a private version. See
+  [Return one version to a Task](/organize/artifacts#return-one-version-to-a-task).
+
+Afterwards the Task names the Session that has it. Press **Undo** to take it
+back, and the Task is free again. Undo is no longer possible once the work has
+moved on.
+
+To change to another Agent later, choose **Hand over…** The next Agent gets what
+was asked, what came back and what is still open.
+
+One Session has a Task at a time. If somebody else took it first, if it is
+paused, or if it still waits for another Task, Happier says so and doesn't send
+it. If the computer goes offline or the work ends without a result, the Task
+can become free again.
+
+## Ask a person
+
+When you create a Task, choose a person under **Who does it** and press
+**Create and ask**. That person gets **Can edit** on this Task and reads that you
+ask them. They can answer **Not now** or **Take it**, add a line for you, and
+choose how they do it: with one of their own Agents, on their computer and with
+their account, or by hand. You see when they haven't answered yet.
+
+Before taking it, they decide who can follow: **On your own** keeps their Session
+to themselves, and **Everybody can follow** lets the people on the Task read
+along.
+
+Somebody who took a Task can choose **Stop working on it**. The Task is free
+again for somebody else, and their own Session goes on.
+
+## Look at what came back
+
+When an Agent is finished, its Task becomes **Ready for review** and shows what
+came back. Read it, open the changes, and choose:
+
+- **Accept**, or **Mark as done** on a Task that doesn't ask for your yes. Tasks
+  that waited for this one can then start.
+- **Ask for a change**. Write under **What should change?** and send it back to
+  the same Agent.
+
+If the work is in a pull request, the page can say **It's done once the pull
+request is merged.** If the changes were altered after they came back, Happier
+doesn't finish the Task by itself and asks you to look first.
+
+Is something missing in a Task that is already done? Choose **Open again** and
+write what. Tasks built on it stay done, and work that has begun goes on.
+
+If a message couldn't be confirmed, look in the Session before you send it again.
+Happier says when it isn't clear whether it arrived.
+
+## Share a Task
+
+Your Tasks are yours alone until you share them. Choose **Share…** and give
+people **Can view** or **Can edit**:
+
+- **Can view**: read the Task, its notes and links.
+- **Can edit**: change it for everybody it's shared with.
+
+Linked Sessions and other linked Tasks keep their own access. Sharing a Task
+doesn't open them. With an encrypted Account, the window tells you if a person
+can't open the Task yet, and why.
+
+Somebody who has only some Tasks of a job sees those, and reads **You see the
+Tasks that are shared with you.**
+
+## Set a limit for a job
+
+A job that a Session leads can have a limit on what it uses. In the lead's
+[Work](/sessions/work), open **What it used** and choose **Set a limit**. It can
+count tokens, money billed, or the value at API prices. Only the owner of the job
+can set it.
+
+Choose what happens when it's reached:
+
+- **Tell me**: you get a note, and the work goes on.
+- **Ask me**: you get a question. Work under way goes on until you answer.
+- **Pause new work**: everybody completes the piece they are on. Nothing new
+  begins until you allow it.
+
+Work already under way can go over the limit. If Happier can't tell exactly how
+much was used, it says so, and the limit doesn't act.
+
+A limit belongs to saved Tasks. If the work isn't saved yet, choose **Save as
+tasks** first.
+
+## Related
+
+- [Plans](/sessions/plans) — look at a plan before work starts, and save it as Tasks.
+- [PRs & Issues](/code/prs-and-issues) — issues from your trackers, and how to work on them as Tasks.
+- [Work](/sessions/work) — the Sessions and Runs behind a job.
+- [Discussions](/organize/discussions) — talk about a piece of work with other people.
