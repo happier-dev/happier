@@ -37,7 +37,8 @@ import { WorkflowRunLastStartedSummaryV1Schema } from '../workflowProgressV1.js'
 import { AutomationSubjectV1Schema } from '../../automations/automationSubjectV1.js';
 import { AutomationIdV1Schema } from '../../automations/automationIdV1.js';
 import { AutomationManualIdempotencyKeyV1Schema } from '../../automations/automationOccurrenceV1.js';
-import { AutomationTriggerDetailSchema, AutomationScheduleTriggerProjectionSchema,
+import { AutomationScheduleTriggerDetailSchema, AutomationPluginEventTriggerDetailSchema,
+  AutomationRunLifecycleTriggerDetailSchema, AutomationActionConsentTriggerDetailSchema, AutomationScheduleTriggerProjectionSchema,
   AutomationPluginEventTriggerProjectionSchema, AutomationSessionLifecycleTriggerProjectionSchema,
   AutomationActionTriggerProjectionSchema, AutomationEventSourceCatalogStatusSchema, AutomationPullRequestWatchProjectionV1Schema,
   AutomationCheckpointedPullObservationSchema, AutomationWebhookTerminationReasonV1Schema } from '../../automations/automationTriggerProjectionV1.js';
@@ -679,19 +680,19 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   destinations: zMini.ZodMiniOptional<typeof WorkflowDestinationsV1Schema>;
   placements: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<Pick<(typeof WorkflowProjectTargetV1Schema)['shape'], 'machineId' | 'directory'>, z.core.$strict>>>;
   triggers: z.ZodMiniArray<z.ZodMiniUnion<readonly [
-    ReturnType<typeof zMini.extend<(typeof AutomationTriggerDetailSchema)['_zod']['def']['options'][2], {
+    ReturnType<typeof zMini.extend<typeof AutomationScheduleTriggerDetailSchema, {
       spentOnceRun: z.ZodMiniOptional<z.ZodMiniObject<{ runState: typeof AutomationRunStateV3Schema; startedAt: z.ZodMiniNullable<z.ZodMiniNumber<number>> }, z.core.$strict>>;
     }>>,
-    ReturnType<typeof zMini.extend<(typeof AutomationTriggerDetailSchema)['_zod']['def']['options'][3], {
+    ReturnType<typeof zMini.extend<typeof AutomationPluginEventTriggerDetailSchema, {
       subject: z.ZodMiniOptional<typeof HealthCheckSubjectV1Schema>;
       defaultApprovalProfileId: (typeof AutomationEventTriggerDefinitionStoredPayloadV1Schema)['shape']['defaultApprovalProfileId'];
       approvalProfileUnavailable: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     }>>,
     typeof OpenedSessionLifecycleTriggerDetailSchema,
-    (typeof AutomationTriggerDetailSchema)['_zod']['def']['options'][5],
+    typeof AutomationRunLifecycleTriggerDetailSchema,
     typeof OpenedPullRequestTriggerDetailSchema,
     typeof OpenedActionTriggerDetailSchema,
-    (typeof AutomationTriggerDetailSchema)['_zod']['def']['options'][7],
+    typeof AutomationActionConsentTriggerDetailSchema,
   ]>>;
   priority: z.ZodMiniOptional<typeof AutomationV3RulePrioritySchema>;
   maxActiveRuns: z.ZodMiniOptional<z.ZodMiniNullable<typeof AutomationV3RuleMaxConcurrentRunsSchema>>;
@@ -741,23 +742,23 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   /** Current enabled assignments; plural/empty predecessor placement is preserved on conversion. */
   placements: z.optional(z.array(zMini.pick(WorkflowProjectTargetV1Schema, { machineId: true, directory: true }))),
   triggers: z.array(z.union([
-    zMini.extend(AutomationTriggerDetailSchema._zod.def.options[2], {
+    zMini.extend(AutomationScheduleTriggerDetailSchema, {
       /** An exact schedule occurrence, independent of the Automation's most recent start. */
       spentOnceRun: z.optional(z.strictObject({
         runState: AutomationRunStateV3Schema,
         startedAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
       })),
     }),
-    zMini.extend(AutomationTriggerDetailSchema._zod.def.options[3], {
+    zMini.extend(AutomationPluginEventTriggerDetailSchema, {
       /** Private source owner projection, independent of execution placement and Environment lifecycle. */
       subject: z.optional(HealthCheckSubjectV1Schema),
       defaultApprovalProfileId: AutomationEventTriggerDefinitionStoredPayloadV1Schema.shape.defaultApprovalProfileId,
       /** The Event definition could not be opened to read the saved choice. */
       approvalProfileUnavailable: z.optional(z.literal(true)),
     }),
-    OpenedSessionLifecycleTriggerDetailSchema, AutomationTriggerDetailSchema._zod.def.options[5],
+    OpenedSessionLifecycleTriggerDetailSchema, AutomationRunLifecycleTriggerDetailSchema,
     OpenedPullRequestTriggerDetailSchema,
-    OpenedActionTriggerDetailSchema, AutomationTriggerDetailSchema._zod.def.options[7],
+    OpenedActionTriggerDetailSchema, AutomationActionConsentTriggerDetailSchema,
   ])),
 }));
 const WorkflowTriggerEventDefinitionV1Schema = lazyZodSchema(() => z.strictObject({

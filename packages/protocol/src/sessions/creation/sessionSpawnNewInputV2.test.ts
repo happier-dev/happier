@@ -369,6 +369,14 @@ describe('SessionSpawnNewInputV2Schema', () => {
     expect(SessionSpawnNewInputV2Schema.safeParse({ ...input, initialTriggers: [{ ...initialTriggers[0],
       trigger: { ...initialTriggers[0]!.trigger, policy: { kind: 'currentTurn', sourceTurnId: 'turn' } } }] }).success).toBe(false);
   });
+  it('admits a run lifecycle trigger when creating a Session', () => {
+    const initialTriggers = [{
+      target: { kind: 'workflow', ref: 'builtin:review-and-converge' },
+      trigger: { kind: 'runLifecycle', enabled: true, source: { kind: 'workflow_run', runId: 'run-1' }, condition: 'terminal' },
+    }];
+    expect(SessionSpawnNewInputV2Schema.parse({ ...input, initialTriggers }).initialTriggers).toEqual(initialTriggers);
+  });
+
   it('requires an explicit directory intent and excludes checkout creation from managed sessions', () => {
     expect(SessionSpawnNewInputV2Schema.parse(input).directory).toEqual(input.directory);
     expect(SessionSpawnNewInputV2Schema.parse({ ...input, directory: { kind: 'managed' } }).directory)
