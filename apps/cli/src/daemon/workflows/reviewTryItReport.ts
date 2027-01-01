@@ -123,12 +123,13 @@ export function joinReviewTryItReport(input: Readonly<{
     // Several checks can stand for one step. A failed one decides; it never turns into a pass because another one was met.
     const unmet = checks.find(({ check }) => !check.met);
     const met = checks.filter(({ check }) => check.met);
-    if (unmet && met.length > 0 && step.verdict !== 'failed') ambiguous = true;
+    const contradicted = unmet !== undefined && met.length > 0 && step.verdict !== 'failed';
     const deciding = unmet ?? met.at(-1);
     const { check, pageUrl } = deciding ?? {};
-    if (ambiguous) {
+    if (ambiguous || contradicted) {
       steps.push({ ...address, title: redactTranscriptSecrets(step.title), verdict: 'could_not_do', verification: 'unavailable',
-        reason: 'The Browser evidence could not be matched to this step uniquely.', actions: [], moments: [] });
+        reason: ambiguous ? 'It isn’t clear which browser action belongs to this step.'
+          : 'One of the tester’s checks failed, but the tester didn’t say that this step failed.', actions: [], moments: [] });
       continue;
     }
     linkableAddresses.add(key);
