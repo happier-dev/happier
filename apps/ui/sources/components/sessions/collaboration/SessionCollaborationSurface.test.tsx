@@ -392,6 +392,23 @@ describe('SessionCollaborationSurface', () => {
         expect(writes).toEqual(['create']);
     });
 
+    it.each([['common.on', null], ['approvals.status.expired', 1]] as const)('says %s on the Link tab of an issued link (openings %s)', async (word, maxUses) => {
+        const profile = await upsertServerProfile({ name: 'Link state Home', serverUrl: 'https://collaboration-link-state.example.test' });
+        credentials.serverId = profile.id;
+        await publishFeatures(profile.id, ['sharing.session', 'sharing.public'], ['sessions.conversations']);
+        serveSession(profile.id);
+        homeFor(profile.id).publicationResponse = request => request.path.endsWith('/public-share')
+            ? Response.json({ publicShare: { id: 'publication', expiresAt: null, maxUses, useCount: 1, isConsentRequired: false, updatedAt: 1 } })
+            : undefined;
+        publishSessionCollaborationIntent({ serverId: profile.id, sessionId: 'same-id' }, 'access');
+        await renderScreen(<AppPaneProvider>
+            <SessionCollaborationSurface target={{ serverId: profile.id, sessionId: 'same-id' }} />
+        </AppPaneProvider>);
+        const screen = await renderPresentedSessionShare();
+        await vi.waitFor(() => expect(String(screen.findByTestId('session-access-editor:collaboration:session-access-public-link')
+            ?.props.accessibilityLabel)).toContain(t(word)));
+    });
+
     it('asks before turning the public link off and removes it through the publication owner', async () => {
         const profile = await upsertServerProfile({ name: 'Turn off Home', serverUrl: 'https://collaboration-turn-off.example.test' });
         credentials.serverId = profile.id;

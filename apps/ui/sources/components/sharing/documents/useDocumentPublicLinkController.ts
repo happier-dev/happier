@@ -358,20 +358,23 @@ export function useDocumentPublicLinkController(input: Readonly<{
         return publicShare;
     }, [apply, artifactId, audience, cloudDestination, isCurrent, request, subject, visual, openNetworkResource, networkPolicy,
         state.unsplashPhotoDelivery, state.reviewQuestion, publishesCopy]);
-    const refreshWorkflow = React.useCallback(async () => {
+    /** Whether the link now shows the latest: not when the request waits for an answer or the link is gone. */
+    const refreshWorkflow = React.useCallback(async (): Promise<boolean> => {
         const active = publication.current;
-        if (!publishesCopy || !artifactId || !active) return;
+        if (!publishesCopy || !artifactId || !active) return false;
         const reading = revision.current;
         const current = () => isCurrent() && reading === revision.current && publication.current === active;
         try {
             const value = await request('artifact.public_link.update', { artifactId, shareId: active.id, refreshContent: true }, { confirmed: true });
-            if (value === null || !current()) return;
+            if (value === null || !current()) return false;
             const { publicShare } = ArtifactActionOutputSchemasV1['artifact.public_link.update'].parse(value);
             apply(publicShare);
+            return true;
         } catch (error) {
             // Turned off elsewhere: show that instead of the old link.
             if (!current() || !isPublicLinkGone(error)) throw error;
             await reconcileWithdrawnPublication(active.id);
+            return false;
         }
     }, [apply, artifactId, isCurrent, reconcileWithdrawnPublication, request, publishesCopy]);
     const remove = React.useCallback(async () => {

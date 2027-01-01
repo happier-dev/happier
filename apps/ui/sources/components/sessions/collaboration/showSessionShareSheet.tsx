@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { isStoredContentPublicShareActiveV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 
 import { presentShareSheet, type ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
 import type { SessionAccessEditor } from '@/components/sessions/access/SessionAccessEditor';
@@ -28,7 +27,7 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 
 import { SessionExternalSharingAvailabilitySection } from './SessionExternalSharingAvailabilitySection';
-import { SessionPublicLinkSection, useSessionCollaborationPublicLink } from './SessionPublicLinkSection';
+import { describePublicLinkState, SessionPublicLinkSection, useSessionCollaborationPublicLink } from './SessionPublicLinkSection';
 import { useExactSessionSnapshot } from './useExactSessionSnapshot';
 
 const LazySessionAccessEditor = retryableLazy(async () => ({
@@ -107,12 +106,11 @@ function SessionShareAccountContent(props: CustomModalInjectedProps & SessionSha
         if (node && props.focusTarget === 'publicLink') restoreFocusToBestTarget({ current: node });
     }, [props.focusTarget]);
     const [openRowRequest] = React.useState(() => props.focusTarget === 'publicLink' ? { key: 'public-link' } : undefined);
-    const expiredLink = link.publicShare !== null && !isStoredContentPublicShareActiveV1(link.publicShare, Date.now());
+    const issuedState = link.publicShare === null ? undefined : describePublicLinkState(link.publicShare);
     const publicLink: React.ComponentProps<typeof SessionAccessEditor>['publicLink'] = link.enabled && (link.canManage ? externalAvailability.sharingPresentation.shareable : snapshot.session !== null) ? {
         stateLabel: !link.canManage ? t('common.unavailable')
-            : expiredLink ? t('approvals.status.expired') : link.publicShare !== null ? t('common.on')
-                : link.hasLoaded ? t('common.off') : t('common.loading'),
-        ...(link.canManage && expiredLink ? { tabDetail: t('approvals.status.expired') } : {}),
+            : issuedState ?? (link.hasLoaded ? t('common.off') : t('common.loading')),
+        ...(link.canManage && issuedState ? { tabDetail: issuedState } : {}),
         renderContent: context => <View ref={publicLinkAnchor} tabIndex={-1} testID="session-collaboration-public-link-anchor">
             <SessionPublicLinkSection link={link} hasSession={snapshot.session !== null}
                 shareable={externalAvailability.sharingPresentation.shareable} presentation="inline" publishCommit={context.publishCommit} />

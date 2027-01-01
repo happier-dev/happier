@@ -4294,10 +4294,21 @@ describe('DocumentShareSheet', () => {
         if (!screen.findByTestId('document-share-pane:link')) await screen.pressByTestIdAsync('document-share-public-link');
         await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-public-link-refresh-workflow')).not.toBeNull());
         expect(screen.getTextContent()).not.toContain(t('shareSheet.publicLink.latestOnOpen'));
+        expect(screen.getTextContent()).toContain(t('shareSheet.publicLink.frozenUntilUpdate'));
         await screen.pressByTestIdAsync('document-share-public-link-refresh-workflow');
         await waitForHomeGovernance(() => expect(decodePlainArtifactStoredContent(host.workflowPublications.get(copyId)!.body ?? ''))
             .toMatchObject({ body: expect.stringContaining('After') }));
         expect(host.publicShare?.id).toBe('prompt-share');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('shareSheet.publicLink.updated')));
+    });
+
+    it('says on the Link tab that a link with no openings left is over, not on', async () => {
+        seedWorkflowPublication({ id: 'used-share', subject: { kind: 'artifact', id: 'wf-1' },
+            expiresAt: null, maxUses: 1, useCount: 1, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' });
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-public-link')?.props.accessibilityLabel)
+            .toContain(t('approvals.status.expired')));
     });
 
     it('shows an existing public link as on before the owner opens its controls', async () => {

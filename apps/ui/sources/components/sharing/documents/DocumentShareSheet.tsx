@@ -38,6 +38,7 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useDesignCloudLinkDestination } from './useDesignCloudLinkDestination';
 import { useConnectHappierCloud, useHappierCloudSuggestion } from '@/components/account/auth/useHappierCloudSuggestion';
+import { describePublicLinkState } from '@/components/sessions/collaboration/SessionPublicLinkSection';
 
 export type DocumentShareSheetProps = Readonly<{
     artifactId: string;
@@ -257,10 +258,9 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         ...(props.openFolderSharing ? { openFolderSharing: props.openFolderSharing } : {}),
         ...(props.projectKey ? { projectKey: props.projectKey } : {}) });
     const now = Date.now();
-    const publicLinkActive = isStoredContentPublicShareActiveV1(publicLink.publication, now);
     const publicLinkState = publicLink.error ? t('common.error')
         : !publicLink.loaded ? t('common.loading')
-            : t(publicLinkActive ? 'common.on' : publicLink.publication ? 'approvals.status.expired' : 'common.off');
+            : publicLink.publication ? describePublicLinkState(publicLink.publication) : t('common.off');
     const signedInLinkOn = signedInRow && signedInLink.publication !== null;
     // That link's key is known only here and now. Later the row offers a new link, not an address only members can open.
     const joinLinkUnknown = signedInLinkOn && !signedInLink.shareUrl;

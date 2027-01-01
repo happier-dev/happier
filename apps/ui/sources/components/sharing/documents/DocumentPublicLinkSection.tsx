@@ -126,8 +126,8 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
     const mounted = React.useRef(true);
     React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
     const [previewPending, setPreviewPending] = React.useState(false);
-    const updatePreview = async (photoDelivery: DesignPreviewPhotoDeliveryV1 | undefined) => {
-        if (!props.updatePreview || !link.publication || link.readOnly || previewPending) return;
+    const updatePreview = async (photoDelivery: DesignPreviewPhotoDeliveryV1 | undefined): Promise<boolean> => {
+        if (!props.updatePreview || !link.publication || link.readOnly || previewPending) return false;
         const { id } = link.publication;
         setPreviewPending(true);
         try {
@@ -149,22 +149,25 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
                 alertActionExecutionFailure(failure, { fallbackMessage: t('session.collaboration.pane.linkLoadFailed') });
                 await link.recordPreviewFailure(id, failure);
             }
+            return outcome.ok;
         } catch (error) {
-            if (!mounted.current) return;
+            if (!mounted.current) return false;
             const failure = parseActionExecuteFailure(error);
             if (failure) alertActionExecutionFailure(failure, { fallbackMessage: t('session.collaboration.pane.linkLoadFailed') });
             else Modal.alert(t('common.error'), link.presentFailure(error).message);
+            return false;
         } finally {
             if (mounted.current) setPreviewPending(false);
         }
     };
-    const refreshWorkflow = async () => {
-        if (!link.refreshWorkflow || previewPending) return;
+    const refreshWorkflow = async (): Promise<boolean> => {
+        if (!link.refreshWorkflow || previewPending) return false;
         setPreviewPending(true);
         try {
-            await link.refreshWorkflow();
+            return await link.refreshWorkflow();
         } catch (error) {
             if (mounted.current) Modal.alert(t('common.error'), link.presentFailure(error).message);
+            return false;
         } finally {
             if (mounted.current) setPreviewPending(false);
         }
@@ -248,6 +251,9 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
                     : t('shareSheet.publicLink.frozenAt', { version: shownVersion, when: frozenWhen }),
                 ...(newerVersions > 0 ? { behind: true, detail: t('shareSheet.publicLink.newerVersions', { count: newerVersions }) }
                     : questionBehind ? { behind: true, detail: t('shareSheet.album.questionBehind') } : {}),
+            } : publishesCopy && link.refreshWorkflow ? {
+                // The copy carries no version, so the card says what its Update does.
+                testID: `${idPrefix}document-share-public-link-frozen`, title: t('shareSheet.publicLink.frozenUntilUpdate'),
             } : undefined}
             guestView={link.publication ? <PublishedLinkGuestView
                 key={JSON.stringify([link.scopeKey, link.publication.id, publishedVersion])} link={link} idPrefix={idPrefix}
@@ -274,12 +280,12 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
             </View> : undefined}
             updatePreview={link.refreshWorkflow && workflowContentReady ? {
                 testID: `${idPrefix}document-share-public-link-refresh-workflow`,
-                pending: previewPending, canTurnNetworkOff: false, run: () => { void refreshWorkflow(); },
+                pending: previewPending, canTurnNetworkOff: false, run: refreshWorkflow,
             } : props.updatePreview ? {
                 testID: `${idPrefix}document-share-public-link-update-preview`,
                 pending: previewPending,
                 canTurnNetworkOff: canTurnPreviewNetworkOff,
-                run: networkOff => { void updatePreview(networkOff ? 'embedded' : link.unsplashPhotoDelivery); },
+                run: networkOff => updatePreview(networkOff ? 'embedded' : link.unsplashPhotoDelivery),
             } : undefined}
             linkControl={!link.cloudHosted ? <TextLinkButton testID={`${idPrefix}document-share-public-link-audit`}
                 label={t('shareSheet.publicLink.audit')} disabled={link.readOnly || audit.loading}

@@ -95,6 +95,17 @@ function readOptions(expiry: Expiry, uses: Uses, isConsentRequired: boolean, net
 export type PublicLinkCardPublication = Pick<SessionPublicLinkPublication, 'id' | 'expiresAt' | 'maxUses' | 'useCount' | 'isConsentRequired'>
     & Readonly<{ token?: string | null; publicUrl?: string | null; networkOff?: boolean }>;
 
+/** Whether the link still lets a new guest in: it has neither ended nor used up its openings. */
+function publicLinkOpens(publicShare: PublicLinkCardPublication | null): boolean {
+    return publicShare !== null && isStoredContentPublicShareActiveV1(publicShare, Date.now())
+        && (publicShare.maxUses === null || publicShare.useCount < publicShare.maxUses);
+}
+
+/** The one word for an issued link's state, in the card and on a share sheet's Link tab. */
+export function describePublicLinkState(publicShare: PublicLinkCardPublication): string {
+    return t(publicLinkOpens(publicShare) ? 'common.on' : 'approvals.status.expired');
+}
+
 function describePublicLinkStatus(expiresAt: number | null): string {
     return expiresAt !== null && expiresAt <= Date.now() ? t('approvals.status.expired') : describePublicLinkExpiry(expiresAt);
 }
@@ -266,7 +277,8 @@ export function SessionPublicLinkCard(props: Readonly<{
         testID: string;
         pending: boolean;
         canTurnNetworkOff: boolean;
-        run: (networkOff: boolean) => void;
+        /** Settles with whether the link now shows the latest. */
+        run: (networkOff: boolean) => Promise<boolean>;
     }>;
     /** How current the published copy is; `updatePreview` brings it up to date. */
     freshness?: Readonly<{ title?: string; detail?: string; behind?: boolean; testID?: string }>;
@@ -328,7 +340,7 @@ export function SessionPublicLinkCard(props: Readonly<{
     };
     const published = publicShare !== null;
     const active = isStoredContentPublicShareActiveV1(publicShare, Date.now());
-    const expiredLabel = t('approvals.status.expired');
+    const opens = publicLinkOpens(publicShare);
     // A sheet's Link tab is the link's setup step: an unpublished link opens on its options, with
     // nothing to cancel back to. The card keeps Create public link first.
     const inlineSetup = props.presentation === 'inline' && !published && props.loaded && !setupBlocked;
@@ -452,9 +464,9 @@ export function SessionPublicLinkCard(props: Readonly<{
             configuring={(configuring || inlineSetup) && !setupBlocked}
             shownAddress={shareUrl ? describePublicLinkAddress(shareUrl) : null}
             title={t('session.sharing.publicLink')}
-            status={published && !active ? expiredLabel : t(active ? 'session.collaboration.pane.linkOn' : 'session.collaboration.pane.linkOff')}
+            status={published && !opens ? t('approvals.status.expired') : t(opens ? 'session.collaboration.pane.linkOn' : 'session.collaboration.pane.linkOff')}
             hiddenLabel={t('session.collaboration.pane.linkHidden')}
-            detail={publicShare ? describeSessionPublicLink(publicShare, active ? props.grantsLabel ?? t('session.collaboration.pane.linkGrants') : '', !onUpdateSettings) : ''}
+            detail={publicShare ? describeSessionPublicLink(publicShare, opens ? props.grantsLabel ?? t('session.collaboration.pane.linkGrants') : '', !onUpdateSettings) : ''}
             description={(typeof props.description === 'function' ? props.description(comments ?? props.comments ?? null) : props.description)
                 ?? t('session.sharing.publicLinkDescription')}
             expiresLabel={expiryLabelText}
@@ -467,7 +479,7 @@ export function SessionPublicLinkCard(props: Readonly<{
             unpublishedTitle={t('shareSheet.publicLink.noneYet')}
             colors={{ border: theme.colors.border.default, inset: theme.colors.surface.inset, surface: theme.colors.surface.base,
                 text: theme.colors.text.primary, secondary: theme.colors.text.secondary,
-                tint: theme.colors.surface.elevated, attention: theme.colors.state.warning.background, success: active ? theme.colors.state.success.textForeground : theme.colors.text.secondary }}
+                tint: theme.colors.surface.elevated, attention: theme.colors.state.warning.background, success: opens ? theme.colors.state.success.textForeground : theme.colors.text.secondary }}
             typography={{ title: { ...Typography.default('semiBold'), ...ITEM_TITLE_TEXT_METRICS.compact },
                 subtitle: { ...Typography.default(), ...ITEM_SUBTITLE_TEXT_METRICS.compact },
                 emphasizedSubtitle: { ...Typography.default('semiBold'), ...ITEM_SUBTITLE_TEXT_METRICS.compact },
@@ -475,7 +487,7 @@ export function SessionPublicLinkCard(props: Readonly<{
                 label: Typography.variant('label') }}
             Text={Text}
             linkMark={<Icon name={inline && published ? 'globe' : 'link'} size={15} color={theme.colors.text.secondary} />}
-            statusMark={active ? <StatusDot color={theme.colors.state.success.foreground} size={6} /> : null}
+            statusMark={opens ? <StatusDot color={theme.colors.state.success.foreground} size={6} /> : null}
             notices={<>{props.notice}{shownFailure ? <PublicLinkFailureNotice
                 scope={isolationBlocked && !props.preparationFailure ? props.configurationScope : undefined}
                 failure={shownFailure}
@@ -549,10 +561,11 @@ export function SessionPublicLinkCard(props: Readonly<{
             freshness={props.freshness || previewUpdate ? {
                 ...props.freshness, attention: props.freshness?.behind,
                 mark: props.freshness?.behind ? <StatusDot color={theme.colors.state.warning.foreground} size={6} /> : undefined,
-                action: previewUpdate ? <ShareSheetButton testID={previewUpdate.testID} label={t('shareSheet.publicLink.updateToLatest')}
-                    emphasis="secondary" leading={<Icon name="arrows-clockwise" size={14} color={theme.colors.text.secondary} />}
+                action: previewUpdate ? <ShareSheetButton testID={previewUpdate.testID} label={t(copyFeedback.isCopied('public-link-update') ? 'shareSheet.publicLink.updated' : 'shareSheet.publicLink.updateToLatest')}
+                    emphasis="secondary" leading={<Icon name={copyFeedback.isCopied('public-link-update') ? 'check' : 'arrows-clockwise'} size={14} color={theme.colors.text.secondary} />}
                     disabled={mutationsDisabled || previewUpdate.pending} loading={previewUpdate.pending}
-                    onPress={() => previewUpdate.run(previewUpdate.canTurnNetworkOff && networkOff)} /> : undefined,
+                    onPress={() => { void previewUpdate.run(previewUpdate.canTurnNetworkOff && networkOff)
+                        .then(updated => { if (updated) copyFeedback.markCopied('public-link-update'); }); }} /> : undefined,
             } : undefined}
             guestView={props.guestView}
             publishedSettings={previewUpdate?.canTurnNetworkOff || limitControls || props.publishedSettings ? <View style={styles.settings}>
