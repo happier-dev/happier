@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { resolveOrganizationPolicyFilePath } from '@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile';
 import { describe, expect, it, onTestFailed, onTestFinished } from 'vitest';
 import { z } from 'zod';
-import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
+import { connectUiPersonActionClient, connectUiSignedInActionClient, installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -155,7 +155,31 @@ async function shareComputer(scenario: 'auth-refused-while-stale-key' | 'echo-us
   const plainOwner = plainGuest || guestJourney?.plainOwner;
   const releaseProviderReceipt = join(testDir, 'release-provider-receipt');
   const reviewFailurePath = /^\/v1\/reviews(?:\/|$)/u;
+  const appClosers = new Set<() => Promise<void>>();
+  let appScopeFinished = false;
+  function connectOwnedApp<Options, App extends { close(): Promise<void> }>(connect: (options: Options) => Promise<App>) {
+    return async (options: Options) => {
+      if (appScopeFinished) throw new Error('The guest journey already ended');
+      const connected = connect(options);
+      let closing: Promise<void> | undefined;
+      const close = () => closing ??= connected.then(app => app.close(), () => undefined)
+        .finally(() => { appClosers.delete(close); });
+      appClosers.add(close);
+      try {
+        const app = await connected;
+        if (closing) throw new Error('The guest journey ended while opening its App');
+        return { ...app, close };
+      } catch (error) {
+        appClosers.delete(close);
+        throw error;
+      }
+    };
+  }
   const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite',
+    personActionClient: {
+      connectUiPersonActionClient: connectOwnedApp(connectUiPersonActionClient),
+      connectUiSignedInActionClient: connectOwnedApp(connectUiSignedInActionClient),
+    },
     ...(guestJourney?.inferenceUrl ? { serverStartupTimeoutMs: 240_000 } : {}),
     ...(guestJourney?.existingTerminal ? { daemonAuthentication: 'existing-terminal' } : {}),
     ...(guestJourney?.mode ? {
@@ -175,7 +199,15 @@ async function shareComputer(scenario: 'auth-refused-while-stale-key' | 'echo-us
       ...(guestJourney?.plainOwner || guestJourney?.providers || plainGuest && scenario === 'review-json'
         ? { HAPPIER_FEATURE_PROVIDERS__ENABLED: '1' } : {}),
     } });
-  onTestFinished(() => fixture.stop());
+  onTestFinished(async () => {
+    // Vitest can finish the case while its callback still awaits an App operation.
+    // Disconnect its App before stopping Home and starting the next case.
+    appScopeFinished = true;
+    const closed = await Promise.allSettled([...appClosers].map(close => close()));
+    const errors = closed.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+    try { await fixture.stop(); } catch (error) { errors.push(error); }
+    if (errors.length) throw new AggregateError(errors, 'Guest journey cleanup failed');
+  });
   const mixedModeGuest = guestJourney?.plainOwner ? await fixture.createAccount('guest') : undefined;
   const homeOwner = mixedModeGuest ? await fixture.createAccount('home-owner') : undefined;
   if (homeOwner) {
