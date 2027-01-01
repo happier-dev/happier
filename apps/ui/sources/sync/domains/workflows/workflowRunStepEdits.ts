@@ -110,9 +110,11 @@ export function readWorkflowRunListsTakingSteps(definition: WorkflowDefinitionV1
     const known = new Map<string, boolean>();
     return list => {
         const key = JSON.stringify(list);
-        const answer = known.get(key) ?? compareWorkflowRunDefinitionRevisionV1(definition,
-            insertWorkflowBlock(definition, { list, block: probe }), [], started);
-        const takes = typeof answer === 'boolean' ? answer : answer.kind === 'settings' && answer.structure !== undefined;
+        const answered = known.get(key);
+        if (answered !== undefined) return answered;
+        const { name: _name, ...probed } = insertWorkflowBlock({ ...definition, name: '' }, { list, block: probe });
+        const answer = compareWorkflowRunDefinitionRevisionV1(definition, probed, [], started);
+        const takes = answer.kind === 'settings' && answer.structure !== undefined;
         known.set(key, takes);
         return takes;
     };

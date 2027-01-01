@@ -450,6 +450,8 @@ function WhenItRunsGroup(props: Readonly<{
     onChange: (next: WorkflowEditorDraft) => void;
     onOpenCondition: () => void;
     onOpenBlock?: (blockId: string) => void;
+    /** A step new in a running Run has no error branch of its own. */
+    withoutErrorBranch: boolean | undefined;
     /** The Step I/O overlay's Settings tab: the field rows take ItemGroup's row inset, as the step's own do. */
     pane: boolean;
     testIDPrefix: string;
@@ -619,7 +621,7 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
             condition={blockCondition(block)} draft={draft} consumerBlockId={block.id} onChange={() => {}} testIDPrefix={`${testIDPrefix}-condition`} /></SectionContentRow>
     </ItemGroup>{block.kind === 'action' || block.kind === 'loop' ? <RunStepLimits {...props} block={block} /> : null}</>;
     const onlyRunWhen = (
-        <WhenItRunsGroup draft={draft} block={block} onChange={onChange} pane={props.presentation === 'pane'}
+        <WhenItRunsGroup draft={draft} block={block} onChange={onChange} pane={props.presentation === 'pane'} withoutErrorBranch={props.withoutErrorBranch}
             onOpenCondition={() => props.onOpenPage('condition')} {...(props.onOpenBlock === undefined ? {} : { onOpenBlock: props.onOpenBlock })} testIDPrefix={testIDPrefix} />
     );
 
@@ -673,7 +675,7 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
                             onPress={props.onShowResult}
                         />
                     </ItemGroup>}
-                    <WhenItRunsGroup draft={draft} block={block} onChange={onChange} pane={props.presentation === 'pane'}
+                    <WhenItRunsGroup draft={draft} block={block} onChange={onChange} pane={props.presentation === 'pane'} withoutErrorBranch={props.withoutErrorBranch}
                         onOpenCondition={() => props.onOpenPage('condition')} {...(props.onOpenBlock === undefined ? {} : { onOpenBlock: props.onOpenBlock })} testIDPrefix={testIDPrefix}
                         firstField={<WaitDateRow key={block.id} draft={draft} block={block} onChange={onChange} testIDPrefix={testIDPrefix} />} />
                 </>

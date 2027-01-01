@@ -387,6 +387,21 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
         await screen.unmount();
     });
 
+    it.each([
+        { kind: 'code', id: 'added', code: 'return input;', input: [] },
+        { kind: 'wait', id: 'added', result: { kind: 'text' }, document: { text: 'Ready?', references: [], attachments: [] } },
+        { kind: 'action', id: 'added', actionId: 'machines.command.run', input: { command: { kind: 'literal', value: 'pwd' } } },
+    ] as const)('offers a $kind step that is new in a running Run no steps of its own for a failure', async (block) => {
+        const draft = createWorkflowEditorDraft({ draftId: 'added', name: 'Release', blocks: [block as WorkflowBlock] });
+        const options = (withoutErrorBranch?: true) => <WorkflowBlockOptions draft={draft} block={draft.blocks[0]!} withoutErrorBranch={withoutErrorBranch}
+            subject={{ kind: 'block', blockId: 'added' }} presentation="pane" onChange={() => {}} testIDPrefix="opts" />;
+        const ordinary = await renderScreen(options());
+        const offered = ordinary.findByTestId('opts-add-failure-step') !== null;
+        await ordinary.unmount();
+        expect(offered).toBe(true);
+        expect((await renderScreen(options(true))).findByTestId('opts-add-failure-step')).toBeNull();
+    });
+
     it('renders non-blank settings for finish blocks including outcome selector and Only run when', async () => {
         const finish: WorkflowFinishLeafV1 = {
             kind: 'finish',

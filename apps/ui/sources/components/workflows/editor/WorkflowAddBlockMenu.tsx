@@ -50,7 +50,7 @@ export type WorkflowAddBlockRequest =
     | Readonly<{ kind: 'workflow'; workflowRef: string; name: string }>;
 
 /** The kinds an Add takes where the document takes only some: `null` adds one, a text says why it can't be added. */
-export type WorkflowAddBlockOffers = Readonly<Partial<Record<Extract<WorkflowBlockKind, 'step' | 'action' | 'code' | 'wait'>, string | null>>>;
+export type WorkflowAddBlockOffers = Readonly<Partial<Record<'step' | 'action' | 'code' | 'wait', string | null>>>;
 
 /**
  * One contextual Add control per block-list scope (04 §4.3, 07 S9): the step
@@ -507,7 +507,7 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             };
         }
         const { offers } = props;
-        const kindOption = (kind: WorkflowBlockKind | 'check_first', option: SelectionListOption): readonly SelectionListOption[] => {
+        const kindOption = (kind: WorkflowBlockKind | 'action' | 'wait' | 'workflow' | 'check_first', option: SelectionListOption): readonly SelectionListOption[] => {
             if (offers === undefined) return [option];
             const reason = kind === 'step' || kind === 'action' || kind === 'code' || kind === 'wait' ? offers[kind] : undefined;
             if (reason === undefined) return [];
