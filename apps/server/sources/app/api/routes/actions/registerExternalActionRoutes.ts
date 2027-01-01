@@ -2314,7 +2314,7 @@ export function registerExternalActionRoutes(
             };
             const start = canUseHomeSession && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1
                 ? SessionSpawnNewApiInputSchema.safeParse(envelope.input) : undefined;
-            if (start && !start.success && readRecord(readRecord(envelope.input).sessionPlacement).kind === 'home') {
+            if (canUseHomeSession && start && !start.success && readRecord(readRecord(envelope.input).sessionPlacement).kind === 'home') {
                 return sendHomeRead({ ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters', effectAttempted: false },
                     envelope.requestId);
             }

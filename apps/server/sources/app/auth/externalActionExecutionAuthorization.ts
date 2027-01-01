@@ -2812,7 +2812,7 @@ export async function admitReviewApplyTask(principal: ExternalActionServerPrinci
         } };
         const review = await resolveReviewAccessInTx(tx, { ...reader, reviewId: reviewApplyReviewId });
         if (!review || !hasResourceAccessLevelV1(review.level, 'edit') || !review.owningTask) return { reviewApplyReviewId };
-        const admitted = (await readAdmittedReviewTaskLinksInTx(tx, reader, [review])).get(reviewApplyReviewId);
+        const admitted = (await readAdmittedReviewTaskLinksInTx(tx, reader, [{ reviewId: reviewApplyReviewId, owningTask: review.owningTask }])).get(reviewApplyReviewId);
         return { reviewApplyReviewId, ...(admitted && 'owningTask' in admitted ? { reviewApplyTask: admitted.owningTask } : {}) };
     });
 }
