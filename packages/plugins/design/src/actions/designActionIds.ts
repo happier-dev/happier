@@ -10,7 +10,7 @@ export const DESIGN_BLOCK_ACTION_IDS = {
     insert: 'work/insert-block', refresh: 'work/refresh-block', insertImage: 'work/insert-image',
 } as const;
 export const DESIGN_ACTION_IDS = {
-    guide: 'guide',
+    guide: 'guide', requestData: 'request-data',
     list: 'work/list', create: 'work/create', read: 'work/read', update: 'work/update', duplicate: 'work/duplicate',
     listRepo: DESIGN_REPO_LIST_LOCAL_IDS_V1.fromProject, copyToRepo: 'work/copy-to-repo', copyToAccount: 'work/copy-to-account',
     repoRead: 'repo/read', repoSave: 'repo/save', repoCreate: 'repo/create', repoList: DESIGN_REPO_LIST_LOCAL_IDS_V1.onCheckout,

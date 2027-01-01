@@ -765,6 +765,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         sharedSaveAdmission?: PluginSharedSaveAdmission,
         currentIntentAdmitted?: Readonly<{ approvedBy?: Readonly<{ accountId: string }>; scopedArtifactId?: string }>,
         approvedCollections?: PluginInvocationServicesSeed['approvedCollections'],
+        approvedResult?: Extract<TargetActionCurrentIntentResult, { status: 'approved' }>['approvedResult'],
         reviewedCreate?: TargetActionFormAdmission,
         designBuildScope?: DesignBuildHostScope,
         actionPreparation?: NonNullable<TargetActionCurrentIntentRequest['approvalPreparation']>,
@@ -1284,6 +1285,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             ...(sessionAnswerConsentSentence === undefined ? {} : { sessionAnswerConsentSentence }),
                         }) : context;
                     const invokeHandler = async () => await runTracedExternalActionInnerStage('contributed.handler', () =>
+                        approvedResult !== undefined ? approvedResult :
                         designBuildScope
                             ? registration.handler(effectInput, effectContext, admittedContext, designBuildScope)
                             : registration.handler(effectInput, effectContext, admittedContext), { invocationId: correlationId });
@@ -1410,6 +1412,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             let operationOwnerUpdate = invocation.operationOwnerUpdate;
             let sharedSaveAdmission: PluginSharedSaveAdmission | undefined;
             let approvedCollections: PluginInvocationServicesSeed['approvedCollections'];
+            let approvedResult: Extract<TargetActionCurrentIntentResult, { status: 'approved' }>['approvedResult'];
             let sessionConsentInstruction: string | undefined;
             let actionPreparation = invocation.approvedActionPreparation;
             const lifetime = createPluginInvocationLifetime(AbortSignal.any([
@@ -1970,6 +1973,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         args.currentIntentAdmitted ?? (action.answeredBySavedAllow
                             ? { scopedArtifactId: artifactApprovalScope?.artifactId } : undefined),
                         approvedCollections,
+                        approvedResult,
                         reviewedCreate,
                         designBuildScope,
                         actionPreparation,
@@ -2046,6 +2050,8 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             } : { ...request, effectLifetime: lifetime.signal });
                             approvedCollections = result.status === 'approved' && result.fingerprint === request.fingerprint
                                 ? result.approvedCollections : undefined;
+                            approvedResult = result.status === 'approved' && result.fingerprint === request.fingerprint
+                                ? result.approvedResult : undefined;
                             if (result.status === 'approved' && result.fingerprint === request.fingerprint) reviewedCreate = createAdmission;
                             sharedSaveAdmission = result.status === 'approved' && result.fingerprint === request.fingerprint
                                 ? reviewedSave : undefined;

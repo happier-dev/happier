@@ -174,6 +174,7 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
   observePluginExecution?: HostActionOperationRuntime['observePluginExecution'];
   acquireRuntimeRegistryLease?: typeof acquireAuthoritativePluginRuntimeRegistryLease;
   requestCurrentIntent?: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>;
+  accountKeyMissing?: true;
   /** Transport-only callers may supply a default without replacing a bound host surface. */
   defaultInvocationSurface?: PluginActionSurface;
 }> = {}): NonNullable<ActionExecutorDeps['invokeContributedAction']> {
@@ -313,6 +314,7 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
         ...(approvalExecutionOrigin ? { approvalExecutionOrigin } : {}),
         ...(input.daemonHoldsApprovalWaiter ? { daemonHoldsApprovalWaiter: true as const } : {}),
         ...(input.requestCurrentIntent ? { requestCurrentIntent: input.requestCurrentIntent } : {}),
+        ...(input.accountKeyMissing ? { accountKeyMissing: true as const } : {}),
         context: {
           ...(input.inheritedInvocation?.operationRequestId === undefined ? {}
             : { operationRequestId: input.inheritedInvocation.operationRequestId }),

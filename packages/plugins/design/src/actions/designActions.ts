@@ -542,7 +542,7 @@ export async function readDesignFrameCode(input: z.output<z.ZodObject<typeof des
 
 const repoApprovalPath = { key: 'plugins.design.ui.pathRelativeToTheCheckout', fallback: 'Path relative to the checkout' } as const;
 
-const accountExecution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
+export const accountExecution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
 export const designAccountActionSurfaces = ['ui', 'cli', 'mcp', 'agent', 'plugin'] as const;
 
 type DesignAccountAction = Extract<PluginActionDeclaration, { execution: { target: 'account' } }> & {

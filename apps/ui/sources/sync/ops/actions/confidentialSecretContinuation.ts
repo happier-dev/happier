@@ -61,7 +61,8 @@ async function answerSecretOnAnotherPersonsMachine(account: Awaited<ReturnType<t
         if (!secret.sendable) return refused('saved_secret_forbidden');
         value = secret.value;
       }
-      const carried = await carriedAskForeignCustodyInput(account, artifactId, input)(signal);
+      const carried = await carriedAskForeignCustodyInput(account, artifactId, input,
+        { actionId: continuation.actionId, input: continuation.request })(signal);
       return carried && 'ok' in carried ? carried : { ...(carried ?? { input }), secretAnswer: { value } };
     } });
 }
@@ -123,7 +124,8 @@ async function dispatchConfidentialContinuation(continuation: PrivateConfidentia
           invocation: { caller: { kind: 'host' }, authority: 'present_user', surface: 'ui' },
           ...(input.signal ? { signal: input.signal } : {}),
           onTransportIssued: () => { dispatched = true; },
-          foreignCustodyInput: carriedAskForeignCustodyInput(account, artifactId, decision),
+          foreignCustodyInput: carriedAskForeignCustodyInput(account, artifactId, decision,
+            { actionId: continuation.actionId, input: continuation.request }),
           browserFillAnswer: { request: runFill, artifactId, requestId, async readValue(custodianAccountId) {
             if (!input.isCurrent()) return refused('approval_changed');
             const computer = createSavedSecretComputerInContext(decidingAccount, custodianAccountId, input.signal);

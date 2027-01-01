@@ -74,6 +74,7 @@ import { sameStrictJsonValue, type JsonObject } from '@happier-dev/protocol/json
 import { isOriginalOwnAccountActionCustody, retainRequesterTokenAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, readRequestPluginData, resolvePluginInvocationSecretCustody, retainApprovedAskPluginData } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import { ACCOUNT_SETTINGS_ENCRYPTION_MATERIAL_UNAVAILABLE_ERROR_CODE } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { parseActionSurfaceKey } from '@happier-dev/protocol/actions/executor/callerContext';
 import { readActionPrincipalAccountId, readClientActionRequesterRefusal } from '@/session/actions/actionPrincipalAccount';
 import { checkManagedProviderOperationCustody, isAdmittedManagedProviderCustodyCurrent, type AdmittedManagedProviderOperationExecutionRequest,
@@ -155,6 +156,9 @@ type CurrentTargetApprovalReplayPlacement = Readonly<
 >;
 
 const BUILT_IN_ACTION_IDS = new Set<string>(ACTION_IDS);
+/** What stops a read of somebody's encrypted Account on a computer that doesn't hold their key. */
+const ACCOUNT_KEY_NOT_HERE_CODES: ReadonlySet<string> = new Set([
+  ACCOUNT_SETTINGS_ENCRYPTION_MATERIAL_UNAVAILABLE_ERROR_CODE, 'artifact_encryption_material_unavailable']);
 
 function isBuiltInActionId(actionId: string): boolean {
   return BUILT_IN_ACTION_IDS.has(actionId);
@@ -461,6 +465,8 @@ export async function executeContributedAction(params: Readonly<{
   /** A source Session hands off the execution only after its qualified Action gate admits it. */
   executeAdmittedSessionCollectorRead?: AdmittedConnectedAccountPurposeBindingExecutionRequest['executeBrokeredAction'];
   requestCurrentIntent?: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>;
+  /** The Account runner's sign-in came here without its Account's key. One item that can't be opened is something else. */
+  accountKeyMissing?: true;
   /** Host-stamped: the present person's own UI press reached this plugin-to-plugin call. */
   presentUserIntent?: 'confirmed';
   context: Readonly<{
@@ -1469,10 +1475,12 @@ export async function executeContributedAction(params: Readonly<{
     type TargetResult = Awaited<ReturnType<typeof targetActionInvocations.invoke>>;
     /**
      * The call needed what the person saved, which only their own App can open. An Agent's call then becomes an Ask:
-     * their yes brings it along. Only for work whose plugin says that it reads saved data.
+     * their yes brings it along. Only for work whose plugin says that it reads saved data. A read that opens an item of
+     * theirs here, such as a Design, stops at the missing key; it changed nothing, so it can ask as well.
      */
     const becomesAskForSavedData = (result: TargetResult): boolean => {
       if (asksForSavedData || result.status !== 'failed' || result.code !== 'requester_account_material_unavailable'
+        && !(action.definition.readOnly === true && ACCOUNT_KEY_NOT_HERE_CODES.has(result.code) && params.accountKeyMissing === true)
         || !requestCurrentIntent || invocationSurface === 'ui' || actionSurface === 'plugin'
         || readRequestPluginData(requesterAuthorization, params.approvalContext?.requesterSessionBootstrap)
           .some(sent => sent.pluginId === pluginId)

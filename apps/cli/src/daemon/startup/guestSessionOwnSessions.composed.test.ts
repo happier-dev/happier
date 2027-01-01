@@ -54,7 +54,7 @@ import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcr
 import { createInitialHostRuntimeActivityMutation } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { createRuntimeTranscriptProjector } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import nacl from 'tweetnacl';
-import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { ActionId } from '@happier-dev/protocol';
 import { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER, sealMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
@@ -241,6 +241,14 @@ import { computeGitBlobShaV1, computeGitTreeShaV1 } from '@happier-dev/protocol/
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { BUILT_IN_REGISTRY_SOURCES_V1 } from '@happier-dev/protocol/registries';
 import { ACP_REGISTRY_V1_FIXTURE } from '../../../../../packages/protocol/src/registries/formats/fixtures/acpRegistryV1Fixture';
+
+// Design's edits run from its plugin's Account runtime, which a plain source copy has not built. The first test that reads
+// the bundled plugins keeps what it found for the whole process, so it is built before any of them.
+beforeAll(async () => {
+  const { prepareSourceCliPluginUiArtifacts } = await import('../../../scripts/prepareSourcePluginUiArtifacts.mjs');
+  expect(await prepareSourceCliPluginUiArtifacts({ repoRoot: resolve(import.meta.dirname, '../../../../..'),
+    workspaceNames: ['plugins-design'] })).toMatchObject({ pluginFailures: [] });
+}, 180_000);
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -4224,6 +4232,82 @@ it.each(['available', 'missing'] as const)("takes only the requester's outside i
     expect(todo).toMatchObject({ state: 'unstarted', about: entryRef });
     expect(todo.attemptBinding).toBeUndefined();
   });
+}, 180_000);
+
+it("answers an encrypted guest's Agent with the Design edit that their App made when they said yes, and with the Design it read", async () => {
+  const { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID: pluginId } = await import('@happier-dev/plugins-design');
+  const { fixture, guest, run, bootstrap, createExecutor } = await openGuestJourney('e2ee', undefined, 'admin');
+  const { home, serverId } = fixture;
+  const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [pluginId],
+    resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: home.machineId, serverIdentityId: home.serverId }) } });
+  fixture.cleanups.push(() => runtime.dispose());
+  const device = await openGuestDevice(fixture, guest, createExecutor, bootstrap);
+  await device.saveActions({});
+  await device.sendAnyRequest();
+  const ref = { serverId: home.serverId, artifactId: randomUUID() };
+  const edit = () => run('action.invoke', { action: { pluginId, localId: DESIGN_ACTION_IDS.edit }, input: {
+    ref, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, mutationId: 'agent-edit',
+    edits: [{ frameId: 'page', operations: [{ op: 'set_text', nodeId: 'title', text: 'After' }] }] } });
+  const decide = async (pluginData: RequestPluginDataV1[], ask: () => ReturnType<typeof run> = edit, answer: object = {}) => {
+    const known = new Set((await db.artifact.findMany({ where: { accountId: guest.accountId } })).map(({ id }) => id));
+    const call = ask();
+    const asking = vi.waitFor(async () => {
+      const added = (await db.artifact.findMany({ where: { accountId: guest.accountId } })).filter(({ id }) => !known.has(id));
+      if (added.length !== 1) throw new Error('No question yet');
+      return added[0]!.id;
+    }, { timeout: 60_000 });
+    const artifactId = await Promise.race([asking, call.then(early => { throw new Error(`No question: ${JSON.stringify(early)}`); })]);
+    const [actionId, requestId, target] = ['approval.request.decide' as const, randomUUID(), { kind: 'machine' as const, machineId: home.machineId }];
+    const input = { artifactId, decision: 'approve', serverIdentityId: home.serverId, originServerId: serverId, ...answer };
+    const invocation = projectExternalActionRequesterInvocationV1({ actionId, account: { accountId: guest.accountId, serverId: home.serverId }, target,
+      context: { surface: 'ui', actionCaller: { kind: 'host' }, authority: 'present_user' },
+      requesterPolicy: { requestId, input, settings: { v: 1, actions: {} }, settingsVersion: 1, settingsWithheld: true, pluginData } });
+    if (!invocation || 'ok' in invocation) throw new Error('The App sent no yes');
+    const yes = await runWithServerHttpBaseUrl(home.baseUrl, () => dispatchOriginalAccountAction({ actionId, input, requestId, target, credentials: device.credentials,
+      serverHttpBaseUrl: home.baseUrl, serverIdentityId: home.serverId, authority: 'present_user', invocation }));
+    return { yes, call: await call };
+  };
+  const result = { mutationId: 'agent-edit', verdict: 'committed', revision: { headerVersion: 1, bodyVersion: 2 } };
+  const answered = await decide([{ pluginId, kv: [], result }]);
+  expect(answered, JSON.stringify(answered)).toMatchObject({ yes: { ok: true }, call: { ok: true, result } });
+  // A yes without the App's answer changes nothing: this computer can't open the guest's Designs.
+  const unanswered = await decide([]);
+  expect(unanswered, JSON.stringify(unanswered)).toMatchObject({ yes: { ok: true }, call: { ok: false } });
+
+  // A read asks nobody by itself. It becomes a question because this computer has no key, and the App may answer it by the guest's settings.
+  for (const [localId, input, read] of [
+    [DESIGN_ACTION_IDS.read, { ref }, { artifactId: ref.artifactId, header: { title: 'Launch' } }],
+    [DESIGN_ACTION_IDS.layers, { ref, frameId: 'page' }, { revision: { headerVersion: 1, bodyVersion: 2 }, frame: { frameId: 'page' } }],
+    [DESIGN_ACTION_IDS.find, { ref, frameId: 'page', selector: 'h1' }, { layerIds: ['title'], frameRevision: 2 }],
+  ] as const) {
+    const answer = await decide([{ pluginId, kv: [], result: read }], () => run('action.invoke', { action: { pluginId, localId }, input }), { bySettings: true });
+    expect(answer, `${localId} ${JSON.stringify(answer)}`).toMatchObject({ yes: { ok: true }, call: { ok: true, result: read } });
+  }
+
+  // An edit that the guest lets their Agent make without asking stops here as before, without a question.
+  await device.saveActions({}, { [`${pluginId}/actions/${DESIGN_ACTION_IDS.edit}`]: ['agent'] });
+  await device.sendAnyRequest();
+  const asked = await db.artifact.count({ where: { accountId: guest.accountId } });
+  expect(await edit()).toMatchObject({ ok: false });
+  expect(await db.artifact.count({ where: { accountId: guest.accountId } })).toBe(asked);
+}, 300_000);
+
+it("keeps the refusal when a person's own computer can't open one of their Designs, because no answer could help", async () => {
+  const { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID: pluginId } = await import('@happier-dev/plugins-design');
+  const fixture = await openHome(undefined, false, true);
+  const { home } = fixture;
+  const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [pluginId],
+    resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: home.machineId, serverIdentityId: home.serverId }) } });
+  fixture.cleanups.push(() => runtime.dispose());
+  const { run } = await openSessionActions(fixture);
+  // Their sign-in has its key; only this Design's own key doesn't open with it.
+  const artifactId = randomUUID();
+  await db.artifact.create({ data: { id: artifactId, accountId: home.accountId, header: randomBytes(64), headerVersion: 1, body: randomBytes(64), bodyVersion: 1,
+    dataEncryptionKey: randomBytes(96), seq: 1 } });
+  const saved = await db.artifact.count({ where: { accountId: home.accountId } });
+  const refused = await run('action.invoke', { action: { pluginId, localId: DESIGN_ACTION_IDS.read }, input: { ref: { serverId: home.serverId, artifactId } } });
+  expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'artifact_encryption_material_unavailable' });
+  expect(await db.artifact.count({ where: { accountId: home.accountId } })).toBe(saved);
 }, 180_000);
 
 // Last in this file: afterwards the process no longer finds the bundled plugins, which other tests here need.

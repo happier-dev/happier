@@ -22,6 +22,7 @@ import { designExportActions } from './actions/designExportActions.js';
 import { designFigmaImportActions } from './actions/designFigmaImportActions.js';
 import { designMixActions, DESIGN_MIX_ATTACHMENT } from './actions/designMixActions.js';
 import { DESIGN_MIX_ATTACHMENT_ID, DESIGN_REFINEMENT_ATTACHMENT_ID } from './actions/designAttachmentIds.js';
+import { designRequestDataActions } from './actions/designRequestData.js';
 import { designRenderActions } from './actions/designRenderDeclarations.js';
 import { designCheckoutAccess, designSessionImageAccess, designSourceActions } from './actions/designSourceActions.js';
 import { DESIGN_ILLUSTRATIONS_SOURCE } from './registry/illustrationsSource.js';
@@ -103,6 +104,7 @@ export const plugin = definePlugin({
         ...designRenderActions,
         ...designBlockActions,
         ...designBuildActions,
+        ...designRequestDataActions,
         [DESIGN_ACTION_IDS.panelStart]: designPanelStartAction,
         [DESIGN_ACTION_IDS.guide]: {
             title: { key: 'plugins.design.actions.guide', fallback: 'Read the Design guide' },

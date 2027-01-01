@@ -244,6 +244,14 @@ export function readApprovedAskCollectionData(
     get query() { return request.query; },
   };
 }
+/** The answer that the asker's own App finished for this Ask, for a call that holds no signed request to keep it on. */
+export function readApprovedAskResult(origin: AskCollectionOrigin, decider: ExternalActionExecutionAuthorizationV1,
+  pluginId: string): RequestPluginDataV1['result'] {
+  const { accountId, serverIdentityId } = decider.binding;
+  return origin?.accountId === accountId && origin.serverIdentityId === serverIdentityId
+    ? readRequestPluginData(decider).find(data => data.pluginId === pluginId)?.result : undefined;
+}
+
 /** An approved Ask runs under the request that asked. What the same person's App sent with their yes goes along. */
 export function retainApprovedAskPluginData(asked: ApprovedAskRequester, decided: ExternalActionExecutionAuthorizationV1): void {
   const accountId = 'binding' in asked ? asked.binding.accountId : asked.attribution.accountId;

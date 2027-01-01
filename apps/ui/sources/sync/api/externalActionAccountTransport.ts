@@ -2613,7 +2613,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const data = await readRequestPluginData({ accountLifetime: account.accountOnlyLifetime }, pluginWork,
                     { computer: { machineId: binding.target.machineId, installationId: custody.installationId, serverIdentityId: account.serverIdentityId },
                         projectRows, signal: params.signal,
-                        ...(params.approvedAction ? { approvedAsk: true } : {}),
+                        ...(params.approvedAction ? { approvedAsk: true, approvedByPerson: readRecord(input).bySettings !== true } : {}),
                         caller: { ...context, ...params.approvedAction?.askedBy, actionsSettings: settings, signal: params.signal,
                             presentUserConfirmation },
                         confirmedHttpRequestHeaders,

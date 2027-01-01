@@ -172,7 +172,7 @@ export function readRoutedAccountPluginActionResult(attempt: CurrentProcessPlugi
 }
 
 function createAccountActionInvoker({ registry, purposeRuntime }: AccountExecutionRuntime,
-  options: Pick<AccountActionInvokerOptions, 'inheritedInvocation' | 'requestCurrentIntent'>): AccountActionInvoker {
+  options: Pick<AccountActionInvokerOptions, 'inheritedInvocation' | 'requestCurrentIntent' | 'accountKeyMissing'>): AccountActionInvoker {
   return createCommittedContributedActionInvoker({
     ...options,
     acquireRuntimeRegistryLease: async () => ({ registry, source: 'ephemeral', durableRevision: -1, release: async () => {} }),
@@ -620,6 +620,7 @@ async function executeInAccountRuntime(params: Parameters<typeof executeAccountP
     listContributedActionDefinitions: list,
     readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
     invokeContributedAction: createAccountActionInvoker({ registry, purposeRuntime }, {
+      ...(credentials.encryption ? {} : { accountKeyMissing: true as const }),
       ...(params.inheritedInvocation ? { inheritedInvocation: params.inheritedInvocation } : {}),
       requestCurrentIntent: workflowInvocation && approvalHold && approvalHold.actionRequestId === origin?.actionRequestId
         ? async request => {

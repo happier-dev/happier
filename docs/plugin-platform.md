@@ -3287,11 +3287,13 @@ and `services.secrets.readSavedSecret` answers just those references. Queries, b
 sharing and rows that weren't named are refused there. The App saves the changes
 afterwards. When an Action needs nothing of that computer, the result can be
 `{ result }` instead: the finished answer, checked against that Action's own result
-schema, and nothing is sent. The App runs the naming Action only when the listed
+schema, and nothing is sent. A read or an edit of a saved Design is answered this way, so
+the Home checks the person's own access to it. The App runs the naming Action only when the listed
 Action's `personOnly`, `surfaces` and the person's Off and Ask settings allow this
 caller. Off ends the request. In the other cases that computer asks or refuses as
 usual, without the data. When an Agent's call to a listed Action there needs saved
-data, the call becomes an approval request. Once the person approves it in their App,
+data, or a listed `readOnly` Action stops there because the computer has no key for
+the person's Account, the call becomes an approval request. Once the person approves it in their App,
 the App runs the naming Action for that Agent and sends the data with the decision;
 a `{ result }` then goes along as the answer. A decision given outside the App brings
 no data, so the approved call fails with `requester_account_material_unavailable`.

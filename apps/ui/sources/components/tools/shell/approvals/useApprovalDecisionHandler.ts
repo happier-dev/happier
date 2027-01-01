@@ -170,6 +170,7 @@ export function useApprovalDecisionHandler(
         && areServerProfileIdentifiersEquivalent(artifact.sourceServerId, serverId) ? artifact.ownerAccountId : undefined;
     const executor = React.useMemo(
         () => createDefaultActionExecutor({
+            ...(approval ? { shownApprovalRequest: { artifactId: artifact.id, request: approval } } : {}),
             resolveServerIdForSessionId: (targetSessionId) => resolvePreferredServerIdForSessionId(targetSessionId) ?? null,
             // An allowed Agent/MCP Saved Secret reveal is displayed once, here, to the person who allowed it;
             // the replay and the requester receive only the value-free outcome.
@@ -179,7 +180,7 @@ export function useApprovalDecisionHandler(
                 return await presentApprovedSavedSecretReveal(context.serverId, input);
             },
         }),
-        [],
+        [artifact.id, approval],
     );
     const mounted = React.useRef(true);
     // Callers already observe this Artifact. Join that observation rather than

@@ -174,7 +174,7 @@ import { projectSessionReferenceFailure, resolveExecutionRunScope, resolveServer
 import { resolveAppApprovalResultPublicationRouteV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { actionTargetUnavailable } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { readActionFailureEnvelope, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { carriedAskForeignCustodyInput, createUiTargetActionApprovalReplay } from './targetActionApprovalReplay';
+import { carriedAskForeignCustodyInput, createUiTargetActionApprovalReplay, readAnsweredWork, type ShownApprovalRequest } from './targetActionApprovalReplay';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import type { ActionSessionAddress } from '@happier-dev/protocol/actions/executor/types';
@@ -1241,6 +1241,8 @@ function deferActionPort<T>(create: () => T): () => T {
   onHomeDomainReadResponse?: (actionId: ActionId) => void;
   teamMembershipHistoryAction?: NonNullable<ActionExecutorDeps['teamMembershipHistoryAction']>;
   savedSecretRevealAction?: NonNullable<ActionExecutorDeps['savedSecretRevealAction']>;
+  /** What the person who answers here read. An answer never approves anything else. */
+  shownApprovalRequest?: ShownApprovalRequest;
   /** Subordinate target-bound transport for a confirmed workspace conflict Action. */
   workspaceSyncConflictResolve?: NonNullable<ActionExecutorDeps['workspaceSyncConflictResolve']>;
   workflowAction?: NonNullable<ActionExecutorDeps['workflowAction']>;
@@ -5455,7 +5457,8 @@ function deferActionPort<T>(create: () => T): () => T {
           onTransportIssued: () => onReplayDispatched?.(),
           input: decideInput,
           // Another person's Machine cannot open this Account's Ask; own Machines read it as before.
-          foreignCustodyInput: carriedAskForeignCustodyInput(accountContext, artifactId, decideInput),
+          foreignCustodyInput: carriedAskForeignCustodyInput(accountContext, artifactId, decideInput,
+            readAnsweredWork(artifactId, request, opts?.shownApprovalRequest)),
           ...(signal ? { signal } : {}) });
         accountContext.assertResultCurrent(getActionSpec('approval.request.decide').sideEffectClass);
         if (execution && !execution.ok && isActionOutcomeUnknownErrorCodeV1(execution.errorCode)) {
@@ -7468,6 +7471,7 @@ function deferActionPort<T>(create: () => T): () => T {
     targetActionApprovalReplay: createUiTargetActionApprovalReplay({
       account: accountContext ?? null,
       hasLocalInvocation: holdsLiveApprovalWaiter,
+      ...(opts?.shownApprovalRequest ? { shownApprovalRequest: opts.shownApprovalRequest } : {}),
       read: async (artifactId, initialRead) => {
         const parsed = TargetActionApprovalRequestV1Schema.safeParse(initialRead
           ? initialRead.request : await deps.approvalsGet?.({ artifactId, serverId: null }));

@@ -165,6 +165,8 @@ export type TargetActionCurrentIntentResult = Pick<ActionExecuteResult, 'automat
     /** How a live yes arrived, with what that person's App opened for it. */
     decisionAuthorization?: ActionExecutorContext['externalActionExecutionAuthorization'];
     approvedCollections?: import('@/daemon/sessionEncryption/requesterAccountActionContext').ApprovedAskCollectionData;
+    /** What that person's App finished itself; the handler then doesn't run here. */
+    approvedResult?: import('@happier-dev/protocol/plugins/data/requestPluginDataV1').RequestPluginDataV1['result'];
     /** Captured host writer for the caller-visible outcome. */
     settleExecution?: (args: Readonly<{
       artifactId: string;

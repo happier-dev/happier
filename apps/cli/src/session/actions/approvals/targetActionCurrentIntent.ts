@@ -10,7 +10,7 @@ import { resolvePluginLocalizedStringV2Text as resolveLocalizedConfirmationText 
 import type { TargetActionCurrentIntentRequest, TargetActionCurrentIntentResult } from '@/plugins/runtime/invocation/actionExecutor';
 import type { BlockingApprovalWaitDecision } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { createLiveApprovalDecision } from './liveDecision';
-import { readApprovedAskCollectionData } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readApprovedAskCollectionData, readApprovedAskResult } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { settleApprovalExecutionOriginReplayInputsV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { settleTargetActionApprovalReplayInputs } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
@@ -257,9 +257,11 @@ export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
     if (!claimed.ok) return { status: 'unavailable', code: 'plugin_action_current_intent_unavailable' };
     const approvedBy = readApprovingPersonV1(decidedRequest.data);
     const approvedCollections = result.decisionAuthorization && readApprovedAskCollectionData(request.executionOriginV1, result.decisionAuthorization);
+    const approvedResult = result.decisionAuthorization && readApprovedAskResult(request.executionOriginV1, result.decisionAuthorization, currentIntent.action.pluginId);
     return { status: 'approved', fingerprint, artifactId, ...(approvedBy ? { approvedBy } : {}),
       ...(result.decisionAuthorization ? { decisionAuthorization: result.decisionAuthorization } : {}),
       ...(approvedCollections ? { approvedCollections } : {}),
+      ...(approvedResult === undefined ? {} : { approvedResult }),
       ...(isApprovalPersonReviewedV1(decidedRequest.data) ? {} : { personReviewed: false }),
       ...(decidedRequest.data.automaticChecks?.notices ? { automationNotices: decidedRequest.data.automaticChecks.notices } : {}),
       settleExecution: async ({ artifactId: admittedArtifactId, execution }) => {
