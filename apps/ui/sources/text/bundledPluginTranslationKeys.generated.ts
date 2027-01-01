@@ -11362,6 +11362,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.actions.field.promptNone'
     | 'plugins.triage.surface.actions.field.promptRequiresSession'
     | 'plugins.triage.surface.actions.field.takesTask'
+    | 'plugins.triage.surface.actions.field.takesTaskDetail'
     | 'plugins.triage.surface.actions.field.workspaceMode'
     | 'plugins.triage.surface.actions.findSession'
     | 'plugins.triage.surface.actions.fixDeploy'
@@ -24199,6 +24200,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.actions.field.promptNone",
   "plugins.triage.surface.actions.field.promptRequiresSession",
   "plugins.triage.surface.actions.field.takesTask",
+  "plugins.triage.surface.actions.field.takesTaskDetail",
   "plugins.triage.surface.actions.field.workspaceMode",
   "plugins.triage.surface.actions.findSession",
   "plugins.triage.surface.actions.fixDeploy",

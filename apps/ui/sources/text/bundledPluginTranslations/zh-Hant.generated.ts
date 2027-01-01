@@ -11364,6 +11364,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.field.promptNone": "不使用提示詞",
   "plugins.triage.surface.actions.field.promptRequiresSession": "需要已有的工作階段",
   "plugins.triage.surface.actions.field.takesTask": "接手任務",
+  "plugins.triage.surface.actions.field.takesTaskDetail": "議題會顯示誰在處理，其他人不會再開始。關閉時，工作階段只會被連結。",
   "plugins.triage.surface.actions.field.workspaceMode": "需要",
   "plugins.triage.surface.actions.findSession": "尋找工作階段…",
   "plugins.triage.surface.actions.fixDeploy": "修正此次部署",

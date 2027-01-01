@@ -11364,6 +11364,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.field.promptNone": "プロンプトなし",
   "plugins.triage.surface.actions.field.promptRequiresSession": "既存のセッションが必要です",
   "plugins.triage.surface.actions.field.takesTask": "タスクを引き受ける",
+  "plugins.triage.surface.actions.field.takesTaskDetail": "イシューに担当者が表示され、ほかの人は開始しません。オフの場合、セッションはリンクされるだけです。",
   "plugins.triage.surface.actions.field.workspaceMode": "必要なもの",
   "plugins.triage.surface.actions.findSession": "セッションを検索…",
   "plugins.triage.surface.actions.fixDeploy": "このデプロイを修正",
