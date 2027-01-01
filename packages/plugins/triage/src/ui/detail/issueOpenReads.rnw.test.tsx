@@ -282,7 +282,8 @@ describe('one opened GitHub issue read owner', () => {
       await vi.waitFor(() => expect(fixReads).toBe(1));
       await expect(shell!.getByText('Looking for a fix pull request…')).resolves.toBeDefined();
       await act(async () => { fixAnswer.resolve(); });
-      await vi.waitFor(() => expect(document.body.textContent).toContain('No pull request is linked as the fix yet.'));
+      await vi.waitFor(() => expect(document.body.textContent).toContain('Some linked sessions were not checked for pull requests.'));
+      expect(document.body.textContent).not.toContain('No pull request is linked as the fix yet.');
       await act(async () => { entryDetail.resolve(); });
       await vi.waitFor(() => expect(document.body.textContent).toContain('Complete issue body retained by Overview.'));
       expect(document.body.textContent?.includes('End of complete issue notes.')).toBe(true);

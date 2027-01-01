@@ -22,7 +22,7 @@ import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import type { TriageFixPullRequestV1 } from '../../corpus/marks/fixPullRequests.js';
 import { TriageWhereItStandsLine, triageEarlierCode, triageStandsAsLine } from './delivery.js';
 import type { TriageWhatCameBack, TriageWhereItStands } from './deliveryFacts.js';
-import type { TriageFixPullRequestsStateV1 } from './useTriageFixPullRequests.js';
+import { isTriageFixPullRequestsEmpty, type TriageFixPullRequestsStateV1 } from './useTriageFixPullRequests.js';
 
 /** A pull request the reader can pick, as their projection renders it. */
 export type TriageFixPullRequestPickV1 = Readonly<{
@@ -287,11 +287,13 @@ export function TriageFixPullRequests(props: Readonly<{
         // No fix yet: the chapter still stands, naming what belongs here and offering the link when there is one to make.
         <Step marker={unsettled} title={heading} testID="triage-story-fix-pr">
           <Stack gap="small" align="flex-start">
-            <Text
-              variant="meta"
-              tone="secondary"
-              value={text('plugins.triage.surface.detail.fixPr.none', 'No pull request is linked as the fix yet.')}
-            />
+            {isTriageFixPullRequestsEmpty(state) ? (
+              <Text
+                variant="meta"
+                tone="secondary"
+                value={text('plugins.triage.surface.detail.fixPr.none', 'No pull request is linked as the fix yet.')}
+              />
+            ) : null}
             {offers.length === 0 ? null : linkMenu}
             {notes}
           </Stack>

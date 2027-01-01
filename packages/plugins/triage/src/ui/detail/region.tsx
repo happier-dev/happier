@@ -166,6 +166,7 @@ import { readTriageActivityNextV1, readTriageActivitySessionEventsV1, TriageActi
 import { readTriageSessionTitle } from './sessionTitle.js';
 import { TriageFixPullRequests } from './fixPullRequests.js';
 import { useTriageDetailFixPullRequest } from './useTriageDetailFixPullRequest.js';
+import { isTriageFixPullRequestsEmpty } from './useTriageFixPullRequests.js';
 import { planTriageDetailTabsV1 } from './tabs.js';
 import { projectPullRequestStatusFactsV1 } from '../../sessions/pullRequestGlance/glanceModel.js';
 import { TRIAGE_DETAIL_ACTIONS_PANEL_V1, describeTriageSourceFailureV1, formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
@@ -2186,6 +2187,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   );
   // An ending without a pull request is an answer: it takes the Fix step's place until there is a fix to show.
   const answered = workflowSubject !== 'pullRequest' && delivery.whatCameBack?.commentDraft !== undefined;
+  const fixPullRequestsEmpty = isTriageFixPullRequestsEmpty(fixPullRequest.state);
   const noFixYet = fixPullRequest.state === null || fixPullRequest.state.kind === 'reading'
     || (fixPullRequest.state.kind === 'ready' && fixPullRequest.state.candidates.length === 0);
   const mergedFix = delivery.whereItStands.some(step => step.key === 'merged' && step.state === 'done');
@@ -2498,7 +2500,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
               entry={entryMount}
               fixPullRequest={fixPullRequest.mount}
               fixPullRequestNavigation={fixPullRequest.navigation}
-              fixPullRequestsEmpty={fixPullRequest.state?.kind === 'ready' && fixPullRequest.state.primary === null}
+              fixPullRequestsEmpty={fixPullRequestsEmpty}
               {...(manualReviewStart === null ? {} : { reviewAnyway: manualReviewStart.start })}
               publication={publication}
               reviewTask={reviewTask}

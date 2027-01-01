@@ -109,3 +109,30 @@ it('identifies same-titled pull requests by repository in More and links the sel
     await vi.waitFor(async () => { await expect(fixture.getByText('Open · example/cli')).resolves.toBeDefined(); });
   } finally { await act(async () => { await fixture.dispose(); }); }
 });
+
+it('shows a denied native fix lookup without asserting that no pull request is linked', async () => {
+  const entryRef = { source: { pluginId: 'happier.example.source', localId: 'example-forge' },
+    kindId: 'dependabot-alert', collisionScope: 'example/repository', entryId: '7' };
+  const display = { title: 'Dependency alert', scopeLabel: 'example/repository' };
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'fix-pr-denied', mountNonce: 'fix-pr-denied-mount' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surfaceContext: createSurfaceContextFixture(),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    surface: defineUiSurface(() => {
+      const state = useTriageFixPullRequests({ entryRef, display });
+      return state === null ? null : <TriageFixPullRequests state={state} pickable={[]} />;
+    }),
+    handlers: { executeAction: ({ action }) => {
+      if (action !== TRIAGE_READ_FIX_PULL_REQUESTS_ACTION_LOCAL_ID_V1) throw new Error('Unexpected Action');
+      return { v: 1, candidates: [], primary: null, incomplete: true,
+        nativeFailure: { class: 'permission', code: 'github_forbidden', requestId: 'fix-lookup-51', detail: 'Pull requests: read' } };
+    } },
+  });
+  try {
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Details' })); });
+    expect(document.body.textContent).toContain('fix-lookup-51');
+    expect(document.body.textContent).toContain('Pull requests: read');
+    expect(document.body.textContent).not.toContain('No pull request is linked as the fix yet.');
+  } finally { await act(async () => { await fixture.dispose(); }); }
+});

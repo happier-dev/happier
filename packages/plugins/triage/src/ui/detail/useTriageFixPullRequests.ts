@@ -60,6 +60,13 @@ export type TriageFixPullRequestsStateV1 =
     unlinkControl(entryRef: TriageEntryRefV1): PluginUiActionControlController;
   }>;
 
+export function isTriageFixPullRequestsEmpty(state: TriageFixPullRequestsStateV1 | null): boolean {
+  return state?.kind === 'ready'
+    && !state.incomplete
+    && state.nativeFailure === undefined
+    && state.candidates.length === 0;
+}
+
 type FixHostV1 = Readonly<{
   executeAction(action: string, input: JsonValue, options?: PluginCancellationOptions): Promise<unknown>;
 }>;
