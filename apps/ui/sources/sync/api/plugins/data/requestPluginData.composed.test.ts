@@ -864,8 +864,8 @@ describe("an encrypted person's saved Capture choice on another person's compute
         });
 
         /** Their connection in the encrypted Account, and the questions that computer asks for each change. */
-        async function agentAsksFor(statements: readonly string[], { level, rules, ownerAccountId = accountId, inThisSession, shared }: Readonly<{
-            level: string | null; rules: object; ownerAccountId?: string; inThisSession?: SessionApprovalConsentRowV1; shared?: true; }>) {
+        async function agentAsksFor(statements: readonly string[], { level, rules, ownerAccountId = accountId, inThisSession, shared, surface = 'agent' }: Readonly<{
+            level: string | null; rules: object; ownerAccountId?: string; inThisSession?: SessionApprovalConsentRowV1; shared?: true; surface?: 'agent' | 'ui'; }>) {
             const { manifest } = await import('@happier-dev/plugins-database-workbench/manifest');
             const contribution = manifest.contributes.accountCollections!.find(({ id }) => id === 'database-connections')!;
             const contract = normalizePluginAccountCollectionContractV1({ pluginId,
@@ -922,7 +922,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
                     input: { operation: 'statement.run', mode: 'write', target: { kind: 'connection', ownerAccountId, connectionId: 'shop' }, statements: [{ sql, parameters: [] }] },
                     sourceCustody: { kind: 'development', registeredRootId: '/plugins/database' }, policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64),
                     replayPlacement: { serverId: serverIdentityId, machineId }, askedForSavedData: true,
-                    executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: serverIdentityId, serverIdentityId, accountId, machineId,
+                    executionOriginV1: { v: 1, authority: 'account_automation', surface, serverId: serverIdentityId, serverIdentityId, accountId, machineId,
                         caller: { kind: 'session', sessionId: 'their-session', starterDepth: 0, turnDepth: 0 },
                         target: { kind: 'machine', machineId }, actionId: 'action.invoke', requestId: `agent-call-${index}` }, summary: 'Run SQL' });
                 const artifactId = await store(index, buildTargetActionApprovalArtifactHeaderV1(ask), JSON.stringify(ask));
@@ -974,6 +974,33 @@ describe("an encrypted person's saved Capture choice on another person's compute
             expect(results, JSON.stringify(results)).toEqual([expect.objectContaining({ ok: true }), expect.objectContaining({ ok: true })]);
             expect(sent).toEqual(writes.map(() => ({ pluginId, kv: [], secrets: [{ ref: login, value: 'postgresql://shop' }],
                 rows: [{ collectionId: 'database-connections', rowId: 'shop', entry: { revision: 2, value: expect.objectContaining({ agentAccess: 'readWriteNoApproval' }) } }] })));
+        }, 60_000);
+
+        const ownOff = { actions: { [DATABASE_STATEMENT_RUN_ACTION_ID_V1]: { disabledSurfaces: ['agent'] } } };
+
+        it.each([
+            { surface: 'agent', mode: 'Off', rules: ownOff, errorCode: 'action_disabled' },
+            { surface: 'ui', mode: 'Off', rules: ownOff, errorCode: 'action_disabled' },
+            { surface: 'agent', mode: 'Ask', rules: ownAsk, errorCode: 'present_user_required' },
+            { surface: 'ui', mode: 'Ask', rules: ownAsk, errorCode: 'present_user_required' },
+            { surface: 'ui', mode: 'no rule', rules: {}, errorCode: null },
+        ] as const)('uses the Session choice for a saved-data Ask from $surface ($mode)', async ({ surface, rules, errorCode }) => {
+            const { results: [result], sent } = await decideDatabaseAsks([writes[0]], { level: 'readWriteNoApproval', rules, surface });
+            if (errorCode) {
+                expect(result).toMatchObject({ ok: false, errorCode });
+                expect(sent).toEqual([]);
+            } else {
+                expect(result).toMatchObject({ ok: true });
+                expect(sent).toMatchObject([{ pluginId, rows: [expect.objectContaining({ rowId: 'shop' })],
+                    secrets: [expect.objectContaining({ ref: login })] }]);
+            }
+        }, 60_000);
+
+        it('answers the person’s own App press with the Agent set to Ask', async () => {
+            const { questions: [question], sent } = await agentAsksFor([writes[0]], { level: 'readWriteNoApproval', rules: ownAsk });
+            expect(await invoke(DATABASE_STATEMENT_RUN_ACTION_ID_V1, question.ask.input)).toMatchObject({ ok: true });
+            expect(sent).toMatchObject([{ pluginId, rows: [expect.objectContaining({ rowId: 'shop' })],
+                secrets: [expect.objectContaining({ ref: login })] }]);
         }, 60_000);
 
         it('keeps the question before an Agent changes who may write or forgets the database', async () => {
