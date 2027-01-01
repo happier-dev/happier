@@ -7239,14 +7239,17 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (admittedRun?.status === 'running' && admittedRun.terminalOccurrenceId
       && this.runs.get(runId) === admittedRun) {
       const turns = this.projectInputTurns(admittedRun, this.controllers.get(runId));
-      if (turns?.current?.state !== 'active') return { ok: true };
-      const { result: stopped, queuedPersonMessageCount } = await this.cancelCurrentTurnWithWaitingCount(runId, {
-        occurrenceId: turns.occurrenceId, turnId: turns.current.turnId, stoppedByPerson: options?.stoppedByPerson,
-      });
-      if (stopped.ok || stopped.errorCode === 'execution_run_turn_not_active') {
-        return { ok: true, ...(queuedPersonMessageCount > 0 ? { queuedPersonMessageCount } : {}) };
+      if (turns?.current?.state === 'active') {
+        const { result: stopped, queuedPersonMessageCount } = await this.cancelCurrentTurnWithWaitingCount(runId, {
+          occurrenceId: turns.occurrenceId, turnId: turns.current.turnId, stoppedByPerson: options?.stoppedByPerson,
+        });
+        if (stopped.ok || stopped.errorCode === 'execution_run_turn_not_active') {
+          return { ok: true, ...(queuedPersonMessageCount > 0 ? { queuedPersonMessageCount } : {}) };
+        }
+        if (stopped.errorCode !== 'execution_run_cancel_unsupported') return stopped;
+      } else if (admittedRun.runClass === 'bounded' || this.hasUnsettledRunInput(runId)) {
+        return { ok: true };
       }
-      if (stopped.errorCode !== 'execution_run_cancel_unsupported') return stopped;
     }
     const stopWaitedRuns = options?.stoppedByPerson ? this.captureCurrentRunWaits(runId) : undefined;
     const result = await this.stopWithIntent(runId, 'explicit_stop', admittedRun, options?.stoppedByPerson);

@@ -15,6 +15,8 @@ import { TaskAccessGrantSetRequestV1Schema, TaskResourceMutateRequestV1Schema } 
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { SESSION_RPC_METHODS, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import axios from 'axios';
+import { ExecutionRunStopResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { buildActionExecutorContextForRpc } from '../_actionDispatchAdapter';
@@ -379,14 +381,16 @@ describe('execution.run.start correlation freedom', () => {
     'save retry', 'released replay', 'completed replay', 'definite refusal', 'release failed', 'saved plan', 'lead title',
     'returned job part', 'shared while working', 'self-returned', 'failed Run', 'initialization failed', 'stopped Run', 'new claimant',
     'finished long-lived turn', 'interrupted long-lived turn', 'resumed Run', 'resumed after new claimant', 'resumed after return',
-    'resumed after host loss', 'resumed with a different Account after host loss',
+    'resumed after host loss', 'stopped idle long-lived Run after host loss',
+    'resumed with a different Account after host loss',
     'resumed with a different Home after host loss', 'resumed after release and restart',
   ] as const)('settles an Always Delegate Start and its Task: %s', async scenario => {
     const sessionId = 'session-owner';
     const wrongAccount = scenario === 'resumed with a different Account after host loss';
     const wrongHome = scenario === 'resumed with a different Home after host loss';
     const releasedBeforeRestart = scenario === 'resumed after release and restart';
-    const restarting = scenario === 'resumed after host loss' || wrongAccount || wrongHome || releasedBeforeRestart;
+    const stopAfterRestore = scenario === 'stopped idle long-lived Run after host loss';
+    const restarting = scenario === 'resumed after host loss' || wrongAccount || wrongHome || releasedBeforeRestart || stopAfterRestore;
     const installedAccountId = 'installed-owner';
     const scope = { serverId: 'home-identity', accountId: restarting ? 'session-requester' : 'owner' };
     const localHomeProfileId = restarting ? 'local-home-profile' : scope.serverId;
@@ -475,7 +479,7 @@ describe('execution.run.start correlation freedom', () => {
     const evidence = { kind: 'screenshot', artifactId: 'acceptance-screenshot', bodyVersion: 4 };
     const turn = Promise.withResolvers<void>();
     const followup = Promise.withResolvers<void>();
-    const longLived = scenario === 'finished long-lived turn' || scenario === 'interrupted long-lived turn';
+    const longLived = stopAfterRestore || scenario === 'finished long-lived turn' || scenario === 'interrupted long-lived turn';
     const resumeAfterFailure = scenario === 'resumed Run' || scenario === 'resumed after new claimant' || releasedBeforeRestart;
     const resumable = longLived || resumeAfterFailure || scenario === 'resumed after return' || restarting;
     const startupError = 'Claude Agent SDK process exited during initialization (exitCode=1)';
@@ -720,9 +724,10 @@ describe('execution.run.start correlation freedom', () => {
         if (wrongScope) await expect(readOtherTask()).resolves.toMatchObject(expectedOtherTask);
         const resolveAccountExecutor = vi.fn(async () => wrongScope
           ? createAccountExecutor(restoredScope, createPort(otherRows)) : ownAccount);
-        let restoredHomeIdentity: string | null = null;
+        let restoredHomeIdentity: string | null = stopAfterRestore ? restoredScope.serverId : null;
         const restoredHosts: ExecutionRunHostBridge[] = [];
-        runRegistration = registerExecutionRunRpcHandlers({ registerHandler: vi.fn() }, {
+        const restoredRpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' });
+        runRegistration = registerExecutionRunRpcHandlers(restoredRpc, {
           sessionId, cwd: process.cwd(), parentProvider: TEST_BACKEND_ID, sendAcp: async () => {},
           serverId: localHomeProfileId, runtimeAccountId: restoredScope.accountId,
           readHomeServerIdentityId: () => restoredHomeIdentity,
@@ -741,10 +746,52 @@ describe('execution.run.start correlation freedom', () => {
         expect(resolveAccountExecutor).not.toHaveBeenCalled();
 
         restoredHomeIdentity = restoredScope.serverId;
-        const sent = freshHost.send(run!.runId, { message: 'Follow up on the change.', localInputId: 'after-host-loss', resume: true });
+        const person = { verifiedPeerAuthority: 'present_user' } as const;
+        const request = { runId: run!.runId };
+        if (stopAfterRestore) {
+          await expect(restoredRpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE,
+            { ...request, resume: true }, person)).resolves.toMatchObject({ ok: true });
+        }
+        const sent = freshHost.send(run!.runId, {
+          message: 'Follow up on the change.', localInputId: 'after-host-loss', resume: !stopAfterRestore,
+        });
         await vi.waitFor(() => expect(providerInputs).toHaveLength(2));
         followup.resolve();
         expect(await sent).toMatchObject({ ok: true });
+        if (stopAfterRestore) {
+          await vi.waitFor(() => {
+            expect(freshHost!.get(run!.runId)).toMatchObject({
+              status: 'running', terminalOccurrenceId: expect.any(String),
+            });
+            const turns = freshHost!.getPublic(run!.runId)?.inputTurns;
+            expect(turns?.current).toBeUndefined();
+            expect(turns?.last).toMatchObject({ state: 'completed', inputIds: ['after-host-loss'] });
+          });
+          expect(await readTask()).toMatchObject({ state: 'started' });
+          expect(observeReturn).not.toHaveBeenCalled();
+
+          const stop = async () => ExecutionRunStopResponseSchema.parse(await restoredRpc.invokeLocal(
+            SESSION_RPC_METHODS.EXECUTION_RUN_STOP, request, person,
+          ));
+          expect(await stop()).toMatchObject({ status: 'cancelled' });
+          await freshHost.waitForTerminal(run!.runId);
+          expect(freshHost.get(run!.runId)?.status).toBe('cancelled');
+          const returned = {
+            ...expectedReturn, report: fullAnswer.replace(report, 'The follow-up answer.'),
+          };
+          await vi.waitFor(async () => expect(await readTask()).toMatchObject(returned));
+          const saved = await readTask();
+          expect(await stop()).toMatchObject({ outcome: 'already_finished' });
+          expect(await readTask()).toEqual(saved);
+          expect(observeReturn).toHaveBeenCalledOnce();
+
+          await expect(restoredRpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE,
+            { ...request, resume: true }, person)).resolves.toMatchObject({ ok: true });
+          expect(freshHost.get(run!.runId)?.status).toBe('running');
+          expect(await readTask()).toEqual(saved);
+          expect(observeReturn).toHaveBeenCalledOnce();
+          return;
+        }
         await freshHost.waitForTerminal(run!.runId);
         expect(freshHost.get(run!.runId)).toMatchObject({ status: 'succeeded', summary: 'The follow-up answer.' });
         if (wrongScope) {
