@@ -341,6 +341,49 @@ describe('typing to Direct Voice', () => {
         }
     });
 
+    it('shows the call’s Home failure below a refused Direct send and preserves the draft through Retry', async () => {
+        const { view, target, field, sendButton, controller } = await renderDirectVoice('always');
+        const words = 'Keep this question while Home is unreachable';
+        const { projectExternalActionHttpError } = await import('@happier-dev/protocol/actions/externalActionHttpError');
+        const { SESSION_MESSAGE_SEND_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { SERVER_UNREACHABLE_ERROR_CODE } = await import('@/sync/runtime/connectivity/transientConnectivityErrors');
+        const reasons = () => [...new Set(view.findAll(node => node.props?.testID?.endsWith('-composer-refusal'))
+            .map(node => node.props.text).filter(Boolean))];
+        try {
+            await act(async () => { await controller.toggle(target); });
+            await act(async () => { changeTextTestInstance(field(), words); });
+            setLocalVoiceHttpResponder(({ path }) => {
+                if (path !== `/v1/actions/${SESSION_MESSAGE_SEND_ACTION_ID_V1}/execution-authorization`) return;
+                const refusal = projectExternalActionHttpError('target_unavailable', undefined, undefined,
+                    undefined, undefined, undefined, {
+                        phase: 'session.message.send', errorClass: 'TypeError', httpStatus: null,
+                        errorCode: SERVER_UNREACHABLE_ERROR_CODE,
+                    });
+                return Response.json(refusal.payload, { status: refusal.statusCode });
+            });
+            await act(async () => { sendButton()?.props.onPress(); });
+            await vi.waitFor(() => {
+                expect(controller.getSnapshot()).toMatchObject({ canStop: false, errorRecoveryAction: 'retry' });
+                expect(reasons()).toHaveLength(1);
+            });
+            const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+            const { resolveHomeDisplayLabel } = await import('@/components/settings/server/homeDisplayName');
+            const home = resolveHomeDisplayLabel(getServerProfileById(target.serverId), target.serverId, target.serverId);
+            const homeFailure = t('sidebarFooter.homeUnreachableTitle', { home });
+            expect(view.findAll(node => node.props?.children === homeFailure).length).toBeGreaterThan(0);
+            expect(reasons()).toEqual([homeFailure]);
+            expect(field()?.props.textSource.getPrompt()).toBe(words);
+            setLocalVoiceHttpResponder(null);
+            await act(async () => { await controller.retry(target.sessionId); });
+            expect(controller.getSnapshot()).toMatchObject({ status: 'connected' });
+            expect(field()?.props.textSource.getPrompt()).toBe(words);
+            expect(reasons()).toEqual([]);
+        } finally {
+            setLocalVoiceHttpResponder(null);
+            await view.unmount();
+        }
+    });
+
     it('names the offline computer under the field when that became known after the refusal', async () => {
         const { view, target, field, sendButton, controller } = await renderDirectVoice('always');
         const storage = await getStorage();

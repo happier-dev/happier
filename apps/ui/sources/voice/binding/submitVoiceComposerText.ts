@@ -5,8 +5,7 @@ import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/
 import { t } from '@/text';
 import { noteVoiceTurnTyped } from '@/components/voice/surface/voiceActivityFeedExpansionStore';
 import { getVoiceAdapterRegistry } from '@/voice/session/voiceAdapterRegistry';
-import { getVoiceSessionAttemptId, getVoiceSessionPresentedAttemptId } from '@/voice/session/voiceSessionStore';
-import { getVoiceConversationRuntimeSnapshot } from '@/voice/runtime/machine/voiceConversationRuntimeStore';
+import { getVoiceSessionAttemptId } from '@/voice/session/voiceSessionStore';
 import { resolveVoiceMachineErrorTranslationKey, VOICE_MACHINE_ERROR_TRANSLATION_KEYS } from '@/voice/runtime/machine/voiceMachineErrorCopy';
 import { translateVoiceReadiness } from '@/voice/settings/panels/voiceProviderReadinessPresentation';
 
@@ -15,7 +14,7 @@ import { sendVoiceSessionComposerText, type DirectVoicePending } from './sendVoi
 type VoiceComposerAccepted = Readonly<{ status: 'accepted'; pending?: Readonly<{ target: SessionAddress; localId: string; wakeFailureMessage?: string }> }>;
 export type VoiceComposerSubmission =
     | VoiceComposerAccepted
-    | Readonly<{ status: 'rejected'; errorCode?: string; message?: string }>;
+    | Readonly<{ status: 'rejected'; errorCode?: string; message?: string; failedAttemptId?: string }>;
 
 function presentDirectPending(sent: DirectVoicePending): VoiceComposerAccepted {
     const receipt = sent.wakeFailureReceipt;
@@ -64,21 +63,16 @@ export async function submitVoiceComposerText(input: Readonly<{
     });
     if (!input.isCurrent()) return { status: 'rejected' };
     if (!sent.ok) {
-        if (sent.reason === 'direct_turn_refused' && sent.errorCode) {
-            const errorCode = !isActionOutcomeUnknownErrorCodeV1(sent.errorCode)
-                && attemptId && attemptId === getVoiceSessionPresentedAttemptId()
-                && getVoiceConversationRuntimeSnapshot().error?.reason === 'machine_offline'
-                ? 'machine_offline' : sent.errorCode;
-            return { status: 'rejected', errorCode,
-                message: translateVoiceReadiness(resolveVoiceMachineErrorTranslationKey('provider_error', errorCode)) };
-        }
         if (sent.reason === 'visual_turn_refused') {
             return { status: 'rejected', errorCode: sent.errorCode, ...(sent.errorCode === 'tool_cancelled' ? {}
                 : { message: translateVoiceReadiness(resolveVoiceMachineErrorTranslationKey('provider_error', sent.errorCode)) }) };
         }
         const cause = 'errorCode' in sent && sent.errorCode
             ? resolveVoiceMachineErrorTranslationKey('provider_error', sent.errorCode) : null;
-        return { status: 'rejected', message: cause && cause !== VOICE_MACHINE_ERROR_TRANSLATION_KEYS.provider_error
+        // A refusal that ended the call is told by the call itself, so the row and the card give one reason.
+        return { status: 'rejected', ...(sent.reason === 'direct_turn_refused'
+            ? { errorCode: sent.errorCode, ...(attemptId && !isActionOutcomeUnknownErrorCodeV1(sent.errorCode) ? { failedAttemptId: attemptId } : {}) } : {}),
+            message: cause && cause !== VOICE_MACHINE_ERROR_TRANSLATION_KEYS.provider_error
             ? translateVoiceReadiness(cause) : t('voicePresence.typedNotSent') };
     }
     if (sent.disposition === 'pending') return { status: 'rejected', message: t('session.pendingActivation.queued.title') };

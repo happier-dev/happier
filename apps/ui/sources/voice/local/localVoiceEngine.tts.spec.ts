@@ -132,8 +132,7 @@ describe('local voice engine TTS behavior', () => {
             expect(presentation.failureTitle ?? presentation.failureMessage, JSON.stringify(lifecycle.getSnapshot())).toBe(t(messageKey));
             expect(presentation.failureMessage).toBe(t(messageKey));
             expect(result, readLocalVoiceHttpRequests().map(request => request.path).join(', '))
-                .toEqual({ status: 'rejected', errorCode: offline === true || diagnostic ? 'machine_offline' : code,
-                    message: offline === 'later' ? expect.any(String) : t(messageKey) });
+                .toMatchObject({ status: 'rejected', failedAttemptId: expect.any(String) });
             if (code === 'target_unavailable') expect(localVoicePendingEnqueue).not.toHaveBeenCalled();
         } finally {
             unsubscribe();

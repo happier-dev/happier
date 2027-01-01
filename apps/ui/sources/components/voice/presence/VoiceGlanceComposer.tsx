@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { View } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -17,9 +18,8 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { useVoiceConversationRuntimeStore } from '@/voice/runtime/machine/voiceConversationRuntimeStore';
 import { useVoiceSessionStore } from '@/voice/session/voiceSessionStore';
-import { submitVoiceComposerText } from '@/voice/binding/submitVoiceComposerText';
+import { submitVoiceComposerText, type VoiceComposerSubmission } from '@/voice/binding/submitVoiceComposerText';
 
 const NO_SUGGESTION_KINDS = [] as const;
 const noSuggestions = async () => [];
@@ -31,7 +31,7 @@ const pendingRecoveryExecutor = { execute: createFrontDoorActionExecute() };
  * the field until the conversation accepted them.
  */
 export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props: Readonly<{
-    voice: Pick<VoiceAttemptControlProjection, 'canStart' | 'canStop' | 'onStartMuted' | 'startRefusal'>;
+    voice: Pick<VoiceAttemptControlProjection, 'canStart' | 'canStop' | 'onStartMuted' | 'startRefusal' | 'presentedAttemptId' | 'failureMessage'>;
     /** Send through the current call, including while its transport reconnects. */
     canSendToCall: boolean;
     testID: string;
@@ -46,15 +46,15 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
     }, [draftKey, updateDraft]);
     const [sending, setSending] = React.useState(false);
     const [retrying, setRetrying] = React.useState(false);
-    const [feedback, setFeedback] = React.useState<string | {
+    const [feedback, setFeedback] = React.useState<Extract<VoiceComposerSubmission, { status: 'rejected' }> | {
         target: SessionAddress;
         localId: string;
         account: ServerAccountScopeLifetime;
         wakeFailureMessage?: string;
     } | null>(null);
-    const computerOffline = useVoiceConversationRuntimeStore(state => state.snapshot.error?.reason === 'machine_offline');
     const sendingRef = React.useRef(false);
-    const pending = typeof feedback === 'object' ? feedback : null;
+    const refusal = feedback && 'status' in feedback ? feedback : null;
+    const pending = feedback && 'target' in feedback ? feedback : null;
     const pendingSessionId = pending?.target.sessionId;
     const deliveryFeedback = useStorage(useShallow(state => {
         if (!pending || !pending.account.isCurrent()) return null;
@@ -75,12 +75,14 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
         }
         return pending.wakeFailureMessage ? { kind: 'refusal' as const, canRetry: false, text: pending.wakeFailureMessage } : null;
     }), pendingSessionId ? { sessionPending: [pendingSessionId], sessions: [pendingSessionId] } : {});
-    const feedbackLine = typeof feedback !== 'string' ? deliveryFeedback : {
-        kind: 'refusal' as const, canRetry: false, text: computerOffline ? t('settingsProviders.errors.machineOfflineTitle') : feedback,
-    };
+    const callFailure = refusal?.failedAttemptId && refusal.failedAttemptId === voice.presentedAttemptId
+        ? voice.failureMessage : null;
+    const feedbackLine = refusal ? {
+        kind: 'refusal' as const, canRetry: false, text: callFailure ?? refusal.message ?? t('voicePresence.typedNotSent'),
+    } : deliveryFeedback;
 
     React.useEffect(() => {
-        if (props.canSendToCall) setFeedback(current => typeof current === 'string' ? null : current);
+        if (props.canSendToCall) setFeedback(current => current && 'status' in current ? null : current);
     }, [props.canSendToCall]);
 
     const submit = useEventCallback(async (words: string): Promise<boolean> => {
@@ -92,7 +94,7 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
                 ...(startedAttempt ? { expectedAttemptId: startedAttempt } : {}),
                 onAcceptedLater: ({ pending }) => {
                     setText(current => current.trim() === words ? '' : current);
-                    setFeedback(current => current === t('errors.scmOutcomeUnknown')
+                    setFeedback(current => current && 'status' in current && isActionOutcomeUnknownErrorCodeV1(current.errorCode)
                         ? pending ? { ...pending, account } : null
                         : current);
                 },
@@ -101,9 +103,9 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
                 if (result.pending) setFeedback({ ...result.pending, account });
                 return true;
             }
-            setFeedback(result.message ?? t('voicePresence.typedNotSent'));
+            setFeedback(result);
         } else {
-            setFeedback(voice.startRefusal?.reason ?? t('voicePresence.typedNotSent'));
+            setFeedback({ status: 'rejected', message: voice.startRefusal?.reason });
         }
         return false;
     });
@@ -131,7 +133,7 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
             // Words typed while the turn was on its way stay.
             if (accepted) setText(current => current.trim() === words ? '' : current);
         }).catch((error: unknown) => {
-            setFeedback(t('voicePresence.typedNotSent'));
+            setFeedback({ status: 'rejected' });
             throw error;
         }).finally(() => {
             sendingRef.current = false;
@@ -139,7 +141,7 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
         }), { tag: 'VoiceGlanceComposer.send' });
     }, [draftKey, submit, text, setText]);
     const changeText = React.useCallback((next: string) => {
-        setFeedback(current => typeof current === 'string' ? null : current);
+        setFeedback(current => current && 'status' in current ? null : current);
         setText(next);
     }, [setText]);
 

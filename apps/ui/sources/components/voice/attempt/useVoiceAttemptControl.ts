@@ -299,6 +299,7 @@ export type VoiceAttemptControlProjection = VoiceAttemptControl & Readonly<{
      * attempt and the glance subtitle read it, never their own translation. Omitted by static previews.
      */
     failureMessage?: string | null;
+    presentedAttemptId?: string | null;
     /** "Can't reach Studio" while the call is connecting and its Home doesn't answer. Omitted by static previews. */
     homeUnreachable?: string | null;
     /** The presented service, including an active attempt that outlives a settings selection. Omitted by static previews. */
@@ -1231,6 +1232,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             inputDeviceLabel: snap.inputDeviceLabel,
             captionLabel,
             failureMessage,
+            presentedAttemptId: expectedAttempt,
             homeUnreachable,
             onPrimaryAction,
             ...(newConversationOffered ? { onNewConversation } : {}),
@@ -1299,6 +1301,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             micStateLabel,
             captionLabel,
             failureMessage,
+            expectedAttempt,
             homeUnreachable,
         ],
     );
