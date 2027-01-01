@@ -712,4 +712,21 @@ describe('createAgentSessionTurnInvariant', () => {
             expect(invariant.read()).toMatchObject({ knownTurnCount: 0, activeTurnId: null });
         }
     });
+
+    it('follows the running answer into the native turn that continues it', () => {
+        const invariant = createAgentSessionTurnInvariant({ sessionId: 'session-1' });
+        let sequence = 0;
+        const observe = (event: Readonly<Record<string, unknown>>) => invariant.observe({
+            sequence: ++sequence, sessionId: 'session-1', emittedAtMs: sequence, turnId: 'turn-1', ...event,
+        });
+        const start = { kind: 'turn-start', startedBy: 'provider', agentTurnId: 'native-1' };
+        expect(observe(start)).toMatchObject({ status: 'accepted' });
+        expect(observe({ kind: 'turn-agent-id-observed', agentTurnId: 'native-2' })).toMatchObject({ status: 'accepted' });
+        expect(observe({ kind: 'turn-complete', agentTurnId: 'native-1' })).toMatchObject({
+            status: 'rejected', diagnostic: { code: 'agent_runtime_agent_turn_conflict' },
+        });
+        expect(observe({ kind: 'turn-complete', agentTurnId: 'native-2' })).toMatchObject({ status: 'accepted' });
+        expect(observe({ kind: 'turn-rollback-boundary', agentTurnId: 'native-2', providerCheckpoint: 'native-2' }))
+            .toMatchObject({ status: 'accepted' });
+    });
 });

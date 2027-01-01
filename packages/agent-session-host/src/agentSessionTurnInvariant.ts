@@ -419,6 +419,11 @@ export function createAgentSessionTurnInvariant<TProviderContext extends object 
                 const turn = turns.get(turnId);
                 if (!turn) return reject('agent_runtime_turn_unknown', event);
                 if (activeTurnId !== turnId) return reject('agent_runtime_turn_not_active', event);
+                // The Agent can go on with the running answer in a new native turn, for example after an account change.
+                if (event.kind === 'turn-agent-id-observed') {
+                    turn.agentTurnId = event.agentTurnId;
+                    return accept(event);
+                }
                 const identityFailure = validateAgentTurnId(turn, event);
                 if (identityFailure) return identityFailure;
                 const observedAgentTurnId = readAgentTurnId(event);
