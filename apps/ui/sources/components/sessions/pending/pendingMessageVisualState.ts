@@ -108,7 +108,7 @@ export type PendingDeliveryBlockedReasonPresentation = Readonly<{
      * The block is the Session's account, not this message: the Session says it once with this
      * recovery (`resolveSessionDeliveryFailure`), and the row does not repeat the reason.
      */
-    recovery?: 'choose_account' | 'choose_model' | 'new_session';
+    recovery?: 'choose_account' | 'choose_model' | 'new_session' | 'continue_with_history' | 'agent_setup';
     /** The same text would be refused again: it has to be changed first. */
     revise?: true;
     /** The cause is the Session's withdrawn Machine access: the row says "Held", as a row held before any claim does. */
@@ -507,7 +507,9 @@ export function getPendingDeliveryBlockedReasonPresentation(
     const endedRun = !cause && reason === 'session_input_target_unavailable' && message.pendingDeliveryRuntimeIssue
         ? presentExecutionRunFailureSummary({ code: message.pendingDeliveryRuntimeIssue.code,
             runtimeIssueV1: message.pendingDeliveryRuntimeIssue }) : null;
-    const startNotPossible = !startFailure && refusedStart?.recovery === 'new_session' ? refusedStart : null;
+    const startRecovery = !startFailure ? refusedStart?.recovery : null;
+    const startRepair = startRecovery === 'new_session' || startRecovery === 'continue_with_history' || startRecovery === 'agent_setup'
+        ? startRecovery : null;
     const startNeedsModel = !startFailure && refusedStart?.recovery === 'choose_model' ? refusedStart : null;
     const sharedModelAccessRemoved = startNeedsModel && isSessionSharedModelAccessRemoved(
         readOwnStartFailure(message, session)?.runtimeReason, readStartIssue(message, session));
@@ -544,10 +546,11 @@ export function getPendingDeliveryBlockedReasonPresentation(
             } : {}),
             ...(startFailure ? { message: startFailure.message, statedByStartFailure: true as const } : {}),
             ...(endedRun ? { message: [endedRun.summary, endedRun.reset].filter(Boolean).join(' · ') } : {}),
-            ...(startNotPossible ? { message: startNotPossible.message } : {}),
+            ...(startRepair ? { message: refusedStart?.message } : {}),
             ...(startNeedsModel ? { message: startNeedsModel.message,
                 ...(sharedModelAccessRemoved ? { recovery: 'choose_model' as const } : { chooseModel: true as const }) }
-                : continuation || startNotPossible ? { recovery: 'new_session' as const }
+                : startRepair ? { recovery: startRepair }
+                    : continuation ? { recovery: 'new_session' as const }
                     : reason === 'runtime_config_blocked' && !machineAccessRemoved ? { recovery: 'choose_account' as const } : {}),
         }),
         ...(reason === 'payload_too_large' || reason === 'invalid_prompt_text' ? { revise: true as const } : {}),

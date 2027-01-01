@@ -821,7 +821,7 @@ export function presentExecutionRunResultFailure(result: unknown): string | null
 }
 
 /** The one next step for queued input whose Session's Agent account or Provider refused it; all reuse existing recovery owners. */
-export type SessionActivationFailureRecovery = 'sign_in_again' | 'choose_account' | 'new_session' | 'review_connection' | 'choose_model' | 'restart';
+export type SessionActivationFailureRecovery = 'sign_in_again' | 'choose_account' | 'new_session' | 'continue_with_history' | 'agent_setup' | 'review_connection' | 'choose_model' | 'restart';
 
 /** Refusals the person answers by turning the connection on, or by picking a model where the connection or model is gone. */
 const PROVIDER_REFUSAL_RECOVERIES: Readonly<Partial<Record<string, 'review_connection' | 'choose_model'>>> = {
@@ -925,7 +925,11 @@ export function presentSessionActivationFailure(
         recovery: startupRecovery.recovery === 'choose_account' ? startupRecovery.recovery : null,
     };
     const unreachableConversation = presentUnreachableConversation(reason);
-    if (unreachableConversation) return unreachableConversation;
+    if (unreachableConversation) return isSessionNativeConversationUnreachable(details?.runtimeReason)
+        ? { ...unreachableConversation, recovery: 'continue_with_history' } : unreachableConversation;
+    if (details?.spawnErrorCode === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING) return {
+        message: describeAgentReadinessCause({ state: 'notInstalled', title: undefined }), recovery: 'agent_setup',
+    };
     if (reason === 'no_eligible_member') return {
         message: t('connectedServices.diagnostics.title.no_eligible_group_member'),
         detail: t('connectedServices.diagnostics.body.no_eligible_group_member'),

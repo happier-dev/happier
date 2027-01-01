@@ -416,6 +416,7 @@ import { resolveHomeDisplayLabel } from "@/components/settings/server/homeDispla
 import { machineCollectionHref } from "@/components/settings/machines/collection/machineCollectionModel";
 import { useWaitingMachine } from "@/components/settings/machines/managed/useWaitingMachine";
 import { presentMachineAgentStartRefusal } from "@/components/machines/agents/presentMachineAgentStartRefusal";
+import { machinePageHref } from "@/components/machines/page/machinePageHref";
 import { resumeActionExecutionResult } from "@/components/approvals/actionApprovalContinuation";
 import { buildApprovalHref } from "@/components/approvals/approvalNavigation";
 import { useOpenManagedMachineStartApprovalId } from "@/hooks/inbox/useOpenManagedMachineStartApprovalId";
@@ -6793,6 +6794,10 @@ export function useSessionComposerController({
             [pendingMessages, session.ownerAccountId],
         );
         const mainPendingCount = mainQueuedMessages.length;
+        const pendingAgentSetupHref = sessionDeliveryFailure?.recovery === 'agent_setup' && sessionMachineRecord
+            && hasWriteAccess && embedded?.navigation !== 'none'
+            ? machinePageHref({ door: 'rail', page: 'agents', target: { machineId: sessionMachineRecord.id, serverId: sessionRouteServerId },
+                agentId: sessionActionDefaultBackend?.displayAgentType ?? undefined }) : null;
         const pendingQueueLine = React.useMemo<SessionViewPendingQueueLine | null>(() => {
             if (failedFolderActivation !== undefined && currentDirectoryRecovery) return null;
             if (mainQueuedMessages.some(message =>
@@ -6828,6 +6833,8 @@ export function useSessionComposerController({
                             ? session.active === true ? isRuntimeFreshActiveTurn ? null : 'restart'
                                 : canOpenSession && (isMachineReachable || isMachineStartedByWaitingInput(sessionMachineRecord)) ? 'deliver_and_resume' : null
                         : sessionDeliveryFailure.recovery === 'new_session' || sessionDeliveryFailure.recovery === 'sign_in_again'
+                            || sessionDeliveryFailure.recovery === 'continue_with_history'
+                            || sessionDeliveryFailure.recovery === 'agent_setup' && pendingAgentSetupHref
                             || sessionDeliveryFailure.recovery === 'review_connection' && providerLaunchBinding
                             || sessionDeliveryFailure.recovery === 'choose_model' || sessionDeliveryFailure.recovery === 'choose_account' ? sessionDeliveryFailure.recovery : null,
                     color: theme.colors.state.attention.textForeground,
@@ -6865,7 +6872,7 @@ export function useSessionComposerController({
                 color: presentation.kind === 'failed' || presentation.detailKey
                     ? theme.colors.state.attention.textForeground : sessionStatus.statusColor,
             };
-        }, [canOpenSession, currentDirectoryRecovery, deliveryFailureMessage, failedFolderActivation, hasWriteAccess, isMachineReachable, isRuntimeFreshActiveTurn, machinePairingRequired, mainPendingCount, mainQueuedMessages, pendingActivationPresentation, pendingMessages, pendingQueueMachineName, providerLaunchBinding, session.active, sessionDeliveryFailure, sessionMachineRecord, sessionStartApprovalId, sessionStatus.statusColor, theme.colors.state.attention.textForeground, theme.colors.text.tertiary, waitingForOwnerName, waitsForResume]);
+        }, [canOpenSession, currentDirectoryRecovery, deliveryFailureMessage, failedFolderActivation, hasWriteAccess, isMachineReachable, isRuntimeFreshActiveTurn, machinePairingRequired, mainPendingCount, mainQueuedMessages, pendingActivationPresentation, pendingAgentSetupHref, pendingMessages, pendingQueueMachineName, providerLaunchBinding, session.active, sessionDeliveryFailure, sessionMachineRecord, sessionStartApprovalId, sessionStatus.statusColor, theme.colors.state.attention.textForeground, theme.colors.text.tertiary, waitingForOwnerName, waitsForResume]);
         // An agent exchange paused for the person (lab T1): the held input carries its exact original root.
         const exchangeCheckInRoot = React.useMemo(() => findExchangeCheckInRoot(pendingMessages), [pendingMessages]);
         // Its first message states the launch outcome (a Bot's quiet first-run seed does not).
@@ -6943,6 +6950,10 @@ export function useSessionComposerController({
                         serverId: sessionAccountScope.serverId, expectedAccountId: sessionAccountScope.accountId, surface: 'ui',
                         ...(invocation?.signal ? { signal: invocation.signal } : {}) }) });
             }
+            else if (action === 'continue_with_history') continueWithHistory();
+            else if (action === 'agent_setup') {
+                if (pendingAgentSetupHref) router.push(admitInternalRouteHref(pendingAgentSetupHref));
+            }
             else if (action === 'choose_account') openSessionAccountChooser();
             else if (action === 'review_connection') await openSessionProviderConnection();
             else if (action === 'choose_model') openSessionModelPicker();
@@ -6954,8 +6965,9 @@ export function useSessionComposerController({
                     && (pendingActivationPresentation?.kind === 'waiting' || pendingActivationPresentation?.kind === 'waking');
                 if (await handlePendingActivationRequest(action) && startMayBeRunning && mayKeepSessionStopped) await keepSessionStopped();
             }
-        }, [actionExecutor, handlePendingActivationRequest, handleResumeSession, isMachineReachable, keepSessionStopped, mayKeepSessionStopped,
-            openSessionAccountChooser, openSessionModelPicker, openSessionProviderConnection, openSessionStartApproval, pendingActivationPresentation, router,
+        }, [actionExecutor, continueWithHistory, handlePendingActivationRequest, handleResumeSession, isMachineReachable, keepSessionStopped, mayKeepSessionStopped,
+            openSessionAccountChooser, openSessionModelPicker, openSessionProviderConnection, openSessionStartApproval, pendingActivationPresentation,
+            pendingAgentSetupHref, router,
             sessionAccountLifetime, sessionAccountScope, sessionId]);
         // The machine's guard is about to stop this Session, stopped it, or the next message is waking it.
         const guardPresentationKey = JSON.stringify(ownerMetadata?.sessionGuardStateV1 ?? null);
@@ -7472,6 +7484,8 @@ export function useSessionComposerController({
                                 label: connectionStatus.pendingQueueAction === 'review_start' ? t('approvals.review')
                                     : connectionStatus.pendingQueueAction === 'sign_in_again' ? t('connectionStatus.summary.signInAgain')
                                     : connectionStatus.pendingQueueAction === 'new_session' ? t('sessionInfo.newSessionSameSetup')
+                                    : connectionStatus.pendingQueueAction === 'continue_with_history' ? t('session.startFailure.continueWithHistory')
+                                    : connectionStatus.pendingQueueAction === 'agent_setup' ? t('machineAgents.setUp')
                                     : connectionStatus.pendingQueueAction === 'review_connection' ? t('settingsProviders.errors.actions.reviewConnection')
                                     : connectionStatus.pendingQueueAction === 'choose_model' ? t('session.providerBinding.chooseModelAction')
                                     : connectionStatus.pendingQueueAction === 'restart' ? t('session.providerBinding.restartAction')

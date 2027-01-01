@@ -49,16 +49,17 @@ export function useSessionPendingActivationPresentation(input: Readonly<{
         return [retained?.failure ?? null, retained?.message ?? null] as const;
     }, [input.machineAccessRemoved, pendingMessages, discardedMessages, session.active, session.activeAt, session.modelModeUpdatedAt,
         session.pendingActivationAuthorization, session.pendingActivationFailureDetails, session.lastRuntimeIssue]);
-    const managedWakeProjection = deliveryFailure?.recovery === 'new_session' ? null : input.managedWakeProjection;
+    const continuesInNewSession = deliveryFailure?.recovery === 'new_session' || deliveryFailure?.recovery === 'continue_with_history';
+    const managedWakeProjection = continuesInNewSession ? null : input.managedWakeProjection;
     const autoResumeAdmission = resolveSessionAutoResumeAdmissionV1({ metadata: ownerMetadata, archivedAt: session.archivedAt,
         machineAvailable: machineReachable === true, authorityAvailable: ownerMetadata !== null });
     const holdCause = readSessionStopHoldCauseV1(ownerMetadata);
     const authorization = machineReachable && readReplacedMachinePendingActivation(session)
         ? null : session.pendingActivationAuthorization;
-    const presentation = React.useMemo(() => suppressed || deliveryFailure?.recovery === 'new_session' ? null : resolvePendingActivationBanner({
+    const presentation = React.useMemo(() => suppressed || continuesInNewSession ? null : resolvePendingActivationBanner({
         authorization, activeAt: session.activeAt, active: session.active,
         machineReachable, canWrite, canStart, viewerRentsMachine, resumingAt, pendingMessages, managedWakeProjection, autoResumeAdmission, holdCause,
-    }), [autoResumeAdmission, holdCause, canWrite, canStart, viewerRentsMachine, deliveryFailure?.recovery, machineReachable, managedWakeProjection, pendingMessages, resumingAt,
+    }), [autoResumeAdmission, holdCause, canWrite, canStart, viewerRentsMachine, continuesInNewSession, machineReachable, managedWakeProjection, pendingMessages, resumingAt,
         session.active, session.activeAt, authorization, suppressed]);
     return { presentation, deliveryFailure, deliveryFailureMessage, managedWakeProjection, autoResumeAdmission, resumingAt };
 }
