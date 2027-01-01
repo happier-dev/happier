@@ -3719,16 +3719,16 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     }
   });
 
-  it.each(['no-partial', 'committed-partial'] as const)('lets canonical runtime cancellation retain exact reply custody without an abort-side duplicate (%s)', async partial => {
+  it.each(['no-partial', 'streamed-partial', 'undelivered-partial', 'committed-partial'] as const)('publishes the available partial reply with the first cancellation (%s)', async partial => {
     const baseParams = createLifecycleParams({ policyAgentId: 'codex' });
     // The provider and acknowledged transcript transport are the boundaries;
     // Stop, ordered transcript projection and terminal mutation stay real.
     const partialSeq = 42;
     Object.assign(baseParams.session, {
-      getLastObservedMessageSeq: () => partial === 'committed-partial' ? partialSeq : 40,
+      getLastObservedMessageSeq: () => partial === 'no-partial' ? 40 : partialSeq,
       getCommittedUserMessageSeq: (localId: string) => localId === 'original-addressed-question' ? 40 : null,
       enqueueAgentMessageCommitted: vi.fn<NonNullable<SessionLoopLifecycleParams['session']['enqueueAgentMessageCommitted']>>(async (_provider, body) => ({
-        persisted: true as const, delivered: true as const,
+        persisted: true as const, delivered: !(body.type === 'message' && partial === 'undelivered-partial'),
         committedSequence: body.type === 'message' ? partialSeq : partialSeq + 1,
       })),
     });
@@ -3776,6 +3776,13 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
             turnId: 'turn-1', messageId: 'exact-stopped-partial', role: 'assistant',
             text: 'The stopped turn retained this partial answer',
           }));
+          if (partial === 'streamed-partial' || partial === 'undelivered-partial') {
+            runtimeEventHandler?.(canonicalRuntimeEvent({
+              kind: 'message-delta', sessionId: 'session-1', emittedAtMs: 1, turnId: 'turn-1',
+              messageId: 'exact-stopped-partial', channel: 'assistant',
+              text: 'The stopped turn retained this partial answer',
+            }));
+          }
           await abortRequested?.();
         }),
       },
@@ -3796,18 +3803,133 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     const mutations = vi.mocked(baseParams.session.enqueueSessionTurnMutation!).mock.calls.map(([mutation]) => mutation);
     const cancel = mutations.find(mutation => mutation.action === 'cancel');
     expect(cancel).toMatchObject({ action: 'cancel', turnId: 'turn-1' });
-    // Earlier append_transcript_anchors is equally valid custody. Inspect the
-    // complete emitted turn history, not one incidental terminal packet shape.
-    const retainedResultSeqs = mutations.flatMap(mutation =>
+    // Home can settle a waiting Ask on its first cancellation witness. Its
+    // exact partial must already be a turn anchor by then.
+    expect(mutations.filter(mutation => mutation.action === 'cancel')).toHaveLength(1);
+    const retainedResultSeqs = mutations.slice(0, mutations.indexOf(cancel!)).flatMap(mutation =>
       'turnId' in mutation && mutation.turnId === 'turn-1'
         && 'transcriptAnchors' in mutation && typeof mutation.transcriptAnchors?.finalAssistantMessageSeq === 'number'
         ? [mutation.transcriptAnchors.finalAssistantMessageSeq] : []);
-    if (partial === 'committed-partial') {
-      expect(commits.some(([, body, options]) => body.type === 'message'
-        && options.localId === 'exact-stopped-partial')).toBe(true);
-      expect(retainedResultSeqs).toContain(partialSeq);
+    if (partial === 'committed-partial' || partial === 'streamed-partial') {
+      expect(commits.some(([, body]) => body.type === 'message'
+        && body.message === 'The stopped turn retained this partial answer')).toBe(true);
+      expect(retainedResultSeqs).toEqual([partialSeq]);
     } else {
       expect(retainedResultSeqs).toEqual([]);
+    }
+  });
+
+  it.each(['next-input', 'session-close'] as const)('keeps Stop responsive with an unacknowledged foreground write (%s)', async afterStop => {
+    const base = createLifecycleParams({ policyAgentId: 'codex', runPermissionModePromptLoopFn: runPermissionModePromptLoop });
+    const { session } = base;
+    const rpc = new RpcHandlerManager({ scopePrefix: session.sessionId, encryptionMode: 'plain' });
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
+      mode => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
+    let writeStarted = false;
+    const homeAcknowledgement = createDeferred<boolean>();
+    let writeSettled = false;
+    let closeRetiredPendingWrite = false;
+    let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+    const deliveries: (readonly string[])[] = [];
+    const nativeStops: string[] = [];
+    const provider: AgentSessionRuntime = {
+      async send(request) {
+        deliveries.push(request.inputIds);
+        const { turnId } = request.delivery;
+        listener?.(canonicalRuntimeEvent({ kind: 'input-accepted', sessionId: session.sessionId,
+          inputIds: request.inputIds, delivery: request.delivery, emittedAtMs: 1 }));
+        listener?.(canonicalRuntimeEvent({ kind: 'turn-start', sessionId: session.sessionId, turnId, emittedAtMs: 1 }));
+        if (request.inputIds.includes('first-input')) {
+          listener?.(canonicalRuntimeEvent({ kind: 'transcript-message-committed', sessionId: session.sessionId,
+            turnId, messageId: 'partial-answer', role: 'assistant', text: 'Partial answer awaiting Home', emittedAtMs: 2 }));
+        }
+        return { status: 'admitted' };
+      },
+      watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
+      dispose() {},
+    };
+    const runtime = openAgentRuntime(provider, session.sessionId, undefined, undefined, undefined, undefined, undefined, {
+      context: {} as AgentSessionRuntimeContext, cwd: '/workspace', connectedAccounts: [],
+      capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
+      cancellation: { declared: true, cancel: async ({ turnId }) => {
+        nativeStops.push(turnId);
+        listener?.(canonicalRuntimeEvent({ kind: 'turn-cancelled', sessionId: session.sessionId, turnId, cause: 'user', emittedAtMs: 3 }));
+        return { status: 'requested', turnId, outcomeReportedByRuntime: true };
+      } },
+      configuration: { declared: false }, compaction: { capability: null },
+    });
+    const cancelMutations = () => vi.mocked(session.enqueueSessionTurnMutation!).mock.calls
+      .map(([mutation]) => mutation).filter(mutation => mutation.action === 'cancel');
+    const cancelsAtClose: string[][] = [];
+    Object.assign(session, {
+      rpcHandlerManager: rpc,
+      enqueueAgentMessageCommitted: vi.fn<NonNullable<SessionLoopLifecycleParams['session']['enqueueAgentMessageCommitted']>>(async (_provider, body) => {
+        if (body.type !== 'message') return { persisted: true, delivered: true, committedSequence: 43 };
+        writeStarted = true;
+        const delivered = await homeAcknowledgement.promise;
+        writeSettled = true;
+        return { persisted: true, delivered, ...(delivered ? { committedSequence: 42 } : {}) };
+      }),
+      // A disconnected SessionClient retires pending delivery in prepareForClose.
+      // At the transport boundary the local journal still has the text, but no Home sequence.
+      prepareForClose: vi.fn(() => {
+        if (writeStarted && !writeSettled) closeRetiredPendingWrite = true;
+        homeAcknowledgement.resolve(false);
+      }),
+      endSessionAndClose: vi.fn(async () => {
+        cancelsAtClose.push(cancelMutations().map(mutation => mutation.turnId ?? 'no-turn'));
+      }),
+    });
+    let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
+    let readTurnSignal: (() => AbortSignal) | undefined;
+    const running = runSessionLoopLifecycle({ ...base, runtime, hookRuntime: runtime,
+      permissionModeState: { ...base.permissionModeState, messageQueue: queue },
+      setAbortRequestedCallback: (_callback, signalReader) => { readTurnSignal = signalReader; },
+      deps: { ...base.deps, registerRunnerTerminationHandlersFn: options => {
+        termination = registerRunnerTerminationHandlers({ ...options, processLifecycleOwnership: 'caller', sessionExitReport: null, exit: () => undefined });
+        return termination;
+      } },
+    });
+    try {
+      queue.push({ text: 'Start a reply', localId: 'first-input', userMessageSeq: 40 }, { permissionMode: 'default' });
+      await vi.waitFor(() => expect(deliveries).toEqual([['first-input']]));
+      await vi.waitFor(() => expect(rpc.hasHandler('abort')).toBe(true));
+      // The write is entered at the Session transport before Stop is requested.
+      await vi.waitFor(() => expect(writeStarted).toBe(true));
+      const stoppedSignal = readTurnSignal?.();
+      let stopReply: unknown;
+      const stopping = rpc.invokeLocal('abort', {}, { rpcContext: { callerAuthority: 'present_user' } })
+        .then(value => { stopReply = value; });
+      void stopping.catch(() => undefined);
+      await vi.waitFor(() => expect(nativeStops).toHaveLength(1));
+      expect(stoppedSignal?.aborted).toBe(true);
+      await vi.waitFor(() => expect(stopReply).toEqual({ requested: true }));
+      expect(writeSettled).toBe(false);
+      const stoppedTurnId = nativeStops[0];
+      if (afterStop === 'session-close') {
+        // The outstanding ACK is never supplied. Close retires delivery and drains one cancel.
+        termination!.requestTermination({ kind: 'killSession', stoppedByPerson: true });
+        await vi.waitFor(() => expect(cancelsAtClose).toEqual([[stoppedTurnId]]));
+        await expect(termination!.whenTerminated).resolves.toMatchObject({
+          event: { kind: 'killSession', stoppedByPerson: true },
+          outcome: { exitCode: 0 },
+        });
+        expect(closeRetiredPendingWrite).toBe(true);
+        expect(cancelMutations()).toEqual([expect.objectContaining({ turnId: stoppedTurnId })]);
+      } else {
+        queue.push({ text: 'Try the next message', localId: 'next-input', userMessageSeq: 45 }, { permissionMode: 'default' });
+        // A queued message still observes the host's existing transcript settlement boundary.
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(deliveries).toEqual([['first-input']]);
+        expect(writeSettled).toBe(false);
+        homeAcknowledgement.resolve(true);
+        await vi.waitFor(() => expect(deliveries).toEqual([['first-input'], ['next-input']]));
+        expect(cancelMutations()).toEqual([expect.objectContaining({ turnId: stoppedTurnId })]);
+      }
+    } finally {
+      homeAcknowledgement.resolve(false);
+      termination?.requestTermination({ kind: 'killSession' });
+      await running;
     }
   });
 

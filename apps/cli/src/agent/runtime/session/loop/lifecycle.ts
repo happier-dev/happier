@@ -659,13 +659,20 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       ? runtimeTranscriptStateByTurnId.get(mutation.turnId)?.endEventNumber ?? Infinity : Infinity;
     const projectionsBeforeTerminalMutation = [...pendingRuntimeTranscriptProjections]
       .flatMap(([projection, eventNumber]) => eventNumber <= endEventNumber ? [projection] : []);
-    const cancellationAdmission = mutation.action === 'cancel' ? (async () => {
+    const cancellation = mutation.action === 'cancel' ? mutation : undefined;
+    const publishCancellation = cancellation && (async () => {
       if (!params.session.enqueueSessionTurnMutation) {
-        throw new RuntimeTranscriptRequiredAdmissionError('durable_enqueue_unavailable', mutation.action);
+        throw new RuntimeTranscriptRequiredAdmissionError('durable_enqueue_unavailable', cancellation.action);
       }
-      await params.session.enqueueSessionTurnMutation(mutation);
-      if (mutation.turnId !== undefined) turnSourceInputs.delete(mutation.turnId);
-    })() : null;
+      await params.session.enqueueSessionTurnMutation(cancellation);
+      if (cancellation.turnId !== undefined) turnSourceInputs.delete(cancellation.turnId);
+    });
+    // Home settles a waiting reply at the first terminal mutation. If the
+    // foreground turn produced text, publish its durable anchors first.
+    const hasPartialReply = cancellation?.turnId !== undefined
+      && (runtimeTranscriptStateByTurnId.get(cancellation.turnId)?.assistantTextRows.size ?? 0) > 0;
+    let deferredCancellation = hasPartialReply ? publishCancellation : undefined;
+    const cancellationAdmission = hasPartialReply ? undefined : publishCancellation?.();
     void cancellationAdmission?.catch(() => undefined);
     const terminalMutation = (async () => {
       const enqueueTerminalMutation = params.session.enqueueSessionTurnMutation?.bind(params.session);
@@ -775,6 +782,11 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             },
           });
         }
+        if (deferredCancellation) {
+          const publishAfterAnchors = deferredCancellation;
+          deferredCancellation = undefined;
+          await publishAfterAnchors();
+        }
         // Admission already logged the storage failure. Preserve the provider's turn failure.
         if (transcriptAdmissionFailure && mutation.action !== 'fail') throw transcriptAdmissionFailure;
         if (mutation.action === 'complete' || mutation.action === 'fail') {
@@ -844,6 +856,12 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         }
         if (terminalStatusOverride) return { terminalStatusOverride };
       } catch (error) {
+        if (deferredCancellation) {
+          // A failed transcript write still leaves a cancelled turn.
+          await deferredCancellation().catch(() => {
+            logger.debug(`${params.config.uiLogPrefix} Could not publish cancellation after transcript failure`);
+          });
+        }
         logger.debug(`${params.config.uiLogPrefix} Runtime terminal turn mutation failed`, {
           error: 'runtime_terminal_turn_mutation_failed',
           action: mutation.action,
@@ -853,8 +871,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       return undefined;
     })();
     trackRuntimeTranscriptProjection(terminalMutation.then(() => undefined));
-    // Cancellation status is independent of reply custody. The tracked work
-    // still joins every transcript write and publishes its exact anchors.
+    // Stops without foreground text settle independently of transcript writes.
     return cancellationAdmission ?? terminalMutation;
   };
   let capabilityOverrideSync: RuntimeOverrideSynchronizers | null = null;
