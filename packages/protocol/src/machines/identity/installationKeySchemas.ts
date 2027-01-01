@@ -103,12 +103,10 @@ export const MachineInstallationXWingPublicKeySchema = lazyZodSchema(() => z.str
     value => decodeCanonicalBase64UrlFixedLength(value, XWING_DRAFT11_PUBLIC_KEY_BYTES) !== null,
     { message: 'Expected the canonical installation X-Wing public key' },
 )));
-export const MachineInstallationXWingKeySignatureV1Schema = lazyZodSchema(() => canonicalMachineInstallationKeySchema(ED25519_SIGNATURE_BYTES));
 
 /** What a Home hands out beside a computer's Ed25519 key, for whoever seals to that computer. */
 export const MachineInstallationRecipientPublicationV1Schema = lazyZodSchema(() => z.strictObject({
     installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
-    installationXWingKeySignature: z.optional(MachineInstallationXWingKeySignatureV1Schema),
     installationBinding: z.optional(MachineInstallationStoredBindingSchema),
 }));
 
@@ -148,6 +146,16 @@ export type MachineInstallationProofV1 = z.infer<typeof MachineInstallationProof
 export function computeMachineInstallationKeyFingerprintV1(installationPublicKey: Uint8Array): string {
     return computeCanonicalDomainSeparatedDigest('happier-machine-installation-key-fingerprint-v1', [installationPublicKey]);
 }
+
+/** Both keys of one installation, as every pin names them: the key it signs with and the one that opens what is sealed to it. */
+export function computeMachineInstallationKeyFingerprintsV1(keys: Readonly<{
+    installationPublicKey: Uint8Array; installationXWingPublicKey: Uint8Array;
+}>): Readonly<{ installationKeyFingerprint: string; installationXWingKeyFingerprint: string }> {
+    return { installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(keys.installationPublicKey),
+        installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(keys.installationXWingPublicKey) };
+}
+
+export const MachineInstallationKeyFingerprintV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)));
 
 export const MachineInstallationBasicProofPayloadV1Schema = lazyZodSchema(() => z.strictObject({
     version: z.literal(1),

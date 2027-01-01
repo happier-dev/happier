@@ -8,7 +8,7 @@ import { verifyRequesterAccountKeyProofV1, type AccountProofKeysV1 } from '../cr
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { ED25519_PUBLIC_KEY_BYTES, ED25519_SIGNATURE_BYTES, verifyEd25519Signature } from '../crypto/ed25519.js';
 import { decodeCanonicalBase64UrlFixedLength } from './peer/mediation/strictBase64Url.js';
-import { canonicalMachineInstallationKeySchema, MachineInstallationPublicKeySchema } from './identity/installationKeySchemas.js';
+import { canonicalMachineInstallationKeySchema, MachineInstallationKeyFingerprintV1Schema, MachineInstallationPublicKeySchema } from './identity/installationKeySchemas.js';
 import { MachineOwnerShareStatementEnvelopeV1Schema } from './machineOwnerShareStatementSchemaV1.js';
 import { CliUpdateFactsSchema } from './cliUpdateFacts.js';
 import { MachineDaemonPublicReleaseChannelLabelSchema, MachineDaemonStartupSourceSchema } from './ownership/daemonOwnership.js';
@@ -140,8 +140,9 @@ export const MachinePublishedMetadataV1Schema = lazyZodSchema(() => z.strictObje
   windowsRemoteSessionConsole: z.optional(z.enum(['hidden', 'visible'])),
   daemonTerminalSessionAttachSupported: z.optional(z.boolean()),
   daemonSessionGoalControlsSupported: z.optional(z.boolean()),
-  /** The daemon's own installation key in its E2EE content, so a reader need not take Home's word for it. */
+  /** The daemon's own installation keys in its E2EE content, so a reader need not take Home's word for them. */
   installationPublicKey: z.optional(MachineInstallationPublicKeySchema),
+  installationXWingKeyFingerprint: z.optional(MachineInstallationKeyFingerprintV1Schema),
   daemonLastKnownStatus: z.optional(z.enum(['running', 'shutting-down'])),
   daemonLastKnownPid: z.optional(z.number()),
   shutdownRequestedAt: z.optional(z.number()),

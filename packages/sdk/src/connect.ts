@@ -1433,6 +1433,7 @@ function createClient(
                 const executorKeyPin = readExecutorKeyPinFromMachineContentV1({
                   machineId: selected.machineId, contentMode: 'e2ee',
                   installationPublicKey: metadata?.success ? metadata.data.installationPublicKey : null,
+                  installationXWingKeyFingerprint: metadata?.success ? metadata.data.installationXWingKeyFingerprint : null,
                 }) ?? null;
                 if (executorKeyPin && recipient.sessionDataEncryptionKey) {
                   sessionDataKey = await openSessionDataKey(recipient.sessionDataEncryptionKey, material, options.signal).catch(error => {

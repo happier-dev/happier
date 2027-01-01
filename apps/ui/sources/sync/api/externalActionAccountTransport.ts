@@ -60,7 +60,7 @@ import { computeOfferedModelOptionControls, getModelOptionsForSession, readSessi
 import { AgentSessionSelectionV1Schema, type AgentSessionSelectionV1 } from '@happier-dev/protocol/runtime';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { computeMachineInstallationKeyFingerprintsV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { readAccountResourceSealRecipient } from './account/readAccountResourceSealRecipient';
 import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { prepareSessionDirectTeamModelAuthorizationV1, prepareSessionDirectTeamModelCommitV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectTeamModelGrantV1';
@@ -452,7 +452,8 @@ export function readOpenedExecutorKeyPinForScope(scope: ServerAccountScope | nul
         return requireOpenedContent ? null : undefined;
     }
     return readExecutorKeyPinFromMachineContentV1({ machineId, contentMode: machine.storageMode,
-        installationPublicKey: machine.metadata.installationPublicKey });
+        installationPublicKey: machine.metadata.installationPublicKey,
+        installationXWingKeyFingerprint: machine.metadata.installationXWingKeyFingerprint });
 }
 
 export function readActiveContentRoot(account: LazyActionAccountContext): Uint8Array | undefined {
@@ -982,7 +983,6 @@ export async function prepareUiSessionModelTransitionProvider(input: Readonly<{
     signal?.throwIfAborted();
     const requesterProviderConnection = sealSessionModelTransitionProviderV1({
         ...recipient, machineId, installationId, homeId, accountId: account.accountId, sessionId,
-        installationXWingKeySignature: machine.installationXWingKeySignature,
         executorKeyPin: readOpenedExecutorKeyPin(account, machineId), randomBytes: getRandomBytes,
         selectedProviderConnection: opened,
     });
@@ -3354,7 +3354,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     if (sentSecrets) moved?.onSecretsSent?.(sentSecrets);
                     if (priorMove) return acceptedMove(priorMove.sessionId);
                     const scopedInstallation = !moved
-                        ? { machineId: verified.expected.machineId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(startRecipient.installationPublicKey) }
+                        ? { machineId: verified.expected.machineId, ...computeMachineInstallationKeyFingerprintsV1({
+                            installationPublicKey: startRecipient.installationPublicKey, installationXWingPublicKey: startRecipient.installationXWing.publicKey }) }
                         : undefined;
                     restrictedSessionBirth = {
                         sessionId, sessionDataKey: encodeBase64(key.dataKey), dataEncryptionKey: key.dataEncryptionKey,
@@ -3685,8 +3686,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     restrictedProjectCopy: { request: params.input, rows,
                         receivingInstallation: { machineId: root.machineId, installationId: root.installationId,
                             installationPublicKey: encodeBase64(receiver.installationPublicKey, 'base64url'),
-                            installationXWingPublicKey: encodeBase64(receiver.installationXWing.publicKey, 'base64url'),
-                            ...(receiver.installationXWingKeySignature ? { installationXWingKeySignature: receiver.installationXWingKeySignature } : {}) },
+                            installationXWingPublicKey: encodeBase64(receiver.installationXWing.publicKey, 'base64url') },
                         source: { ...source, ...sourceRoute, executorKeyPin: sourcePin } },
                 });
             } catch (error) {

@@ -37,8 +37,8 @@ type Host = Readonly<{
     readRuntimeTargetLinkContent?(link: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext, environment: Pick<Environment['environment'], 'id' | 'owner'>):
         Promise<Pick<DeploymentTargetLinkContentV1, 'ownedTelemetryDestinations' | 'ownedVariables' | 'preparedNative' | 'providerEnvironment'> | null>;
     readProject(environment: Environment, context: ActionExecutorContext, readDefault: boolean): Promise<{ name: string; telemetryMachineId?: string }>;
-    readMachine(machineId: string, context: ActionExecutorContext): Promise<{ metadata: Readonly<{ installationPublicKey?: string }> | null;
-        installationPublicKey?: string | null; encryptionMode?: 'plain' | 'e2ee'; deploymentApp?: Machine['deploymentApp'] } | null>;
+    readMachine(machineId: string, context: ActionExecutorContext): Promise<{ metadata: Readonly<{ installationPublicKey?: string; installationXWingKeyFingerprint?: string }> | null;
+        installationPublicKey?: string | null; installationXWingPublicKey?: string; encryptionMode?: 'plain' | 'e2ee'; deploymentApp?: Machine['deploymentApp'] } | null>;
     publicCollectorDomain?: Readonly<{
         get(input: Parameters<PublicCollectorDomainInput['get']>[0], context: ActionExecutorContext): ReturnType<PublicCollectorDomainInput['get']>;
         open(id: string, context: ActionExecutorContext): ReturnType<PublicCollectorDomainInput['open']>;
@@ -125,15 +125,18 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
                 if (!isMachineRoleActiveV1(machine.metadata, DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1, DATABASE_TELEMETRY_MACHINE_ROLE_CATALOG_V1)) {
                     return refuse('telemetry_role_inactive', { machineId });
                 }
-                // Readers seal to the key Home delivers only when it matches this private pin. The collector's
-                // own E2EE content is the source; plain content leaves the Home row key (owner-accepted).
+                // Readers seal to the keys Home delivers only when they match this private pin. The collector's
+                // own E2EE content is the source; plain content leaves the Home row keys (owner-accepted).
                 const contentPin = readExecutorKeyPinFromMachineContentV1({ machineId,
                     contentMode: machine.encryptionMode === 'e2ee' ? 'e2ee' : 'plain',
-                    installationPublicKey: machine.metadata?.installationPublicKey });
+                    installationPublicKey: machine.metadata?.installationPublicKey,
+                    installationXWingKeyFingerprint: machine.metadata?.installationXWingKeyFingerprint });
                 if (contentPin === null) return refuse('installation_key_unbound', { machineId, recovery: 'restart_daemon' });
                 const rowKey = machine.installationPublicKey;
                 const pin = contentPin ?? (rowKey ? { machineId,
-                    installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(decodeBase64(rowKey, 'base64url')) } : undefined);
+                    installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(decodeBase64(rowKey, 'base64url')),
+                    ...(machine.installationXWingPublicKey ? { installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(
+                        decodeBase64(machine.installationXWingPublicKey, 'base64url')) } : {}) } : undefined);
                 if (!pin) return refuse('machine_unavailable', { role: 'telemetry', machineId });
                 collectorPin = pin;
                 if (worker || runtimeLink?.source.kind === 'plugin' && runtimeLink.targetKind === 'vercel') {

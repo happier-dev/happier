@@ -1,4 +1,4 @@
-import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationRecipientFixture, machineRowKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationRecipientFixture, machineRowKeysFixture, machineMetadataKeysFixture, installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MachinePublishedRowWireV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -1051,12 +1051,12 @@ describe('callMachineRpc', () => {
     const codec = createMachineContentCodec({ encryptionMode: 'e2ee', encryptionVariant: 'dataKey', encryptionKey: contentKey });
     const machine = { id: 'machine-session', kind: 'persistent', storageMode: 'e2ee', seq: 1, active: true, activeAt: 1, createdAt: 1, updatedAt: 1,
       revokedAt: null, replacedByMachineId: null, accessClass: 'full', daemonState: null, daemonStateVersion: 0, metadataVersion: 1,
-      metadata: codec.encodeStored({ host: 'mac', platform: 'darwin', happyCliVersion: '0.3.0', happyHomeDir: '/home', homeDir: '/home', installationPublicKey: Buffer.from(publicKey).toString('base64url') }),
+      metadata: codec.encodeStored({ host: 'mac', platform: 'darwin', happyCliVersion: '0.3.0', happyHomeDir: '/home', homeDir: '/home', ...machineMetadataKeysFixture(Buffer.from(publicKey).toString('base64url')) }),
       installationId: 'installed-current', ...machineRowKeysFixture(installation, 'installed-current'),
       ...(named === 'another X-Wing' ? {
         installationXWingPublicKey: machineRowKeysFixture(tweetnacl.sign.keyPair(), 'installed-current').installationXWingPublicKey,
       } : {}),
-      ...(named === 'missing X-Wing' ? { installationXWingPublicKey: null, installationXWingKeySignature: null } : {}),
+      ...(named === 'missing X-Wing' ? { installationXWingPublicKey: null } : {}),
       dataEncryptionKey: publishedMachineDataEncryptionKey({ contentKey, recipientPublicKey: encryption.publicKey }),
       access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } };
     axiosGet.mockImplementation(async url => String(url).endsWith('/v1/account/encryption')
@@ -1089,11 +1089,12 @@ describe('callMachineRpc', () => {
       revokedAt: null, replacedByMachineId: null, accessClass: 'full', daemonState: null, daemonStateVersion: 0, metadataVersion: 1,
       // The content names the published key in every case; only the binding decides.
       metadata: codec.encodeStored({ host: 'mac', platform: 'darwin', happyCliVersion: '0.3.0', happyHomeDir: '/home', homeDir: '/home',
-        installationPublicKey: Buffer.from(installation.publicKey).toString('base64url') }),
+        ...machineMetadataKeysFixture(Buffer.from(installation.publicKey).toString('base64url')) }),
       installationId: 'installed-current', ...machineRowKeysFixture(installation, 'installed-current'),
       dataEncryptionKey: publishedMachineDataEncryptionKey({ contentKey, recipientPublicKey: encryption.publicKey }),
       ...(proof === 'unconfirmed' ? {} : { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
-        target: { homeId: 'srv_own', accountId: 'bob', machineId: 'machine-session', installationId: 'installed-current', installationPublicKey: installation.publicKey },
+        target: { homeId: 'srv_own', accountId: 'bob', machineId: 'machine-session', installationId: 'installed-current', installationPublicKey: installation.publicKey,
+          installationXWingPublicKey: installationXWingPublicKeyFixture(installation.publicKey) },
         contentRoot: proof === 'confirmed' ? contentRoot : new Uint8Array(32).fill(22), randomBytes: tweetnacl.randomBytes }) }),
       access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } };
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_own' } } })));

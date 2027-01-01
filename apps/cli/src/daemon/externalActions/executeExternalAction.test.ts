@@ -1,11 +1,10 @@
-import { installationRecipientAnswerFixture, installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationKeyFingerprintsFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { readRequesterActionOperationV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { DeploymentEnvironmentUpdateInputV1Schema, DeploymentEnvironmentUpdateResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -1392,7 +1391,7 @@ describe('executeExternalAction', () => {
       requestId, randomBytes: tweetnacl.randomBytes,
       ...(proveAccount ? { accountProofKeys: resolveAccountProofKeys(credentials) } : {}),
       readExecutorKeyPin: async machineId => ({ machineId,
-        installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) }),
+        ...installationKeyFingerprintsFixture(installation.publicKey) }),
       request: async (path, body) => {
         if (path.endsWith('/execution-authorization')) {
           return { status: 200, value: {
@@ -1462,7 +1461,7 @@ describe('executeExternalAction', () => {
     } }, material, ...installationRecipientFixture(installation, 'funnel-installation'), randomBytes: tweetnacl.randomBytes,
       ...(proveAccount ? { accountProofKeys: resolveAccountProofKeys(credentials) } : {}),
       collectorKeyPins: [{ environmentId: environment.id, collector: { machineId: target.machineId,
-        installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) },
+        ...installationKeyFingerprintsFixture(installation.publicKey) },
         environmentContent: { reference, contentKey: resource.dataKey } }],
       invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
         presentUserConfirmation: { actionId, inputDigest: computeActionInputApprovalDigestV1(actionId, input),

@@ -1,7 +1,7 @@
+import { installationKeyFingerprintsFixture, machineRowKeysFixture, machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
@@ -16,7 +16,7 @@ import { createSavedSecretsCliHttpFixture } from '@/cli/actions/adapters/savedSe
 import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import type { MachinePublishedMetadataV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 
-const collectorRoleMetadata: Pick<MachinePublishedMetadataV1, 'rolesV1' | 'installationPublicKey'> = {
+const collectorRoleMetadata: Pick<MachinePublishedMetadataV1, 'rolesV1' | 'installationPublicKey' | 'installationXWingKeyFingerprint'> = {
   rolesV1: { active: ['happier.telemetry/telemetry'] },
 };
 const rowKey = tweetnacl.sign.keyPair().publicKey;
@@ -63,7 +63,7 @@ function run(
   const content = DeploymentEnvironmentContentV1Schema.parse({
     ...detail.content,
     ...(platform?.incumbent ? { telemetryCollector: { machineId: 'collector',
-      installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(rowKey) } } : {}),
+      ...installationKeyFingerprintsFixture(rowKey) } } : {}),
     bindings: platform?.incumbent?.bindings ?? [
       {
         ...createDeploymentVariableBindingV1({
@@ -101,15 +101,11 @@ function run(
     readMachine: async () => ({
       encryptionMode: machine.encryptionMode,
       ...(platform ? { deploymentApp: collectorApp } : {}),
-      installationPublicKey: Buffer.from(rowKey).toString('base64'),
+      ...machineRowKeysFixture({ publicKey: rowKey }),
       metadata: {
         rolesV1: { active: ['happier.telemetry/telemetry'] },
         ...(machine.metadataKey
-          ? {
-              installationPublicKey: Buffer.from(machine.metadataKey).toString(
-                'base64url',
-              ),
-            }
+          ? machineMetadataKeysFixture(machine.metadataKey)
           : {}),
       },
     }),
@@ -166,7 +162,7 @@ function run(
 }
 const pinOf = (key: Uint8Array) => ({
   machineId: 'collector',
-  installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(key),
+  ...installationKeyFingerprintsFixture(key),
 });
 
 describe('telemetry collector pin source', () => {
@@ -404,7 +400,7 @@ describe('Vercel collector exporter', () => {
       valueFormat: 'otelAuthorizationHeader' as const,
     };
     let currentBindings: ReturnType<typeof applyEnvironmentSecretBindingsPatchV1> = [headerBinding];
-    let currentPin: { machineId: string; installationKeyFingerprint: string } | undefined;
+    let currentPin: { machineId: string; installationKeyFingerprint: string; installationXWingKeyFingerprint?: string } | undefined;
     let ownedVariables: Array<{ key: string; providerId: string; desiredRevision: number }> = [];
     let rejectProvider = true;
     const invoked: unknown[] = [];
@@ -429,7 +425,7 @@ describe('Vercel collector exporter', () => {
       readMachine: async () => ({
         encryptionMode: 'plain',
         deploymentApp: collectorApp,
-        installationPublicKey: Buffer.from(rowKey).toString('base64'),
+        ...machineRowKeysFixture({ publicKey: rowKey }),
         metadata: collectorRoleMetadata,
       }),
       publicCollectorDomain: {
@@ -685,7 +681,7 @@ describe('Cloudflare collector exporter', () => {
         return {
           encryptionMode: 'plain',
           deploymentApp: collectorApp,
-          installationPublicKey: Buffer.from(rowKey).toString('base64'),
+          ...machineRowKeysFixture({ publicKey: rowKey }),
           metadata: collectorRoleMetadata,
         };
       },

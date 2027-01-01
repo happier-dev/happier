@@ -320,7 +320,7 @@ describe('Provider Account source visibility Action', () => {
         const resourceId = 'guest-provider-key';
         const ref = formatSharedSavedSecretRefV1(resourceId);
         const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
-        const { installationXWingKeySignature: _signature, ...installation } = installationRecipientAnswerFixture(keys, installationId);
+        const installation = installationRecipientAnswerFixture(keys, installationId);
         const machine = createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId,
             machine: createMachineFixture({ id: machineId, installationId, accessClass: 'full', access: {
                 custodian: { accountId: custodianAccountId, displayName: 'Owner' },

@@ -35,14 +35,15 @@ describe('own Machine installation self-binding', () => {
     };
     const contentRoot = new Uint8Array(32).fill(1);
 
-    it('opens the retained Ed25519 binding for its original scope', async () => {
+    it('refuses a binding that names only the signing key', async () => {
         // Serialized by the Ed25519-only writer from ba3c79b2c88 using this target and fixedRandom.
         const binding = 'AQcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHB2f6Gg+CXMOzyEPI45X/4qMONNipAxWhOXW9j7LHh3N1ANTTFDdjHIPoF9F8ykWyAA==';
-        expect(verifyMachineInstallationKeySelfBindingV1({ binding, expected: target, contentRoot })).toBe(true);
-
         const { publicKey: installationXWingPublicKey } = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
-        const currentTarget = { ...target, installationXWingPublicKey };
-        expect(verifyMachineInstallationKeySelfBindingV1({ binding, expected: currentTarget, contentRoot })).toBe(false);
+        const machine = { id: target.machineId, installationId: target.installationId, installationPublicKey: encodeBase64(target.installationPublicKey),
+            installationKeySelfBindingV1: binding };
+        for (const published of [machine, { ...machine, installationXWingPublicKey: encodeCanonicalBase64Url(installationXWingPublicKey) }]) {
+            expect(readOwnMachineExecutorKeyPinV1({ homeId: target.homeId, accountId: target.accountId, contentRoot, machine: published })).toBeNull();
+        }
     });
 
     it('opens a current binding only for its published recipient', async () => {

@@ -1,12 +1,10 @@
 import { nameArtifactProjectSourceV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
 import type { ProjectSourceIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
-import type { InstallationKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { prepareRuntimeLinkCollectorPinHeaderV1 } from '@happier-dev/deployments/telemetry';
-import { readActionMachineAtHome, readActiveContentRoot, readCurrentActionMachine } from '@/sync/api/externalActionAccountTransport';
+import { readActionMachineAtHome, readActiveContentRoot, readCurrentActionMachine, readOpenedExecutorKeyPin } from '@/sync/api/externalActionAccountTransport';
 import { hasDeploymentArtifactContentV1, readDeploymentArtifactContentV1, type DeploymentArtifactReadFailureV1, type OpenedDeploymentArtifactV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { resolveDeploymentTelemetryCapabilitiesV1, type DeploymentTelemetryCollectorPinV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { readDeploymentRuntimeLinkCollectorPinV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
@@ -371,7 +369,7 @@ function reconcileCollectorPin(
     link: DeploymentEnvironmentDetailV1['targetLinks'][number]['targetLink'],
     opened: NonNullable<OpenedArtifactContent>,
     machineId: string,
-    savedCollector: InstallationKeyPinV1 | undefined,
+    savedCollector: DeploymentTelemetryCollectorPinV1 | undefined,
     writes: Set<string>,
 ): void {
     const { serverIdentityId: homeId, accountId } = account;
@@ -381,14 +379,15 @@ function reconcileCollectorPin(
     const custodian = local?.access?.custodian.accountId;
     if (!local?.installationId || !custodian) return;
     const ownMachine = custodian === accountId;
-    const sharedCollector = ownMachine ? undefined : savedCollector;
-    const fingerprint = ownMachine
-        ? local.installationPublicKey && computeMachineInstallationKeyFingerprintV1(local.installationPublicKey)
-        : sharedCollector?.machineId === machineId ? sharedCollector.installationKeyFingerprint : undefined;
-    if (!fingerprint) return;
+    const named = ownMachine ? readOpenedExecutorKeyPin(account, machineId) : savedCollector;
+    // The pin names both keys, so one that knows only the signing key is never copied.
+    if (named?.machineId !== machineId || !named.installationXWingKeyFingerprint) return;
+    const { installationKeyFingerprint, installationXWingKeyFingerprint } = named;
+    const sharedCollector = ownMachine ? undefined : { machineId, installationKeyFingerprint, installationXWingKeyFingerprint };
     const existing = readDeploymentRuntimeLinkCollectorPinV1(link, opened, environmentId);
     if (existing?.machineId === machineId && existing.installationId === local.installationId
-        && existing.installationKeyFingerprint === fingerprint) return;
+        && existing.installationKeyFingerprint === installationKeyFingerprint
+        && existing.installationXWingKeyFingerprint === installationXWingKeyFingerprint) return;
 
     writes.add(environmentId);
     // Use the live inventory to suppress redundant work. The write still needs

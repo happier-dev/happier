@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyError, type FastifyReply, type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -53,7 +54,8 @@ describe('E2EE CLI pairing and retained Machine discovery (real SQLite)', () => 
         // Home stores the canonical SELF envelope opaquely. Only the requester can authenticate it.
         const installationKeySelfBindingV1 = restartBinding ? sealMachineInstallationKeySelfBindingV1({
             target: { homeId: await getOrCreateServerIdentityId(), accountId: account.id, machineId,
-                installationId, installationPublicKey: installation.publicKey },
+                installationId, installationPublicKey: installation.publicKey,
+                installationXWingPublicKey: installationXWingPublicKeyFixture(installation.publicKey) },
             contentRoot: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes,
         }) : undefined;
         const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(binding.contentPublicKey);

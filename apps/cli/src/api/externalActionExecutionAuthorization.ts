@@ -107,7 +107,7 @@ import { isDeploymentEnvironmentMachineReadAdmissionV1, isDeploymentDatabaseStat
 import { type InstallationRecipientV1, sealExternalActionOwnInstallationInvocationV1, isPlainRestrictedBackgroundStartBindingV1, isManagedControllerCodecActionV1, isDeploymentReadOnlyCarrierAdmissionV1, isRestrictedDeploymentCarrierCodecV1, readRestrictedDeploymentDatabaseWriteRefusalV1, isReviewedMachineSetupCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, sealManagedControllerActionCodecV1, type InstallationKeyPinV1, type RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MachineContentKeyUnavailableError, resolvePublishedMachineContentCodec } from '@/api/machine/machineDataEncryptionKey';
 import { StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
-import { MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { readOwnMachineExecutorKeyPinV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { TelemetryCollectorKeyPinPortsV1 } from '@happier-dev/deployments/telemetry';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -964,7 +964,7 @@ export const ExternalActionInstalledMachineUnavailableSchema = z.strictObject({
 });
 type InstalledMachine = z.infer<typeof ExternalActionMachineBootstrapV1Schema>
   & Readonly<{ installationId: string; installationPublicKey?: string | null;  accessClass?: MachineAccessClassV1;
-    installationXWingPublicKey?: string; installationXWingKeySignature?: string;
+    installationXWingPublicKey?: string;
     metadata?: unknown; operationProtocolCapabilities?: unknown }>;
 
 /** Fresh authenticated installation publication; offline is not revocation. */
@@ -994,7 +994,6 @@ function projectExternalActionInstalledMachineResult(machineId: string,
     accessClass: z.optional(MachineAccessClassV1Schema),
     installationPublicKey: z.nullish(z.string().check(z.base64())),
     installationXWingPublicKey: z.catch(z.optional(MachineInstallationXWingPublicKeySchema), undefined),
-    installationXWingKeySignature: z.catch(z.optional(MachineInstallationXWingKeySignatureV1Schema), undefined),
   }).safeParse(raw);
   if (publication.status < 200 || publication.status >= 300)
     return { ok: false, details: { machineId, status: publication.status, reason: 'http_refused' } };
@@ -1024,7 +1023,7 @@ export async function readOwnInstalledExecutorKeyPin(installed: InstalledMachine
     publishedDataEncryptionKey: row.dataEncryptionKey, machineKind: installed.kind, installationId: installed.installationId,
     runnerContentKeyBinding: row.runnerContentKeyBinding })).decodeStored(row.metadata));
   return readExecutorKeyPinFromMachineContentV1({ machineId: installed.id, contentMode: 'e2ee',
-    installationPublicKey: metadata.installationPublicKey });
+    installationPublicKey: metadata.installationPublicKey, installationXWingKeyFingerprint: metadata.installationXWingKeyFingerprint });
 }
 
 export function readOwnContentRoot(credentials: StoredCredentials): Readonly<{ accountId: string; contentRoot: Uint8Array }> | null {
@@ -1101,7 +1100,8 @@ export async function readOpenedMachineExecutorKeyPin(input: Readonly<{
       return (await ApiClient.create(input.credentials)).getMachine(machineId, options);
     });
     return machine ? readExecutorKeyPinFromMachineContentV1({ machineId, contentMode: machine.encryptionMode === 'e2ee' ? 'e2ee' : 'plain',
-      installationPublicKey: machine.metadata?.installationPublicKey }) : undefined;
+      installationPublicKey: machine.metadata?.installationPublicKey,
+      installationXWingKeyFingerprint: machine.metadata?.installationXWingKeyFingerprint }) : undefined;
   } catch (error) {
     if (error instanceof MachineContentKeyUnavailableError) return undefined;
     throw error;
@@ -4105,8 +4105,7 @@ export async function deliverAdmittedExternalActionRoot(input: Readonly<{
         authorization,
         purpose: { kind: 'external_action' },
         ...await loadInstallationKeysV1({ installationPublicKey: encodeBase64(decodeBase64(installed.machine.installationPublicKey), 'base64url'),
-          installationXWingPublicKey: installed.machine.installationXWingPublicKey,
-          installationXWingKeySignature: installed.machine.installationXWingKeySignature }),
+          installationXWingPublicKey: installed.machine.installationXWingPublicKey }),
         ...(executorKeyPin !== undefined ? { executorKeyPin } : {}),
       });
       if (!sealed?.requesterAccountContext || sealed.token !== input.authorization.token) {

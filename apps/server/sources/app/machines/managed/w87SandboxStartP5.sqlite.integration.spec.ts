@@ -66,7 +66,6 @@ describe('W87 server warm wake & pool sandbox start tx cost contracts', () => {
         active: true,
         installationPublicKey: new Uint8Array(controllerKeys.publicKey),
         installationXWingPublicKey: new Uint8Array(controllerRecipient.installationXWing.publicKey),
-        installationXWingKeySignature: Uint8Array.from(decodeBase64(controllerRecipient.installationXWingKeySignature!, 'base64url')),
         metadata: encodePlainMachineStoredContent({
           host: 'controller', platform: 'linux', happyCliVersion: 'test',
           homeDir: '/home/c', happyHomeDir: '/home/c/.happier',

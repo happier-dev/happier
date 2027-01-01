@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyFingerprintsFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -28,7 +28,6 @@ import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
@@ -612,7 +611,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
             const ownerMetadata = { v: 1 as const, sessionId: 'their-session', workspace: { machineId: sessionMachine },
                 ...(saved === 'without a start record' ? {} : { scopedInstallation: {
                     machineId: saved === 'previous computer' ? 'other-machine' : machineId,
-                    installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey),
+                    ...installationKeyFingerprintsFixture(installation.publicKey),
                 } }) };
             const ownerMetadataEnvelope = sealSessionOwnerMetadataEnvelopeV1({ ...sealing, ownerMetadata });
             const sessions = saved === 'without a Session' ? {} : { 'their-session': createSessionFixture({
@@ -724,7 +723,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
         onTestFinished(() => storage.setState(prior));
         const ownerMetadataView = { path: '/shop', host: 'guest-workbench', machineId };
         const ownerMetadata = { v: 1 as const, sessionId: 'their-session', workspace: { machineId },
-            scopedInstallation: { machineId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) } };
+            scopedInstallation: { machineId, ...installationKeyFingerprintsFixture(installation.publicKey) } };
         const access = { role: 'manage', accessState: 'ready', resourceMode: accountMode, sessionStart: 'scoped',
             custodian: { accountId: 'custodian', displayName: 'Owner' } } as const;
         storage.setState({ sessions: { 'their-session': createSessionFixture({ id: 'their-session', serverId, active: true,
@@ -897,7 +896,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
             const access = { role: 'manage', accessState: 'ready', resourceMode: 'e2ee', sessionStart: 'scoped', custodian: { accountId: 'custodian', displayName: 'Owner' } } as const;
             const ownerMetadataView = { path: '/shop', host: 'computer', machineId };
             const ownerMetadata = { v: 1 as const, sessionId: 'their-session', workspace: { machineId },
-                scopedInstallation: { machineId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) } };
+                scopedInstallation: { machineId, ...installationKeyFingerprintsFixture(installation.publicKey) } };
             storage.setState({ sessions: { 'their-session': createSessionFixture({ id: 'their-session', serverId, active: true, encryptionMode: 'e2ee',
                 metadataLayoutVersion: 1, ownerMetadataView, [SESSION_OWNER_METADATA_PROJECTION]: { kind: 'owner', ownerMetadata, ownerMetadataView,
                     ownerMetadataEnvelope: sealSessionOwnerMetadataEnvelopeV1({ ...sealing, ownerMetadata }) } }) },

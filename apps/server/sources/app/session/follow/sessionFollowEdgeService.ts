@@ -1445,7 +1445,7 @@ async function admitSessionFollowGuestSourceKeyInTx(tx: Tx, input: GuestSourceKe
     }
     const machine = await tx.machine.findUnique({ where: { id: target.machineId },
         select: { kind: true, installationId: true, installationPublicKey: operation === 'read', accessClass: operation === 'read',
-            installationXWingPublicKey: operation === 'read', installationXWingKeySignature: operation === 'read',
+            installationXWingPublicKey: operation === 'read',
             installationBinding: operation === 'read' } });
     if (machine?.kind !== 'persistent' || machine.installationId !== target.installationId) {
         return { ok: false, error: 'session_follow_source_unavailable' } as const;

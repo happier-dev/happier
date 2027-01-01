@@ -134,14 +134,13 @@ it.each(['full', 'restricted'] as const)('gives the sign-in to the computer that
 
 it.each([
     { name: 'another key, which the Account confirmed otherwise', seal: 'full', change: 'key', errorCode: 'installation_key_mismatch' },
-    { name: 'another key beside the computer\'s own signature', seal: undefined, change: 'key', errorCode: 'installation_key_mismatch' },
-    { name: 'a key without the computer\'s signature', seal: undefined, change: 'signature', errorCode: 'installation_key_unbound' },
-] as const)('sends nothing when the Home names $name for the person\'s computer', async ({ seal, change, errorCode }) => {
+    { name: 'another key than the computer names in its own content', seal: undefined, change: 'key', errorCode: 'installation_key_mismatch' },
+] as const)('sends nothing when the Home names $name for the person\'s computer', async ({ seal, errorCode }) => {
     const target = computer('own-computer', 23, { seal, namesKeyInContent: true });
-    const { installationXWingKeySignature, ...keys } = installationRecipientAnswerFixture(target.keys, 'installation-own-computer');
+    const keys = installationRecipientAnswerFixture(target.keys, 'installation-own-computer');
     const other = installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(25)));
     const result = await actOnOwnComputer(await openOwnHome({ enrolled: seal === 'full', computers: [target] }), target, undefined,
-        change === 'key' ? { ...keys, installationXWingPublicKey: other.installationXWingPublicKey, installationXWingKeySignature } : keys);
+        { ...keys, installationXWingPublicKey: other.installationXWingPublicKey });
     expect(homes.requestsFor(actionPath)).toEqual([]);
     expect(result).toMatchObject({ ok: false, errorCode, effectAttempted: false });
 });

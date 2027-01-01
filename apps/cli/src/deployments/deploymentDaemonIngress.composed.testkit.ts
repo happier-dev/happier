@@ -1,3 +1,4 @@
+import { machineMetadataKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { expect } from 'vitest';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { io } from 'socket.io-client';
@@ -560,7 +561,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
             const metadata = readMetadata();
             if (metadata.status !== 'ready') throw new Error('Expected the enrolled Machine metadata');
             const written = await captureMetadataPort().compareAndSwap({
-                metadata: { ...metadata.metadata, installationPublicKey: encodeBase64(home.keys.publicKey, 'base64url') },
+                metadata: { ...metadata.metadata, ...machineMetadataKeysFixture(encodeBase64(home.keys.publicKey, 'base64url')) },
                 expectedMetadataVersion: metadata.metadataVersion,
             });
             expect(written).toMatchObject({ status: 'applied' });

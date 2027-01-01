@@ -20,7 +20,7 @@ import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { clearDaemonStateForTestTeardown, writeDaemonState } from '@/persistence';
 import { logger } from '@/ui/logger';
 import { SESSION_HELP_LINES } from './shared/sessionCommandUsage';
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, machineMetadataKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 
 const accountId = 'integration-create-owner';
 const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
@@ -98,7 +98,7 @@ describe('happier session create (integration)', () => {
             access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' },
             managedMachineRef: null,
             metadata: codec.encodeStored({ host: 'fixture', platform: process.platform, happyCliVersion: '0.3.0',
-              homeDir: happyHomeDir, happyHomeDir, installationPublicKey: encodeBase64(installationKey, 'base64url') }),
+              homeDir: happyHomeDir, happyHomeDir, ...machineMetadataKeysFixture(encodeBase64(installationKey, 'base64url')) }),
             metadataVersion: 0,
             daemonState: null,
             daemonStateVersion: 0,

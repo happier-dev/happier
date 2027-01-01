@@ -63,8 +63,11 @@ function readRunningChoiceTarget(scope: ServerAccountScope, sessionId: string) {
 
 export function readScopedRunningSessionInstallation(scope: ServerAccountScope, sessionId: string, machineId: string) {
     const running = readRunningElsewhere(scope, sessionId);
-    return running?.machineId === machineId && running.scopedInstallation?.machineId === machineId
+    const installation = running?.machineId === machineId && running.scopedInstallation?.machineId === machineId
         ? running.scopedInstallation : null;
+    // A Session started before its record named both keys has nothing to check the computer's X-Wing key against.
+    const installationXWingKeyFingerprint = installation?.installationXWingKeyFingerprint;
+    return installation && installationXWingKeyFingerprint ? { ...installation, installationXWingKeyFingerprint } : null;
 }
 
 function projectSavedChoices(raw: unknown, version: number | null) {

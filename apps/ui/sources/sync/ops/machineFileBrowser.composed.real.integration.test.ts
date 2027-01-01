@@ -147,7 +147,6 @@ describe('recipient directory through real Home, socket and daemon filesystem ow
         const installationPrivateKey = encodeBase64(installationKeys.secretKey, 'base64url');
         const lacksRecipient = scenario === 'reads from an installation without a recipient';
         const installation = installationRecipientAnswerFixture(installationKeys, installationId);
-        if (!installation.installationXWingKeySignature) throw new Error('Unsigned installation recipient fixture');
         const readInstallationSeed = vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(async identity => {
             expect(identity).toMatchObject({ installationId, publicKey: installation.installationPublicKey });
             return installationXWingSeedFixture(installationKeys.publicKey);
@@ -170,7 +169,6 @@ describe('recipient directory through real Home, socket and daemon filesystem ow
             installationId, installationPublicKey: new Uint8Array(installationKeys.publicKey),
             ...(!lacksRecipient ? {
                 installationXWingPublicKey: Uint8Array.from(decodeBase64(installation.installationXWingPublicKey, 'base64url')),
-                installationXWingKeySignature: Uint8Array.from(decodeBase64(installation.installationXWingKeySignature, 'base64url')),
             } : {}),
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: capabilities,

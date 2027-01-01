@@ -1,10 +1,13 @@
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { readExecutorKeyPinFromMachineContentV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { z } from 'zod/v4';
 
 import { HappyError } from '@/utils/errors/errors';
 import { resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/executionTarget';
 import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
+import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -46,18 +49,25 @@ export async function publishSavedHealthWatcherPin(
         if (!machine || machine.installationId !== watcher.machineInstallationId || !machine.storageMode) {
             unavailable('machine_unavailable');
         }
-        // Like collector selection, an E2EE Machine must supply the key from its opened content.
+        // Like collector selection, an E2EE Machine must supply the keys from its opened content.
         const contentPin = readExecutorKeyPinFromMachineContentV1({
             machineId: watcher.machineId, contentMode: machine.storageMode,
             installationPublicKey: machine.metadata?.installationPublicKey,
+            installationXWingKeyFingerprint: machine.metadata?.installationXWingKeyFingerprint,
         });
         if (contentPin === null) unavailable('installation_key_unbound');
         const plainKey = contentPin === undefined ? readMachineInstallationPublicKey(machine.installationPublicKey) : null;
         const fingerprint = contentPin?.installationKeyFingerprint
             ?? (plainKey && computeMachineInstallationKeyFingerprintV1(plainKey));
         if (!fingerprint) unavailable('installation_key_unbound');
+        // The inventory row leaves out the X-Wing key; a plain Machine's key is read from its exact row.
+        const plainXWingKey = plainKey ? (await readMachineRows({ readTransport: account.readTransport, request: account.request,
+            machineIds: [watcher.machineId], projection: MACHINE_PREPARED_BIRTH_PROJECTION_V1, signal })).get(watcher.machineId)?.installationXWingPublicKey : undefined;
+        account.assertCurrent();
+        const xWingFingerprint = contentPin?.installationXWingKeyFingerprint
+            ?? (plainXWingKey && computeMachineInstallationKeyFingerprintV1(decodeBase64(plainXWingKey, 'base64url')));
         const pin = { machineId: watcher.machineId, installationId: watcher.machineInstallationId,
-            installationKeyFingerprint: fingerprint };
+            installationKeyFingerprint: fingerprint, ...(xWingFingerprint ? { installationXWingKeyFingerprint: xWingFingerprint } : {}) };
 
         // Read a fresh Environment revision for each explicit attempt, including Retry.
         const read = await createDeploymentReadTransport(lifetime).readEnvironment(
@@ -69,7 +79,8 @@ export async function publishSavedHealthWatcherPin(
         if (!read.value.content) unavailable('deployment_content_unavailable');
         if (read.value.content.savedHealthWatcherPins?.some(existing =>
             existing.machineId === pin.machineId && existing.installationId === pin.installationId
-            && existing.installationKeyFingerprint === pin.installationKeyFingerprint)) return;
+            && existing.installationKeyFingerprint === pin.installationKeyFingerprint
+            && existing.installationXWingKeyFingerprint === pin.installationXWingKeyFingerprint)) return;
         const result = await createDeploymentActions(lifetime, environment.projectSourceId)
             .updateEnvironment(read.value.environment, { savedHealthWatcherPin: pin }, { signal });
         if (!result.ok) throw new HappyError(result.error, true, { code: result.error, details: result });

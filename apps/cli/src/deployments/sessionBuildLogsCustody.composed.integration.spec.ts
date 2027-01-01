@@ -10,7 +10,7 @@ import { MACHINE_SERVICE_LOGS_READ_ACTION_ID } from '@happier-dev/protocol/local
 import { createMachineServicesRuntime } from '@/daemon/local/services/launch/machineServices';
 import { createDeploymentSourceMaterializationPort } from '@/deployments/targets/ownServer/exactCommitRelease';
 import { createScmBackendRegistry } from '@/scm/registry';
-import { installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingFixture, installationXWingPublicKeyFixture, machineMetadataKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -124,7 +124,7 @@ async function createMachineForAccount(input: Readonly<{
         happyCliVersion: 'test',
         homeDir: '/home/session',
         happyHomeDir: '/home/session/.happier',
-        installationPublicKey: encodeBase64(keys.publicKey, 'base64url'),
+        ...machineMetadataKeysFixture(keys.publicKey),
     });
     const machineEncryptionKey = input.e2eePublicKey ? nacl.randomBytes(32) : null;
     await db.machine.create({

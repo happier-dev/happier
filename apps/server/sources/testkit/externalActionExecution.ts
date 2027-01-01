@@ -78,8 +78,6 @@ export async function createExternalActionHomeForTests(options: ExternalActionHo
         await db.machine.create({ data: { id: options.machineId, accountId: options.accountId,
             installationId: options.installationId, installationPublicKey: new Uint8Array(options.installationPublicKey),
             installationXWingPublicKey: installationXWingPublicKeyFixture(options.installationPublicKey),
-            ...(options.installationXWingKeySignature
-                ? { installationXWingKeySignature: decodeBase64(options.installationXWingKeySignature, 'base64url') } : {}),
             metadata: machineStoredContent.metadata, dataEncryptionKey: decodeBase64(machineStoredContent.dataEncryptionKey),
             active: true, lastActiveAt: new Date(),
             operationProtocolCapabilitiesRevision: 1,

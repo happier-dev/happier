@@ -39,7 +39,6 @@ import {
     createMachineContentRootAccountKeyProofV1, createMachineContentRootDirectAcknowledgementInputV1, signMachineContentRootRequestV1,
 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
 import { MachineInstallationIdentityV1Schema, signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
-import { signMachineInstallationXWingKeyV1 } from "@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1";
 import { signMachineInstallationBindingV1 } from "@happier-dev/protocol/machines/identity/machineInstallationBindingV1";
 import {
     createPluginInstallationManifestPublisherSigningInputV1,
@@ -1381,16 +1380,6 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         expect(first.statusCode, first.body).toBe(200);
         const repeat = await f.register(f.legacyBearer, signed(recipient));
         expect(repeat.statusCode, repeat.body).toBe(200);
-        // A computer the Home already knows adds its own signature over that key at its next start; nobody else's is stored.
-        const keySignature = (privateKey: Uint8Array) => signMachineInstallationXWingKeyV1({
-            installationId: incumbent.installationId!, installationXWingPublicKey: recipient }, privateKey);
-        const foreign = await f.register(f.legacyBearer, { ...signed(recipient),
-            installationXWingKeySignature: keySignature(tweetnacl.sign.keyPair().secretKey) });
-        expect(foreign.statusCode, foreign.body).toBe(400);
-        expect(await db.machine.findUniqueOrThrow({ where: { id: f.id } })).toMatchObject({ installationXWingKeySignature: null });
-        const ownSignature = keySignature(f.installation.secretKey);
-        const next = await f.register(f.legacyBearer, { ...signed(recipient), installationXWingKeySignature: ownSignature });
-        expect(next.statusCode, next.body).toBe(200);
         const replace = await f.register(f.legacyBearer, signed(encodeRecipient(otherRecipient.publicKey)));
         expect(replace.statusCode, replace.body).toBe(400);
         expect(replace.json()).toMatchObject({ reason: "installation_xwing_recipient_conflict" });
@@ -1398,7 +1387,6 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             installationKeyIsPredecessor: true,
             signInId: null,
             installationXWingPublicKey: firstRecipient.publicKey,
-            installationXWingKeySignature: Uint8Array.from(Buffer.from(ownSignature, "base64url")),
         });
         const bearer = await auth.createToken(f.account.id, undefined, {
             signIn: "new", kind: "account", authority: "present_user",
@@ -1414,13 +1402,12 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         const prepared = await selected("application/json;happier-machine-projection=prepared-birth");
         expect(prepared.statusCode, prepared.body).toBe(200);
         expect(prepared.json()).toMatchObject({ results: [{ machineId: f.id, status: "found", machine: {
-            installationId: incumbent.installationId, installationXWingPublicKey: recipient, installationXWingKeySignature: ownSignature,
+            installationId: incumbent.installationId, installationXWingPublicKey: recipient,
             installationKeySelfBindingV1: Buffer.from(selfBinding).toString("base64"),
         } }] });
         const ordinary = await selected("application/json");
         expect(ordinary.statusCode, ordinary.body).toBe(200);
         expect(ordinary.json().results[0].machine).not.toHaveProperty("installationXWingPublicKey");
-        expect(ordinary.json().results[0].machine).not.toHaveProperty("installationXWingKeySignature");
     });
 
     it("classifies only a live same-Account legacy credential and the offline incumbent key", async () => {

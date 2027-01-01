@@ -1,6 +1,6 @@
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
-import { installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, machineMetadataKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import type { FetchedMachineRow } from '@/sync/engine/machines/syncMachines';
 import { AccessibleMachineAccessV1Schema, type MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -129,6 +129,8 @@ export function createMachineMetadataFixture(overrides: Partial<NonNullable<Mach
         happyCliVersion: '0.0.0-test',
         happyHomeDir: '/Users/tester/.happy-dev',
         homeDir: '/Users/tester',
+        // A computer names both of its keys together.
+        ...(overrides.installationPublicKey ? machineMetadataKeysFixture(overrides.installationPublicKey) : {}),
         ...overrides,
     };
 }

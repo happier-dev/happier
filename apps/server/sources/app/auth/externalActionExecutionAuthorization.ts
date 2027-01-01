@@ -8693,7 +8693,6 @@ function workspaceSyncPrefetchSelect() {
         ...MACHINE_ACCESS_FACTS_SELECT,
         installationPublicKey: true,
         installationXWingPublicKey: true,
-        installationXWingKeySignature: true,
         managedResource: {
             select: {
                 ...managedWorkspaceSyncStorageSelect(),
@@ -9002,7 +9001,6 @@ export type ResolvedWorkspaceSyncSourceWriterCleanupDestination = Readonly<{
         installationId: string;
         installationPublicKey: Uint8Array;
         installationXWingPublicKey: Uint8Array | null;
-        installationXWingKeySignature: Uint8Array | null;
         encryptionMode: SocketRpcMachineAdmissionContextV1['encryptionMode'];
     }>;
 }>;
@@ -9069,7 +9067,6 @@ export async function resolveWorkspaceSyncSourceWriterCleanupDestination(params:
             installationId: destination.installationId,
             installationPublicKey: destination.installationPublicKey,
             installationXWingPublicKey: destination.installationXWingPublicKey,
-            installationXWingKeySignature: destination.installationXWingKeySignature,
             encryptionMode: targetAdmission.encryptionMode,
         },
     };

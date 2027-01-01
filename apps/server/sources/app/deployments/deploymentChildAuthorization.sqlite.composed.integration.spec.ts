@@ -1,3 +1,4 @@
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { installationRecipientFixture, installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { acquireWorkflowRequesterCredentials, createWorkflowRequesterCustody } from '../../../../cli/src/daemon/workflows/requesterCustody';
 import { createRequesterBoundDeploymentActionDeps } from '../../../../cli/src/daemon/externalActions/deploymentActionDeps';
@@ -15647,21 +15648,16 @@ describe('deployment children retain their controller Action authority', () => {
         const holderKeys = holderOwner === 'requester' ? f.accountKeys : holderOwner === 'member' ? f.memberContentKeys : nacl.box.keyPair();
         const third = holderOwner === 'third' ? await db.account.create({ data: { encryptionMode: 'e2ee',
             ...createSignedAccountContentBinding(holderKeys.publicKey) } }) : null;
-        const { signMachineInstallationXWingKeyV1 } = await import('@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1');
-        // A published computer names its installation key in private content and signs its X-Wing key.
+        // A published computer names both its keys in private content.
         for (const [machine, ownerKeys, accountId] of [[f.member, f.memberContentKeys, receiverOwnerId],
             [f.builder, holderKeys, third?.id ?? f.builder.accountId]] as const) {
             const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machine.contentKey,
                 recipientPublicKey: ownerKeys.publicKey, randomBytes: nacl.randomBytes });
-            const installationXWingPublicKey = Buffer.from(machine.installationXWingPublicKey!).toString('base64url');
-            const installationXWingKeySignature = Buffer.from(signMachineInstallationXWingKeyV1({
-                installationId: machine.installationId, installationXWingPublicKey,
-            }, machine.keys.secretKey), 'base64url');
             await db.machine.update({ where: { id: machine.id }, data: { accountId, dataEncryptionKey,
-                installationXWingKeySignature,
                 metadata: privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0({ host: 'Child', platform: 'linux',
                     happyCliVersion: 'test', homeDir: '/home/child', happyHomeDir: '/home/child/.happier',
-                    installationPublicKey: Buffer.from(machine.keys.publicKey).toString('base64url') }, machine.contentKey))) } });
+                    installationPublicKey: Buffer.from(machine.keys.publicKey).toString('base64url'),
+                    installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(machine.installationXWingPublicKey!) }, machine.contentKey))) } });
             await db.machineKeyEnvelope.updateMany({ where: { machineId: machine.id },
                 data: { machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(dataEncryptionKey) } });
         }
@@ -15924,12 +15920,9 @@ describe('deployment children retain their controller Action authority', () => {
     // Neither the steering computer nor the requester's sign-in holds an Account key: the live case of a chosen Team member.
     it('runs every deployment step of an encrypted Team member who brought no Account keys on the computers of somebody else', async () => {
         const f = await fixture('team', 'account', { contentMode: 'e2ee', separateMemberCustodian: true, separateBuilderCustodian: true, separateControllerCustodian: true });
-        const { signMachineInstallationXWingKeyV1 } = await import('@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1');
         for (const machine of [f.member, f.builder]) {
             expect(machine.accountId).not.toBe(f.account.id);
-            const installationXWingPublicKey = Buffer.from((await machineSecretGrantTestKeys(machine.keys.secretKey)).xWingPublicKey).toString('base64url');
-            await db.machine.update({ where: { id: machine.id }, data: { ...machineOperationSupportForTest(), installationXWingKeySignature: Buffer.from(
-                signMachineInstallationXWingKeyV1({ installationId: machine.installationId, installationXWingPublicKey }, machine.keys.secretKey), 'base64url') } });
+            await db.machine.update({ where: { id: machine.id }, data: machineOperationSupportForTest() });
         }
         const serving = await db.deployment.create({ data: { ...f.receipt, id: crypto.randomUUID(),
             requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(), state: 'succeeded' } });
@@ -16133,17 +16126,13 @@ describe('deployment children retain their controller Action authority', () => {
     // The sending computer makes the owner's proof itself, from the sign-in it admitted.
     it.each(['App', 'CLI'] as const)('runs every deployment step of an encrypted owner on their own computers, started from the %s', async startedFrom => {
         const f = await fixture('account', 'account', { contentMode: 'e2ee' });
-        const { signMachineInstallationXWingKeyV1 } = await import('@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1');
         const { sealMachineInstallationKeySelfBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
         if (!f.accountEncryption) throw new Error('Expected the owner\'s Account keys');
         for (const machine of [f.controller, f.member, f.builder]) {
             expect(machine.accountId).toBe(f.account.id);
             const installationXWingPublicKey = (await machineSecretGrantTestKeys(machine.keys.secretKey)).xWingPublicKey;
             // The person's App confirmed this computer's keys.
-            await db.machine.update({ where: { id: machine.id }, data: { installationXWingKeySignature: Buffer.from(
-                signMachineInstallationXWingKeyV1({ installationId: machine.installationId,
-                    installationXWingPublicKey: Buffer.from(installationXWingPublicKey).toString('base64url') }, machine.keys.secretKey), 'base64url'),
-                installationKeySelfBindingV1: Buffer.from(sealMachineInstallationKeySelfBindingV1({ contentRoot: f.accountEncryption.contentRoot, randomBytes: nacl.randomBytes,
+            await db.machine.update({ where: { id: machine.id }, data: { installationKeySelfBindingV1: Buffer.from(sealMachineInstallationKeySelfBindingV1({ contentRoot: f.accountEncryption.contentRoot, randomBytes: nacl.randomBytes,
                     target: { homeId: serverId, accountId: f.account.id, machineId: machine.id, installationId: machine.installationId,
                         installationPublicKey: machine.keys.publicKey, installationXWingPublicKey } }), 'base64') } });
         }

@@ -58,7 +58,7 @@ describe('managed remote terminal enrollment', () => {
       env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: descriptor.canonicalServerUrl, HAPPIER_API_TOKEN: undefined });
       vi.resetModules();
       const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
-      const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+      const { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
       const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
       const { signMachineInstallationBindingV1, signMachineInstallationBindingV2, signMachineInstallationBindingV3 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
       const { automationRunGrantXWingContextV1 } = await import('@happier-dev/protocol/automations/automationApiV3');
@@ -98,7 +98,7 @@ describe('managed remote terminal enrollment', () => {
         const controller = hosted ? null : tweetnacl.sign.keyPair();
         const attestation = controller ? await attestTeamControllerArmingKeyV1({
           scope: { ...arming, delegate: { kind: 'teamController', accountId: scope.accountId, ...correlation.controller } },
-          installationSecretKey: controller.secretKey,
+          installationSecretKey: controller.secretKey, contentRoot: deriveAccountContentRootV2(secret),
         }) : null;
         const homeSigningSeed = hosted ? randomBytes(32) : null;
         const delegationScope = attestation?.scope ?? (homeSigningSeed ? { ...arming, delegate: {
@@ -108,11 +108,7 @@ describe('managed remote terminal enrollment', () => {
         if (!delegationScope) throw new Error('Expected the arming delegate');
         const delegation = await signRestrictedArmingDelegationV1({
           scope: delegationScope, accountMlDsa65Pk, recoverySecret: secret, randomBytes,
-          ...(attestation && controller ? { teamControllerProof: {
-            signature: attestation.installationSignature,
-            installation: { homeId: scope.homeId, accountId: scope.accountId, ...correlation.controller,
-              installationEd25519Pk: key(controller.publicKey) },
-          } } : {}),
+          ...(attestation ? { teamControllerProof: attestation.accountKeyProof } : {}),
         });
         if (!delegation) throw new Error('Expected the signed arming delegation');
         const delegateSigningSeed = homeSigningSeed ?? (controller ? await readTeamControllerArmingSigningSeedV1({
@@ -171,7 +167,7 @@ describe('managed remote terminal enrollment', () => {
         if (plain) expect(body).toMatchObject({ id: payload.machineId, installationId: local.installationId, managedEnrollment,
           installationProof: expect.anything() });
         else if (hosted) expect(body).toEqual({ id: payload.machineId, installationId: local.installationId, managedEnrollment,
-          installationBinding, installationProof: expect.anything(), installationXWingKeySignature: expect.any(String) });
+          installationBinding, installationProof: expect.anything() });
         else expect(body).toMatchObject({ id: payload.machineId, managedEnrollment, installationBinding: accountBinding ?? installationBinding,
           dataEncryptionKey: expect.any(String), installationDataEncryptionKey: expect.any(String) });
         return httpResult({ machine: { id: payload.machineId } });

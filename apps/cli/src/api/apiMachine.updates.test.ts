@@ -1,3 +1,4 @@
+import { machineMetadataKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -104,7 +105,7 @@ describe('ApiMachineClient updates', () => {
     ] };
     const metadata = { host: 'worker', platform: 'linux', homeDir: '/home/worker', happyHomeDir: '/home/worker/.happier',
       happyCliVersion: 'test', setup };
-    const installationPublicKey = Buffer.from(tweetnacl.sign.keyPair.fromSeed(key).publicKey).toString('base64url');
+    const keys = machineMetadataKeysFixture(tweetnacl.sign.keyPair.fromSeed(key).publicKey);
     const machine = { id: 'worker', encryptionKey: key, encryptionVariant: 'legacy' as const,
       metadata, metadataVersion: 34, daemonState: null, daemonStateVersion: 0 };
     const writes: unknown[] = [];
@@ -117,10 +118,10 @@ describe('ApiMachineClient updates', () => {
     const { ApiMachineClient } = await import('./apiMachine');
     const client = new ApiMachineClient('token', machine as unknown as ConstructorParameters<typeof ApiMachineClient>[1]);
     Reflect.set(client, 'socket', socket);
-    const publishKey = () => client.updateMachineMetadata(current => ({ ...current!, installationPublicKey }));
+    const publishKey = () => client.updateMachineMetadata(current => ({ ...current!, ...keys }));
     try {
       await expect(publishKey()).resolves.toBe('published');
-      expect(writes).toEqual([{ ...metadata, installationPublicKey }]);
+      expect(writes).toEqual([{ ...metadata, ...keys }]);
       await expect(publishKey()).resolves.toBe('unchanged');
       const { mutateMachineSetupDesiredV1 } = await import('@happier-dev/protocol/machines/setup/machineSetupSourcesV1');
       await expect(mutateMachineSetupDesiredV1({ expectedDesiredRevision: 2, sources: [

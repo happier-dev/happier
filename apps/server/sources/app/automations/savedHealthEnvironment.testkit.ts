@@ -1,4 +1,4 @@
-import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as privacyKit from 'privacy-kit';
 import nacl from 'tweetnacl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
@@ -59,7 +59,7 @@ export async function seedSavedChecksEnvironment(serverId: string, teamId?: stri
         const installationPublicKey = watcher ? encryption.watcherInstallationPublicKey : undefined;
         const metadata = privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ host: 'Controller', platform: 'linux',
             happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier',
-            ...(installationPublicKey ? { installationPublicKey: Buffer.from(installationPublicKey).toString('base64url') } : {}),
+            ...(installationPublicKey ? machineMetadataKeysFixture(installationPublicKey) : {}),
         }, dataKey));
         return db.machine.create({ data: { ...data, metadata,
             ...(installationPublicKey ? { installationPublicKey: new Uint8Array(installationPublicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationPublicKey) } : {}),

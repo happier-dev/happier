@@ -112,7 +112,6 @@ describe('a start with a Team key that the cloud provider delivers', () => {
             const recipient = installationRecipientFixture(keys, machine.installationId!);
             await db.machine.update({ where: { id: machine.id }, data: { active: true, installationPublicKey: new Uint8Array(keys.publicKey),
                 installationXWingPublicKey: Uint8Array.from(recipient.installationXWing.publicKey),
-                installationXWingKeySignature: Uint8Array.from(Buffer.from(recipient.installationXWingKeySignature!, 'base64url')),
                 metadata: encodePlainMachineStoredContent({ host: 'native', platform: 'linux', happyCliVersion: 'test',
                     homeDir: '/home/native', happyHomeDir: '/home/native/.happier' }),
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),

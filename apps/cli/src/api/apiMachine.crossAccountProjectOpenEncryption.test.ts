@@ -29,7 +29,7 @@ import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketH
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { installationRecipientFixture, installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationXWingPublicKeyFixture, machineMetadataKeysFixture, machineRowKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { installationKeyRefusedMessage } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { deriveWorkspaceSyncRelationshipId } from '@/workspaces/sync/workspaceSyncRelationshipIdentity';
 import { openRestrictedProjectCopyReceiverV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -255,9 +255,10 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
     const getSpy = vi.spyOn(axios, 'get').mockImplementation(async url => {
       if (String(url) !== `${serverUrl}/v1/machines/${sourceMachineId}`) throw new Error(`Unexpected axios.get in test: ${String(url)}`);
       return { status: 200, data: { machine: { id: sourceMachineId, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
-        storageMode: 'e2ee', installationId: sourceInstallationId, installationPublicKey: Buffer.from(sourceKey.publicKey).toString('base64'),
+        storageMode: 'e2ee', installationId: sourceInstallationId, ...machineRowKeysFixture(sourceKey),
         ...(sourceRow === 'own_confirmed' ? { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
-          target: { homeId, accountId: custodianAccountId, machineId: sourceMachineId, installationId: sourceInstallationId, installationPublicKey: sourceKey.publicKey },
+          target: { homeId, accountId: custodianAccountId, machineId: sourceMachineId, installationId: sourceInstallationId, installationPublicKey: sourceKey.publicKey,
+            installationXWingPublicKey: installationXWingPublicKeyFixture(sourceKey.publicKey) },
           contentRoot: new Uint8Array(32).fill(78), randomBytes: tweetnacl.randomBytes }) } : {}),
         access: { custodian: { accountId: sourceOwner, displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } } } };
     });
@@ -365,7 +366,7 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
           if (config.sourceContentKey === 'unreadable') return null;
           const key = config.sourceContentKey === 'another' ? tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(61)).publicKey : null;
           return { ...machine, id: machineId, encryptionMode: 'e2ee', metadata: { host: 'source', platform: 'linux', happyCliVersion: '0.3.0',
-            happyHomeDir: '/home', homeDir: '/home', installationPublicKey: key ? Buffer.from(key).toString('base64url') : sourceIdentity.publicKey } };
+            happyHomeDir: '/home', homeDir: '/home', ...machineMetadataKeysFixture(key ? Buffer.from(key).toString('base64url') : sourceIdentity.publicKey) } };
         },
       }));
     let currentEmitWithAck: (event: string, raw: unknown) => Promise<unknown> = async () => ({ ok: true, result: { kind: 'materialized' } });

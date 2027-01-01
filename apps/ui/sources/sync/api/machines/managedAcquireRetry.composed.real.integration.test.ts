@@ -1,3 +1,5 @@
+import { machineMetadataKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
@@ -17,7 +19,6 @@ import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
@@ -59,10 +60,6 @@ describe('asking an encrypted Account\'s Home again for a computer whose first S
         const installation = nacl.sign.keyPair();
         const controller = { machineId: randomUUID(), installationId: randomUUID() };
         const { publicKey: installationXWingPublicKey } = await createXWingDraft11Recipient(nacl.randomBytes(32));
-        const installationXWingKeySignature = signMachineInstallationXWingKeyV1({
-            installationId: controller.installationId,
-            installationXWingPublicKey: encodeBase64(installationXWingPublicKey, 'base64url'),
-        }, installation.secretKey);
         const installationKeySelfBindingV1 = sealMachineInstallationKeySelfBindingV1({
             contentRoot: deriveAccountContentRootV2(secret),
             randomBytes: nacl.randomBytes,
@@ -71,11 +68,11 @@ describe('asking an encrypted Account\'s Home again for a computer whose first S
         await db.machine.create({ data: { id: controller.machineId, accountId: account.id, active: true,
             metadata: encodeBase64(encryptLegacy({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier',
-                installationPublicKey: encodeBase64(installation.publicKey, 'base64url') }, secret)),
+                installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
+                installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installationXWingPublicKey) }, secret)),
             dataEncryptionKey: null, installationId: controller.installationId,
             installationPublicKey: new Uint8Array(installation.publicKey),
             installationXWingPublicKey: new Uint8Array(installationXWingPublicKey),
-            installationXWingKeySignature: Uint8Array.from(decodeBase64(installationXWingKeySignature, 'base64url')),
             installationKeySelfBindingV1: Uint8Array.from(decodeBase64(installationKeySelfBindingV1)),
             pluginMaterializationRevision: 1n,
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({
@@ -253,7 +250,7 @@ describe('asking an encrypted Account\'s Home again for a computer whose first S
             const installationPublicKey = encodeBase64(keys.publicKey, 'base64url');
             const registration = await app.inject({ method: 'POST', url: '/v1/machines', headers: { authorization: `Bearer ${guestToken}` },
                 payload: { id: machineId, installationId, installationPublicKey,
-                    metadata: encodeBase64(encryptLegacy({ host: 'guest', platform: 'linux', installationPublicKey }, secret)),
+                    metadata: encodeBase64(encryptLegacy({ host: 'guest', platform: 'linux', ...machineMetadataKeysFixture(keys.publicKey) }, secret)),
                     installationProof: signMachineInstallationProof({ payload: { version: 1, machineId, installationId, accountId: account.id },
                         privateKey: keys.secretKey }),
                     managedEnrollment: { homeId, managedId, requestId: creationRequestId, expectedIntentRevision: 0, resource } } });

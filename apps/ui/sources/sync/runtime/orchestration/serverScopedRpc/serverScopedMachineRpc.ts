@@ -95,7 +95,6 @@ type ScopedMachineTransportSelection = Readonly<{
     installationId?: string | null;
     installationPublicKey?: string | null;
     installationXWingPublicKey?: string | null;
-    installationXWingKeySignature?: string | null;
     accessClass?: MachineAccessClassV1;
     access?: AccessibleMachineAccessV1;
     machineKind?: 'persistent' | 'ephemeral_session_runner';

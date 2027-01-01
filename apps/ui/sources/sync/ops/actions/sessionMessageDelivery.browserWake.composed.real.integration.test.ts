@@ -1,3 +1,4 @@
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -1052,8 +1053,7 @@ it.each([
     const createMachine = (active: boolean, installationKey = tweetnacl.sign.keyPair(),
         installationId = randomUUID(), recipient?: ReturnType<typeof installationRecipientAnswerFixture>) => db.machine.create({ data: {
         id: randomUUID(), accountId: account.id, active, lastActiveAt: new Date(), installationId,
-        ...(recipient ? { installationXWingPublicKey: Buffer.from(recipient.installationXWingPublicKey, 'base64url'),
-            installationXWingKeySignature: Buffer.from(recipient.installationXWingKeySignature!, 'base64url') } : {}),
+        ...(recipient ? { installationXWingPublicKey: Buffer.from(recipient.installationXWingPublicKey, 'base64url') } : {}),
         installationPublicKey: installationKey.publicKey, operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: {
             externalActionExecutionAuthorization: { protocolVersions: [1] },
@@ -1422,7 +1422,8 @@ it.each([
     const publish = (replaced: boolean, replacementOnline = !resumeWaiting) => publishMachineInventoryForTest({ serverId, accountId: account.id }, [
         createMachineFixture({ id: former.id, active: false, ...(replaced ? { replacedByMachineId: successor.id } : {}) }),
         createMachineFixture({ id: successor.id, active: replacementOnline, activeAt: replacementOnline ? Date.now() : 0,
-            ...(successorRecipient ? { storageMode: 'e2ee', metadata: { ...machineMetadata, installationPublicKey: installation.publicKey } } : {}) }),
+            ...(successorRecipient ? { storageMode: 'e2ee', metadata: { ...machineMetadata, installationPublicKey: installation.publicKey,
+                installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(Buffer.from(successorRecipient.installationXWingPublicKey, 'base64url')) } } : {}) }),
     ]);
     await publish(false);
     const before = opened === 'before' ? (await load()).session : undefined;

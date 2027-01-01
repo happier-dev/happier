@@ -1,3 +1,4 @@
+import { computeMachineInstallationKeyFingerprintV1, computeMachineInstallationKeyFingerprintsV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import fastify from 'fastify';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
@@ -40,7 +41,6 @@ import { computeAccountPqEnrollmentPredecessorInstallationId, createAccountPqEnr
   createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveEd25519KeyPair, signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
 import { readRecipientMachineExecutorKeyPin } from './externalActionExecutionAuthorization';
 import { readPublishedMachineRow } from './machine/readPublishedMachineRow';
@@ -246,13 +246,14 @@ it.each(['plain', 'e2ee'] as const)('uses the %s Account mode when a Machine pub
   expect(machineRead).toHaveBeenCalledTimes(1);
 });
 
-it('publishes the registered installation key in the first encrypted Machine row', async () => {
+it('publishes the registered installation keys in the first encrypted Machine row', async () => {
   const f = await fixture();
   f.markUnregistered();
   const machine = await f.run(() => f.api.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata }));
   expect(f.registration()).toMatchObject({ installationPublicKey: expect.any(String) });
-  expect(machine.metadata).toMatchObject({ ...f.metadata,
-    installationPublicKey: (f.registration() as { installationPublicKey: string }).installationPublicKey });
+  const { installationPublicKey, installationXWingPublicKey } = f.registration() as Record<string, string>;
+  expect(machine.metadata).toMatchObject({ ...f.metadata, installationPublicKey,
+    installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(Buffer.from(installationXWingPublicKey!, 'base64url')) });
 });
 
 it.each([
@@ -325,7 +326,8 @@ async function startAndReadPin(f: Awaited<ReturnType<typeof fixture>>, daemon: S
     ...(installationKeySelfBindingV1 ? { installationKeySelfBindingV1 } : {}) });
   const pin = await readRecipientMachineExecutorKeyPin({ credentials: sender, machineId: 'machine', serverHttpBaseUrl: f.serverBaseUrl,
     readRow: () => f.run(() => readPublishedMachineRow('machine', sender)), readHomeId: () => f.homeId });
-  return { pin, published: { machineId: 'machine', installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(publicKey), installationXWingPublicKey }, installationKeySelfBindingV1 };
+  return { pin, published: { machineId: 'machine', ...computeMachineInstallationKeyFingerprintsV1({ installationPublicKey: publicKey,
+    installationXWingPublicKey: Buffer.from(installationXWingPublicKey!, 'base64url') }) }, installationXWingPublicKey, installationKeySelfBindingV1 };
 }
 
 it('pins the source of a scheduled copy using the Account root held by a paired computer', async () => {
@@ -338,14 +340,14 @@ it('pins the source of a scheduled copy using the Account root held by a paired 
     type: 'dataKey', machineKey, publicKey: deriveBoxPublicKeyFromSeed(machineKey),
     contentRoot: deriveAccountContentRootV2(f.secret),
   } };
-  const { published, installationKeySelfBindingV1 } = await startAndReadPin(f, credentials, credentials);
+  const { installationXWingPublicKey, installationKeySelfBindingV1 } = await startAndReadPin(f, credentials, credentials);
   expect(installationKeySelfBindingV1).toBeTypeOf('string');
   const api = await ApiClient.create(credentials);
   const machine = await f.run(() => api.machineSyncClient({ id: 'receiver', encryptionMode: 'e2ee', encryptionKey: machineKey,
     encryptionVariant: 'dataKey', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
   undefined, { resolveCurrentServerIdentityId: () => f.homeId }));
   await expect(machine.readOwnScheduledProjectFilesSource({ machineId: 'machine', homeId: f.homeId, accountId: f.accountId, credentials }))
-    .resolves.toMatchObject({ machineId: 'machine', installationXWingPublicKey: published.installationXWingPublicKey });
+    .resolves.toMatchObject({ machineId: 'machine', installationXWingPublicKey });
 }, 90_000);
 
 it('accepts a 0.2 computer for sign-in hand-over once the person\'s own device gave it the Account key and it started again', async () => {

@@ -1,8 +1,7 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyFingerprintsFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../externalActionExecutionAuthorization.js';
-import { computeMachineInstallationKeyFingerprintV1 } from '../../machines/identity/installationKeySchemas.js';
 import type { ExternalActionExecutionAuthorizationRequestV1 } from '../externalActionApi.js';
 import { prepareExternalActionResponseV2 } from '../externalActionEncryption.js';
 import { openManagedControllerActionCodecV1 } from '../../sessions/creation/sessionRequesterBootstrapV1.js';
@@ -88,8 +87,7 @@ function readWith(delivered: typeof executor, pinnedKey: Uint8Array, mintedMode:
     },
     readExecutorKeyPin: async (machineId) => ({
       machineId,
-      installationKeyFingerprint:
-        computeMachineInstallationKeyFingerprintV1(pinnedKey),
+      ...installationKeyFingerprintsFixture(pinnedKey),
     }),
   });
   return { result, requests };
@@ -163,7 +161,7 @@ describe('requester operation HTTP failure projection and waitForTerminal gatewa
       },
       readExecutorKeyPin: async (machineId) => ({
         machineId,
-        installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(executor.publicKey),
+        ...installationKeyFingerprintsFixture(executor.publicKey),
       }),
     });
     expect(result).toEqual({ ok: true, result: terminalPayload });
@@ -198,7 +196,7 @@ describe('requester operation HTTP failure projection and waitForTerminal gatewa
       },
       readExecutorKeyPin: async (machineId) => ({
         machineId,
-        installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(executor.publicKey),
+        ...installationKeyFingerprintsFixture(executor.publicKey),
       }),
     });
     expect(result).toMatchObject({ ok: false, errorCode: 'invalid_token' });
@@ -229,7 +227,7 @@ describe('requester operation HTTP failure projection and waitForTerminal gatewa
       },
       readExecutorKeyPin: async (machineId) => ({
         machineId,
-        installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(executor.publicKey),
+        ...installationKeyFingerprintsFixture(executor.publicKey),
       }),
     });
     expect(result).toMatchObject({
@@ -269,7 +267,7 @@ describe('requester operation HTTP failure projection and waitForTerminal gatewa
       },
       readExecutorKeyPin: async (machineId) => ({
         machineId,
-        installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(executor.publicKey),
+        ...installationKeyFingerprintsFixture(executor.publicKey),
       }),
     });
     expect(result).toMatchObject({
@@ -346,7 +344,7 @@ describe('requester operation HTTP failure projection and waitForTerminal gatewa
         },
         readExecutorKeyPin: async (machineId) => ({
           machineId,
-          installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(executor.publicKey),
+          ...installationKeyFingerprintsFixture(executor.publicKey),
         }),
       });
       expect(result).toMatchObject({
@@ -379,7 +377,7 @@ describe('requester operation HTTP failure projection and waitForTerminal gatewa
       request: async () => ({ status: 503, value: 'Service Unavailable' }),
       readExecutorKeyPin: async (machineId) => ({
         machineId,
-        installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(executor.publicKey),
+        ...installationKeyFingerprintsFixture(executor.publicKey),
       }),
     });
     expect(result).toMatchObject({
@@ -418,7 +416,7 @@ describe('requester operation HTTP failure projection and waitForTerminal gatewa
       },
       readExecutorKeyPin: async (machineId) => ({
         machineId,
-        installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(executor.publicKey),
+        ...installationKeyFingerprintsFixture(executor.publicKey),
       }),
     });
     expect(result).toMatchObject({

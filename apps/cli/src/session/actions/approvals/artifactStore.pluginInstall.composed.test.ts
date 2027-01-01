@@ -1,4 +1,4 @@
-import { machineRowKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { machineMetadataKeysFixture, machineRowKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowMutationV1Schema, sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -697,7 +697,7 @@ describe('plugin install approval Artifact rejoin', () => {
         encryptionKey: machineContentKey, encryptionVariant: 'dataKey',
       } : { encryptionMode: 'plain' }).encodeStored({
         host: 'Saved Home receiver', platform: process.platform, happyCliVersion: 'test',
-        homeDir: root, happyHomeDir, installationPublicKey: installation.publicKey,
+        homeDir: root, happyHomeDir, ...machineMetadataKeysFixture(installation.publicKey),
       }),
       dataEncryptionKey: encryption?.type === 'dataKey' ? Buffer.from(sealEncryptedDataKeyEnvelopeV1({
         purpose: 'machine',
@@ -723,7 +723,6 @@ describe('plugin install approval Artifact rejoin', () => {
       // rather than a schema-shaped terminal grant, supplies that authority.
       ...(entry === 'cold-dev' ? {} : { authentication: 'present_user' as const }),
       installationId: installation.installationId, installationPublicKey, machineStoredContent: machineContent,
-      installationXWingKeySignature: installationKeys.installationXWingKeySignature,
       dispatch: async (packet, { signal }) => {
         const request = ExternalActionDaemonDispatchRequestSchema.parse(packet.params);
         expect(request.executionAuthorization?.binding.accountEncryptionMode).toBe(accountMode);

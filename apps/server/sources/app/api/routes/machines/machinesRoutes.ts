@@ -106,7 +106,7 @@ import { listMachinePairingRequiredIdsInTx, requiresLegacyMachineRegistrationReP
 import { ManagedMachineError, projectMachineDevcontainerChildrenInTx, readManagedEnrollmentAccountId,
     type StoredManagedMachine } from "@/app/machines/managed/managedRows";
 import { MachineContentKeyTransitionInputV1Schema, MachineContentKeyTransitionResultV1Schema, MachineContentKeyTransitionSnapshotV1Schema, MachinePublishedRowV1Schema } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
-import { MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MACHINE_PREPARED_BIRTH_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { isDeploymentDomainAddActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
@@ -264,7 +264,6 @@ async function readAccessibleMachineProjectionsInTx(
         const installationRecipient = (namesRecipient || currentOwnInstallation) && opening.access.accessState === 'ready'
             && machine.installationId && machine.installationPublicKey ? projectMachineInstallationRecipient({
                 installationXWingPublicKey: machine.installationXWingPublicKey,
-                installationXWingKeySignature: machine.installationXWingKeySignature,
                 installationBinding: preparedBirth ? machine.installationBinding : undefined,
             }) : undefined;
         const serialized = serializeAccessibleMachineRow(machine, {
@@ -477,7 +476,6 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                 installationId: z.optional(z.string()),
                 installationPublicKey: z.optional(z.string()),
                 installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
-                installationXWingKeySignature: z.optional(MachineInstallationXWingKeySignatureV1Schema),
                 installationProof: z.optional(z.unknown()),
                 /** Account-signed binding of these installation keys from pairing (machineInstallationBindingV1). */
                 installationBinding: z.optional(z.unknown()),
@@ -492,7 +490,6 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                 installationId: z.string(),
                 installationBinding: MachineInstallationBindingV2Schema,
                 installationProof: z.unknown(),
-                installationXWingKeySignature: z.optional(MachineInstallationXWingKeySignatureV1Schema),
                 managedEnrollment: ManagedEnrollmentCorrelationV1Schema,
             })])
         }
@@ -513,7 +510,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
         };
         if (!('metadata' in request.body)) {
             if (pendingManagedEnrollment) return rejectPendingManagedRegistration(403);
-            const { id, installationId, installationBinding, installationProof, installationXWingKeySignature, managedEnrollment } = request.body;
+            const { id, installationId, installationBinding, installationProof, managedEnrollment } = request.body;
             const scope = request.authRestrictedMachine;
             if (!scope || scope.machineId !== id || scope.installationId !== installationId) {
                 return reply.code(403).send({ error: 'credential_scope_denied' });
@@ -521,24 +518,17 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
             const possession = validateMachineInstallationProof({
                 accountId: userId, machineId: id, installationId,
                 installationPublicKey: installationBinding.installationEd25519Pk,
-                installationXWingPublicKey: installationBinding.installationXWingPk, installationXWingKeySignature, installationProof,
+                installationXWingPublicKey: installationBinding.installationXWingPk, installationProof,
                 replacesMachineId: null, replacementReason: null, contentPublicKeyFingerprint: null,
             });
             if (!possession.ok || !possession.identity) return reply.code(403).send({ error: 'credential_scope_denied' });
-            const { installationXWingKeySignature: signature } = possession.identity;
             const result = await inTx(async tx => {
                 // The same Account lock as every registration, so a revoke or replacement comes before or after this.
                 await acquireMachineRegistrationAccountsInTx(tx, { accountId: userId, machineId: id });
-                const confirmation = await confirmHostedRestrictedEnrollmentInTx(tx, {
+                return confirmHostedRestrictedEnrollmentInTx(tx, {
                     accountId: userId, scope, signInId: request.authSignInId, tokenEpoch: request.authTokenEpoch,
                     enrollment: managedEnrollment, binding: installationBinding,
                 });
-                if (confirmation !== 'confirmed' || !signature) return confirmation;
-                const { count } = await tx.machine.updateMany({
-                    where: { accountId: userId, id, installationXWingKeySignature: null }, data: { installationXWingKeySignature: signature },
-                });
-                if (count > 0) await markAccountChanged(tx, { accountId: userId, kind: 'machine', entityId: id });
-                return confirmation;
             });
             return result === 'confirmed' ? reply.send({ machine: { id } })
                 : reply.code(result === 'credential_scope_denied' ? 403 : 409).send({ error: result });
@@ -554,7 +544,6 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
             installationId,
             installationPublicKey,
             installationXWingPublicKey,
-            installationXWingKeySignature,
             installationProof,
             installationBinding,
             installationKeySelfBindingV1,
@@ -840,7 +829,6 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
             installationId,
             installationPublicKey,
             installationXWingPublicKey,
-            installationXWingKeySignature,
             installationProof,
             ...(installationKeySelfBindingV1 && accountMode === 'e2ee'
                 ? { installationKeySelfBindingV1: Uint8Array.from(Buffer.from(installationKeySelfBindingV1, 'base64')) } : {}),

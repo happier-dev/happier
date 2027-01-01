@@ -1,4 +1,4 @@
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { installationKeyFingerprintsFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
 import { createReactNativeNativeMock } from '@/dev/testkit/mocks/reactNative';
@@ -543,7 +543,7 @@ describe('deployment UI Action callbacks', () => {
             isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         homes.answer(serverId, `GET /v1/deployments/environments/${environment.id}`, { body: { ok: true, environment, targetLinks: [] } });
         const pin = { machineId: 'private-watcher', installationId: 'private-installation',
-            installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(new Uint8Array(32).fill(17)) };
+            ...installationKeyFingerprintsFixture(new Uint8Array(32).fill(17)) };
         await answerExternalActionAccountForHome(homes, serverId, { machineId: environment.controllerMachineId,
             actionId: 'deployments.environments.update', tokenEpoch: 0, execute: raw => {
                 const input = DeploymentActionInputSchemasV1['deployments.environments.update'].parse(raw);

@@ -23,6 +23,7 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountMlDsa65PublicKey, signPinnedInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -2025,7 +2026,8 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 signDelegation: (scope, teamControllerProof) => signRestrictedArmingDelegationV1({ scope, teamControllerProof,
                     accountMlDsa65Pk, recoverySecret, randomBytes }),
                 requestAttestation: async scope => ({ installation: controllerBinding,
-                    ...await attestTeamControllerArmingKeyV1({ scope, installationSecretKey: controllerKeys.secretKey }) }),
+                    ...await attestTeamControllerArmingKeyV1({ scope, installationSecretKey: controllerKeys.secretKey,
+                        contentRoot: deriveAccountContentRootV2(recoverySecret) }) }),
             });
             if (!arm || arm.issuerMode !== undefined) throw new Error('Expected an arm for the paired controller');
             return arm;

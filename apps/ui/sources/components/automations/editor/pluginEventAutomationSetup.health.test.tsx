@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
+import { installationKeyFingerprintsFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import { TELEMETRY_KEY_FLOW_HEALTH_KIND_V1 } from '@happier-dev/database-protocol';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
@@ -1949,7 +1949,7 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
         const savedHealthWatcherPins = watchers.map(watcher => {
             const key = readMachineInstallationPublicKey(watcher.installationPublicKey);
             if (!key) throw new Error('Expected the served watcher installation key');
-            return { machineId: watcher.id, installationId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(key) };
+            return { machineId: watcher.id, installationId, ...installationKeyFingerprintsFixture(key) };
         });
         const { content } = createDeploymentEnvironmentDetailV1({ environment });
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');

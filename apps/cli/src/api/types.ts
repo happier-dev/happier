@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import type { WaitingSessionPlanOfferV1 } from '@happier-dev/protocol/messages/structured/sessionPlanOfferV1';
 import type { NativePendingPresentWriter } from '@happier-dev/agent-session-host/runtimeTurnOperations';
-import { MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { MachineInstallationStoredBindingSchema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { z } from 'zod/mini'
 import type { ExecutionRunMachineActivityV1 } from '@happier-dev/protocol/execution/runs/activityV1';
@@ -429,7 +429,6 @@ export const MachineRegistrationIdentitySchema = lazyZodSchema(() => z.object({
   installationId: z.string().check(z.trim(), z.minLength(1)),
   installationPublicKey: MachineInstallationPublicKeySchema,
   installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
-  installationXWingKeySignature: mini.optional(MachineInstallationXWingKeySignatureV1Schema),
   installationProof: MachineInstallationProofV1Schema,
   replacesMachineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   replacementReason: mini.optional(MachineReplacementReasonSchema),
@@ -470,6 +469,8 @@ type MachineCommon = {
   installationId?: string | null,
   /** Home-published installation key (standard base64); a private content pin decides whether to trust it. */
   installationPublicKey?: string | null,
+  /** Home-published recipient key (base64url), named by the same pin. */
+  installationXWingPublicKey?: string,
   active?: boolean,
   activeAt?: number | null,
   revokedAt?: number | null,

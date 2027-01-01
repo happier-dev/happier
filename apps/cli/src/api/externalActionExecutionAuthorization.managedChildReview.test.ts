@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, machineMetadataKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import axios from 'axios';
 import { randomUUID } from 'node:crypto';
@@ -63,7 +63,7 @@ it.each([
     const metadata = mode === 'e2ee' ? createMachineContentCodec({ encryptionMode: 'e2ee',
         encryptionKey: secret, encryptionVariant: 'legacy' }).encodeStored(MachinePublishedMetadataV1Schema.parse({
         host: 'guest', platform: 'linux', happyCliVersion: '0.3.0', homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier',
-        installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64url'),
+        ...machineMetadataKeysFixture(keyPair.publicKey),
     })) : null;
     const childAction = 'machines.agentIsolation.set';
     const target = { kind: 'machine' as const, machineId: scenario === 'other Machine' ? 'other' : 'guest' };

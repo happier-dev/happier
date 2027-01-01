@@ -1,9 +1,10 @@
+import { createRequesterAccountKeyProofV1 } from '../crypto/accountKeyProofV1.js';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, signInitialAccountMlDsa65Proof } from '../crypto/accountMlDsa65.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { deriveEd25519KeyPair } from '../crypto/ed25519.js';
-import { deriveAccountSigningSeedV2 } from '../crypto/keyDerivation.js';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '../crypto/keyDerivation.js';
 import { createXWingDraft11Recipient } from '../crypto/xWingDraft11.js';
 import { AccountArmedWorkflowGrantV1Schema, AutomationArmingGrantV1Schema } from '../automations/automationApiV3.js';
 import { createMachineInstallationBindingSigningInputV1, verifyMachineInstallationBindingV1 } from '../machines/identity/machineInstallationBindingV1.js';
@@ -97,10 +98,10 @@ async function fixture() {
 }
 
 describe('hosted Restricted Run grant origin', () => {
-    it('requires the current controller installation to authenticate the exact per-arm key before the Account signs', async () => {
+    it('requires a computer that holds the Account’s content root to name the exact per-arm key before the Account signs', async () => {
         const input = await fixture();
         const privateKey = deriveEd25519KeyPair(new Uint8Array(32).fill(17));
-        const replacement = deriveEd25519KeyPair(new Uint8Array(32).fill(18));
+        const contentRoot = deriveAccountContentRootV2(input.recoverySecret);
         const controller = {
             kind: 'teamController' as const, accountId: 'controller-owner', machineId: 'controller',
             installationId: 'controller-installation',
@@ -113,11 +114,10 @@ describe('hosted Restricted Run grant origin', () => {
             capability: 'restrictedEnrollmentAndFirstRun' as const,
             delegate: controller, sealedContentDigest: computeSha256HexDigest(input.sealedContent),
         };
-        const installation = { ...controller, homeId: scope.homeId, installationEd25519Pk: key(privateKey.publicKey) };
-        const issued = await contract.attestTeamControllerArmingKeyV1({ scope, installationSecretKey: privateKey.secretKey });
+        const issued = await contract.attestTeamControllerArmingKeyV1({ scope, installationSecretKey: privateKey.secretKey, contentRoot });
         const sign = { scope: issued.scope, accountMlDsa65Pk: input.accountMlDsa65Pk, recoverySecret: input.recoverySecret, randomBytes };
         expect(await contract.signRestrictedArmingDelegationV1(sign)).toBeNull();
-        const proof = { installation, signature: issued.installationSignature };
+        const proof = issued.accountKeyProof;
         const delegation = await contract.signRestrictedArmingDelegationV1({ ...sign, teamControllerProof: proof });
         if (!delegation) throw new Error('Expected a signed controller delegation');
         const arm = { v: 1 as const, homeId: scope.homeId, automationId: scope.automationId,
@@ -128,16 +128,22 @@ describe('hosted Restricted Run grant origin', () => {
         expect(AutomationArmingGrantV1Schema.safeParse(arm).success).toBe(true);
         const swapped = await contract.attestTeamControllerArmingKeyV1({
             scope: { ...scope, armingGrantId: '00000000-0000-4000-8000-000000000002' },
-            installationSecretKey: privateKey.secretKey,
+            installationSecretKey: privateKey.secretKey, contentRoot,
         });
         expect(swapped.scope.delegate.mlDsa65Pk).not.toBe(issued.scope.delegate.mlDsa65Pk);
         expect(await contract.signRestrictedArmingDelegationV1({ ...sign, scope: swapped.scope, teamControllerProof: proof })).toBeNull();
         expect(await contract.signRestrictedArmingDelegationV1({
             ...sign, scope: { ...issued.scope, resources: [] }, teamControllerProof: proof,
         })).toBeNull();
-        expect(await contract.signRestrictedArmingDelegationV1({
-            ...sign, teamControllerProof: { ...proof, installation: { ...installation, installationEd25519Pk: key(replacement.publicKey) } },
-        })).toBeNull();
+        const older = await contract.attestTeamControllerArmingKeyV1({ scope, installationSecretKey: privateKey.secretKey,
+            contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(18)) });
+        expect(older.scope).toEqual(issued.scope);
+        const underContentKey = createRequesterAccountKeyProofV1({ kind: 'team_controller_arming_key', scope: issued.scope }, { contentKey: contentRoot });
+        for (const teamControllerProof of [older.accountKeyProof, underContentKey]) {
+            expect(await contract.signRestrictedArmingDelegationV1({ ...sign, teamControllerProof })).toBeNull();
+        }
+        expect(contract.TeamControllerArmingKeyAttestationV1Schema.safeParse({ scope: issued.scope,
+            installationSignature: key(new Uint8Array(64)) }).success).toBe(false);
 
         const seed = await contract.readTeamControllerArmingSigningSeedV1({
             delegation, installationId: controller.installationId, installationSecretKey: privateKey.secretKey,
@@ -166,7 +172,7 @@ describe('hosted Restricted Run grant origin', () => {
             seed.fill(0);
         }
         expect(await contract.readTeamControllerArmingSigningSeedV1({
-            delegation, installationId: controller.installationId, installationSecretKey: replacement.secretKey,
+            delegation, installationId: controller.installationId, installationSecretKey: deriveEd25519KeyPair(new Uint8Array(32).fill(18)).secretKey,
         })).toBeNull();
     });
 

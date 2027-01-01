@@ -1665,7 +1665,8 @@ describe('saving an unattended trigger held by Happier', () => {
                 const { signer, installation, facts } = computer;
                 return { ok: true, result: { ok: true, result: call.params.method === 'readAutomationArmingInstallation'
                     ? { installation, ...facts }
-                    : { installation, ...await attestTeamControllerArmingKeyV1({ scope: call.params.params, installationSecretKey: signer.secretKey }) } } };
+                    : { installation, ...await attestTeamControllerArmingKeyV1({ scope: call.params.params, installationSecretKey: signer.secretKey,
+                        contentRoot: deriveAccountContentRootV2(home.recoverySecret) }) } } };
             });
         }, { serverUrl, token: home.credentials.token });
         const showComputer = (controller: typeof controllers[number]) => harness.answer(home.serverId,
@@ -1750,6 +1751,7 @@ describe('saving an unattended trigger held by Happier', () => {
         });
         if (!installation) throw new Error('Expected the installation binding fixture');
         const attested: TeamControllerArmingScopeV1[] = [];
+        let hasAccountKeys = false;
         const socket = installDisconnectedServerSocketBoundary(peer => {
             configureConnectedServerSocketBoundary(peer);
             peer.emitWithAck = vi.fn<typeof peer.emitWithAck>(async (event, packet) => {
@@ -1760,17 +1762,25 @@ describe('saving an unattended trigger held by Happier', () => {
                     return { ok: true, result: { ok: true, result: { installation,
                         signedXWingRecipient: home.signedXWingRecipient, recipientEd25519Pk: home.binding.ed25519Pk } } };
                 }
+                if (!hasAccountKeys) return { ok: true, result: { ok: false, error: { code: 're_link_required', message: 'Pair again' } } };
                 attested.push(request.params);
                 return { ok: true, result: { ok: true, result: { installation,
-                    ...await attestTeamControllerArmingKeyV1({ scope: request.params, installationSecretKey: signer.secretKey }) } } };
+                    ...await attestTeamControllerArmingKeyV1({ scope: request.params, installationSecretKey: signer.secretKey,
+                        contentRoot: deriveAccountContentRootV2(home.recoverySecret) }) } } };
             });
         }, { serverUrl: 'https://hosted-trigger-arm.example', token: home.credentials.token });
         try {
             const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
             const row = await renderScreen(<TriggerPresetCustodyRow testID="custody" target={project} />);
-            const added = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+            const add = () => addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
                 defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
             }) }, project, trigger: schedule });
+            // A computer without the Account's current key can't be chosen until it is paired again.
+            const refused = await add().then(() => null, (error: unknown) => error);
+            expect(resolveWorkflowProblemPresentation(refused).message).toBe(t('errors.ownMachineKeysOutdated'));
+            expect(home.writes).toEqual([]);
+            hasAccountKeys = true;
+            const added = await add();
             expect(home.writes.map(write => write.method)).toEqual(['POST']);
             const grant = home.writes[0]!.input.restrictedArmingGrant as Record<string, unknown> | undefined;
             expect(grant).toMatchObject({ homeId, automationId: added.set.automationId, templateVersion: 1,

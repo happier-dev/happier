@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -297,7 +297,7 @@ function harness(
           }).encodeStored({
             host: 'target', platform: 'linux', happyCliVersion: '0.3.0',
             homeDir: '/fixture', happyHomeDir: '/fixture/.happier',
-            installationPublicKey: encodeBase64(receiverKey.publicKey, 'base64url'),
+            ...machineMetadataKeysFixture(receiverKey.publicKey),
           }) } : {}),
           revokedAt: null,
           replacedByMachineId: null,

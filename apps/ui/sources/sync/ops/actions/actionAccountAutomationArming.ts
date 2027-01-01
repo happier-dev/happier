@@ -28,6 +28,9 @@ import { verifyAccountPqCurrentBinding, type AccountPqCurrentBindingProof } from
 import { deriveAccountSigningSeedV2, deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import type { RequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { createOwnMachineAccountKeysFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import {
     AutomationArmingResourceV1Schema,
@@ -39,7 +42,6 @@ import {
     type RestrictedArmingDelegationScopeV1,
     type RestrictedArmingDelegationV1,
     type TeamControllerArmingInstallationReadRequestV1,
-    type TeamControllerArmingKeyProof,
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { readMachineInstallationBindingPayloadV1, verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -724,7 +726,7 @@ type ExpectedArmingScope = Readonly<{
     scope: ArmedWorkflowRunMaterialScopeV1;
     resources: RestrictedArmingDelegationScopeV1['resources'];
     requesterBinding: AccountPqCurrentBindingProof;
-    installation?: TeamControllerArmingKeyProof['installation'];
+    installation?: Pick<DeviceArm['installation'], 'homeId' | 'accountId' | 'machineId' | 'installationId'>;
 }>;
 
 /** The captured Account client is the sole custodian of the recovery signing key. */
@@ -732,7 +734,7 @@ export async function signScopedAutomationArmingDelegation(
     authority: InstalledAccountSigningAuthority,
     expected: ExpectedArmingScope,
     requested: RestrictedArmingDelegationScopeV1,
-    proof?: TeamControllerArmingKeyProof,
+    proof?: RequesterAccountKeyProofV1,
 ): Promise<RestrictedArmingDelegationV1 | null> {
     const admitted = readInstalledAccountSigningAuthority(authority);
     if (!admitted) return null;
@@ -748,11 +750,10 @@ export async function signScopedAutomationArmingDelegation(
         || createCanonicalJsonSigningInput(scope) !== createCanonicalJsonSigningInput(exactScope)) return null;
 
     if (expected.installation) {
-        if (!sealedContentDigest || proof?.installation.installationEd25519Pk !== expected.installation.installationEd25519Pk
+        if (!sealedContentDigest || !proof
             || delegate.kind !== 'teamController' || expected.installation.homeId !== homeId
             || delegate.accountId !== expected.installation.accountId || delegate.machineId !== expected.installation.machineId
-            || delegate.installationId !== expected.installation.installationId
-            || !verifyControllerArmingKeyProofV1(parsed.data, proof)) return null;
+            || delegate.installationId !== expected.installation.installationId) return null;
     } else if (proof || sealedContentDigest || delegate.kind !== 'home' || delegate.keyId !== scope.armingGrantId) {
         return null;
     }
@@ -771,6 +772,9 @@ export async function signScopedAutomationArmingDelegation(
 
         const delegation = await signRestrictedArmingDelegationV1({ scope: parsed.data, recoverySecret, randomBytes: getRandomBytes,
             accountMlDsa65Pk: binding.binding.mlDsa65Pk, teamControllerProof: proof });
+        if (!delegation && proof && !verifyControllerArmingKeyProofV1(parsed.data, proof, recoverySecret)) {
+            throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
+        }
         return authority.isCurrent() ? delegation : null;
     } finally {
         recoverySecret.fill(0);
@@ -856,6 +860,9 @@ export async function prepareScopedAutomationArmingGrant(
 
         return await prepare({ kind: 'personal-device', installation, controllerAccountMlDsa65Pk, requestAttestation: async scope => {
             const attestation = await invoke({ id: 'tool.systemTasks', method: TEAM_CONTROLLER_ARMING_KEY_METHOD_V1, params: scope });
+            if (attestation?.ok === false && attestation.error.code === PAIRING_CONTENT_RELINK_REQUIRED) {
+                throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
+            }
             return attestation?.ok ? attestation.result : null;
         } });
     }).catch(error => {

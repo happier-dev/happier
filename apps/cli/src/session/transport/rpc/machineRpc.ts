@@ -491,7 +491,6 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
         installationId?: string | null;
         installationPublicKey?: unknown;
         installationXWingPublicKey?: unknown;
-        installationXWingKeySignature?: unknown;
         installationKeySelfBindingV1?: unknown;
         operationProtocolCapabilities?: unknown;
         operationProtocolCapabilitiesRevision?: unknown;
@@ -571,7 +570,6 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
   });
   return { codec, access, accessClass, kind: actualMachineKind, installationId: raw?.installationId,
     installationPublicKey: raw?.installationPublicKey, installationXWingPublicKey: raw?.installationXWingPublicKey,
-    installationXWingKeySignature: raw?.installationXWingKeySignature,
     installationKeySelfBindingV1: raw?.installationKeySelfBindingV1,
     machineRpcAuthorization: requesterHeaders?.ok ? requesterHeaders.machineRpcAuthorization : undefined,
     operationProtocolCapabilities: raw?.operationProtocolCapabilities,

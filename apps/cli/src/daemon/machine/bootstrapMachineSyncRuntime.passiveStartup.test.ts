@@ -1,3 +1,5 @@
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import '@/testkit/async/mockNodeTimers';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
@@ -234,7 +236,9 @@ it('republishes Agent install facts once on the connect edge after a detect sett
 it('publishes the installation key of an upgraded computer before it looks for installed Agents', async () => {
   const root = await mkdtemp(join(tmpdir(), 'bootstrap-installation-key-'));
   const connect = vi.fn<ApiMachineClient['connect']>(() => {});
-  const { publicKey } = await readOrCreateInstallationIdentity();
+  const installation = await readOrCreateInstallationIdentity();
+  const keys = { installationPublicKey: installation.publicKey, installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(
+    Buffer.from(await readInstallationXWingPublicKey(installation), 'base64url')) };
   // The content a 0.2 daemon published: it names no installation key.
   const metadata = { host: 'upgraded', platform: 'linux', happyCliVersion: '0.2.29', homeDir: root, happyHomeDir: root, happyLibDir: root };
   const published: Array<Readonly<{ inventory: boolean; metadata: MachineMetadata }>> = [];
@@ -272,9 +276,10 @@ it('publishes the installation key of an upgraded computer before it looks for i
     const onConnect = connect.mock.calls[0]?.[0]?.onConnect;
     if (!onConnect) throw new Error('Machine connect edge unavailable');
     await onConnect();
-    expect(published.map(({ inventory, metadata: { installationPublicKey, happyCliVersion } }) => ({ inventory, installationPublicKey, happyCliVersion })))
-      .toEqual([{ inventory: false, installationPublicKey: publicKey, happyCliVersion: '0.2.29' },
-        { inventory: true, installationPublicKey: publicKey, happyCliVersion: 'test' }]);
+    expect(published.map(({ inventory, metadata: { installationPublicKey, installationXWingKeyFingerprint, happyCliVersion } }) => ({ inventory,
+      installationPublicKey, installationXWingKeyFingerprint, happyCliVersion })))
+      .toEqual([{ inventory: false, ...keys, happyCliVersion: '0.2.29' },
+        { inventory: true, ...keys, happyCliVersion: 'test' }]);
   } finally {
     if (bootstrap) await retireMachineSyncRuntimeAttempt(bootstrap);
     await rm(root, { recursive: true, force: true });

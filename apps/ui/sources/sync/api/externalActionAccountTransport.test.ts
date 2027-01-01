@@ -1,3 +1,4 @@
+import { computeMachineInstallationKeyFingerprintV1, computeMachineInstallationKeyFingerprintsV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { readRunConnectedServiceSelectionV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -2363,7 +2364,6 @@ describe('captured Account Action response decoding', () => {
         const { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
         const { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } = await import('@happier-dev/protocol/crypto/accountPqEnrollment');
         const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
-        const { computeMachineInstallationKeyFingerprintV1 } = await import('@happier-dev/protocol/machines/identity/installationKeySchemas');
         const { openMachineInstallationDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1');
         const { openEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
         const { computeSessionKeyDigestV1, openSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
@@ -3331,7 +3331,8 @@ describe('captured Account Action response decoding', () => {
             // The Home keeps a moved Session's own record, so the App writes there what this start sent.
             expect(onSecretsSent.mock.calls).toEqual(moves && !otherMoved ? [[sentSecrets]] : []);
             expect(recordedInstallation).toEqual(sessionDataKey && !moves
-                ? { machineId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installedEd.publicKey) }
+                ? { machineId, ...computeMachineInstallationKeyFingerprintsV1({ installationPublicKey: installedEd.publicKey,
+                    installationXWingPublicKey: decodeBase64(installationXWingPublicKey, 'base64url') }) }
                 : undefined);
             if (caller === 'composer, Full access') {
                 expect(reviewedFirstInput).toMatchObject({
@@ -4329,11 +4330,9 @@ describe('captured Account Action response decoding', () => {
         const installationId = daemonIdentity.installationId;
         const installationPrivateKey = decodeBase64(daemonIdentity.privateKey, 'base64url');
         const installationPublicKey = decodeBase64(daemonIdentity.publicKey, 'base64url');
-        const { signMachineInstallationXWingKeyV1 } = await import('@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1');
         const installationXWingPublicKey = await readInstallationXWingPublicKey(daemonIdentity);
         const installationRecipient = { installationId, installationPublicKey: daemonIdentity.publicKey,
-            installationXWingPublicKey, installationXWingKeySignature: signMachineInstallationXWingKeyV1(
-                { installationId, installationXWingPublicKey }, installationPrivateKey), accessClass: 'full' as const };
+            installationXWingPublicKey, accessClass: 'full' as const };
 
         if (guestMode === 'e2ee') {
             const { createFirstAccountPqEnrollmentFromRecoverySecretV1 } = await import('@happier-dev/protocol/crypto/accountPqEnrollment');
@@ -4378,6 +4377,7 @@ describe('captured Account Action response decoding', () => {
                     installationPublicKey: key === 'different'
                         ? encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22)).publicKey, 'base64url')
                         : daemonIdentity.publicKey,
+                    installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(decodeBase64(installationXWingPublicKey, 'base64url')),
                 }),
             })]);
         }
@@ -6054,11 +6054,9 @@ describe('captured Account Action response decoding', () => {
         const installationId = daemonIdentity.installationId;
         const installationPrivateKey = decodeBase64(daemonIdentity.privateKey, 'base64url');
         const installationPublicKey = decodeBase64(daemonIdentity.publicKey, 'base64url');
-        const { signMachineInstallationXWingKeyV1 } = await import('@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1');
         const installationXWingPublicKey = await readInstallationXWingPublicKey(daemonIdentity);
         const installationRecipient = { installationId, installationPublicKey: daemonIdentity.publicKey,
-            installationXWingPublicKey, installationXWingKeySignature: signMachineInstallationXWingKeyV1(
-                { installationId, installationXWingPublicKey }, installationPrivateKey), accessClass: 'full' as const };
+            installationXWingPublicKey, accessClass: 'full' as const };
 
         const { createFirstAccountPqEnrollmentFromRecoverySecretV1 } = await import('@happier-dev/protocol/crypto/accountPqEnrollment');
         const { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } = await import('@happier-dev/protocol/account/encryptionMode');
@@ -6075,7 +6073,8 @@ describe('captured Account Action response decoding', () => {
         storage.setState({ profileScope: captured.accountLifetime.scope });
         storage.getState().applyMachines([createMachineFixture({
             id: machineId, installationId, storageMode: 'e2ee',
-            metadata: createMachineMetadataFixture({ installationPublicKey: daemonIdentity.publicKey }),
+            metadata: createMachineMetadataFixture({ installationPublicKey: daemonIdentity.publicKey,
+                installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(decodeBase64(installationXWingPublicKey, 'base64url')) }),
         })]);
         const actionId = 'review.new_round';
         const root = { ...binding, actionId, requestId: 'guest-encrypted-review' };
@@ -6246,7 +6245,6 @@ describe('captured Account Action response decoding', () => {
         if (!account) throw new Error('Expected the plain Account');
         const { readOrCreateInstallationIdentity } = await import('../../../../cli/src/daemon/identity/store');
         const { readInstallationXWingPublicKey } = await import('../../../../cli/src/daemon/identity/readInstallationXWingPublicKey');
-        const { signMachineInstallationXWingKeyV1 } = await import('@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1');
         const { takeNamedReviewV1 } = await import('@happier-dev/protocol/reviews/reviewRoundBindingV1');
         const { mkdtemp, rm } = await import('node:fs/promises');
         const { tmpdir } = await import('node:os');
@@ -6277,7 +6275,6 @@ describe('captured Account Action response decoding', () => {
                 custodianAccountId: custodian.accountId, admittedMachineRole: 'manage', accountEncryptionMode: 'plain',
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
             installationRecipient: { installationId, installationPublicKey: installed.publicKey, installationXWingPublicKey,
-                installationXWingKeySignature: signMachineInstallationXWingKeyV1({ installationId, installationXWingPublicKey }, installationPrivateKey),
                 accessClass: 'full' },
             } };
         } });

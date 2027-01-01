@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationKeyFingerprintsFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
 import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { DEFAULT_ACTIONS_SETTINGS_V1 } from '../../account/settings/accountSettings.js';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '../../providers/connections/connectionRowsV1.js';
@@ -27,7 +27,6 @@ import { deriveSessionCreationTagV1, SessionCreationKeyV1Schema } from './sessio
 import { WorkspaceSyncSourceWriterTargetRoutingV1Schema } from '../../rpc/socket.js';
 import { WorkspaceSyncCommittedCopyTargetV1Schema } from '../control/handoff/workspaceSyncCommittedCopyV1.js';
 import { computeWorkspaceSyncPolicyDigest } from '../control/handoff/workspaceSyncSchemas.js';
-import { computeMachineInstallationKeyFingerprintV1 } from '../../machines/identity/installationKeySchemas.js';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '../../crypto/xWingDraft11.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '../metadata/sessionMetadataEnvelopesV1.js';
@@ -80,7 +79,7 @@ describe('requester bootstrap installation confidentiality', () => {
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
     });
     const executorKeyPin = { machineId: 'machine',
-      installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installed.publicKey) };
+      ...installationKeyFingerprintsFixture(installed.publicKey) };
     const seal = (root: typeof authorization, keys = installed, pin: typeof executorKeyPin | null = executorKeyPin) =>
       bootstrap.sealExternalActionApiTokenInvocationV1({ authorization: root, executorKeyPin: pin, ...installationRecipientFixture(keys),
         invocationSecret: secret, sessionDataKey, randomBytes: tweetnacl.randomBytes });
@@ -1187,7 +1186,7 @@ describe('requester bootstrap installation confidentiality', () => {
     if (typeof seal !== 'function' || typeof open !== 'function') throw new Error('Missing private handoff carrier');
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
     const recipient = installationRecipientFixture(installation);
-    const executorKeyPin = { machineId: 'machine', installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) };
+    const executorKeyPin = { machineId: 'machine', ...installationKeyFingerprintsFixture(installation.publicKey) };
     const randomBytes = vi.fn(tweetnacl.randomBytes);
     expect(() => seal({ request: handoff, installationId: 'installation', ...recipient, executorKeyPin, randomBytes,
       installationXWing: installationRecipientFixture(tweetnacl.sign.keyPair()).installationXWing }))
@@ -1228,7 +1227,7 @@ describe('requester bootstrap installation confidentiality', () => {
     // A schedule's own Workflow travels inside the same box, never beside it.
     const withWorkflow = { ...scoped, armedWorkflow: 'sealed-workflow' };
     const recipient = installationRecipientFixture(installation);
-    const executorKeyPin = { machineId: 'machine', installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) };
+    const executorKeyPin = { machineId: 'machine', ...installationKeyFingerprintsFixture(installation.publicKey) };
     const randomBytes = vi.fn(tweetnacl.randomBytes);
     for (const request of [scoped, withWorkflow]) {
       expect(() => bootstrap.sealSessionRequesterBootstrapRpcRequestV1({ request, installationId: 'installation',
@@ -1624,10 +1623,11 @@ describe('requester bootstrap installation confidentiality', () => {
       bootstrap.sealSessionRequesterBootstrapRpcRequestV1({ request: boundRequest, installationId: 'installation',
         ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes, executorKeyPin });
     const pin = (key: Uint8Array | null) => bootstrap.readExecutorKeyPinFromMachineContentV1({ machineId: 'machine', contentMode: 'e2ee',
-      installationPublicKey: key && Buffer.from(key).toString('base64url') });
+      installationPublicKey: key && Buffer.from(key).toString('base64url'),
+      installationXWingKeyFingerprint: installationKeyFingerprintsFixture(installation.publicKey).installationXWingKeyFingerprint });
     expect(() => seal(pin(tweetnacl.sign.keyPair().publicKey))).toThrow(expect.objectContaining({ errorCode: 'installation_key_mismatch' }));
-    expect(() => seal({ ...pin(installation.publicKey)!, installationXWingPublicKey:
-      installationRecipientAnswerFixture(tweetnacl.sign.keyPair()).installationXWingPublicKey })).toThrow(
+    expect(() => seal({ ...pin(installation.publicKey)!, installationXWingKeyFingerprint:
+      installationKeyFingerprintsFixture(tweetnacl.sign.keyPair().publicKey).installationXWingKeyFingerprint })).toThrow(
       expect.objectContaining({ errorCode: 'installation_key_mismatch' }));
     expect(() => seal(pin(null))).toThrow(expect.objectContaining({ errorCode: 'installation_key_unbound' }));
     for (const sealed of [seal(pin(installation.publicKey)), seal()]) {

@@ -311,12 +311,10 @@ export async function exerciseManagedCreatorDelete() {
 export async function exerciseManagedCreatorControllerProjection() {
     const { homeId, creator, custodian, controller, launch, row } = await createCreatorFixture();
     const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
-    const { installationPublicKey, installationXWingPublicKey, installationXWingKeySignature } =
-        installationRecipientAnswerFixture(keys, controller.installationId);
+    const { installationPublicKey, installationXWingPublicKey } = installationRecipientAnswerFixture(keys, controller.installationId);
     await db.machine.update({ where: { id: controller.id }, data: {
         installationPublicKey: Buffer.from(installationPublicKey, 'base64url'),
         installationXWingPublicKey: Buffer.from(installationXWingPublicKey, 'base64url'),
-        installationXWingKeySignature: Buffer.from(installationXWingKeySignature!, 'base64url'),
     } });
     const credentials = [{ purpose: { consumer: launch.provider, purpose: 'native' },
         account: { service: { pluginId: launch.provider.pluginId, localId: 'native-account' }, accountId: 'private-company-connection' } }];
@@ -325,7 +323,7 @@ export async function exerciseManagedCreatorControllerProjection() {
     const input = { homeId, managedId: row.id };
     const visible = unwrapManagedMachineReadV1(await getManagedMachine({ actorAccountId: creator.id, input }));
     expect(visible.controllerAccess).toEqual({ installationPublicKey, custodian: { accountId: custodian.id },
-        recipient: { installationXWingPublicKey, installationXWingKeySignature } });
+        recipient: { installationXWingPublicKey } });
     expect(visible).not.toHaveProperty('launch.credentials');
     expect(visible).not.toHaveProperty('bootstrapCredentialRef');
     const listed = (await listManagedMachines({ actorAccountId: creator.id, input: { homeId } })).machines.map(unwrapManagedMachineReadV1).find(machine => machine.id === row.id);

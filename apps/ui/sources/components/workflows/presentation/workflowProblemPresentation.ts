@@ -5,6 +5,7 @@ import {
     WORKFLOW_ENCRYPTED_REMOTE_SESSION_REQUIRES_OWN_LEAD_V1,
 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { formatBrowserDisplayUrl } from '@/sync/domains/browser/shell/address';
@@ -745,6 +746,10 @@ function resolveWorkflowProblemCopy(
     if (error instanceof WorkflowActionError && error.rawCode === 'access_denied'
         && error.failureCause?.phase === 'machine.access') {
         return present(code, { ...workflowProblemShape('access_denied'), messageKey: 'session.machineNoLongerAvailable' });
+    }
+    if (error instanceof WorkflowActionError && error.failureCause?.errorCode === PAIRING_CONTENT_RELINK_REQUIRED) {
+        const reason = resolveRequesterAccountMaterialCauseCopy(PAIRING_CONTENT_RELINK_REQUIRED, error.failureCause);
+        if (reason) return { ...present(code, { ...GENERIC_SHAPE, repair: 'none' }), message: reason };
     }
     if ((code === 'access_denied' || code === 'admission_unavailable') && error instanceof WorkflowActionError) {
         const reason = resolveRequesterAccountMaterialCauseCopy(code, error.failureCause);

@@ -118,7 +118,7 @@ async function readVerifiedManagedFiniteWakeCustodyInTx(tx: Tx, input: Readonly<
     if (controller.kind !== 'admitted' || controller.installationId !== controllerBinding.installationId
         || controller.custodianAccountId !== row.custodianAccountId) return null;
     const installed = await tx.machine.findUnique({ where: { id: controllerBinding.machineId }, select: {
-        installationId: true, installationPublicKey: true, installationXWingPublicKey: true, installationXWingKeySignature: true,
+        installationId: true, installationPublicKey: true, installationXWingPublicKey: true,
         accessClass: true, account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT },
     } });
     if (installed?.installationId !== controllerBinding.installationId || !installed.installationPublicKey) return null;
@@ -135,7 +135,6 @@ async function readVerifiedManagedFiniteWakeCustodyInTx(tx: Tx, input: Readonly<
     // Enrollment may place another person's guest on this managed resource.
     // Guest disclosure covers its custodian once; only a new recipient needs another Ask.
     return { target, installationPublicKey: publicKey.data, installationXWingPublicKey: recipient.installationXWingPublicKey,
-        ...(recipient.installationXWingKeySignature ? { installationXWingKeySignature: recipient.installationXWingKeySignature } : {}),
         ...(requesterAccountRefusal ? { requesterAccountRefusal } : {}),
         ...(needsRequesterCustody && controller.custodianAccountId !== binding.custodianAccountId
             ? { requesterCredentialDisclosure: { accountId: controller.custodianAccountId,

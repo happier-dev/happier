@@ -1,4 +1,5 @@
-import { installationRecipientFixture, installationXWingFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
+import { installationKeyFingerprintsFixture, installationRecipientFixture, installationXWingFixture, machineMetadataKeysFixture,
+  machineRowKeysFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '../../crypto/base64.js';
@@ -9,7 +10,6 @@ import { DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTIO
 import { parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { parseActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '../../deployments/healthCheckV1.js';
-import { computeMachineInstallationKeyFingerprintV1 } from '../../machines/identity/installationKeySchemas.js';
 import { readOwnMachineExecutorKeyPinV1, readOwnMachineRecipientV1, sealMachineInstallationKeySelfBindingV1,
   signMachineInstallationBindingV1 } from '../../machines/identity/machineInstallationBindingV1.js';
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '../../auth/accountRecoveryRotation.js';
@@ -29,6 +29,8 @@ import {
 
 const collector = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
 const substitute = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+/** The right signing key beside the X-Wing key of another computer. */
+const withOtherXWingKey = { ...installationRecipientFixture(collector), installationXWing: installationRecipientFixture(substitute).installationXWing };
 const material = {
   type: 'dataKey' as const,
   machineKey: new Uint8Array(32).fill(7),
@@ -73,8 +75,7 @@ const pinned = (publicKey: Uint8Array, machineId = 'collector') =>
     environmentId,
     collector: {
       machineId,
-      installationKeyFingerprint:
-        computeMachineInstallationKeyFingerprintV1(publicKey),
+      ...installationKeyFingerprintsFixture(publicKey),
     },
   }));
 function refusal(run: () => unknown) {
@@ -307,7 +308,7 @@ describe('Environment-pinned saved check watcher at the codec sealing owner', ()
       watcher: {
         machineId: 'watcher',
         installationId: 'watcher-installation',
-        installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(collector.publicKey),
+        ...installationKeyFingerprintsFixture(collector.publicKey),
       },
     };
     const seal = (keys: typeof collector, savedHealthWatcherPin?: typeof pin) =>
@@ -318,6 +319,12 @@ describe('Environment-pinned saved check watcher at the codec sealing owner', ()
       effectAttempted: false, details: { environmentIds: [environmentId], recovery: 'retry' } });
     expect(refusal(() => seal(substitute, pin))).toMatchObject({ errorCode: 'installation_key_mismatch',
       effectAttempted: false });
+    expect(refusal(() => sealManagedControllerActionCodecV1({ authorization, material, savedHealthWatcherPin: pin,
+      ...withOtherXWingKey, randomBytes: tweetnacl.randomBytes }))).toMatchObject({ errorCode: 'installation_key_mismatch', effectAttempted: false });
+    const { installationXWingKeyFingerprint: _second, ...signingKeyOnly } = pin.watcher;
+    expect(refusal(() => sealManagedControllerActionCodecV1({ authorization, material, savedHealthWatcherPin: { ...pin, watcher: signingKeyOnly },
+      ...installationRecipientFixture(collector), randomBytes: tweetnacl.randomBytes })))
+      .toMatchObject({ errorCode: 'installation_key_unbound', effectAttempted: false, details: { recovery: 'retry' } });
     expect(refusal(() => seal(collector, { ...pin, watcher: { ...pin.watcher, installationId: 'old-installation' } })))
       .toMatchObject({ errorCode: 'installation_key_mismatch', effectAttempted: false });
 
@@ -337,8 +344,7 @@ function operationRoot(accountEncryptionMode: 'plain' | 'e2ee') {
     requesterOperationRead: true,
   } });
 }
-const executorPin = (publicKey: Uint8Array, machineId = 'executor') => ({ machineId,
-  installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(publicKey) });
+const executorPin = (publicKey: Uint8Array, machineId = 'executor') => ({ machineId, ...installationKeyFingerprintsFixture(publicKey) });
 
 describe('executor key read from E2EE Machine content at the codec sealing owner', () => {
   it('seals an operation read to the key the executor published in its own content', () => {
@@ -370,12 +376,14 @@ describe('executor key read from E2EE Machine content at the codec sealing owner
 });
 
 describe('executor pin from opened Machine content', () => {
-  it('pins only E2EE content and reports E2EE content without a key as unbound', () => {
-    const key = Buffer.from(collector.publicKey).toString('base64url');
-    expect(readExecutorKeyPinFromMachineContentV1({ machineId: 'executor', contentMode: 'e2ee', installationPublicKey: key }))
+  it('pins only E2EE content and reports E2EE content that lacks one of the two keys as unbound', () => {
+    const keys = machineMetadataKeysFixture(collector.publicKey);
+    expect(readExecutorKeyPinFromMachineContentV1({ machineId: 'executor', contentMode: 'e2ee', ...keys }))
       .toEqual(executorPin(collector.publicKey));
-    expect(readExecutorKeyPinFromMachineContentV1({ machineId: 'executor', contentMode: 'e2ee' })).toBeNull();
-    expect(readExecutorKeyPinFromMachineContentV1({ machineId: 'executor', contentMode: 'plain', installationPublicKey: key })).toBeUndefined();
+    for (const missing of ['installationPublicKey', 'installationXWingKeyFingerprint'] as const) {
+      expect(readExecutorKeyPinFromMachineContentV1({ machineId: 'executor', contentMode: 'e2ee', ...keys, [missing]: undefined })).toBeNull();
+    }
+    expect(readExecutorKeyPinFromMachineContentV1({ machineId: 'executor', contentMode: 'plain', ...keys })).toBeUndefined();
   });
 });
 
@@ -409,98 +417,67 @@ describe('every installation seal of an E2EE Account checks the executor key its
 
   describe('and the X-Wing key the box is made for', () => {
     const named = installationRecipientFixture(collector);
-    const foreign = installationRecipientFixture(substitute);
     const pin = executorPin(collector.publicKey);
-    const own = { ...pin, installationXWingPublicKey: encodeBase64(named.installationXWing.publicKey, 'base64url') };
     const sealTo = (recipient: InstallationRecipientV1 & { authorization?: ReturnType<typeof credentialRoot> }, executorKeyPin?: InstallationKeyPinV1) =>
       sealExternalActionRequesterAccountContextV1({ authorization: credentialRoot('e2ee'), credentials: { token: 'requester-token' },
         accountProofKeys: { contentRoot: new Uint8Array(32).fill(5) }, purpose: { kind: 'external_action' },
         randomBytes: tweetnacl.randomBytes, ...recipient, ...(executorKeyPin ? { executorKeyPin } : {}) });
-    const swapped = { ...named, installationXWing: foreign.installationXWing };
 
-    it.each([
-      ['with the signature made for the right key', swapped, pin, 'installation_key_mismatch'],
-      ['with a signature by another computer', { ...swapped, installationXWingKeySignature: foreign.installationXWingKeySignature }, pin, 'installation_key_mismatch'],
-      ['without a signature', { ...swapped, installationXWingKeySignature: undefined }, pin, 'installation_key_unbound'],
-      ['for an own computer', swapped, own, 'installation_key_mismatch'],
-    ])('refuses another key %s', (_name, recipient, executorKeyPin, errorCode) => {
-      expect(refusal(() => sealTo(recipient, executorKeyPin))).toMatchObject({ errorCode, effectAttempted: false,
+    it('refuses another X-Wing key beside the right signing key', () => {
+      expect(refusal(() => sealTo(withOtherXWingKey, pin))).toMatchObject({ errorCode: 'installation_key_mismatch', effectAttempted: false,
         details: { machineId: 'executor', recovery: 'restart_daemon' } });
     });
 
-    describe('when the Home invents the Account that signs its own key', () => {
+    it('refuses an Account-signed answer whose X-Wing key is not the pinned one', async () => {
       const encoded = (bytes: Uint8Array) => encodeBase64(bytes, 'base64url');
-      const installationPublicKey = Buffer.from(collector.publicKey).toString('base64');
-      const contentRoot = new Uint8Array(32).fill(5);
-      const homeIdentity = 'srv_home';
-      /** What such a Home answers: the computer's real Ed25519 key, its own X-Wing key, and an Account it made that signs both. */
-      const answered = async (authorization: ReturnType<typeof credentialRoot>) => {
-        const { serverIdentityId: homeId, custodianAccountId: accountId, machineId, installationId } = authorization.binding;
-        const recoverySecret = new Uint8Array(32).fill(99);
-        const seed = deriveAccountSigningSeedV2(recoverySecret);
-        const digest = (fill: number) => encoded(new Uint8Array(32).fill(fill));
-        const mlDsa65Pk = encoded(await deriveAccountMlDsa65PublicKey(seed));
-        const account = { v: 2 as const, homeId, accountId, ed25519Pk: digest(2), mlDsa65Pk,
-          xWingDraft11Pk: encoded(await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(recoverySecret))),
-          previousBindingDigest: digest(6), historyDigest: digest(7), expectedPasswordRevision: null, passwordEnvelopeDigest: null };
-        const keys = { installationPublicKey: encoded(collector.publicKey), installationXWingPublicKey: encoded(foreign.installationXWing.publicKey) };
-        const answer = ExternalActionExecutionAuthorizationV1Schema.parse({ ...authorization, installationRecipient: { installationId, ...keys, accessClass: 'full',
-          installationBinding: await signMachineInstallationBindingV1({ recoverySecret, accountMlDsa65Pk: mlDsa65Pk, randomBytes: tweetnacl.randomBytes,
-            payload: { v: 1, homeId, accountId, machineId, installationId,
-              installationEd25519Pk: keys.installationPublicKey, installationXWingPk: keys.installationXWingPublicKey } }),
-          custodianRecipient: { recipientEd25519Pk: account.ed25519Pk, signedXWingRecipient: { binding: account,
-            possessionSignature: encoded(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(account), seed, tweetnacl.randomBytes)) } } } });
-        const recipient = await readAuthorizationRecipientV1(answer);
-        // The invented Account's signature is valid, so nothing before the pin refuses it.
-        if (!recipient) throw new Error('Expected a recipient whose invented Account signature verifies');
-        return { ...recipient, authorization };
-      };
-
-      it.each([
-        ['the content it opened', readExecutorKeyPinFromMachineContentV1({ machineId: 'executor', contentMode: 'e2ee',
-          installationPublicKey: encoded(collector.publicKey) })],
-        ['its own binding from before that named the X-Wing key', readOwnMachineExecutorKeyPinV1({ homeId: homeIdentity, accountId: 'reader', contentRoot,
-          machine: { id: 'executor', installationId: 'installation', installationPublicKey,
-            installationXWingPublicKey: encoded(foreign.installationXWing.publicKey),
-            installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot, randomBytes: tweetnacl.randomBytes,
-              target: { homeId: homeIdentity, accountId: 'reader', machineId: 'executor', installationId: 'installation',
-                installationPublicKey: collector.publicKey } }) } })],
-      ])('sends no sign-in when the sender knows the computer from %s', async (_name, executorKeyPin) => {
-        expect(executorKeyPin).toEqual(pin);
-        const recipient = await answered(credentialRoot('e2ee', homeIdentity));
-        expect(refusal(() => sealTo(recipient, executorKeyPin!))).toMatchObject({ errorCode: 'installation_key_unbound', effectAttempted: false,
-          details: { machineId: 'executor', recovery: 'restart_daemon' } });
-      });
-
-      it('sends no Environment read when the Environment names the computer', async () => {
-        const recipient = await answered(telemetryRoot('e2ee', homeIdentity));
-        expect(refusal(() => sealManagedControllerActionCodecV1({ ...recipient, material, collectorKeyPins: pinned(collector.publicKey),
-          randomBytes: tweetnacl.randomBytes }))).toMatchObject({ errorCode: 'installation_key_unbound', effectAttempted: false });
-      });
+      const authorization = credentialRoot('e2ee', 'srv_home');
+      const { serverIdentityId: homeId, custodianAccountId: accountId, machineId, installationId } = authorization.binding;
+      const recoverySecret = new Uint8Array(32).fill(99);
+      const seed = deriveAccountSigningSeedV2(recoverySecret);
+      const digest = (fill: number) => encoded(new Uint8Array(32).fill(fill));
+      const mlDsa65Pk = encoded(await deriveAccountMlDsa65PublicKey(seed));
+      const account = { v: 2 as const, homeId, accountId, ed25519Pk: digest(2), mlDsa65Pk,
+        xWingDraft11Pk: encoded(await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(recoverySecret))),
+        previousBindingDigest: digest(6), historyDigest: digest(7), expectedPasswordRevision: null, passwordEnvelopeDigest: null };
+      const keys = { installationPublicKey: encoded(collector.publicKey), installationXWingPublicKey: encoded(withOtherXWingKey.installationXWing.publicKey) };
+      const answer = ExternalActionExecutionAuthorizationV1Schema.parse({ ...authorization, installationRecipient: { installationId, ...keys, accessClass: 'full',
+        installationBinding: await signMachineInstallationBindingV1({ recoverySecret, accountMlDsa65Pk: mlDsa65Pk, randomBytes: tweetnacl.randomBytes,
+          payload: { v: 1, homeId, accountId, machineId, installationId,
+            installationEd25519Pk: keys.installationPublicKey, installationXWingPk: keys.installationXWingPublicKey } }),
+        custodianRecipient: { recipientEd25519Pk: account.ed25519Pk, signedXWingRecipient: { binding: account,
+          possessionSignature: encoded(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(account), seed, tweetnacl.randomBytes)) } } } });
+      const recipient = await readAuthorizationRecipientV1(answer);
+      // The answer's own signatures hold, so only the pin can tell the keys apart.
+      if (!recipient) throw new Error('Expected a recipient whose Account signature verifies');
+      expect(refusal(() => sealTo({ ...recipient, authorization }, pin))).toMatchObject({ errorCode: 'installation_key_mismatch', effectAttempted: false,
+        details: { machineId: 'executor', recovery: 'restart_daemon' } });
     });
 
-    it("needs no signature for the person's own hosted Restricted computer, whose binding names both keys", () => {
-      const contentRoot = new Uint8Array(32).fill(5);
-      const row = { id: 'executor', installationId: 'installation', installationPublicKey: Buffer.from(collector.publicKey).toString('base64'),
-        installationXWingPublicKey: own.installationXWingPublicKey, installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
-          contentRoot, randomBytes: tweetnacl.randomBytes, restricted: true, target: { homeId: 'home', accountId: 'reader', machineId: 'executor',
-            installationId: 'installation', installationPublicKey: collector.publicKey, installationXWingPublicKey: named.installationXWing.publicKey } }) };
-      const recipient = readOwnMachineRecipientV1({ homeId: 'home', accountId: 'reader', contentRoot, machine: row });
-      const executorKeyPin = { ...pin, installationXWingPublicKey: recipient!.installationXWingPublicKey };
-      const authorization = operationRoot('e2ee');
-      const send = (keys: InstallationRecipientV1) => sealManagedControllerActionCodecV1({ authorization, material, executorKeyPin,
-        ...keys, installationXWingKeySignature: undefined, randomBytes: tweetnacl.randomBytes });
-      expect(openManagedControllerActionCodecV1({ authorization: send(named), machineId: 'executor', installationId: 'installation',
-        serverIdentityId: 'home', installationXWing: installationXWingFixture(collector.secretKey) })).toEqual(material);
-      expect(refusal(() => send(swapped))).toMatchObject({ errorCode: 'installation_key_mismatch', effectAttempted: false });
+    it('refuses an Environment read for another X-Wing key, or from an Environment that names only the signing key', () => {
+      const read = (recipient: InstallationRecipientV1, collectorKeyPins: Parameters<typeof sealManagedControllerActionCodecV1>[0]['collectorKeyPins']) =>
+        refusal(() => sealManagedControllerActionCodecV1({ authorization: telemetryRoot('e2ee'), material, ...recipient, collectorKeyPins,
+          randomBytes: tweetnacl.randomBytes }));
+      expect(read(withOtherXWingKey, pinned(collector.publicKey))).toMatchObject({ errorCode: 'installation_key_mismatch', effectAttempted: false });
+      expect(read(named, pinned(collector.publicKey).map(({ environmentId, collector: { installationXWingKeyFingerprint: _second, ...signingKeyOnly } }) =>
+        ({ environmentId, collector: signingKeyOnly })))).toMatchObject({ errorCode: 'installation_key_unbound', effectAttempted: false });
     });
 
-    it('needs no signature for the key this Account wrote down for its own computer', () => {
-      expect(open(sealTo({ ...named, installationXWingKeySignature: undefined }, own))).toMatchObject({ token: 'requester-token' });
+    it.each([undefined, true] as const)("takes both keys of the person's own computer from the binding their Account sealed (Restricted: %s)", restricted => {
+      const own = { homeId: 'home', accountId: 'reader', contentRoot: new Uint8Array(32).fill(5) };
+      const row = { id: 'executor', installationId: 'installation', ...machineRowKeysFixture(collector),
+        installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot: own.contentRoot, randomBytes: tweetnacl.randomBytes, restricted,
+          target: { homeId: own.homeId, accountId: own.accountId, machineId: 'executor', installationId: 'installation',
+            installationPublicKey: collector.publicKey, installationXWingPublicKey: named.installationXWing.publicKey } }) };
+      expect(readOwnMachineRecipientV1({ ...own, machine: row })).toMatchObject({ machineId: 'executor',
+        installationXWingPublicKey: row.installationXWingPublicKey });
+      expect(readOwnMachineExecutorKeyPinV1({ ...own, machine: row })).toEqual(restricted ? null : pin);
+      const other = { ...own, machine: { ...row, installationXWingPublicKey: encodeBase64(withOtherXWingKey.installationXWing.publicKey, 'base64url') } };
+      expect(readOwnMachineRecipientV1(other)).toBeNull();
+      expect(readOwnMachineExecutorKeyPinV1(other)).toBeNull();
     });
 
     it('keeps the delivered keys when the sender knows none', () => {
-      expect(open(sealTo({ ...named, installationXWingKeySignature: undefined }))).toMatchObject({ token: 'requester-token' });
+      expect(open(sealTo(named))).toMatchObject({ token: 'requester-token' });
     });
   });
 

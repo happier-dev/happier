@@ -1584,6 +1584,7 @@ function createSessionOwnerMetadataV1Schema() {
     scopedInstallation: z.optional(z.strictObject({
       machineId: BoundedIdentifierSchema,
       installationKeyFingerprint: BoundedIdentifierSchema,
+      installationXWingKeyFingerprint: z.optional(BoundedIdentifierSchema),
     })),
     workspace: z.optional(SessionOwnerWorkspaceV1Schema),
     nativeSession: z.optional(SessionOwnerNativeSessionV1Schema),

@@ -2,6 +2,8 @@ import type { Server, Socket } from 'socket.io';
 import { TEAM_CONTROLLER_ARMING_INSTALLATION_READ_METHOD_V1, TEAM_CONTROLLER_ARMING_KEY_METHOD_V1,
     TeamControllerArmingInstallationReadRequestV1Schema, TeamControllerArmingKeyAttestationV1Schema,
     TeamControllerArmingKeyCapabilityRequestV1Schema } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { parseCapabilitiesInvokeResponse } from '@happier-dev/protocol/capabilities/invokeResponse';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { ManagedInstallationCapabilityRequestV1Schema, readManagedInstallationPurposeV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -68,8 +70,10 @@ async function forwardTeamControllerArmingKey(input: InstallationCapabilityForwa
         },
     });
     if (!forwarded.ok) return forwarded;
-    const answer = forwarded.result;
-    if (!answer || typeof answer !== 'object' || !('ok' in answer) || answer.ok !== true || !('result' in answer)) return refused;
+    const answer = parseCapabilitiesInvokeResponse(forwarded.result);
+    // The person's own computer lacks the Account's current key; the App tells them to pair it again.
+    if (answer?.ok === false && answer.error.code === PAIRING_CONTENT_RELINK_REQUIRED) return { ...forwarded, result: answer };
+    if (!answer?.ok) return refused;
     const attestation = TeamControllerArmingKeyAttestationV1Schema.safeParse(answer.result);
     if (!attestation.success || attestation.data.scope.delegate.kind !== 'teamController') return refused;
     const { mlDsa65Pk: _publicKey, ...selector } = attestation.data.scope.delegate;

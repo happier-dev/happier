@@ -3073,7 +3073,7 @@ it('keeps the generic refusal and admits an Agent Session origin for a requester
   const destinationKey = destinationSigning.publicKey;
   const destination = { ...source, id: machineId, accountId: storage.otherAccount.id, account: storage.otherAccount,
     installationId: 'owner-installation', accessClass: 'full',
-    installationBinding: null, installationXWingKeySignature: null,
+    installationBinding: null,
     installationPublicKey: destinationKey,
     installationXWingPublicKey: installationXWingPublicKeyFixture(destinationKey),
     operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({

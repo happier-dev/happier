@@ -366,48 +366,37 @@ root passes through the existing admission boundary.
 
 Home delivers the executor's installation keys with the admission, in one
 answer for every kind of request (`installationRecipient`). Before
-sealing, the sealing owner compares the Ed25519 key with the expected fingerprint.
-It uses `installation_key_mismatch` and `installation_key_unbound` for pin
-failures.
+sealing, the sealing owner compares both keys, Ed25519 and X-Wing, with the
+fingerprints in the pin (`InstallationKeyPinV1`). Another key of either kind is
+refused with `installation_key_mismatch`. A computer whose record names only one
+key or none is refused with `installation_key_unbound`.
 
 **One format.** Actions, requester Session starts, Handoffs, Workflow triggers,
 kept schedules, and Workspace Sync requests sent between computers seal their
 installation packets to the recipient computer's X-Wing key. They share the
-installation key check and box opener. The pin names the Ed25519 key, so the
-X-Wing key beside it needs its own proof (`assertXWingKeyNamedV1`):
+installation key check and box opener. A pin comes from one of these records:
 
-- A pin from the Account's own binding names both keys. Another X-Wing key is
-  refused.
-- For every other pin the computer signs its X-Wing key with its Ed25519 key,
-  under a purpose of its own (`signMachineInstallationXWingKeyV1`). It sends the
-  signature at each registration, Home stores it beside the keys and hands it out
-  with them, and the sender checks it against the pinned Ed25519 key. Home hands
-  it only to somebody who may send that computer work: beside a request it
-  admitted, or in the read of that one computer by its id. A list has neither.
+- the Account's own binding for its own computer;
+- the computer's encrypted content, where its daemon writes its Ed25519 key and
+  the fingerprint of its X-Wing key at every start;
+- an Environment's private content or its runtime Link, for a collector or a
+  health watcher;
+- a Session's encrypted owner metadata.
+
+Home hands out the X-Wing key only to somebody who may send that computer work:
+beside a request it admitted, or in the read of that one computer by its id. A
+list leaves it out.
 
 Workspace Sync sends work only after the recipient key passes this check. A
 refusal tells the person how to recover and sends no sync request. The request
 carries one random symmetric reply key because the X-Wing box already delivers
 it privately, and only that call's replies need it.
 
-A Full computer sends that signature at every daemon start. A Restricted
-computer sends it once, when it enrolls. For a hosted one Home made the row
-before the computer existed, so the confirmation of that enrollment stores it,
-after checking it against both keys in the confirmed binding
-(`confirmHostedRestrictedEnrollmentInTx` and its route). A Restricted computer
-enrolled without it cannot add it later and has to be made again.
-
 Without a pin the sender uses the delivered keys, as described at the end of
 this section. Where the answer carries the custodian Account's signed
-installation binding, that signature must match the keys. It never replaces a
-missing computer signature behind a pin: Home names that Account in the same
-answer and could have invented it. A Machine that has not registered an X-Wing
-key yet gets no sealed request; it registers one at its daemon's next start.
-
-Limit: the pin and that signature are Ed25519. Recorded traffic stays closed to
-a later quantum computer. Somebody who can forge an Ed25519 signature while the
-request is sent, and controls the Home, is not stopped by it. NIST deprecated
-Ed25519 on 30 December 2026, so don't rely on that needing a quantum computer.
+installation binding, that signature must match both keys. A Machine that has
+not registered an X-Wing key yet gets no sealed request; it registers one at its
+daemon's next start.
 
 For the Account's own Machine, requester sign-ins, managed codecs, finite wakes,
 prepared Session starts and workspace steps take the pin from `installationKeySelfBindingV1`, which the
@@ -429,25 +418,25 @@ limit: before an Account has the new keys, the device takes the Home's word for
 that.
 
 Where the pin still reads the Machine's E2EE content, it detects a Home
-that changes only the delivered key, since Home cannot write content under
+that changes only a delivered key, since Home cannot write content under
 the existing Machine data key. Under the accepted 2026-09-23 residual (in
 "Machine metadata + daemon state"), a Home can replace an OTHER-wrapped data
 key and the metadata together. A reader that can open the substituted
-envelope can then read the substituted installation key.
+envelope can then read the substituted installation keys.
 
 - **Environment collector reads.** When the telemetry writer installs or moves
   the collector, it pins `telemetryCollector` (the collector Machine id and a
-  domain-separated SHA-256 fingerprint of the installation key the collector
-  publishes in its own E2EE Machine metadata) in the Environment's private
-  content. A collector whose E2EE content publishes no key refuses setup with
+  domain-separated SHA-256 fingerprints of the two installation keys the collector
+  names in its own E2EE Machine metadata) in the Environment's private
+  content. A collector whose E2EE content doesn't name both keys refuses setup with
   `installation_key_unbound`. Plain collector content falls back to the Machine
-  row key. Turning telemetry off removes the
+  row keys. Turning telemetry off removes the
   pin. An E2EE reader opens each admitted Environment's content with its own
   Artifact opener. A missing pin refuses with recovery `telemetry_setup`: run
   telemetry setup again, which writes the pin.
 - **Environment saved health reads.** When a manager saves a check in the app,
-  the app pins the check's watcher Machine, installation and installation-key
-  fingerprint in the Environment's private content. An encrypted reader opens
+  the app pins the check's watcher Machine, installation and the fingerprints of
+  its two installation keys in the Environment's private content. An encrypted reader opens
   that content and checks the pin before sealing the invocation. A missing or
   mismatched pin leaves the result unavailable. The manager can save the check
   again or retry a failed pin write. The watcher returns the admitted checks'
@@ -459,13 +448,13 @@ envelope can then read the substituted installation key.
   owner's share record decides every other call (see "Owner authorization for a
   shared Machine").
 - **Every installation seal (executor pin).** The daemon publishes its own
-  installation public key in its E2EE Machine metadata on every metadata
-  refresh. The one installation sealer (`sealInstallationContext`) checks the
+  installation public key and the fingerprint of its X-Wing key in its E2EE
+  Machine metadata on every metadata refresh. The one installation sealer (`sealInstallationContext`) checks the
   recipient Machine's pin for every purpose of an E2EE Account: requester
   credentials, managed controller and creation codecs, finite wakes and
   retained checkout teardown. The sealer reads the pin from the Account's own
   binding or from that Machine's content, as described above. Content that
-  publishes no key refuses with recovery `restart_daemon`. Callers that pass a pin today: requester
+  doesn't name both keys refuses with recovery `restart_daemon`. Callers that pass a pin today: requester
   operation reads; app dispatch of requester credentials, controller codecs
   and finite wakes to a Machine whose content the app has opened; and CLI
   dispatch of requester credentials, codecs and finite wakes to an own-Account
@@ -1131,10 +1120,9 @@ Account has enrolled its post-quantum keys.
 An ordinary own-Account E2EE Machine also publishes an Account-root SELF binding on
 registration. The current binding authenticates a length-delimited digest of the
 version, Home, Account, Machine, installation, Ed25519 public key and canonical
-X-Wing public key. An identity-only reader accepts the earlier Ed25519-only digest
-or the current digest with its matching published X-Wing key. To seal to the
-recipient, a reader needs the current binding for the exact published key or a
-verified Account-signed pairing binding.
+X-Wing public key, and is accepted only for both published keys. To seal to the
+recipient, a reader needs that binding or a verified Account-signed pairing
+binding.
 
 Home includes the stored recipient in the exact own-Machine detail and the own
 Action bootstrap projection. If the recipient or proof is unavailable, update and
@@ -1274,11 +1262,14 @@ or changed resource revision requires a new arm.
 
 A trigger can also be held by one of the person's own computers. The authoring
 device seals the Workflow definition, launch facts and Run recipient projection to
-that installation's verified X-Wing key. The installation attests its per-arm
-delegate key with its enrolled Ed25519 key. The Account signs the exact delegation,
-including a digest of the sealed content. The scoped Account client checks the arm's
-Home, Account, Automation revision, resources and expiry, then verifies the
-attestation against that arm's admitted installation before signing. The Account
+that installation's verified X-Wing key. The installation names its per-arm
+delegate key in an answer proved with the Account's content root
+(`createRequesterAccountKeyProofV1`). A computer that holds no root or an older one
+can't answer, and the App asks the person to pair it again. The Account signs the
+exact delegation, including a digest of the sealed content. The scoped Account client checks the arm's
+Home, Account, Automation revision, resources and admitted installation, then
+verifies the proof before signing. The proof isn't stored: a saved arm doesn't
+depend on it. The Account
 signing callback stays on the authoring client. A computer of another Account never
 receives such a start: a Workflow on somebody else's computer runs as a guest Run,
 with the sign-in the guest left there. When the person's own computer makes a cloud

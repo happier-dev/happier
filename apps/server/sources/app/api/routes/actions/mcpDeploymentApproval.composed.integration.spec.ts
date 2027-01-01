@@ -14,7 +14,7 @@ import { DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentGetResu
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { ProjectSourcesCreateOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, machineMetadataKeysFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { registerAutomationActionIndexRoutes } from '../automations/registerAutomationActionIndexRoutes';
 import { registerRemoteMcpRoutes } from '../mcp/registerRemoteMcpRoutes';
 import { remoteMcpTestRequest } from '../mcp/remoteMcpTestWire';
@@ -52,7 +52,7 @@ async function addComputer(home: DeploymentSocketHomeFixture): Promise<Deploymen
         installationPublicKey: new Uint8Array(keys.publicKey),
         installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(keys.publicKey)),
         metadata: encodePlainMachineStoredContent({ host: 'runtime', platform: 'linux', happyCliVersion: 'test',
-            homeDir: home.baseDir, happyHomeDir: home.baseDir, installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') }),
+            homeDir: home.baseDir, happyHomeDir: home.baseDir, ...machineMetadataKeysFixture(Buffer.from(keys.publicKey).toString('base64url')) }),
         dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
     } });
     return { ...home, machineId, installationId, keys, daemonToken };

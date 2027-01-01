@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { DeploymentConfiguredTelemetryDestinationsV1Schema } from '../plugins/contributions/deploymentTargetVariablesV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { MachineInstallationKeyFingerprintV1Schema } from '../machines/identity/installationKeySchemas.js';
 import { DeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
 
@@ -70,9 +71,13 @@ export function resolveDeploymentTelemetryFunnelsV1(
     return funnel.funnels?.length ? funnel.funnels : [{ id: 'default', name: 'Conversion', steps: funnel.steps }];
 }
 
-/** Private Environment content: the selected collector and the fingerprint of its installation key at selection. */
+/**
+ * Private Environment content: the selected collector and the fingerprints of its two installation keys at selection.
+ * A pin that lacks the second names no key an encrypted reader can seal to; selecting the collector again adds it.
+ */
 export const DeploymentTelemetryCollectorPinV1Schema = lazyZodSchema(() => z.strictObject({
-    machineId: DeploymentIdentifierV1Schema, installationKeyFingerprint: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
+    machineId: DeploymentIdentifierV1Schema, installationKeyFingerprint: MachineInstallationKeyFingerprintV1Schema,
+    installationXWingKeyFingerprint: z.optional(MachineInstallationKeyFingerprintV1Schema),
 }));
 export type DeploymentTelemetryCollectorPinV1 = z.infer<typeof DeploymentTelemetryCollectorPinV1Schema>;
 

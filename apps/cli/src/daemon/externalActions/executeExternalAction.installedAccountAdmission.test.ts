@@ -10,7 +10,6 @@ import {
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createRemoteAssistantConsentProofV2 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
 import { projectManagedCreationContinuationV1, sealManagedControllerActionCodecV1, sealManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
@@ -249,8 +248,7 @@ describe('installed Account proof at codec dispatch', () => {
           installationXWingPublicKey: encodeBase64(recipient.installationXWing.publicKey, 'base64url') };
         envelope = sealManagedCreationActionCodecV1({
           authorization: parent, actionId: 'session.spawn_new', continuation, envelope: base, material,
-          recipient: { ...xwing, machineId: target.machineId, installationPublicKey: installed.publicKey,
-            installationXWingKeySignature: signMachineInstallationXWingKeyV1(xwing, installationPrivateKey) },
+          recipient: { ...xwing, machineId: target.machineId, installationPublicKey: installed.publicKey },
           kem: recipient.installationXWing.kem, randomBytes: nacl.randomBytes,
         });
         executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-child', binding: {

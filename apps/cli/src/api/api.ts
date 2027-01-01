@@ -5,6 +5,7 @@ import { sealMachineInstallationKeySelfBindingV1, verifyMachineInstallationKeySe
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { readAuthenticatedHomeServerIdentityId } from '@/features/authenticatedHomeServerIdentity';
 import { fetchAccountSealEncryptionCurrentness } from './client/accountEncryptionCurrentness';
 import { waitForObservation } from './client/accountEncryptionCurrentnessObservation';
@@ -1538,6 +1539,7 @@ export class ApiClient {
         id: raw.id,
         installationId: raw.installationId,
         ...(raw.installationPublicKey ? { installationPublicKey: raw.installationPublicKey } : {}),
+        ...(raw.installationXWingPublicKey ? { installationXWingPublicKey: raw.installationXWingPublicKey } : {}),
         active: raw.active,
         activeAt: raw.activeAt,
         revokedAt: raw.revokedAt,
@@ -2059,6 +2061,8 @@ export class ApiClient {
     const metadata = receivedKeyFor ? null : parseMachinePublishedMetadataV1({
       ...initialMetadata,
       ...(registrationIdentity ? { installationPublicKey: registrationIdentity.installationPublicKey } : {}),
+      ...(registrationIdentity?.installationXWingPublicKey ? { installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(
+        decodeBase64(registrationIdentity.installationXWingPublicKey, 'base64url')) } : {}),
     });
     const machinesUrl = `${resolveServerHttpBaseUrl()}/v1/machines`;
     if (receivedKeyFor && (registrationIdentity?.installationId !== receivedKeyFor.installation.installationId
@@ -2119,7 +2123,6 @@ export class ApiClient {
                 installationId: registrationIdentity.installationId,
                 installationPublicKey: registrationIdentity.installationPublicKey,
                 installationXWingPublicKey: registrationIdentity.installationXWingPublicKey,
-                installationXWingKeySignature: registrationIdentity.installationXWingKeySignature,
                 installationProof: registrationIdentity.installationProof,
                 replacesMachineId: registrationIdentity.replacesMachineId,
                 replacementReason: registrationIdentity.replacementReason,
@@ -2359,7 +2362,6 @@ export class ApiClient {
       installationId: identity.installationId,
       installationPublicKey: identity.installationPublicKey,
       installationXWingPublicKey: identity.installationXWingPublicKey,
-      installationXWingKeySignature: identity.installationXWingKeySignature,
       installationProof: identity.installationProof,
       ...(identity.replacesMachineId ? { replacesMachineId: identity.replacesMachineId } : null),
       ...(identity.replacementReason ? { replacementReason: identity.replacementReason } : null),

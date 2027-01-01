@@ -3,7 +3,6 @@ import { deriveScopedWorkProofKeyV1 } from '@happier-dev/protocol/crypto/keyDeri
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { encrypt } from '@/api/encryption';
 import { resolveDefaultDirectoryForMachine } from '../../../../ui/sources/utils/sessions/machineDefaultDirectory';
-import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { deleteRetainedExecutionRunHistory, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -24,7 +23,7 @@ import { createWorkflowRunMachineTransport } from '@/daemon/workflows/workflowMa
 import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealEncryptedDataKeyEnvelopeV1, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { computeMachineInstallationKeyFingerprintV1, computeMachineInstallationKeyFingerprintsV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { sealExternalActionRequestV2, openExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
@@ -430,10 +429,6 @@ async function startReview(request: ReviewRequest = {}) {
       managedMachineRef: null, accessClass: 'full', installationId: installation.installationId,
       installationPublicKey: installationKey.toString('base64'),
       installationXWingPublicKey: encodeBase64(recipient.installationXWing.publicKey, 'base64url'),
-      installationXWingKeySignature: signMachineInstallationXWingKeyV1({
-        installationId: installation.installationId,
-        installationXWingPublicKey: encodeBase64(recipient.installationXWing.publicKey, 'base64url'),
-      }, installationPrivateKey),
     };
     const accountAuthorization = request.encrypted || request.restrictedInstallation ? rootAuthorization : sealExternalActionRequesterAccountContextV1({ authorization: rootAuthorization,
       credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials), purpose: { kind: 'external_action' }, ...recipient, randomBytes,
@@ -482,11 +477,10 @@ async function startReview(request: ReviewRequest = {}) {
           reviewRoles: { changes: { status: 'ready' as const, overrides: { reviewer: requesterReviewer } },
             own: { status: 'ready' as const, entries: [] }, leftOut: [] },
         } : {}),
-      ...recipient, installationXWingKeySignature: signMachineInstallationXWingKeyV1({ installationId: installation.installationId,
-        installationXWingPublicKey: encodeBase64(recipient.installationXWing.publicKey, 'base64url') }, installationPrivateKey), randomBytes,
+      ...recipient, randomBytes,
       executorKeyPin: request.executorKeyPin === 'missing' ? null : { machineId,
-        installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(request.executorKeyPin === 'mismatched'
-          ? randomBytes(32) : installationKey) },
+        ...computeMachineInstallationKeyFingerprintsV1({ installationPublicKey: request.executorKeyPin === 'mismatched'
+          ? randomBytes(32) : installationKey, installationXWingPublicKey: recipient.installationXWing.publicKey }) },
     }) : request.restrictedInstallation && request.provider ? sealManagedControllerActionCodecV1({
       authorization: { ...accountAuthorization, binding: { ...accountAuthorization.binding,
         restrictedTarget: true, admittedMachineRole: 'manage' } },
@@ -494,8 +488,6 @@ async function startReview(request: ReviewRequest = {}) {
       backgroundStartMode: 'plain',
       runSignIns: { ...request.provider.signIns, defaultsByAgentTargetKey: {}, accounts: [] },
       ...recipient,
-      installationXWingKeySignature: signMachineInstallationXWingKeyV1({ installationId: installation.installationId,
-        installationXWingPublicKey: encodeBase64(recipient.installationXWing.publicKey, 'base64url') }, installationPrivateKey),
       randomBytes,
     }) : request.restricted || request.restrictedInstallation ? { v: 1 as const, token: 'review-root', binding: {
       ...accountAuthorization.binding, restrictedTarget: true as const, admittedMachineRole: 'manage' as const,
@@ -593,7 +585,8 @@ async function startReview(request: ReviewRequest = {}) {
         return { status: 200, data: { machine: { ...installationPublication, dataEncryptionKey, storageMode: mode,
           managedMachineRef: null,
           metadata: request.payer ? encodeBase64(encrypt(machineDataKey, 'dataKey', {
-            installationPublicKey: installation.publicKey, host: machineId, platform: 'linux',
+            installationPublicKey: installation.publicKey, installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(recipient.installationXWing.publicKey),
+            host: machineId, platform: 'linux',
             happyCliVersion: '0.3.0', homeDir: cwd, happyHomeDir: cwd,
           }), 'base64') : null, metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
           access: { custodian: { accountId: custodianAccountId, displayName: 'Machine custodian' },
@@ -657,7 +650,6 @@ async function startReview(request: ReviewRequest = {}) {
           installationId: installation.installationId,
           installationPublicKey: installation.publicKey,
           installationXWingPublicKey: installationPublication.installationXWingPublicKey,
-          installationXWingKeySignature: installationPublication.installationXWingKeySignature,
           accessClass: 'full',
         } } };
       }
@@ -1389,9 +1381,9 @@ async function startReview(request: ReviewRequest = {}) {
           payload: { v: 1 as const, values: { accessToken: 'guest-fixture-sign-in' } } } }] },
         reviewRoles: { changes: { status: 'ready' as const, overrides: { reviewer: requesterReviewer } },
           own: { status: 'ready' as const, entries: [] }, leftOut: [] },
-        ...recipient, installationXWingKeySignature: signMachineInstallationXWingKeyV1({ installationId: installation.installationId,
-          installationXWingPublicKey: encodeBase64(recipient.installationXWing.publicKey, 'base64url') }, installationPrivateKey), randomBytes,
-        executorKeyPin: { machineId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installationKey) },
+        ...recipient, randomBytes,
+        executorKeyPin: { machineId, ...computeMachineInstallationKeyFingerprintsV1({ installationPublicKey: installationKey,
+          installationXWingPublicKey: recipient.installationXWing.publicKey }) },
       });
       const answer = parseExternalActionDaemonDispatchResult(await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!({
         ...dispatch, envelope: nextEnvelope, executionAuthorization: nextAuthorization,

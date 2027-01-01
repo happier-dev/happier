@@ -57,7 +57,7 @@ import type { RequesterWorkAttributionV1 } from '../machines/requesterWorkAttrib
 import { MachineServiceLogsResourceContinuationV1Schema, MachineServiceLogsGenerationV1Schema } from '../daemon/machineServiceLogsResource.js';
 import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema, MachineCustodianV1Schema, MachineAccessRoleV1Schema, MachineOfflineAvailabilityDiagnosticV1Schema, SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
-import { MachineInstallationIdentifierSchema, MachineInstallationProofV1Schema, MachineInstallationPublicIdentityV1Schema, MachineInstallationPublicKeySchema, MachineInstallationRecipientPublicationV1Schema, MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
+import { MachineInstallationIdentifierSchema, MachineInstallationProofV1Schema, MachineInstallationPublicIdentityV1Schema, MachineInstallationPublicKeySchema, MachineInstallationRecipientPublicationV1Schema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
 import { WorkflowDirectRunAdmissionIdV1Schema, WorkflowRunIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { WorkflowRunStartRequestV1Schema, readWorkflowFullReplayRequestV1 } from '../workflows/actionsV1.js';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from './workflowTriggerActionIds.js';
@@ -2822,7 +2822,6 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
         target: typeof ManagedWakeTargetV1Schema;
         installationPublicKey: typeof MachineInstallationPublicKeySchema;
         installationXWingPublicKey: typeof MachineInstallationXWingPublicKeySchema;
-        installationXWingKeySignature: z.ZodMiniOptional<typeof MachineInstallationXWingKeySignatureV1Schema>;
         requesterCredentialDisclosure: z.ZodMiniOptional<typeof MachineCustodianV1Schema>;
         requesterAccountContext: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
     }, z.core.$strict>>;
@@ -2848,7 +2847,6 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
     target: ManagedWakeTargetV1Schema,
     installationPublicKey: MachineInstallationPublicKeySchema,
     installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
-    installationXWingKeySignature: z.optional(MachineInstallationXWingKeySignatureV1Schema),
     /** Home selects an additional person receiving credentials beyond the guest recipient. */
     requesterCredentialDisclosure: z.optional(MachineCustodianV1Schema),
     requesterAccountContext: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),

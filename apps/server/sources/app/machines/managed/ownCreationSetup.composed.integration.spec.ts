@@ -356,7 +356,6 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                 const recipient = installationRecipientFixture(keys, installationId!);
                 const stored = await db.machine.update({ where: { id: enrolled.enrolledMachineId }, data: { active: true, lastActiveAt: new Date(),
                     installationXWingPublicKey: Uint8Array.from(recipient.installationXWing.publicKey),
-                    installationXWingKeySignature: Uint8Array.from(Buffer.from(recipient.installationXWingKeySignature!, 'base64url')),
                     metadata: encodePlainMachineStoredContent(metadata), operationProtocolCapabilitiesRevision: 1,
                     operationProtocolCapabilities: CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 } });
                 const machineId = stored.id;

@@ -238,7 +238,6 @@ describe('composed Machine content-key conversion', () => {
       const {
         access: ownerAccess,
         installationXWingPublicKey: _recipientKey,
-        installationXWingKeySignature: _recipientSignature,
         installationKeySelfBindingV1: _installationSelfBinding,
         recipientWorkPending: _pending,
         recipientWorkCursor: _cursor,

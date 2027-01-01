@@ -2,7 +2,7 @@ import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/a
 import { readDeploymentRuntimeLinkCollectorPinV1, readDeploymentTargetLinkArtifactV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
 import type { DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkHeaderV1';
 import { readOwnMachineRecipientV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { computeMachineInstallationKeyFingerprintsV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { hasDeploymentArtifactContentV1, readDeploymentArtifactHeaderV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import type { DeploymentEnvironmentHeaderV1, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -169,7 +169,7 @@ async function openEnvironmentKeyPinContents(
   }));
 }
 
-/** Own Machines use their Account self binding. Shared Machines use the fingerprint opened from the Environment. */
+/** Own Machines use their Account self binding. Shared Machines use the fingerprints opened from the Environment. */
 export function prepareRuntimeLinkCollectorPinHeaderV1(input: Parameters<typeof readOwnMachineRecipientV1>[0] & Readonly<{
   machineId: string; environmentId: string; link: DeploymentTargetLinkHeaderV1; artifact: DeploymentArtifactDocumentV1;
   sharedCollector?: InstallationKeyPinV1;
@@ -181,12 +181,15 @@ export function prepareRuntimeLinkCollectorPinHeaderV1(input: Parameters<typeof 
   if (sharedCollector && sharedCollector.machineId !== machineId) return undefined;
   const recipient = sharedCollector ? null : readOwnMachineRecipientV1(input);
   const installationId = recipient?.installationId ?? machine.installationId;
-  const installationKeyFingerprint = sharedCollector?.installationKeyFingerprint
-    ?? (recipient && computeMachineInstallationKeyFingerprintV1(decodeBase64(recipient.installationPublicKey, 'base64url')));
-  if (!installationId || !installationKeyFingerprint) return undefined;
-  const collector = { machineId, installationId, installationKeyFingerprint };
+  const fingerprints = sharedCollector ?? (recipient && computeMachineInstallationKeyFingerprintsV1({
+    installationPublicKey: decodeBase64(recipient.installationPublicKey, 'base64url'),
+    installationXWingPublicKey: decodeBase64(recipient.installationXWingPublicKey, 'base64url') }));
+  if (!installationId || !fingerprints) return undefined;
+  const { installationKeyFingerprint, installationXWingKeyFingerprint } = fingerprints;
+  const collector = { machineId, installationId, installationKeyFingerprint, installationXWingKeyFingerprint };
   const existing = readDeploymentRuntimeLinkCollectorPinV1(link, artifact, environmentId);
   if (existing?.machineId === machineId && existing.installationId === collector.installationId
-    && existing.installationKeyFingerprint === collector.installationKeyFingerprint) return undefined;
+    && existing.installationKeyFingerprint === installationKeyFingerprint
+    && existing.installationXWingKeyFingerprint === installationXWingKeyFingerprint) return undefined;
   return { ...artifact.header, telemetryCollectorPin: { environmentId, collector } };
 }

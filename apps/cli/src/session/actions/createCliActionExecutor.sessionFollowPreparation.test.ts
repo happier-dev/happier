@@ -1,3 +1,4 @@
+import { machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
@@ -197,7 +198,7 @@ describe('credentialed CLI relation source-key preparation composition', () => {
       installationId: installation.installationId, installationPublicKey: encodeBase64(senderSigning.publicKey),
       metadata: encodeBase64(encrypt(runnerKey, 'dataKey', MachinePublishedMetadataV1Schema.parse({
         host: 'sender', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/sender', happyHomeDir: '/home/sender/.happier',
-        installationPublicKey: installation.publicKey,
+        ...machineMetadataKeysFixture(installation.publicKey),
       }))), metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
     }), access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } } }));
     const source = SessionFollowSourceV1Schema.parse({

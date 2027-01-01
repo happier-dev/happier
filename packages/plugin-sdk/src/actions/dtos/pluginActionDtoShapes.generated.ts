@@ -8580,7 +8580,6 @@ export type ActionDtoShape_208110bb4b151a82 = [
 export type ActionDtoShape_208f02623dc7050a = [
     {
         installationXWingPublicKey: string;
-        installationXWingKeySignature?: string | undefined;
         installationBinding?: ActionDtoShape_8311598bb0763f4c;
     }
 ][0];

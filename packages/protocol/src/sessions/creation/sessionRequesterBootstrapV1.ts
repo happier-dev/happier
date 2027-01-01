@@ -14,9 +14,8 @@ import type { ProviderConnectionsCatalogV1 } from '../../providers/connections/c
 import { ProviderDescribeProjectionV1Schema, projectProviderDescribeV1 } from '../../providers/connections/describeProjectionV1.js';
 import { DaemonProviderConnectionsDescribeRequestV1Schema } from '../../rpc/providers.js';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
-import { computeMachineInstallationKeyFingerprintV1, MachineInstallationPublicIdentityV1Schema,
-  MachineInstallationXWingPublicKeySchema, MachineInstallationXWingKeySignatureV1Schema } from '../../machines/identity/installationKeySchemas.js';
-import { verifyMachineInstallationXWingKeyV1 } from '../../machines/identity/installationXWingKeySignatureV1.js';
+import { computeMachineInstallationKeyFingerprintV1, computeMachineInstallationKeyFingerprintsV1, MachineInstallationPublicIdentityV1Schema,
+  MachineInstallationXWingPublicKeySchema } from '../../machines/identity/installationKeySchemas.js';
 import { isMachineSetupNativeCodecActionIdV1 } from '../../machines/managed/actionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { resolveExecutionRunImplicitRoleIdV1 } from '../../prompts/roles/builtInRolesV1.js';
@@ -27,7 +26,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { RequestPluginDataV1Schema, type RequestPluginDataV1 } from '../../plugins/data/requestPluginDataV1.js';
 import { isDeploymentDatabaseStatementWriteAdmissionV1, isDeploymentReadCarrierAdmissionV1, readAdmittedDeploymentDatabaseAccessFailureV1, type DeploymentReadAdmissionV1 } from '../../deployments/deploymentReadAdmissionV1.js';
 import type { DeploymentArtifactContentReferenceV1 } from '../../deployments/deploymentArtifactContentReferenceV1.js';
-import type { DeploymentSavedHealthWatcherPinV1 } from '../../deployments/deploymentTelemetryV1.js';
+import type { DeploymentSavedHealthWatcherPinV1, DeploymentTelemetryCollectorPinV1, DeploymentTelemetryInstallationPinV1 } from '../../deployments/deploymentTelemetryV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
@@ -875,7 +874,6 @@ const RetainedCheckoutTeardownPlaintextV1Schema = lazyZodSchema(() => z.strictOb
 const RestrictedCopyReceiverInstallationV1Schema = lazyZodSchema(() => z.strictObject({
   ...MachineInstallationPublicIdentityV1Schema.shape,
   installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
-  installationXWingKeySignature: z.optional(MachineInstallationXWingKeySignatureV1Schema),
 }));
 export type RestrictedCopyReceiverInstallationV1 = z.infer<typeof RestrictedCopyReceiverInstallationV1Schema>;
 
@@ -1042,7 +1040,7 @@ export function sealManagedCreationActionCodecV1(input: SealManagedCreationActio
     context: managedCreationBoxContextV1(plaintext.purpose),
     installationPublicKey: decodeBase64(recipient.installationPublicKey, 'base64url'),
     installationXWing: { publicKey: decodeBase64(recipient.installationXWingPublicKey, 'base64url'), kem: input.kem },
-    installationXWingKeySignature: recipient.installationXWingKeySignature, randomBytes: input.randomBytes,
+    randomBytes: input.randomBytes,
     machineId: recipient.machineId, accountEncryptionMode: root.accountEncryptionMode, executorKeyPin: input.executorKeyPin }) };
 }
 
@@ -1273,17 +1271,13 @@ export function usesManagedControllerExternalActionCodecV1(binding: ExternalActi
     && isManagedControllerCodecRootV1(binding);
 }
 
-/**
- * A Machine installation key fingerprint read from E2EE content that Home cannot forge. The person's own confirmed
- * computer also names its X-Wing key; every other pin relies on the pinned key's signature over it.
- */
-export type InstallationKeyPinV1 = Readonly<{ machineId: string; installationKeyFingerprint: string; installationXWingPublicKey?: string }>;
+/** The fingerprints of both keys of a Machine installation, read from E2EE content that Home cannot forge. */
+export type InstallationKeyPinV1 = Readonly<{ machineId: string; installationKeyFingerprint: string; installationXWingKeyFingerprint: string }>;
 
-/** The installation that opens a box: both its public keys, and its own signature over the X-Wing one. */
+/** The installation that opens a box, by both its public keys. */
 export type InstallationRecipientV1 = Readonly<{
   installationPublicKey: Uint8Array;
   installationXWing: Readonly<{ publicKey: Uint8Array; kem: XWingDraft11Kem }>;
-  installationXWingKeySignature?: string | undefined;
 }>;
 /** Opens a box with the X-Wing key this installation holds. */
 export type InstallationXWingOpenerV1 = Readonly<{ recipient: XWingDraft11Recipient; kem: XWingDraft11Kem }>;
@@ -1297,9 +1291,9 @@ export function refuseRuntimeLinkCollectorKeyV1(environmentId: string): never {
 
 export type TelemetryCollectorKeyPinV1 = Readonly<{
   environmentId: string;
-  collector?: InstallationKeyPinV1;
+  collector?: DeploymentTelemetryCollectorPinV1;
   /** The exact shared Link either pins its installation or opens as Home-managed content. */
-  runtimeLinkPin?: (InstallationKeyPinV1 & Readonly<{ installationId: string }>) | 'plain';
+  runtimeLinkPin?: DeploymentTelemetryInstallationPinV1 | 'plain';
   environmentContent?: Readonly<{ reference: DeploymentArtifactContentReferenceV1; contentKey: Uint8Array | null }>;
 }>;
 export type SavedHealthWatcherKeyPinV1 = Readonly<{ environmentId: string; watcher: DeploymentSavedHealthWatcherPinV1 }>;
@@ -1321,14 +1315,15 @@ export function isTelemetryCollectorKeyPinRequiredV1(binding: Pick<ExternalActio
 
 /**
  * The executor pin a reader derives from a Machine whose content it opened: undefined unless that
- * content is E2EE (plain content is server-readable, so the delivered key stays Home-vouched), null
- * when the content publishes no key.
+ * content is E2EE (plain content is server-readable, so the delivered keys stay Home-vouched), null
+ * when the content doesn't publish both keys.
  */
 export function readExecutorKeyPinFromMachineContentV1(machine: Readonly<{ machineId: string;
-  contentMode: 'plain' | 'e2ee'; installationPublicKey?: string | null }>): InstallationKeyPinV1 | null | undefined {
+  contentMode: 'plain' | 'e2ee'; installationPublicKey: string | null | undefined;
+  installationXWingKeyFingerprint: string | null | undefined }>): InstallationKeyPinV1 | null | undefined {
   if (machine.contentMode !== 'e2ee') return undefined;
-  if (!machine.installationPublicKey) return null;
-  return { machineId: machine.machineId,
+  if (!machine.installationPublicKey || !machine.installationXWingKeyFingerprint) return null;
+  return { machineId: machine.machineId, installationXWingKeyFingerprint: machine.installationXWingKeyFingerprint,
     installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(decodeBase64(machine.installationPublicKey, 'base64url')) };
 }
 
@@ -1338,37 +1333,24 @@ function refuseInstallationKey(code: typeof INSTALLATION_KEY_REFUSAL_CODES_V1[nu
   throw createActionExecuteFailureError({ ok: false, errorCode: code, error, effectAttempted: false, details: { ...details } });
 }
 
-function isInstallationKeyPinnedV1(pin: InstallationKeyPinV1, machineId: string, fingerprint: string): boolean {
-  return pin.machineId === machineId && pin.installationKeyFingerprint === fingerprint;
+/** The box opens with the X-Wing key, so a pin has to name that one as well as the key the computer signs with. */
+function isInstallationKeyPinnedV1(pin: DeploymentTelemetryCollectorPinV1, machineId: string, recipient: InstallationRecipientV1): boolean {
+  const keys = computeMachineInstallationKeyFingerprintsV1({ installationPublicKey: recipient.installationPublicKey,
+    installationXWingPublicKey: recipient.installationXWing.publicKey });
+  return pin.machineId === machineId && pin.installationKeyFingerprint === keys.installationKeyFingerprint
+    && pin.installationXWingKeyFingerprint === keys.installationXWingKeyFingerprint;
 }
 
-/** The box opens with the X-Wing key, so a pinned computer must have named exactly that one. */
-function assertXWingKeyNamedV1({ installationPublicKey, installationXWing, installationXWingKeySignature, ...input }: InstallationRecipientV1 & Readonly<{
-  machineId: string; installationId: string; pinnedXWingPublicKey?: string | undefined;
-}>): void {
-  const sent = encodeBase64(installationXWing.publicKey, 'base64url');
-  const details = { machineId: input.machineId, recovery: 'restart_daemon' };
-  if (input.pinnedXWingPublicKey !== undefined) {
-    if (input.pinnedXWingPublicKey !== sent) refuseInstallationKey('installation_key_mismatch', details);
-    return;
-  }
-  // The Home names the Account that signs an installation binding too, so only the pinned key can vouch here.
-  if (installationXWingKeySignature === undefined) refuseInstallationKey('installation_key_unbound', details);
-  if (!verifyMachineInstallationXWingKeyV1({ installationId: input.installationId, installationXWingPublicKey: sent,
-    signature: installationXWingKeySignature, installationPublicKey })) refuseInstallationKey('installation_key_mismatch', details);
-}
-
-function assertEnvironmentKeyPinnedV1(binding: ExternalActionExecutionAuthorizationV1['binding'], installationPublicKey: Uint8Array,
-  input: Readonly<{ collectorKeyPins?: readonly TelemetryCollectorKeyPinV1[]; savedHealthWatcherPin?: SavedHealthWatcherKeyPinV1 }>): void {
+function assertEnvironmentKeyPinnedV1(binding: ExternalActionExecutionAuthorizationV1['binding'], input: InstallationRecipientV1
+  & Readonly<{ collectorKeyPins?: readonly TelemetryCollectorKeyPinV1[]; savedHealthWatcherPin?: SavedHealthWatcherKeyPinV1 }>): void {
   if (!isTelemetryCollectorKeyPinRequiredV1(binding)) return;
-  const fingerprint = computeMachineInstallationKeyFingerprintV1(installationPublicKey);
   const admission = binding.deploymentReadAdmission;
   if (admission && 'savedHealthWatcher' in admission) {
     const { environmentId } = admission.savedHealthWatcher;
     const pin = input.savedHealthWatcherPin;
     const details = { environmentIds: [environmentId], recovery: 'retry' };
-    if (!pin || pin.environmentId !== environmentId) refuseInstallationKey('installation_key_unbound', details);
-    if (pin.watcher.installationId !== binding.installationId || !isInstallationKeyPinnedV1(pin.watcher, binding.machineId, fingerprint))
+    if (!pin?.watcher.installationXWingKeyFingerprint || pin.environmentId !== environmentId) refuseInstallationKey('installation_key_unbound', details);
+    if (pin.watcher.installationId !== binding.installationId || !isInstallationKeyPinnedV1(pin.watcher, binding.machineId, input))
       refuseInstallationKey('installation_key_mismatch', details);
     return;
   }
@@ -1380,11 +1362,11 @@ function assertEnvironmentKeyPinnedV1(binding: ExternalActionExecutionAuthorizat
     const { runtimeLinkPin, collector } = byEnvironment.get(environmentId) ?? {};
     if (runtimeLinkPin === 'plain') continue;
     if (runtimeLinkPin) {
-      if (runtimeLinkPin.installationId !== binding.installationId || !isInstallationKeyPinnedV1(runtimeLinkPin, binding.machineId, fingerprint))
+      if (runtimeLinkPin.installationId !== binding.installationId || !isInstallationKeyPinnedV1(runtimeLinkPin, binding.machineId, input))
         refuseRuntimeLinkCollectorKeyV1(environmentId);
-    } else if (!collector) {
+    } else if (!collector?.installationXWingKeyFingerprint) {
       unbound.push(environmentId);
-    } else if (!isInstallationKeyPinnedV1(collector, binding.machineId, fingerprint)) {
+    } else if (!isInstallationKeyPinnedV1(collector, binding.machineId, input)) {
       mismatched.push(environmentId);
     }
   }
@@ -1432,7 +1414,7 @@ export function sealManagedControllerActionCodecV1(input: InstallationRecipientV
     || (!sessionTarget
       && (authorization.binding.target.kind !== 'machine' || authorization.binding.target.machineId !== authorization.binding.machineId)))
     throw new Error('managed_controller_codec_root_mismatch');
-  assertEnvironmentKeyPinnedV1(authorization.binding, input.installationPublicKey, input);
+  assertEnvironmentKeyPinnedV1(authorization.binding, input);
   const environment = isTelemetryCollectorKeyPinRequiredV1(authorization.binding)
     ? readTelemetryEnvironmentContentV1(authorization.binding) : undefined;
   const scoped = input.collectorKeyPins?.find(pin => pin.environmentId === environment?.environmentId)?.environmentContent;
@@ -1462,7 +1444,6 @@ export function sealManagedControllerActionCodecV1(input: InstallationRecipientV
   return { ...authorization, ...(providerDescribeCodec ? { providerDescribeCodec: true as const } : {}),
     requesterAccountContext: sealInstallationContext({ ...input, context: authorizationBoxContextV1(authorization),
     plaintext: { ...plaintext, ...(accountKeyProof ? { accountKeyProof } : {}), ...(guestWorkProofs ? { guestWorkProofs } : {}) },
-    pinnedByEnvironment: isTelemetryCollectorKeyPinRequiredV1(authorization.binding),
     installationId: authorization.binding.installationId, machineId: authorization.binding.machineId,
     accountEncryptionMode: authorization.binding.accountEncryptionMode }) };
 }
@@ -1472,14 +1453,11 @@ export function sealManagedControllerActionCodecV1(input: InstallationRecipientV
  * E2EE content (null: the content publishes no key). An undefined pin means the sealer cannot open that
  * content, so the delivered key stays Home-vouched.
  */
-export function assertExecutorKeyPinnedV1(input: Readonly<{
-  machineId: string; installationPublicKey: Uint8Array; executorKeyPin?: InstallationKeyPinV1 | null | undefined;
-}>): void {
+function assertExecutorKeyPinnedV1(input: InstallationSealerInput): void {
   if (input.executorKeyPin === undefined) return;
   const details = { machineId: input.machineId, recovery: 'restart_daemon' };
   if (input.executorKeyPin === null) refuseInstallationKey('installation_key_unbound', details);
-  if (!isInstallationKeyPinnedV1(input.executorKeyPin, input.machineId,
-    computeMachineInstallationKeyFingerprintV1(input.installationPublicKey))) refuseInstallationKey('installation_key_mismatch', details);
+  if (!isInstallationKeyPinnedV1(input.executorKeyPin, input.machineId, input)) refuseInstallationKey('installation_key_mismatch', details);
 }
 
 /** The one installation sealer for an Action. Plain Accounts are server-readable by contract, so their key is not pinned. */
@@ -1488,26 +1466,22 @@ function sealInstallationContext(input: InstallationRecipientV1 & Readonly<{
   /** What the opener knows by itself; a box moved anywhere else stays closed. */
   context: Uint8Array;
   installationId: string; randomBytes(length: number): Uint8Array;
-  /** The Environment's own content already pinned the Ed25519 key. */
-  pinnedByEnvironment?: boolean;
   machineId: string; accountEncryptionMode: 'plain' | 'e2ee' | undefined; executorKeyPin?: InstallationKeyPinV1 | null | undefined;
 }>) {
   const seal = prepareInstallationSealer(input.accountEncryptionMode === 'e2ee' ? input
-    : { ...input, executorKeyPin: undefined, pinnedByEnvironment: false });
+    : { ...input, executorKeyPin: undefined });
   return seal(input.plaintext, input.context);
 }
 
 type InstallationSealerInput = InstallationRecipientV1 & Readonly<{
   machineId: string; installationId: string; randomBytes(length: number): Uint8Array;
-  pinnedByEnvironment?: boolean; executorKeyPin?: InstallationKeyPinV1 | null | undefined;
+  executorKeyPin?: InstallationKeyPinV1 | null | undefined;
 }>;
 
 /** Check the installation once, before preparing any work for it. */
 export function prepareInstallationSealer(input: InstallationSealerInput) {
   if (!isValidEd25519PublicKey(input.installationPublicKey)) throw new Error('invalid_installation_public_key');
   assertExecutorKeyPinnedV1(input);
-  if (input.executorKeyPin || input.pinnedByEnvironment) assertXWingKeyNamedV1({ ...input,
-    pinnedXWingPublicKey: input.executorKeyPin?.installationXWingPublicKey });
   return (plaintext: unknown, context: Uint8Array) => {
     const ciphertext = sealXWingBoxV1({ plaintext: installationBoxTextEncoder.encode(JSON.stringify(plaintext)),
       recipientPublicKey: input.installationXWing.publicKey, purpose: 'requester-bootstrap', context,
@@ -2203,10 +2177,10 @@ function installedRequestBoxContextV1({ machineId, installationId }: Readonly<{ 
 }
 
 type SealInstalledRequestInput<T extends InstalledRequest> =
-  Omit<InstallationSealerInput, 'machineId' | 'pinnedByEnvironment'> & Readonly<{ request: T }>;
+  Omit<InstallationSealerInput, 'machineId'> & Readonly<{ request: T }>;
 
 /** A checked recipient and its bound sealer, usable before the request's contents are prepared. */
-export function prepareInstalledRequestSealerV1(input: Omit<InstallationSealerInput, 'pinnedByEnvironment'>) {
+export function prepareInstalledRequestSealerV1(input: InstallationSealerInput) {
   const seal = prepareInstallationSealer(input);
   const context = installedRequestBoxContextV1(input);
   return <T extends InstalledRequest>(request: T) => {

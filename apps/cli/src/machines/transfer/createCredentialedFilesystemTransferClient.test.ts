@@ -1,4 +1,4 @@
-import { machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { machineRowKeysFixture, machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import * as installationStore from '@/daemon/identity/store';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
@@ -84,9 +84,9 @@ describe('credentialed deployment archive byte transport', () => {
         // Ann's own computer as her own read shows it.
         if (fixture.receiverEncryption.encryptionMode === 'plain' || fixture.ann.encryption?.type !== 'legacy') throw new Error('Expected encrypted custody');
         const annRow = { id: fixture.job.machineId, installationId: fixture.installed.installationId,
-            installationPublicKey: Buffer.from(fixture.receiver.publicKey).toString('base64'), storageMode: 'e2ee',
+            ...machineRowKeysFixture(fixture.receiver), storageMode: 'e2ee',
             metadata: createMachineContentCodec(fixture.receiverEncryption).encodeStored({ host: 'receiver', platform: 'linux', happyCliVersion: '0.3.0',
-                homeDir: '/home/ann', happyHomeDir: '/home/ann/.happier', installationPublicKey: fixture.installed.publicKey }), metadataVersion: 1,
+                homeDir: '/home/ann', happyHomeDir: '/home/ann/.happier', ...machineMetadataKeysFixture(fixture.installed.publicKey) }), metadataVersion: 1,
             daemonState: null, daemonStateVersion: 0,
             dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: fixture.receiverEncryption.encryptionKey,
                 recipientPublicKey: nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(fixture.ann.encryption.secret)).publicKey,

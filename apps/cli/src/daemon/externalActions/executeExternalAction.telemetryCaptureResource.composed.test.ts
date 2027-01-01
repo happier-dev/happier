@@ -1,4 +1,4 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyFingerprintsFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash } from 'node:crypto';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
@@ -32,7 +32,6 @@ import { DATABASE_CAPTURE_RESOURCE_ID_V1, TELEMETRY_REQUESTS_WINDOW_MS_V1 } from
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { DaemonPluginUiResourceReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { createStablePluginStorageService } from '@/plugins/runtime/context/storage';
@@ -220,7 +219,7 @@ it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoi
         }) : kind === 'worktree' ? admitted : sealManagedControllerActionCodecV1({ authorization: admitted, material,
             ...installationRecipientFixture(installation, installationId), randomBytes: nacl.randomBytes,
             collectorKeyPins: environmentIds.map(environmentId => ({ environmentId, collector: { machineId,
-                installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) } })) });
+                ...installationKeyFingerprintsFixture(installation.publicKey) } })) });
         const openExecution = (response: Extract<Awaited<ReturnType<typeof executeExternalAction>>, { kind: 'response' }>['response']) =>
             envelope.v === 2 ? openExternalActionResponseV2({ envelope: response, binding, material, request: envelope })
                 : response.v === 1 ? response.execution : null;

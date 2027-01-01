@@ -35,7 +35,6 @@ import { sealTerminalProvisioningV3Payload, sealTerminalProvisioningV3TokenOnlyP
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveManagedRestrictedMachineIdV1, ManagedRestrictedEnrollmentContextV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import { sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
-import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
 import { encodeBase64 as encodeProtocolBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealMachineInstallationKeySelfBindingV1, signMachineInstallationBindingV1, signMachineInstallationBindingV3,
     tagMachineInstallationPairingCandidateV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -828,7 +827,6 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
             id: machineId, metadata: 'encrypted-guest', dataEncryptionKey: encodeBase64(dataEncryptionKey),
             installationDataEncryptionKey: encodeBase64(installationDataEncryptionKey), installationBinding, installationId,
             installationPublicKey: expected.installationEd25519Pk, installationXWingPublicKey, contentPublicKeyFingerprint,
-            installationXWingKeySignature: signMachineInstallationXWingKeyV1({ installationId, installationXWingPublicKey }, keys.secretKey),
             installationProof: signMachineInstallationProof({ payload: { version: 1, machineId, installationId, accountId,
                 installationXWingPublicKey, contentPublicKeyFingerprint }, privateKey: keys.secretKey }),
             managedEnrollment: f.correlation,

@@ -371,7 +371,7 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
       requesterBinding: { binding, possessionSignature }, requesterXWingPublicKey: recipient.publicKey,
       controllerAccountMlDsa65Pk, signDelegation, randomBytes,
       requestAttestation: async (requested: Parameters<typeof attestTeamControllerArmingKeyV1>[0]['scope']) => ({
-        ...await attestTeamControllerArmingKeyV1({ scope: requested, installationSecretKey: installationSigner.secretKey }),
+        ...await attestTeamControllerArmingKeyV1({ scope: requested, installationSecretKey: installationSigner.secretKey, contentRoot }),
         installation: installationBinding,
       }),
     };
@@ -398,6 +398,10 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     } satisfies Parameters<typeof openTeamControllerArmedWorkflowGrantV1>[0];
     await expect(openTeamControllerArmedWorkflowGrantV1(read)).resolves.toEqual(deviceMaterial);
     expect(usedSeed).toEqual(new Uint8Array(32));
+    // The saved arm holds no proof under the content root. A replaced Account key needs a new arm.
+    expect(JSON.stringify(grant)).not.toContain('accountKeyProof');
+    await expect(openTeamControllerArmedWorkflowGrantV1({ ...read, requesterBinding: { ...read.requesterBinding, binding: { ...binding,
+      mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(new Uint8Array(32).fill(18)), 'base64url') } } })).resolves.toBeNull();
     const substitute = await sealMachineSecretGrantBoxV1({ context: box.context, recipientXWingPublicKey: opener.publicKey,
       randomBytes, plaintext: serializeArmedWorkflowRunMaterialV1({ ...deviceMaterial,
         runKeyCensus: { ...material.runKeyCensus, ownerAccountCurrentness: { ...material.runKeyCensus.ownerAccountCurrentness, version: 3 } } }),

@@ -1,3 +1,4 @@
+import { machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import os from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -64,17 +65,18 @@ describe('initialMachineMetadata', () => {
       agentInventory: { checkedAt: 3, installedAgentIds: [] } });
     expect(removed).toMatchObject({ agentInventory: { checkedAt: 3, installedAgentIds: [] } });
   });
-  it('publishes the installation key in the E2EE content and republishes after a reinstall', () => {
+  it('publishes both installation keys in the E2EE content and republishes after a reinstall', () => {
     const current = { ...initialMachineMetadata, displayName: 'Build box' };
     const fields = { host: current.host, platform: current.platform, happyCliVersion: current.happyCliVersion,
       homeDir: current.homeDir, happyHomeDir: current.happyHomeDir, happyLibDir: current.happyLibDir,
-      installationPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url') };
+      ...machineMetadataKeysFixture(tweetnacl.sign.keyPair().publicKey) };
     const published = refreshMachineMetadataForCurrentDaemon(current, fields);
     expect(MachinePublishedMetadataV1Schema.parse(published)).toMatchObject({ displayName: 'Build box',
-      installationPublicKey: fields.installationPublicKey });
+      installationPublicKey: fields.installationPublicKey, installationXWingKeyFingerprint: fields.installationXWingKeyFingerprint });
     expect(refreshMachineMetadataForCurrentDaemon(published, fields)).toBe(published);
-    const reinstalled = { ...fields, installationPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url') };
-    expect(refreshMachineMetadataForCurrentDaemon(published, reinstalled)).toMatchObject({ installationPublicKey: reinstalled.installationPublicKey });
+    const reinstalled = { ...fields, ...machineMetadataKeysFixture(tweetnacl.sign.keyPair().publicKey) };
+    expect(refreshMachineMetadataForCurrentDaemon(published, reinstalled)).toMatchObject({
+      installationPublicKey: reinstalled.installationPublicKey, installationXWingKeyFingerprint: reinstalled.installationXWingKeyFingerprint });
   });
   it('reads the fallback host name when metadata is consumed, not at module load', () => {
     const hostname = vi.spyOn(os, 'hostname').mockReturnValue('renamed-host.local');

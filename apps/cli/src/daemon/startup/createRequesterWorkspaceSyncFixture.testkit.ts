@@ -1,6 +1,7 @@
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
-import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
 import { createRequesterHopAccount } from '@/testkit/auth/requesterHop';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -426,22 +427,26 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     material: targetMaterial, dataKeyPublicKey: tweetnacl.box.keyPair.fromSecretKey(targetMaterial.machineKey).publicKey,
     randomBytes: tweetnacl.randomBytes }) : null;
   const targetKeys = tweetnacl.sign.keyPair();
-  /** The X-Wing key an installation published, signed by that installation. */
+  /** The X-Wing key an installation published. */
   const xWingRecipientOf = async (installation: MachineInstallationIdentityV1, identityPath?: string) => {
-    const installationXWingPublicKey = await readInstallationXWingPublicKey(installation, identityPath);
-    return { installationXWingPublicKey, installationXWingKeySignature: signMachineInstallationXWingKeyV1(
-      { installationId: installation.installationId, installationXWingPublicKey }, Buffer.from(installation.privateKey, 'base64url')) };
+    return { installationXWingPublicKey: await readInstallationXWingPublicKey(installation, identityPath) };
   };
   // Read now: later calls can run where the identity path means the other computer.
   const installedRecipient = await xWingRecipientOf(installed.installation);
   const targetInstallation = { version: 1 as const, createdAt: 1, installationId: 'target-parent-installation',
     publicKey: Buffer.from(targetKeys.publicKey).toString('base64url'), privateKey: Buffer.from(targetKeys.secretKey).toString('base64url') };
+  const targetInstallationPath = join(installed.directory, 'target-installation.json');
+  await writeFile(targetInstallationPath, JSON.stringify(targetInstallation), { mode: 0o600 });
+  const targetXWingRecipient = await xWingRecipientOf(targetInstallation, targetInstallationPath);
+  const publishedKeysOf = (installation: Pick<MachineInstallationIdentityV1, 'publicKey'>, recipient: typeof installedRecipient) => ({
+    installationPublicKey: installation.publicKey,
+    installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(decodeBase64(recipient.installationXWingPublicKey, 'base64url')) });
   const targetMetadata = { host: 'target', platform: 'linux', homeDir: installed.directory,
-    happyCliVersion: 'test', happyHomeDir: installed.directory, installationPublicKey: targetInstallation.publicKey };
-  // A daemon publishes its installation key in its own Machine content; an E2EE
-  // sealer pins the Home-delivered key to it (docs/encryption.md).
+    happyCliVersion: 'test', happyHomeDir: installed.directory, ...publishedKeysOf(targetInstallation, targetXWingRecipient) };
+  // A daemon publishes its installation keys in its own Machine content; an E2EE
+  // sealer pins the Home-delivered keys to it (docs/encryption.md).
   const sourceMetadata = { host: 'source', platform: 'linux', homeDir: installed.directory,
-    happyCliVersion: 'test', happyHomeDir: installed.directory, installationPublicKey: installed.installation.publicKey };
+    happyCliVersion: 'test', happyHomeDir: installed.directory, ...publishedKeysOf(installed.installation, installedRecipient) };
   const sourceResource = sourceResourceKey ? { encryptionKey: sourceResourceKey.encryptionKey,
     ownerDataEncryptionKey: encodeBase64(sourceResourceKey.dataEncryptionKey), ownerPublicKey: sourcePublicKey,
     requesterPublicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey,
@@ -462,7 +467,8 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   const targetContentRoot = targetResourceMode === 'e2ee' ? resolveCliAccountScopedCryptoMaterial(targetCredentials, 'exclude')?.contentRoot : undefined;
   const targetInstallationKeySelfBinding = targetContentRoot ? { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
     target: { homeId: installed.homeServerIdentityId, accountId: targetCustodianAccountId, machineId: 'target-parent',
-      installationId: targetInstallation.installationId, installationPublicKey: targetKeys.publicKey },
+      installationId: targetInstallation.installationId, installationPublicKey: targetKeys.publicKey,
+      installationXWingPublicKey: decodeBase64(targetXWingRecipient.installationXWingPublicKey, 'base64url') },
     contentRoot: targetContentRoot, randomBytes: tweetnacl.randomBytes }) } : {};
   const rowCipher = createProjectAccountRowCipherV1({ mode: accountMode, writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: null }),
     material: accountMode === 'e2ee' ? { type: 'legacy', secret } : null, randomBytes: tweetnacl.randomBytes });
@@ -493,9 +499,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   const selectedRoot = role === 'use' && !options.isolationOff ? member.workspaceRoot : installed.directory;
   const sourcePath = join(selectedRoot, 'source-parent-ref');
   const targetPath = join(options.remoteTarget ? installed.directory : selectedRoot, 'target-parent-ref');
-  const targetInstallationPath = join(installed.directory, 'target-installation.json');
-  if (options.remoteTarget) await writeFile(targetInstallationPath, JSON.stringify(targetInstallation), { mode: 0o600 });
-  const targetRecipient = options.remoteTarget ? await xWingRecipientOf(targetInstallation, targetInstallationPath) : null;
+  const targetRecipient = options.remoteTarget ? targetXWingRecipient : null;
   const withTargetInstallation = <T>(run: () => T): T => requesterWorkspaceSyncTargetInstallationFiles.run({
     path: configuration.installationIdentityFile, backingPath: targetInstallationPath,
   }, run);
@@ -800,7 +804,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       if (url.endsWith('/v1/machines/target-parent')) return { status: 200, data: { machine: {
         ...machineBootstrap(true),
         id: 'target-parent', active: true, managedMachineRef: null, installationId: targetInstallation.installationId,
-        installationPublicKey: Buffer.from(targetInstallation.publicKey, 'base64url').toString('base64'),
+        installationPublicKey: Buffer.from(targetInstallation.publicKey, 'base64url').toString('base64'), ...targetXWingRecipient,
         ...(requester === (targetCustodianAccountId === 'member-a') ? targetInstallationKeySelfBinding : {}),
         dataEncryptionKey: targetResource ? requester ? targetResource.requesterDataEncryptionKey : targetResource.ownerDataEncryptionKey : MACHINE_PLAIN_DATA_KEY_MARKER,
         access: { custodian: { accountId: targetCustodianAccountId, displayName: 'Target custodian' }, role: 'manage',
@@ -810,7 +814,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       if (url.endsWith('/v1/machines/machine')) return { status: 200, data: { machine: {
         ...machineBootstrap(false),
         id: installed.machineId, active: true, managedMachineRef: null, installationId: installed.installation.installationId,
-        installationPublicKey: Buffer.from(installed.installation.publicKey, 'base64url').toString('base64'),
+        installationPublicKey: Buffer.from(installed.installation.publicKey, 'base64url').toString('base64'), ...installedRecipient,
         dataEncryptionKey: sourceResource ? requester ? sourceResource.requesterDataEncryptionKey : sourceResource.ownerDataEncryptionKey : MACHINE_PLAIN_DATA_KEY_MARKER,
         access: { custodian: { accountId: sourceCustodianAccountId, displayName: 'Custodian' }, role: requester ? role : 'manage',
           resourceMode: sourceResourceMode, accessState: 'ready' }, metadataVersion: 1, daemonStateVersion: 0, daemonState: null,

@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationRecipientFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationRecipientFixture, machineRowKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
@@ -2469,11 +2469,10 @@ describe('installed deployment storage and target composition', () => {
                                 manageAccess: true, delete: true } } }] } };
                 }
                 if (publicTelemetrySync && new URL(url).pathname === '/v1/machines/' + collector.machineId) {
-                    const publicKey = Buffer.from(identity.publicKey).toString('base64');
                     return { status: 200, data: { machine: {
                         id: collector.machineId, active: true, kind: 'persistent', revokedAt: null, replacedByMachineId: null,
                         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, daemonState: null, daemonStateVersion: 0,
-                        installationId: 'collector-app-installation', installationPublicKey: publicKey, metadataVersion: 1,
+                        installationId: 'collector-app-installation', ...machineRowKeysFixture(identity), metadataVersion: 1,
                         metadata: encodePlainMachineStoredContent({ rolesV1: { active: ['happier.telemetry/telemetry'] },
                             host: 'collector', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/collector', happyHomeDir: '/home/collector/.happier' }),
                         deploymentApp: { environmentId: collectorDomain.environmentId, targetLinkId: collectorDomain.targetLinkId, controller, deploymentId: collector.deploymentId },

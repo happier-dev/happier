@@ -118,7 +118,6 @@ async ({ mode, checkSessionIsolation }) => {
         const recipient = installationRecipientFixture(installation, installationId);
         const installationXWingPublicKey = new Uint8Array(recipient.installationXWing.publicKey);
         await db.machine.update({ where: { id: machineId }, data: { installationPublicKey: installation.publicKey, installationXWingPublicKey,
-            installationXWingKeySignature: Uint8Array.from(Buffer.from(recipient.installationXWingKeySignature!, 'base64url')),
             // The author's own daemon confirms its key with the Account's current root.
             ...(authorAccount ? {
                 installationKeySelfBindingV1: new Uint8Array(Buffer.from(sealMachineInstallationKeySelfBindingV1({

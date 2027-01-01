@@ -29,7 +29,7 @@ import {
 import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '../peer/mediation/strictBase64Url.js';
 import {
     canonicalMachineInstallationKeySchema,
-    computeMachineInstallationKeyFingerprintV1,
+    computeMachineInstallationKeyFingerprintsV1,
     MachineInstallationBindingPayloadV1Schema,
     MachineInstallationBindingV1Schema,
     MachineInstallationBindingV3Schema,
@@ -65,18 +65,17 @@ export type MachineInstallationKeySelfBindingTargetV1 = Readonly<{
     machineId: string;
     installationId: string;
     installationPublicKey: Uint8Array;
-    installationXWingPublicKey?: Uint8Array;
+    installationXWingPublicKey: Uint8Array;
 }>;
 
 function installationKeySelfBindingDigestV1(
     target: MachineInstallationKeySelfBindingTargetV1,
-    recipient: Uint8Array | undefined,
     restricted?: true,
 ): Uint8Array {
     return sha256(encodeCanonicalLengthDelimited([
         restricted ? 'happier:restricted-machine-installation-key-binding' : 'happier:machine-installation-key-binding',
-        recipient ? '2' : '1', target.homeId, target.accountId, target.machineId, target.installationId, target.installationPublicKey,
-        ...(recipient ? [recipient] : []),
+        '2', target.homeId, target.accountId, target.machineId, target.installationId, target.installationPublicKey,
+        target.installationXWingPublicKey,
     ]));
 }
 
@@ -89,7 +88,7 @@ export function sealMachineInstallationKeySelfBindingV1(input: Readonly<{
 }>): string {
     return encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: selfBindingPurpose,
         contentRoot: input.contentRoot,
-        dataKey: installationKeySelfBindingDigestV1(input.target, input.target.installationXWingPublicKey, input.restricted),
+        dataKey: installationKeySelfBindingDigestV1(input.target, input.restricted),
         randomBytes: input.randomBytes }));
 }
 
@@ -106,17 +105,14 @@ export function verifyMachineInstallationKeySelfBindingV1(input: Readonly<{
     if (!envelope) return false;
     const digest = openEncryptedDataKeyEnvelopeV1({ envelope, purpose: selfBindingPurpose, contentRoot: input.contentRoot });
     if (!digest) return false;
-    const recipient = input.expected.installationXWingPublicKey;
-    if (recipient && (equalBytes(digest, installationKeySelfBindingDigestV1(input.expected, recipient))
-        || input.acceptRestricted && equalBytes(digest, installationKeySelfBindingDigestV1(input.expected, recipient, true)))) return true;
-    // The older digest authenticates the signing identity only.
-    return recipient === undefined && equalBytes(digest, installationKeySelfBindingDigestV1(input.expected, undefined));
+    return equalBytes(digest, installationKeySelfBindingDigestV1(input.expected))
+        || input.acceptRestricted === true && equalBytes(digest, installationKeySelfBindingDigestV1(input.expected, true));
 }
 
 /**
- * The executor pin of the Account's own Full Machine, which may receive the person's sign-in: the published key when
- * the binding sealed by the Account content root names it, null when no such binding exists or it names a Restricted one.
- * The Machine's own content cannot confirm the key, because the Home delivers that content's key as well.
+ * The executor pin of the Account's own Full Machine, which may receive the person's sign-in: both published keys when
+ * the binding sealed by the Account content root names them, null when no such binding exists or it names a Restricted one.
+ * The Machine's own content cannot confirm the keys, because the Home delivers that content's key as well.
  */
 export function readOwnMachineExecutorKeyPinV1(input: Readonly<{
     homeId: string;
@@ -124,19 +120,15 @@ export function readOwnMachineExecutorKeyPinV1(input: Readonly<{
     contentRoot: Uint8Array;
     machine: Readonly<{ id: string; installationId?: string | null; installationPublicKey?: unknown;
         installationXWingPublicKey?: unknown; installationKeySelfBindingV1?: unknown }>;
-}>): Readonly<{ machineId: string; installationKeyFingerprint: string; installationXWingPublicKey?: string }> | null {
+}>): Readonly<{ machineId: string; installationKeyFingerprint: string; installationXWingKeyFingerprint: string }> | null {
     const { machine } = input;
-    if (!machine.installationId || typeof machine.installationPublicKey !== 'string') return null;
-    const installationPublicKey = decodeBase64(machine.installationPublicKey, 'base64');
     const xWing = MachineInstallationXWingPublicKeySchema.safeParse(machine.installationXWingPublicKey);
-    const expected = { homeId: input.homeId, accountId: input.accountId, machineId: machine.id,
-        installationId: machine.installationId, installationPublicKey };
-    const names = (installationXWingPublicKey?: Uint8Array) => verifyMachineInstallationKeySelfBindingV1({
-        binding: machine.installationKeySelfBindingV1, contentRoot: input.contentRoot,
-        expected: { ...expected, ...(installationXWingPublicKey ? { installationXWingPublicKey } : {}) } });
-    const pin = { machineId: machine.id, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installationPublicKey) };
-    return xWing.success && names(decodeBase64(xWing.data, 'base64url')) ? { ...pin, installationXWingPublicKey: xWing.data }
-        : names() ? pin : null;
+    if (!machine.installationId || typeof machine.installationPublicKey !== 'string' || !xWing.success) return null;
+    const keys = { installationPublicKey: decodeBase64(machine.installationPublicKey, 'base64'),
+        installationXWingPublicKey: decodeBase64(xWing.data, 'base64url') };
+    return verifyMachineInstallationKeySelfBindingV1({ binding: machine.installationKeySelfBindingV1, contentRoot: input.contentRoot,
+        expected: { homeId: input.homeId, accountId: input.accountId, machineId: machine.id, installationId: machine.installationId, ...keys } })
+        ? { machineId: machine.id, ...computeMachineInstallationKeyFingerprintsV1(keys) } : null;
 }
 
 /** The key that receives work for the Account's own Machine, Full or Restricted, only when the Account content root sealed exactly it. */

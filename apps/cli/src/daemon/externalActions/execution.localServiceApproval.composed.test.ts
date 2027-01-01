@@ -33,7 +33,6 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExec
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { ApiClient } from '@/api/api';
@@ -383,11 +382,9 @@ it.each(['declared Service', 'owner with portable Home Start approval', 'guest d
     const sync = request.envelope.v === 1 ? projectWorkspaceSyncAdmissionInputV1(actionId, request.envelope.input)
       : request.envelope.workspaceSyncAdmission;
     const installationRecipient = portableGuestStart && actionId === 'approval.request.decide' ? await (async () => {
-      const { installationId, publicKey, privateKey } = h.f.installation;
+      const { installationId, publicKey } = h.f.installation;
       const installationXWingPublicKey = await readInstallationXWingPublicKey(h.f.installation);
-      return { installationId, installationPublicKey: publicKey, installationXWingPublicKey,
-        installationXWingKeySignature: signMachineInstallationXWingKeyV1({ installationId, installationXWingPublicKey },
-          decodeBase64(privateKey, 'base64url')) };
+      return { installationId, installationPublicKey: publicKey, installationXWingPublicKey };
     })() : undefined;
     return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'project-agent-root',
       ...(installationRecipient ? { installationRecipient } : {}), binding: {

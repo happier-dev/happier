@@ -1,6 +1,7 @@
 import { readRunConnectedServiceSelectionV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
-import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationXWingPublicKeyFixture, machineMetadataKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { computeMachineInstallationKeyFingerprintsV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import '../../../ui/sources/dev/vitestSetup';
@@ -419,7 +420,6 @@ async function createSignedFixtureInstallation(custodianAccountId: 'alice' | 'bo
   const signingSeed = custodianAccountId === 'bob' ? 23 : 72;
   const { randomBytes } = await import('node:crypto');
   const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
-  const { signMachineInstallationXWingKeyV1 } = await import('@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1');
   const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
   const { census: { signedXWingRecipient, recipientEd25519Pk } } = await enrollPresetRecipient(homeIdentityId, custodianAccountId, signingSeed, randomBytes);
   if (!signedXWingRecipient || !recipientEd25519Pk) throw new Error('Expected the enrolled custodian');
@@ -436,8 +436,6 @@ async function createSignedFixtureInstallation(custodianAccountId: 'alice' | 'bo
   if (!installationBinding) throw new Error('Expected the direct installation binding');
   return { recipientXWingSeed, opener: { recipient, kem: await loadXWingDraft11() },
     installation: { installationId, installationPublicKey, installationXWingPublicKey, installationBinding,
-      installationXWingKeySignature: signMachineInstallationXWingKeyV1({ installationId, installationXWingPublicKey },
-        new Uint8Array([...new Uint8Array(32).fill(19), ...publicKey])),
       custodianRecipient: { recipientEd25519Pk, signedXWingRecipient } } };
 }
 
@@ -3170,9 +3168,14 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     // An own E2EE Machine carries the daemon's published key in content the requester's legacy secret opens.
     const machineContent = resourceMode === 'e2ee' ? createMachineContentCodec({ encryptionMode: 'e2ee',
       encryptionKey: new Uint8Array(32).fill(23), encryptionVariant: 'legacy' }) : createMachineContentCodec({ encryptionMode: 'plain' });
+    const signedInstallation = options.reviewInstallation ?? options.workflowInstallation ?? options.backgroundRunInstallation;
     const metadata = machineContent.encodeStored({ host: 'alice-host', platform: 'linux',
       happyCliVersion: '0.3.0', homeDir: '/home/alice', happyHomeDir: '/home/alice/.happier',
-      installationPublicKey: encodeBase64(options.machineContentInstallationPublicKey ?? publicKey, 'base64url') });
+      ...machineMetadataKeysFixture(encodeBase64(options.machineContentInstallationPublicKey ?? publicKey, 'base64url')),
+      ...(signedInstallation ? { installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintsV1({
+        installationPublicKey: decodeBase64(signedInstallation.installationPublicKey, 'base64url'),
+        installationXWingPublicKey: decodeBase64(signedInstallation.installationXWingPublicKey, 'base64url'),
+      }).installationXWingKeyFingerprint } : {}) });
     const content = {
       ...(resourceMode === 'e2ee' ? { storageMode: 'e2ee', metadata } : { storageMode: 'plain' }),
       ...(options.publishedMachineContent ? { metadata, metadataVersion: 1, daemonState: machineContent.encodeStored({ status: 'running' }), daemonStateVersion: 1 } : {}),

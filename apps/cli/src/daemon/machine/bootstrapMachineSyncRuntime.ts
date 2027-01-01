@@ -87,6 +87,9 @@ import { createDiscussionFollowInputIntake } from '@/agent/runtime/session/follo
 import { createCurrentMachineExecutionOriginContextResolver, readMachineHomeId } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import type { SessionFollowSessionPendingObservationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import {
   createPendingSessionActivationRecovery, readOwnedWaitingActivation,
   activateRequesterPendingSession,
@@ -2752,13 +2755,17 @@ export async function bootstrapMachineSyncRuntime(
       }
 
       const operation = runMachineReconnectPhase('metadata-publication', async () => {
-        // Requesters verify the Home-delivered installation key against this E2EE copy before sealing.
-        const installationPublicKey = readInstallationIdentityIfExistsSync()?.publicKey;
+        // Requesters verify both Home-delivered installation keys against this E2EE copy before sealing.
+        const installation = readInstallationIdentityIfExistsSync();
+        const installationKeys = installation ? { installationPublicKey: installation.publicKey,
+          installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(
+            decodeBase64(await readInstallationXWingPublicKey(installation), 'base64url')) } : undefined;
         // A computer upgraded from 0.2 has no copy yet, and nobody can send it work until it does.
-        // Looking for the installed Agents takes seconds, so the key goes first.
+        // Looking for the installed Agents takes seconds, so the keys go first.
         const known = params.machine.metadata;
-        if (known && installationPublicKey && known.installationPublicKey !== installationPublicKey) {
-          await connectedApiMachine.updateMachineMetadata(metadata => ({ ...known, ...metadata, installationPublicKey }));
+        if (known && installationKeys && (known.installationPublicKey !== installationKeys.installationPublicKey
+          || known.installationXWingKeyFingerprint !== installationKeys.installationXWingKeyFingerprint)) {
+          await connectedApiMachine.updateMachineMetadata(metadata => ({ ...known, ...metadata, ...installationKeys }));
         }
         const cliUpdate = params.readCliUpdateFacts?.();
         const cliSnapshot = await detectCliSnapshotOnDaemonPath({});
@@ -2774,7 +2781,7 @@ export async function bootstrapMachineSyncRuntime(
             happyHomeDir: params.happyHomeDir,
             happyLibDir: params.happyLibDir,
             ...(params.organizationPolicySummaryV1 ? { organizationPolicySummaryV1: params.organizationPolicySummaryV1 } : {}),
-            ...(installationPublicKey ? { installationPublicKey } : {}),
+            ...installationKeys,
             ...(cliUpdate ? { cliUpdate } : {}),
           });
         }, { agentInventoryObservation: { snapshot: cliSnapshot, checkedAt: agentInventoryCheckedAt } });

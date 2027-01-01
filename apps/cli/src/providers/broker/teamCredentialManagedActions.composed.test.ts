@@ -1,4 +1,4 @@
-import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { plainShare, plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
@@ -274,7 +274,7 @@ describe('two-Account Team provisioner managed entry point', () => {
       installationId, installationPublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey),
       ...(contentKey ? { metadata: createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: machineKey,
         encryptionVariant: 'dataKey' }).encodeStored({ host: 'Hetzner controller', platform: 'linux', happyCliVersion: 'test',
-          homeDir: '/fixture', happyHomeDir: '/fixture', installationPublicKey: encodeBase64(signing.publicKey, 'base64url') }),
+          homeDir: '/fixture', happyHomeDir: '/fixture', ...machineMetadataKeysFixture(encodeBase64(signing.publicKey, 'base64url')) }),
         dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
           recipientPublicKey: contentKey.publicKey, randomBytes }) } : {}),
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });

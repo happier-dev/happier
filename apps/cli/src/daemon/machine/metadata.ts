@@ -25,7 +25,7 @@ function readDaemonUsername(): string | undefined {
 type CurrentDaemonMachineMetadataFields = Pick<
   MachineMetadata,
   'host' | 'platform' | 'happyCliVersion' | 'homeDir' | 'happyHomeDir' | 'happyLibDir'
-> & Partial<Pick<MachineMetadata, 'arch' | 'cliUpdate' | 'agentInventory' | 'installationPublicKey' | 'organizationPolicySummaryV1'>>;
+> & Partial<Pick<MachineMetadata, 'arch' | 'cliUpdate' | 'agentInventory' | 'installationPublicKey' | 'installationXWingKeyFingerprint' | 'organizationPolicySummaryV1'>>;
 
 /**
  * The daemon-owned metadata fields, refreshed without touching user-owned ones (e.g.

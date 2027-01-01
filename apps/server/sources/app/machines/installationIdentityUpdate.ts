@@ -33,7 +33,6 @@ type ExistingMachineInstallationIdentity = Readonly<{
     installationId?: string | null;
     installationPublicKey?: Uint8Array | null;
     installationXWingPublicKey?: Uint8Array | null;
-    installationXWingKeySignature?: Uint8Array | null;
     installationBinding?: unknown;
     installationKeySelfBindingV1?: Uint8Array | null;
     contentPublicKeyFingerprint?: string | null;
@@ -47,7 +46,6 @@ export type InstallationIdentityUpdateResolution =
             installationId?: string;
             installationPublicKey?: Uint8Array<ArrayBuffer>;
             installationXWingPublicKey?: Uint8Array<ArrayBuffer> | null;
-            installationXWingKeySignature?: Uint8Array<ArrayBuffer> | null;
             installationBinding?: MachineInstallationStoredBinding | null;
             installationKeySelfBindingV1?: Uint8Array<ArrayBuffer> | null;
             contentPublicKeyFingerprint?: string | null;
@@ -98,10 +96,6 @@ export function resolveInstallationIdentityUpdate(
         return { ok: false, reason: "installation_xwing_recipient_conflict" };
     }
     const writesRecipient = replacingInstallation || (!machine.installationXWingPublicKey && !!identity.installationXWingPublicKey);
-    const storedKeySignature = machine.installationXWingKeySignature ?? null;
-    const nextKeySignature = identity.installationXWingKeySignature ?? (writesRecipient ? null : storedKeySignature);
-    const writesKeySignature = nextKeySignature !== storedKeySignature && !(nextKeySignature && storedKeySignature
-        && Buffer.from(nextKeySignature).equals(storedKeySignature));
     // The signed binding names exactly these keys: a new signature replaces it,
     // and a replaced installation without one leaves no binding to accept.
     const storedBinding = machine.installationBinding ?? null;
@@ -127,7 +121,6 @@ export function resolveInstallationIdentityUpdate(
             ...(changesInstallationId ? { installationId: identity.installationId } : {}),
             ...(changesSigningKey ? { installationPublicKey: identity.installationPublicKey } : {}),
             ...(writesRecipient ? { installationXWingPublicKey: identity.installationXWingPublicKey ?? null } : {}),
-            ...(writesKeySignature ? { installationXWingKeySignature: identity.installationXWingKeySignature ?? null } : {}),
             ...(writesBinding ? { installationBinding: nextBinding as MachineInstallationStoredBinding | null } : {}),
             ...(writesSelfBinding ? { installationKeySelfBindingV1: incomingSelfBinding } : {}),
             ...((machine.contentPublicKeyFingerprint ?? null) !== storedFingerprint

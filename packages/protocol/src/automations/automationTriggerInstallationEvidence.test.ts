@@ -106,7 +106,7 @@ it('carries exact Account-signed trigger evidence and the approved selection', a
       ...(teamControllerProof ? { teamControllerProof } : {}),
     }),
     requestAttestation: async requested => ({
-      ...await attestTeamControllerArmingKeyV1({ scope: requested, installationSecretKey: installationSigner.secretKey }),
+      ...await attestTeamControllerArmingKeyV1({ scope: requested, installationSecretKey: installationSigner.secretKey, contentRoot }),
       installation: installationBinding,
     }),
   } satisfies PrepareAutomationArmingGrantV1Input;

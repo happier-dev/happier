@@ -34,8 +34,7 @@ import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { MACHINE_ACCESS_CLASS_READ_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
-import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
+import { computeMachineInstallationKeyFingerprintsV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { ManagedBootstrapRegistrationV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, MachineRuntimeFactsPublicationRequestV1Schema, type MachineOperationProtocolCapabilitiesV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -73,7 +72,6 @@ import { createAutomationClaimClient } from '@/daemon/automation/automationClaim
 import { resolveAutomationPollingConfig } from '@/daemon/automation/automationScheduler';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { createRequesterAccountOperationContext } from '@/daemon/externalActions/executionAdmission';
-import { buildInstallationProofForMachine } from '@/daemon/identity/proof';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { readOrCreateInstallationIdentity, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
@@ -394,7 +392,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     for (const send of order === 'status first' ? messages : messages.reverse()) await send();
     return { client, getPublishedCapabilities: () => publishedCapabilities };
   }
-  /** What a person's device seals once it opened the computer's content, which names only its Ed25519 key. */
+  /** What a person's device seals once it opened the computer's content, which names both its keys. */
   const sealToItsPin = async (machineId: string) => {
     const { machine } = (await app.inject({ method: 'GET', url: `/v1/machines/${machineId}`, headers: { authorization: `Bearer ${personToken}`,
       ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), [MACHINE_ACCESS_CLASS_READ_HEADER_V1]: '1' } })).json();
@@ -405,38 +403,12 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     const purpose = { kind: 'external_action' as const };
     const kem = await loadXWingDraft11();
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization, credentials: { token: 'requester-token' }, purpose,
-      accountProofKeys: { contentRoot }, randomBytes: random, installationPublicKey, installationXWingKeySignature: machine.installationXWingKeySignature,
+      accountProofKeys: { contentRoot }, randomBytes: random, installationPublicKey,
       installationXWing: { publicKey: Buffer.from(machine.installationXWingPublicKey, 'base64url'), kem },
-      executorKeyPin: { machineId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(Buffer.from(facts.installationEd25519Pk, 'base64url')) } });
+      executorKeyPin: { machineId, ...computeMachineInstallationKeyFingerprintsV1({
+        installationPublicKey: Buffer.from(facts.installationEd25519Pk, 'base64url'), installationXWingPublicKey: Buffer.from(facts.installationXWingPk, 'base64url') }) } });
     return openExternalActionRequesterAccountContextV1({ authorization: sealed, purpose, machineId, installationId: facts.installationId,
       serverIdentityId: homeId, installationXWing: { recipient: await createXWingDraft11Recipient(await readOrCreateInstallationXWingSeed(guestIdentity)), kem } });
-  };
-  /** The Home made this row before the computer existed, so only the computer's own signature can name its X-Wing key. */
-  const expectOnlyItsOwnSignatureStored = async (registration: { token: string; installationBinding: { machineId: string } }, managedEnrollment: unknown) => {
-    const { machineId } = registration.installationBinding;
-    const { installationProof, installationXWingKeySignature } = buildInstallationProofForMachine({ identity: guestIdentity, machineId,
-      token: registration.token, installationXWingPublicKey: facts.installationXWingPk });
-    const confirm = async (signature?: string) => (await app.inject({ method: 'POST', url: '/v1/machines',
-      headers: { authorization: `Bearer ${registration.token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
-      payload: { id: machineId, installationId: facts.installationId, installationBinding: registration.installationBinding, installationProof,
-        managedEnrollment, ...(signature ? { installationXWingKeySignature: signature } : {}) } })).statusCode;
-    const stored = async () => (await db.machine.findUniqueOrThrow({ where: { id: machineId } })).installationXWingKeySignature;
-    const otherKey = signMachineInstallationXWingKeyV1({ installationId: facts.installationId,
-      installationXWingPublicKey: encodeBase64(random(1216), 'base64url') }, Buffer.from(guestIdentity.privateKey, 'base64url'));
-    expect(await confirm(otherKey)).toBe(403);
-    expect(await stored()).toBeNull();
-    expect(await confirm()).toBe(200);
-    await expect(sealToItsPin(machineId)).rejects.toMatchObject({ errorCode: 'installation_key_unbound' });
-    const changes = () => db.accountChange.findMany({ where: { accountId, kind: 'machine', entityId: machineId }, select: { cursor: true } });
-    const before = await changes();
-    expect(await confirm(installationXWingKeySignature)).toBe(200);
-    const after = await changes();
-    expect(after).not.toEqual(before);
-    expect(await confirm(installationXWingKeySignature)).toBe(200);
-    expect(await changes()).toEqual(after);
-    expect(Buffer.from((await stored())!).toString('base64url')).toBe(installationXWingKeySignature);
-    // The rest of this file is the computer's own enrollment, from an empty column.
-    await db.machine.update({ where: { id: machineId }, data: { installationXWingKeySignature: null } });
   };
   const web = createBoatWeb(homeId, Date.now, () => {
     const guest = createHostedPlainGuest(homeId, undefined, facts);
@@ -453,7 +425,6 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
         const registration = ManagedBootstrapRegistrationV1Schema.parse(bootstrapRegistration);
         if (!('kind' in registration) || registration.kind !== 'hosted') throw new Error('Expected what the Broker signed');
         const verified = await verifyRestrictedBootstrapEnrollment({ registration, enrollment: managedEnrollment });
-        await expectOnlyItsOwnSignatureStored(registration, managedEnrollment);
         await registerAndPersistRestrictedBootstrapEnrollment({ verified, runtimeOrigin: 'http://localhost', serverId: configuration.activeServerId, timeoutMs: () => 10_000 });
         expect(await sealToItsPin(registration.installationBinding.machineId)).toMatchObject({ token: 'requester-token' });
       }

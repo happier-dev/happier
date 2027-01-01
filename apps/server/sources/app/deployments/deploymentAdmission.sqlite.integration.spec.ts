@@ -1,4 +1,4 @@
-import { installationRecipientFixture, installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationXWingFixture, installationXWingPublicKeyFixture, installationKeyFingerprintsFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { newProjectSourceIdV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
 import { injectJson } from "@/testkit/injectJson";
@@ -78,7 +78,6 @@ import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeD
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1,
     sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { createExternalActionDaemonDispatchResponseV1, prepareExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions';
@@ -517,7 +516,7 @@ describe('current Source deployment authority', () => {
             expect(signed.binding.deploymentTelemetryRead?.[0]).not.toHaveProperty('assignmentStamped');
             // The reader's Environment content pins the collector key; Home only delivers it.
             const collectorKeyPins = [{ environmentId: environment.id, collector: { machineId: collector.id,
-                installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(collectorKey) } }];
+                ...installationKeyFingerprintsFixture(collectorKey) } }];
             if (mode === 'e2ee') {
                 const substituted = (() => {
                     try {

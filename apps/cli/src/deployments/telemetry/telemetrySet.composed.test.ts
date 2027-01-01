@@ -1,3 +1,5 @@
+import { computeMachineInstallationKeyFingerprintsV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -29,7 +31,6 @@ import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallati
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import tweetnacl from 'tweetnacl';
 import { createDaemonDeploymentActionDeps } from '../createDaemonDeploymentActionDeps';
 
@@ -96,8 +97,10 @@ it.each(['plain', 'e2ee'] as const)('sets, repeats, rotates, moves and turns off
             ['target', decodeBase64(identity.publicKey, 'base64url')],
             ['other', tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(2)).publicKey],
         ]);
+        const collectorXWingKey = (machineId: string) => machineId === 'target'
+            ? decodeBase64(identityXWingPublicKey, 'base64url') : installationXWingPublicKeyFixture(collectorKeys.get(machineId)!);
         const pinOf = (machineId: string) => ({ machineId,
-            installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(collectorKeys.get(machineId)!) });
+            ...computeMachineInstallationKeyFingerprintsV1({ installationPublicKey: collectorKeys.get(machineId)!, installationXWingPublicKey: collectorXWingKey(machineId) }) });
         const persistedContent = async (write: Record<string, unknown>) => {
             const id = String(write.contentArtifactId);
             expect(rows.get(id)?.encryptionMode).toBe(mode);
@@ -124,11 +127,12 @@ it.each(['plain', 'e2ee'] as const)('sets, repeats, rotates, moves and turns off
                 const installationPublicKey = encodeBase64(collectorKeys.get(machineId)!, 'base64url');
                 return { status: 200, data: { machine: { id: machineId, active: true, kind: 'persistent',
                     installationId: identity.installationId, revokedAt: null, replacedByMachineId: null,
-                    installationPublicKey, storageMode: mode, dataEncryptionKey: mode === 'plain' ? MACHINE_PLAIN_DATA_KEY_MARKER : null,
+                    installationPublicKey, installationXWingPublicKey: encodeBase64(collectorXWingKey(machineId), 'base64url'), storageMode: mode, dataEncryptionKey: mode === 'plain' ? MACHINE_PLAIN_DATA_KEY_MARKER : null,
                     metadataVersion: 1, daemonStateVersion: 0,
                     daemonState: machineCodec.encodeStored(MachinePublishedDaemonStateV1Schema.parse({ status: 'running' })),
                     metadata: machineCodec.encodeStored({ host: 'collector', homeDir: '/home/collector', platform: 'linux',
                         happyCliVersion: 'test', happyHomeDir: '/home/collector/.happier', installationPublicKey,
+                        installationXWingKeyFingerprint: pinOf(machineId).installationXWingKeyFingerprint,
                         rolesV1: { active: roleOn ? ['happier.telemetry/telemetry'] : [] } }) } } };
             }
             const id = decodeURIComponent(path.split('/').at(-1)!);

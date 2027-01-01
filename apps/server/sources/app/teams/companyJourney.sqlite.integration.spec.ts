@@ -11,7 +11,6 @@ import { encodeBase64 as encodeProtocolBase64 } from "@happier-dev/protocol/cryp
 import { MachineAccessRecipientCensusResponseV1Schema, MachineRecipientKeyEnvelopeCommitResponseV1Schema } from "@happier-dev/protocol/machines/machineAccessV1";
 import { updateMachineOwnerShareStatementV1 } from "@happier-dev/protocol/machines/machineOwnerShareStatementV1";
 import { prepareMachineDataKeyEnvelopesV1 } from "@happier-dev/protocol/machines/prepareMachineDataKeyEnvelopesV1";
-import { signMachineInstallationXWingKeyV1 } from "@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1";
 import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
@@ -178,9 +177,6 @@ it.each(["free", "paid"] as const)("company sign-in through Team departure and r
             contentPublicKeySig: encodeBase64(identity.binding.contentPublicKeySig),
             installationPublicKey: encodeProtocolBase64(installation.publicKey, "base64url"),
             installationXWingPublicKey,
-            installationXWingKeySignature: signMachineInstallationXWingKeyV1({
-                installationId, installationXWingPublicKey,
-            }, installation.secretKey),
             installationProof: signMachineInstallationProof({
                 payload: { version: 1, accountId, machineId, installationId, contentPublicKeyFingerprint, installationXWingPublicKey },
                 privateKey: installation.secretKey,

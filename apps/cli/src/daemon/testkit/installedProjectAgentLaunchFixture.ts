@@ -35,7 +35,7 @@ import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bund
 export async function createInstalledProjectAgentLaunchFixture(options: Readonly<{
   accountActionCredentials?: StoredCredentials;
   installedCredentials?: StoredCredentials;
-  /** The computer is signed in as `accountActionCredentials` itself, not only acting for that Account. */
+  /** The computer is signed in as `accountActionCredentials` (or `installedCredentials`) itself, not only acting for that Account. */
   ownAccountMachine?: boolean;
   requesterCredentials?: StoredCredentials;
   serverId?: string;
@@ -224,7 +224,7 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
         happyCliVersion: 'test', happyHomeDir: '/home/user/.happier', agentIsolation: { enabled: options.agentIsolationEnabled } },
       metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
       undefined, { createProjectFiniteRuntime: finite, agentIsolation: options.agentIsolation,
-        ...(options.ownAccountMachine ? { installedCredentials: accountActionCredentials } : {}),
+        ...(options.ownAccountMachine ? { installedCredentials: accountActionCredentials ?? options.installedCredentials } : {}),
         resolveCurrentServerIdentityId: () => homeServerIdentityId,
         withSessionAccountContext: options.withSessionAccountContext });
     machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No replacement Session expected'); },

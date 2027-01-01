@@ -131,9 +131,8 @@ describe("machinesRoutes (AccountChange integration)", () => {
         const other = await db.account.create({ data: { encryptionMode: "plain" } });
         const installationPublicKey = Uint8Array.from(tweetnacl.sign.keyPair().publicKey);
         const { publicKey: installationXWingPublicKey } = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
-        const installationXWingKeySignature = Uint8Array.from(tweetnacl.randomBytes(64));
         const selfBinding = encryptionMode === "e2ee" ? sealMachineInstallationKeySelfBindingV1({
-            target: { homeId: "home", accountId: owner.id, machineId: "exact", installationId: "current", installationPublicKey },
+            target: { homeId: "home", accountId: owner.id, machineId: "exact", installationId: "current", installationPublicKey, installationXWingPublicKey },
             contentRoot: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes,
         }) : undefined;
         const dataEncryptionKey = encryptionMode === "plain" ? Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64")
@@ -147,7 +146,7 @@ describe("machinesRoutes (AccountChange integration)", () => {
             : Buffer.alloc(4096, 1).toString("base64");
         // The daemon's signed registration supplies these stored installation facts in the live flow.
         const machine = await db.machine.create({ data: { id: "exact", installationId: "current", installationPublicKey,
-            installationXWingPublicKey: Uint8Array.from(installationXWingPublicKey), installationXWingKeySignature,
+            installationXWingPublicKey: Uint8Array.from(installationXWingPublicKey),
             ...(selfBinding ? { installationKeySelfBindingV1: Buffer.from(selfBinding, "base64") } : {}),
             accountId: owner.id, active: true, metadata, daemonState, dataEncryptionKey } });
         await withAuthenticatedTestApp(machinesRoutes, async app => {
@@ -210,8 +209,6 @@ describe("machinesRoutes (AccountChange integration)", () => {
                 const exact = (await read(other.id, false, compact)).json().machine;
                 expect(exact.installationXWingPublicKey).toBe(encryptionMode === "plain"
                     ? Buffer.from(installationXWingPublicKey).toString("base64url") : undefined);
-                expect(exact.installationXWingKeySignature).toBe(encryptionMode === "plain"
-                    ? Buffer.from(installationXWingKeySignature).toString("base64url") : undefined);
                 expect(exact).not.toHaveProperty("installationKeySelfBindingV1");
             }
         });

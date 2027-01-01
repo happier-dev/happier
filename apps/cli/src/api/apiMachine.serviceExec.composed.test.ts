@@ -111,7 +111,6 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
                 serverIdentityId: target.serverId, accountId: 'requester', machineId: target.machineId,
                 installationId: installation.installationId,
                 installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
-                installationXWingKeySignature: installationRecipientAnswerFixture(installation, installation.installationId).installationXWingKeySignature,
                 dispatch: async (packet, { signal }) => {
                     const manager: unknown = client && Reflect.get(client, 'rpcHandlerManager');
                     if (!(manager instanceof RpcHandlerManager)) throw new Error('Expected installed daemon RPC owner');

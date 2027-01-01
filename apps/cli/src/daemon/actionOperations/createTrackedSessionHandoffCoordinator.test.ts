@@ -1,3 +1,4 @@
+import { installationXWingPublicKeyFixture, machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -148,7 +149,8 @@ describe('createTrackedSessionHandoffCoordinator', () => {
           sourceInstallationId: 'source-installation', targetInstallationId: 'target-installation' },
       } });
       const targetInstallation = { homeId: root.binding.serverIdentityId, accountId, machineId: 'target',
-        installationId: 'target-installation', installationPublicKey: targetKeys.publicKey };
+        installationId: 'target-installation', installationPublicKey: targetKeys.publicKey,
+        installationXWingPublicKey: installationXWingPublicKeyFixture(targetKeys.publicKey) };
       const targetBinding = sealMachineInstallationKeySelfBindingV1({ target: targetInstallation, contentRoot, randomBytes: nacl.randomBytes });
       vi.spyOn(axios, 'get').mockImplementation(async url => {
         switch (new URL(String(url)).pathname) {
@@ -159,7 +161,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
           }) } };
           case '/v1/machines/target': return { status: 200, data: { machine: { id: 'target', active: true, kind: 'persistent',
             revokedAt: null, replacedByMachineId: null, managedMachineRef: null, installationId: targetInstallation.installationId,
-            installationPublicKey: Buffer.from(targetKeys.publicKey).toString('base64'), installationKeySelfBindingV1: targetBinding,
+            ...machineRowKeysFixture(targetKeys), installationKeySelfBindingV1: targetBinding,
             access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' },
           } } };
           default: throw new Error(`Unexpected Home read ${url}`);

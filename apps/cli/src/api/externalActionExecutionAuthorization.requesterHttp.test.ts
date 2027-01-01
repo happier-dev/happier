@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyFingerprintsFixture, machineMetadataKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -58,7 +58,6 @@ import { createPublishCatalogPreparation } from '@/workspaces/publishProject';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { createMachineContentCodec } from './machine/machineStoredContent';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
@@ -98,11 +97,11 @@ it('reads the installation key pin of an own Machine from its encrypted content'
     runnerClaim: null, runnerContentKeyBinding: null,
     metadata: codec.encodeStored({ host: 'prepared', platform: 'linux', happyCliVersion: '0.3.0',
       homeDir: '/home/test', happyHomeDir: '/home/test/.happier',
-      installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') }),
+      ...machineMetadataKeysFixture(Buffer.from(keys.publicKey).toString('base64url')) }),
     dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'machine',
       contentRoot, dataKey, randomBytes })).toString('base64'),
   };
-  const pin = { machineId: machine.id, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(keys.publicKey) };
+  const pin = { machineId: machine.id, ...installationKeyFingerprintsFixture(keys.publicKey) };
   await expect(executionAuthorizationOwner.readOwnInstalledExecutorKeyPin(machine, { token: accountToken, encryption: {
     type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32) } }, 'e2ee')).resolves.toEqual(pin);
 

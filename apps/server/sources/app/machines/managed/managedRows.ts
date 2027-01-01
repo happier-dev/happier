@@ -95,20 +95,17 @@ export function readManagedReviewedDeclaration(facts: unknown): ManagedDeclarati
 /** Every read that offers a managing computer takes both of its keys. */
 export const MANAGED_CONTROLLER_ACCESS_SELECT = {
     kind: true, accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true,
-    installationXWingPublicKey: true, installationXWingKeySignature: true,
+    installationXWingPublicKey: true,
 } as const;
 /** Public installation carrier only; its containing preset/resource owns caller admission. */
 export function projectManagedControllerAccess(controller: Pick<Parameters<typeof projectMachineInstallationRecipient>[0],
-    'installationXWingPublicKey' | 'installationXWingKeySignature'> & Readonly<{
+    'installationXWingPublicKey'> & Readonly<{
     kind: string; accountId: string; installationId: string | null; installationPublicKey: Uint8Array | null;
     revokedAt: Date | null; replacedByMachineId: string | null;
 }> | null | undefined, expected: Readonly<{ installationId: string }>) {
     if (!controller || controller.kind !== 'persistent' || classifyMachineAvailabilityState(controller) !== 'available'
         || controller.installationId !== expected.installationId || !controller.installationPublicKey) return null;
-    const recipient = projectMachineInstallationRecipient({
-        installationXWingPublicKey: controller.installationXWingPublicKey,
-        installationXWingKeySignature: controller.installationXWingKeySignature,
-    });
+    const recipient = projectMachineInstallationRecipient({ installationXWingPublicKey: controller.installationXWingPublicKey });
     const parsed = ManagedControllerAccessV1Schema.safeParse({ custodian: { accountId: controller.accountId },
         installationPublicKey: encodeBase64(new Uint8Array(controller.installationPublicKey), 'base64url').replace(/=+$/u, ''),
         ...(recipient ? { recipient } : {}) });

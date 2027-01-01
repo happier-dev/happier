@@ -1,3 +1,4 @@
+import { machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import Fastify from 'fastify';
 import nacl from 'tweetnacl';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
@@ -250,7 +251,7 @@ it.each(([
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: resource.dataEncryptionKey, runnerContentKeyBinding: null,
             metadata: machineCodec.encodeStored(MachinePublishedMetadataV1Schema.parse({ host: 'controller', platform: 'linux',
                 happyCliVersion: '0.3', homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier',
-                installationPublicKey: encodeBase64(installationKeys.publicKey, 'base64url') })), metadataVersion: 1,
+                ...machineMetadataKeysFixture(encodeBase64(installationKeys.publicKey, 'base64url')) })), metadataVersion: 1,
             access: { custodian: { accountId: admissionRefused ? 'foreign-machine-owner' : accountId, displayName: 'Owner' }, role: 'manage', resourceMode: encryptionMode, accessState: 'ready' } };
         app.get('/v1/machines/controller', async () => ({ machine }));
         app.get('/v1/machines', async () => [machine]);

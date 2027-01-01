@@ -1,4 +1,4 @@
-import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import axios from 'axios';
@@ -46,7 +46,7 @@ function encryptedPublication(material: { type: 'dataKey'; machineKey: Uint8Arra
   return { dataEncryptionKey: encodeBase64(key.dataEncryptionKey), metadata: createMachineContentCodec(key).encodeStored(
     MachinePublishedMetadataV1Schema.parse({ host: 'fixture', platform: 'linux', happyCliVersion: '0.0.0',
       homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier',
-      installationPublicKey: encodeBase64(installationPublicKey, 'base64url') })), metadataVersion: 1 };
+      ...machineMetadataKeysFixture(encodeBase64(installationPublicKey, 'base64url')) })), metadataVersion: 1 };
 }
 
 describe('original CLI Account finite Project admission', () => {

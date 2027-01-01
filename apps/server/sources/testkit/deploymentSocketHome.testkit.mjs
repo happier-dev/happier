@@ -23,7 +23,7 @@ import { registerPluginAvailabilityRoutes } from '../app/plugins/availability/ro
 import { createSignedAccountContentBinding } from './accountEncryption.ts';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -125,6 +125,7 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
             host: 'S0 acquisition controller', platform: 'linux', happyCliVersion: 'test',
             homeDir: harness.baseDir, happyHomeDir: harness.baseDir,
             installationPublicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(xWingRecipient.publicKey),
         };
         let controllerProvisionerManifest;
         if (machineEncryptionKey && !prepareMachineContent) throw new Error('E2EE fixture requires the owning client Machine codec');
@@ -135,8 +136,6 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
             id: machineId, accountId: account.id, signInId, active: true, installationId,
             installationPublicKey: new Uint8Array(keys.publicKey),
             installationXWingPublicKey: new Uint8Array(xWingRecipient.publicKey),
-            installationXWingKeySignature: Uint8Array.from(Buffer.from(signMachineInstallationXWingKeyV1({ installationId,
-                installationXWingPublicKey: Buffer.from(xWingRecipient.publicKey).toString('base64url') }, keys.secretKey), 'base64url')),
             ...(contentRoot ? { installationKeySelfBindingV1: Uint8Array.from(Buffer.from(sealMachineInstallationKeySelfBindingV1({ contentRoot, randomBytes: nacl.randomBytes,
                 target: { homeId: serverId, accountId: account.id, machineId, installationId,
                     installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: new Uint8Array(xWingRecipient.publicKey) } }), 'base64')) } : {}),

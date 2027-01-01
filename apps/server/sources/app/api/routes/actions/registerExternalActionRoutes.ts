@@ -1519,7 +1519,6 @@ export function registerExternalActionRoutes(
                     installationPublicKey: true,
                     accessClass: true,
                     installationXWingPublicKey: true,
-                    installationXWingKeySignature: true,
                     installationBinding: true,
                 },
                 });

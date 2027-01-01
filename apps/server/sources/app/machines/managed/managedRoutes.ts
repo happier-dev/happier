@@ -1042,17 +1042,16 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                 if (!current.enrolledMachineId) throw new ManagedMachineError('permission_denied');
                 const guest = await tx.machine.findUnique({ where: { id: current.enrolledMachineId }, select: {
                     id: true, accountId: true, kind: true, installationId: true, installationPublicKey: true,
-                    installationXWingPublicKey: true, installationXWingKeySignature: true,
+                    installationXWingPublicKey: true,
                     revokedAt: true, replacedByMachineId: true,
                 } });
                 if (!guest?.installationId || guest.accountId !== readManagedEnrollmentAccountId(current)) throw new ManagedMachineError('permission_denied');
                 const access = projectManagedControllerAccess(guest, { installationId: guest.installationId });
                 const recipient = projectMachineInstallationRecipient(guest);
                 if (!access || !recipient) throw new ManagedMachineError('permission_denied');
-                const { installationXWingPublicKey, installationXWingKeySignature } = recipient;
                 return {
                     machineId: guest.id, installationId: guest.installationId, installationPublicKey: access.installationPublicKey,
-                    installationXWingPublicKey, ...(installationXWingKeySignature ? { installationXWingKeySignature } : {}),
+                    installationXWingPublicKey: recipient.installationXWingPublicKey,
                 };
             })() : undefined;
             const native = request.body.includeNativeCredentialBindings ? await (async () => {

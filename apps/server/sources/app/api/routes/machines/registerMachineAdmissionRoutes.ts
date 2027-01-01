@@ -41,13 +41,12 @@ const DESTINATION_MACHINE_VERIFY_SELECT = {
     installationId: true,
     installationPublicKey: true,
     installationXWingPublicKey: true,
-    installationXWingKeySignature: true,
     revokedAt: true,
     replacedByMachineId: true,
 } as const;
 
 /** The admitted destination's one pair of keys: work for that computer is sealed to the X-Wing one. */
-function projectDestinationInstallation(destination: Readonly<{ id: string; installationXWingPublicKey: Uint8Array | null; installationXWingKeySignature: Uint8Array | null }>,
+function projectDestinationInstallation(destination: Readonly<{ id: string; installationXWingPublicKey: Uint8Array | null }>,
     installationId: string, installationPublicKey: Uint8Array) {
     const destinationRecipient = projectMachineInstallationRecipient(destination);
     return {

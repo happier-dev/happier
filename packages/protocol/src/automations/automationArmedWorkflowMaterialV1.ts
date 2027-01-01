@@ -20,16 +20,17 @@ import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { deriveArmedActionKeyV1, deriveArmedWorkflowRunKeySeedV1, deriveArmedWorkflowRunKeyV1, deriveKey } from '../crypto/keyDerivation.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
+import type { RequesterAccountKeyProofV1 } from '../crypto/accountKeyProofCreationV1.js';
 import type { AccountPqCurrentBindingProof } from '../crypto/accountPqCurrentBinding.js';
 import { deriveEd25519KeyPair, ED25519_SECRET_KEY_BYTES } from '../crypto/ed25519.js';
 import { deriveAccountMlDsa65PublicKey } from '../crypto/accountMlDsa65.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { AutomationArmingResourceV1Schema, RestrictedArmingDelegationV1Schema,
   openMachineSecretGrantBoxV1, readTeamControllerArmingDelegationV1, readTeamControllerArmingSigningSeedV1,
-  sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV2, verifyControllerArmingKeyProofV1, verifyRestrictedArmingDelegationV1,
+  sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV2, verifyRestrictedArmingDelegationV1,
   TeamControllerArmingKeyAttestationV1Schema, TeamControllerArmingScopeV1Schema,
   type RestrictedArmingDelegationV1, type RestrictedArmingDelegationScopeV1,
-  type TeamControllerArmingKeyProof, type TeamControllerArmingScopeV1 } from '../deployments/machineSecretGrantV1.js';
+  type TeamControllerArmingScopeV1 } from '../deployments/machineSecretGrantV1.js';
 import { parseAccountApiTokenBearerV1, parseAccountApiTokenCredentialV1 } from '../auth/accountApiTokenCredentialV1.js';
 import { MachineSessionSecretGrantContentV1Schema } from '../deployments/machineSessionSecretGrantContentV1.js';
 import { projectNativeJsonValueForTransport, StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
@@ -552,7 +553,7 @@ type ArmAuthoring = Readonly<{
   resources: TeamControllerArmingScopeV1['resources'];
   requesterBinding: AccountPqCurrentBindingProof;
   requesterXWingPublicKey: Uint8Array;
-  signDelegation: (scope: RestrictedArmingDelegationScopeV1, installationProof?: TeamControllerArmingKeyProof)
+  signDelegation: (scope: RestrictedArmingDelegationScopeV1, accountKeyProof?: RequesterAccountKeyProofV1)
     => Promise<RestrictedArmingDelegationV1 | null>;
   randomBytes: (length: number) => Uint8Array;
 }>;
@@ -618,7 +619,7 @@ function readPreparedArm(value: unknown): AutomationArmingGrantV1 | null {
 }
 
 async function signArmDelegation(input: ArmAuthoring, scope: RestrictedArmingDelegationScopeV1,
-  proof?: TeamControllerArmingKeyProof): Promise<RestrictedArmingDelegationV1 | null> {
+  proof?: RequesterAccountKeyProofV1): Promise<RestrictedArmingDelegationV1 | null> {
   const requested = await input.signDelegation(scope, proof);
   const signed = RestrictedArmingDelegationV1Schema.safeParse(requested);
   if (!signed.success) return null;
@@ -809,12 +810,9 @@ export async function prepareAutomationArmingGrantV1(input: PrepareAutomationArm
   if (!reply.success || reply.data.scope.delegate.kind !== 'teamController') return null;
   const { mlDsa65Pk: _publicKey, ...delegate } = reply.data.scope.delegate;
   if (createCanonicalJsonSigningInput({ ...reply.data.scope, delegate }) !== createCanonicalJsonSigningInput(scope)) return null;
-  const verified = await verifyMachineInstallationBindingV1({ binding: reply.data.installation, expected: installation,
-    accountMlDsa65Pk: input.controllerAccountMlDsa65Pk });
-  if (!verified) return null;
-  const proof = { installation: verified, signature: reply.data.installationSignature };
-  if (!verifyControllerArmingKeyProofV1(reply.data.scope, proof)) return null;
-  const armingDelegation = await signArmDelegation(input, reply.data.scope, proof);
+  if (!await verifyMachineInstallationBindingV1({ binding: reply.data.installation, expected: installation,
+    accountMlDsa65Pk: input.controllerAccountMlDsa65Pk })) return null;
+  const armingDelegation = await signArmDelegation(input, reply.data.scope, reply.data.accountKeyProof);
   return armingDelegation && readPreparedArm({ ...fields,
     recipientBindingDigest: computeAccountPqBindingDigestV1(requesterBinding), sealedContent, armingDelegation });
 }

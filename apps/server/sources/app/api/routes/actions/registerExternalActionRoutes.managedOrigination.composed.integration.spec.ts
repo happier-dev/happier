@@ -1,5 +1,5 @@
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationXWingPublicKeyFixture, machineMetadataKeysFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createDeferred } from '@/testkit/createDeferred';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -1185,10 +1185,9 @@ describe('composed CLI managed Action origination', () => {
                 ? { encryptionMode: 'e2ee', encryptionKey: secret, encryptionVariant: 'legacy' } : { encryptionMode: 'plain' })
                 .encodeStored({ host: 'guest', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/happier',
                     happyHomeDir: '/home/happier/.happier',
-                    installationPublicKey: Buffer.from(guestKeys.publicKey).toString('base64url') }),
+                    ...machineMetadataKeysFixture(guestKeys.publicKey) }),
             dataEncryptionKey: mode === 'e2ee' ? null : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
             installationId: guestInstallationId, installationPublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey),
-            installationXWingKeySignature: decodeBase64(installationRecipientFixture(guestKeys, guestInstallationId).installationXWingKeySignature!, 'base64url'),
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities } });
         const parentInput = ManagedAcquireInputV1Schema.parse({ ...selected.input,
             enrollmentIdentity: scenario === 'undeclared' ? { kind: 'existingUser', role: 'adopted' }

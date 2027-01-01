@@ -123,7 +123,7 @@ export async function readAdmittedExternalActionHandoffPeerInTx(
     machineId: string,
 ) {
     const row = await reader.machine.findUnique({ where: { id: machineId }, select: { ...ADMITTED_EXTERNAL_ACTION_MACHINE_SELECT,
-        installationPublicKey: true, installationXWingPublicKey: true, installationXWingKeySignature: true, installationBinding: true } }).then(decodeMachineStoredContent);
+        installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true } }).then(decodeMachineStoredContent);
     const machine = projectAdmittedExternalActionHandoffMachineFromRow(row, binding, machineId);
     return machine && row ? { machine, installation: row } : null;
 }

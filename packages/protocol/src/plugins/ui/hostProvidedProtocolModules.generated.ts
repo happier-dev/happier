@@ -1799,7 +1799,6 @@ import * as m1794 from '../../machines/identity/contentRootUpgradeV1.js';
 import * as m1795 from '../../machines/identity/index.js';
 import * as m1796 from '../../machines/identity/installationIdentity.js';
 import * as m1797 from '../../machines/identity/installationKeySchemas.js';
-import * as m1798 from '../../machines/identity/installationXWingKeySignatureV1.js';
 import * as m1799 from '../../machines/identity/machineInstallationBindingV1.js';
 import * as m1800 from '../../machines/identity/machineInstallationDataKeyV1.js';
 import * as m1801 from '../../machines/identity/machineLocality.js';
@@ -5842,7 +5841,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/machines/identity/index': async () => m1795,
     '@happier-dev/protocol/machines/identity/installationIdentity': async () => m1796,
     '@happier-dev/protocol/machines/identity/installationKeySchemas': async () => m1797,
-    '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1': async () => m1798,
     '@happier-dev/protocol/machines/identity/machineInstallationBindingV1': async () => m1799,
     '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1': async () => m1800,
     '@happier-dev/protocol/machines/identity/machineLocality': async () => m1801,

@@ -1,4 +1,3 @@
-import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
 import { installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
@@ -73,9 +72,6 @@ export async function startBrowserMachineActionServer(input: Readonly<{
             installationId: input.installation.installationId,
             installationPublicKey: Uint8Array.from(decodeBase64(input.installation.publicKey, 'base64url')),
             installationXWingPublicKey: Uint8Array.from(decodeBase64(input.installationXWingPublicKey, 'base64url')),
-            installationXWingKeySignature: Uint8Array.from(decodeBase64(signMachineInstallationXWingKeyV1({
-                installationId: input.installation.installationId, installationXWingPublicKey: input.installationXWingPublicKey,
-            }, decodeBase64(input.installation.privateKey, 'base64url')), 'base64url')),
             metadata: encodePlainMachineStoredContent({ host: 'installed-browser-fixture', platform: 'linux', happyCliVersion: 'test',
                 homeDir: input.happyHomeDir, happyHomeDir: input.happyHomeDir }),
             dataEncryptionKey: Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),

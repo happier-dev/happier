@@ -85,7 +85,7 @@ export function createUiConnectedAccountComputerPermissions(input: Readonly<{
                         if (binding?.v === 1) return binding;
                     }
                     const own = contentRoot && readOwnMachineExecutorKeyPinV1({ homeId, accountId: account.accountId, contentRoot, machine });
-                    return own && own.installationXWingPublicKey === expected.data.installationXWingPk ? signBinding(expected.data, seed) : null;
+                    return own ? signBinding(expected.data, seed) : null;
                 }));
                 return certified.filter(binding => binding !== null);
             }) ?? fail('broker_signer_unavailable');

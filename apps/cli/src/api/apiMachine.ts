@@ -154,7 +154,7 @@ import { assertResolvedHomeTargetIdentity, HomeTargetResolutionError } from '@ha
 import { resolveCliHomeTarget } from '@/server/homeTarget';
 import { isSessionDataKeyNamedByOwner } from '@/api/client/openSessionDataEncryptionKey';
 import { WorkspaceSyncPhysicalEndpointV1Schema, type WorkspaceSyncPhysicalEndpointV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import { installationKeyRefusedMessage } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { createOwnMachineAccountKeysFailure, installationKeyRefusedMessage } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { ProjectWorkerDependencyV1Schema } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
 import { isSignedWorkspaceSyncRequesterPhaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, WorkspaceSyncSeedCarrierV1Schema,
     type WorkspaceSyncSeedCarrierV1 } from '@happier-dev/protocol/socketRpc';
@@ -3440,9 +3440,12 @@ export class ApiMachineClient {
                     if (!installation || installation.installationId !== scope.delegate.installationId
                         || this.projectionSchedulingClosed || readRestrictedMachineCredentialScope(this.token) !== undefined
                         || signal.aborted) return null;
+                    const credentials = this.lifecycleDependencies.installedCredentials;
+                    const own = credentials ? readOwnContentRoot(credentials) : null;
+                    if (!own) return createOwnMachineAccountKeysFailure();
                     const installationSecretKey = decodeBase64(installation.privateKey, 'base64url');
                     try {
-                        const attestation = await attestTeamControllerArmingKeyV1({ scope, installationSecretKey });
+                        const attestation = await attestTeamControllerArmingKeyV1({ scope, installationSecretKey, contentRoot: own.contentRoot });
                         return signal.aborted || this.projectionSchedulingClosed
                             || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId
                             ? null : attestation;
@@ -6645,8 +6648,7 @@ export class ApiMachineClient {
             if (restrictedWriterRecipient && (destination.machineId !== restrictedWriterRecipient.machineId
                 || destination.installationId !== restrictedWriterRecipient.installationId)) throw unavailable();
             const publication = restrictedWriterRecipient
-                ? { installationXWingPublicKey: restrictedWriterRecipient.installationXWingPublicKey,
-                    installationXWingKeySignature: restrictedWriterRecipient.installationXWingKeySignature }
+                ? { installationXWingPublicKey: restrictedWriterRecipient.installationXWingPublicKey }
                 : retainedWriterRelease ? input.physicalEndpoint?.recipient : verified?.destinationRecipient;
             const physicalEndpoint = { ...destination,
                 ...(restrictedWriterRecipient ? { installationPublicKey: restrictedWriterRecipient.installationPublicKey } : {}),

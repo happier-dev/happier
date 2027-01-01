@@ -363,7 +363,7 @@ describe('own-controller cold Restricted enrollment', () => {
       signDelegation: (scope, teamControllerProof) => signRestrictedArmingDelegationV1({ scope, teamControllerProof,
         accountMlDsa65Pk: binding.mlDsa65Pk, recoverySecret, randomBytes }),
       requestAttestation: async scope => ({
-        ...await attestTeamControllerArmingKeyV1({ scope, installationSecretKey: installationSigner.secretKey }),
+        ...await attestTeamControllerArmingKeyV1({ scope, installationSecretKey: installationSigner.secretKey, contentRoot }),
         installation: installationBinding,
       }),
     });

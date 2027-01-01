@@ -1319,7 +1319,6 @@ describe('Session Follow source routes', () => {
         await db.machine.update({ where: { id: machine.id }, data: {
             installationPublicKey: Uint8Array.from(keys.publicKey),
             installationXWingPublicKey: decodeBase64(recipient.installationXWingPublicKey, 'base64url'),
-            installationXWingKeySignature: decodeBase64(recipient.installationXWingKeySignature!, 'base64url'),
         } });
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
             principal: { kind: 'account', accountId: owner.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });

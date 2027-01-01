@@ -165,7 +165,8 @@ describe("Machine installation data keys (SQLite integration)", () => {
             suite: "self", purpose: "machine", contentRoot: recoverySecret, dataKey: machineKey, randomBytes,
         });
         const proof = Buffer.from(sealMachineInstallationKeySelfBindingV1({
-            target: { homeId, accountId, machineId, installationId: key.installationId, installationPublicKey: key.ed25519 },
+            target: { homeId, accountId, machineId, installationId: key.installationId, installationPublicKey: key.ed25519,
+                installationXWingPublicKey: key.xWing.publicKey },
             contentRoot: recoverySecret, randomBytes,
         }), "base64");
         const metadata = encodePlainMachineStoredContent({ host: "host", platform: "linux", happyCliVersion: "test",

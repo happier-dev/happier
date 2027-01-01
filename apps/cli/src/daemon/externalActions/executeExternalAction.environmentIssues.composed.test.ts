@@ -1,4 +1,4 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyFingerprintsFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { isDeepStrictEqual } from 'node:util';
@@ -38,7 +38,6 @@ import { readTelemetryCollectorKeyPinsV1 } from '@happier-dev/deployments/teleme
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readAuthorizationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -118,7 +117,6 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
         id: machineId, accountId: ownerId, active: true, installationId,
         installationPublicKey: Buffer.from(installation.publicKey),
         installationXWingPublicKey: Buffer.from(recipient.installationXWing.publicKey),
-        installationXWingKeySignature: Buffer.from(recipient.installationXWingKeySignature!, 'base64url'),
         metadata: encodePlainMachineStoredContent({}),
         dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
     } });
@@ -138,7 +136,7 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
     };
     const environmentContent = await content('environment-content', DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, JSON.stringify({
         ...createDeploymentEnvironmentDetailV1().content,
-        telemetryCollector: { machineId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) },
+        telemetryCollector: { machineId, ...installationKeyFingerprintsFixture(installation.publicKey) },
     }));
     const contentShare = await app.inject({ method: 'PUT', url: `/v1/artifacts/${environmentContent.contentArtifactId}/access/grants`,
         headers: headers(ownerId), payload: { artifactId: environmentContent.contentArtifactId,
@@ -294,7 +292,7 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
             invocation: { caller: { kind: 'host' }, surface, authority },
             collectorKeyPins: accountId === deployerId ? await readCollectorPinsAsDeployer() : mode === 'e2ee'
                 ? [{ environmentId, collector: { machineId,
-                    installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) } }] : undefined,
+                    ...installationKeyFingerprintsFixture(installation.publicKey) } }] : undefined,
             authorization: homeAuthorization ?? ExternalActionExecutionAuthorizationV1Schema.parse({
                 v: 1, token: 'fixture-signed-home-proof', binding: {
                 ...binding, custodianAccountId: 'collector-owner', machineId, installationId, accountEncryptionMode: mode,

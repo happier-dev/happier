@@ -21,7 +21,7 @@ import { materializeWorkflowAcceptedSnapshotFixture } from '../../../../server/s
 import { MACHINE_VITALS_GET_ACTION_ID_V1, MACHINE_VITALS_HISTORY_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
-import { installationXWingFixture, installationXWingPublicKeyFixture, installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingFixture, installationXWingPublicKeyFixture, installationXWingSeedFixture, machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 // Register the native process boundary before the daemon imports its launcher.
@@ -4982,7 +4982,7 @@ describe('managed catalog original Account transport', () => {
     const machineContent = (installationPublicKey: Uint8Array) => {
       const metadata = { host: 'Deferred power fixture', platform: 'linux', happyCliVersion: 'test',
         homeDir: identityDirectory, happyHomeDir: identityDirectory,
-        installationPublicKey: encodeBase64(installationPublicKey, 'base64url') };
+        ...machineMetadataKeysFixture(encodeBase64(installationPublicKey, 'base64url')) };
       return mode === 'plain'
         ? { metadata: encodePlainMachineStoredContent(metadata), dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') }
         : { metadata: encodeBase64(encrypt(machineKey, 'dataKey', metadata)),
