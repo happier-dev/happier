@@ -147,6 +147,9 @@ it.each([
     { judge: 'improve_keeps_first', allFailed: false },
     { judge: 'improve_saves_twice', allFailed: false },
     { judge: 'improve_project_viewport', allFailed: false },
+    { judge: 'improve_project_viewport_matching_head', allFailed: false },
+    { judge: 'improve_project_viewport_conflict_continue', allFailed: false },
+    { judge: 'improve_project_viewport_conflict_done', allFailed: false },
     { judge: 'improve_older_version', allFailed: false },
     { judge: 'improve_structure', allFailed: false },
     { judge: 'improve_oversized_scene', allFailed: false },
@@ -169,7 +172,10 @@ it.each([
     const stoppedPublishingImprovement = judge === 'improve_stopped_publishing';
     const originalWidths = [400, 1100];
     const changedWidths = [500, 1250];
-    let projectWidths = judge === 'improve_project_viewport' ? [997] : originalWidths;
+    const matchingHeadViewport = judge === 'improve_project_viewport_matching_head';
+    const conflictingHeadViewport = judge === 'improve_project_viewport_conflict_continue' || judge === 'improve_project_viewport_conflict_done';
+    const projectViewport = judge === 'improve_project_viewport' || matchingHeadViewport || conflictingHeadViewport;
+    let projectWidths = projectViewport ? [997] : originalWidths;
     const firstSaved = Promise.withResolvers<void>();
     const signedReplay = judge === 'signed_replay';
     const signedImprovement = judge === 'signed_improve';
@@ -180,7 +186,6 @@ it.each([
     const originSessionId = 'coding-session';
     const accountId = signedHome?.accountId ?? 'requester';
     const viewerWidthOnly = judge === 'viewer_width_only';
-    const projectViewport = judge === 'improve_project_viewport';
     const projectProvenance = { projectSourceId: 'project-source' };
     const preferences = { breakpoints: [viewerWidthOnly ? 511 : 390], alwaysIncludePersonalBreakpoints: !projectViewport };
     const largeCapturedCandidates = judge === 'large_captured_candidates';
@@ -329,17 +334,22 @@ it.each([
         batch.active -= 1;
     }
     const captureWorkRevisions: typeof target.revision[] = [];
-    const afterSaveRevision = { ...target.revision, bodyVersion: target.revision.bodyVersion + 1 };
     let updatedWork: typeof seed | undefined;
     const improvementWorks = new Map<number, typeof seed>([[target.revision.bodyVersion, seed]]);
     let improvementHead = target.revision;
-    if (judge === 'improve_older_version') {
+    if (judge === 'improve_older_version' || matchingHeadViewport || conflictingHeadViewport) {
         improvementHead = { headerVersion: target.revision.headerVersion + 5, bodyVersion: target.revision.bodyVersion + 5 };
         const since = structuredClone(seed);
         since.nodes.hero!.title = 'Saved since';
+        if (matchingHeadViewport) since.viewports = [{ id: 'bp-997', name: 'Tablet', width: 997, height: 1024 }];
+        if (conflictingHeadViewport) since.viewports = [
+            { id: 'bp-1440', name: 'Desktop', width: 1440, height: 900 },
+            { id: 'bp-390', name: 'Mobile', width: 390, height: 844 },
+        ];
         improvementWorks.set(improvementHead.bodyVersion, since);
     }
     const improvementHeadAtStart = improvementHead;
+    const afterSaveRevision = { ...improvementHeadAtStart, bodyVersion: improvementHeadAtStart.bodyVersion + 1 };
     const screenshots = new Map<string, Buffer>();
     const rendererFrames = [
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQYGAAAABkACGrnxNvAAAAAElFTkSuQmCC',
@@ -925,7 +935,7 @@ it.each([
                 const draft = DesignWorkV1Schema.parse((prepared?.progress.result as { draft?: unknown })?.draft);
                 const nodeId = draft.frames.hero!.layerTree.roots[0]!;
                 judgeResult = {
-                    decision: briefBoundary || stoppedPublishingImprovement || round === 2 ? 'done' : 'continue', better,
+                    decision: briefBoundary || stoppedPublishingImprovement || judge === 'improve_project_viewport_conflict_done' || round === 2 ? 'done' : 'continue', better,
                     reason: better ? 'The new hierarchy works.' : 'The original is clearer.',
                     notes: [{ text: `Round ${round} heading`, anchor: { frameId: 'hero', nodeId } },
                         { text: guidanceOverflow ? guidance : 'Consider the overall flow', anchor: { frameId: 'hero', nodeId: 'not-in-the-draft' } }],
@@ -1469,6 +1479,24 @@ it.each([
             await stoppedCard.close();
             return;
         }
+        if (conflictingHeadViewport) {
+            const settled = await outcome;
+            expect(improvementSaves).toEqual([]);
+            expect(settled).toMatchObject({ state: 'interrupted', reason: 'version_mismatch' });
+            expect(improvementReviews).toEqual([1]);
+            expect(improvementHead).toEqual(improvementHeadAtStart);
+            const { invocationDetails } = await readInvocations();
+            expect(projectDesignImprovementRounds({ runId, revision: target.revision, invocations: invocationDetails })).toMatchObject({
+                bestRevision: target.revision,
+                rounds: [
+                    { round: 0, status: 'saved', revision: target.revision },
+                    { round: 1, status: 'failed', reason: { code: 'version_mismatch' } },
+                ],
+            });
+            expect(invocationDetails.find(({ progress }) => progress.invocationPath.blockId === DESIGN_PANEL_PREPARE_DRAFT_ID)
+                ?.progress.result).toMatchObject({ title: 'Round 1' });
+            return;
+        }
         if (projectViewport) {
             const settled = await outcome;
             const { invocationDetails } = await readInvocations();
@@ -1483,7 +1511,8 @@ it.each([
                 .toEqual([0, 1, 1, 2].map(index => ({ type: 'image', data: rendererFrames[index], mimeType: 'image/png' })));
             expect(improvementSaves).toHaveLength(2);
             expect(improvementWorks.get(target.revision.bodyVersion)).toEqual(seed);
-            expect(improvementWorks.get(improvementHead.bodyVersion)?.viewports).toEqual([]);
+            expect(improvementWorks.get(improvementHead.bodyVersion)?.viewports)
+                .toEqual(improvementWorks.get(improvementHeadAtStart.bodyVersion)?.viewports);
             expect(improvementWorks.get(improvementHead.bodyVersion)?.breakpoints).toBeUndefined();
             return;
         }

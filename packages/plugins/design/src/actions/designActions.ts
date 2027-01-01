@@ -787,7 +787,7 @@ async function inheritedViewportsBeforeFixedFrame(context: PluginAccountActionCo
 }
 
 export async function writeDesignFrame(input: PutDesignFrame | PutDesignFrameWithFontSource, context: PluginAccountActionContext,
-    checkScene?: (work: DesignWorkV1) => void) {
+    checkScene?: (work: DesignWorkV1, readBreakpoints: () => ReturnType<typeof readWorkBreakpoints>) => Promise<void>) {
     const fontSource = 'fontSource' in input && (
         input.fontSource.ref.serverId !== input.ref.serverId || input.fontSource.ref.artifactId !== input.ref.artifactId
         || input.fontSource.revision.bodyVersion !== input.expectedRevision.bodyVersion
@@ -805,7 +805,9 @@ export async function writeDesignFrame(input: PutDesignFrame | PutDesignFrameWit
     }
     const frame = putDesignFrame(work, input, nextWorkRevision(basis));
     const { frameRevision } = frame;
-    checkScene?.(work);
+    if (checkScene) {
+        await checkScene(work, () => readWorkBreakpoints(context, context.accountScope?.serverId ?? '', { ...basis, work }));
+    }
     if ('artifact' in basis) {
         const media = fontSource && await missingDesignFrameMedia(context, basis, frame, fontSource);
         const snapshot = media ? includeDesignWorkAssetIds(work, media.assets.keys()) : work;

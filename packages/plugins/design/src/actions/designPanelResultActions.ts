@@ -7,9 +7,9 @@ import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { retainDesignLockedStylesheet } from '../artifacts/designCode.js';
 import { collectDesignFontFaces } from '../artifacts/designFontClosure.js';
 import { collectDesignSceneAssetIds, DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
-import { DesignBreakpointProjectionSchema, DesignBreakpointsV1Schema, resolveDesignBreakpoints } from '../artifacts/designSystemV1.js';
+import { DesignBreakpointProjectionSchema, DesignBreakpointsV1Schema, resolveDesignBreakpoints, type DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import { prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
-import { designFrameViewports } from '../ui/editor/designWorkProjection.js';
+import { designFrameViewports, designViewports } from '../ui/editor/designWorkProjection.js';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { importDesignHtml, type DesignStylesV1 } from '../artifacts/designMarkup.js';
 import {
@@ -62,10 +62,10 @@ function projectPanelImproveScene(work: DesignWorkV1, frameId: string): DesignWo
     return { ...scene, assets: [...collectDesignSceneAssetIds(scene)] };
 }
 
-function panelImproveFrameEnvironment(work: DesignWorkV1, frameId: string) {
+function panelImproveFrameEnvironment(work: DesignWorkV1, frameId: string, projection?: DesignBreakpointProjection) {
     const modeId = work.frames[frameId]?.modeId;
     return {
-        viewports: designFrameViewports(work, frameId).map(({ id, width, height }) => ({ id, width, height })),
+        viewports: designFrameViewports(work, frameId, designViewports(work, projection)).map(({ id, width, height }) => ({ id, width, height })),
         themeModes: modeId === undefined ? work.themeModes : work.themeModes.filter(mode => mode.id === modeId),
     };
 }
@@ -98,6 +98,9 @@ const improveEvaluationInput = z.strictObject({
     /** The version this round is saved on top of. A Run accepted before it was named saves on its best version. */
     saveRevision: designArtifactRevision.optional(),
     bestImage: DesignPanelVariantRefSchema.optional(),
+    reviewScene: DesignPanelRenderTargetSchema.pick({ viewportId: true, modeId: true }).extend({
+        breakpoints: DesignBreakpointProjectionSchema,
+    }).optional(),
     draft: DesignWorkV1Schema,
     title: z.string(),
     decision: z.strictObject({
@@ -148,7 +151,7 @@ export const designPanelResultActions = {
         ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelSaveVariant, { key: 'plugins.design.actions.panel.save-variant', fallback: 'Save a design' },
             z.union([variantSaveInput, improveEvaluationInput]), true, async (input, context) => {
                 if ('decision' in input) {
-                    const { source, bestRef, bestRevision, saveRevision, bestImage, draft, title, decision: { value: decision, consumedImageCount }, draftImage } = input;
+                    const { source, bestRef, bestRevision, saveRevision, bestImage, reviewScene, draft, title, decision: { value: decision, consumedImageCount }, draftImage } = input;
                     const basis = consumedImageCount === 0 ? 'structure'
                         : bestImage && draftImage && consumedImageCount === 2 ? 'rendered'
                         : bestImage ? 'best-rendered' : draftImage ? 'draft-rendered' : 'structure';
@@ -159,9 +162,21 @@ export const designPanelResultActions = {
                     const saved = await writeDesignFrame({
                         ref: source.ref, expectedRevision, frame, title,
                         ...designImprovementMediaSource(draft, source.frameId, { ref: bestRef, revision: bestRevision }),
-                    }, context, work => {
-                        if (!pluginJsonValuesEqual(panelImproveFrameEnvironment(draft, source.frameId), panelImproveFrameEnvironment(work, source.frameId))) {
+                    }, context, async (work, readBreakpoints) => {
+                        const { frameId } = source;
+                        const savedBreakpoints = reviewScene && await readBreakpoints();
+                        if (!pluginJsonValuesEqual(panelImproveFrameEnvironment(draft, frameId, reviewScene?.breakpoints),
+                            panelImproveFrameEnvironment(work, frameId, savedBreakpoints))) {
                             conflict(bestRevision, expectedRevision);
+                        }
+                        if (reviewScene && savedBreakpoints) {
+                            const { viewportId, modeId, breakpoints } = reviewScene;
+                            const judged = resolveDesignRenderScene(draft, { frameId, frameRevision: _frameRevision, viewportId, modeId }, breakpoints);
+                            const prospective = resolveDesignRenderScene(work,
+                                { frameId, frameRevision: work.frames[frameId]!.frameRevision, viewportId, modeId }, savedBreakpoints);
+                            if (!judged.ok || !prospective.ok || !pluginJsonValuesEqual(judged.viewport, prospective.viewport)) {
+                                conflict(bestRevision, expectedRevision);
+                            }
                         }
                     });
                     const { artifactId, revision, frameRevision } = z.object({ artifactId: designArtifactRef.shape.artifactId, revision: designArtifactRevision,

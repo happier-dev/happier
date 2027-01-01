@@ -378,6 +378,11 @@ export const DESIGN_PANEL_IMPROVE_WORKFLOW: PluginWorkflowContributionV1 = {
                             bestRef: result('improveBest', ['best', 'ref']),
                             bestRevision: result('improveBest', ['best', 'revision']),
                             saveRevision: result('improveBest', ['saveRevision']),
+                            reviewScene: { kind: 'object', fields: {
+                                viewportId: result('seed', ['renderTarget', 'viewportId'], outer),
+                                modeId: result('seed', ['renderTarget', 'modeId'], outer),
+                                breakpoints: result('seed', ['breakpointProjection'], outer),
+                            } },
                             bestImage: { ...result('improveBest', ['best', 'image']), optional: true },
                             draft: result(DESIGN_PANEL_PREPARE_DRAFT_ID, ['draft']),
                             title: result(DESIGN_PANEL_PREPARE_DRAFT_ID, ['title']),
