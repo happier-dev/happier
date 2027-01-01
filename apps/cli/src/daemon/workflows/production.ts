@@ -4010,8 +4010,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const homeViewCheck = source.definition.homeViewCheck;
       if (homeViewCrossing?.success) {
         const crossing = homeViewCrossing.data;
-        if (!homeViewCheck || homeViewCheck.automationId !== crossing.automationId || homeViewCheck.triggerId !== crossing.triggerId
-          || homeViewCheck.viewRef.artifactId !== crossing.viewId || homeViewCheck.viewRef.revision.bodyVersion !== crossing.viewRevision) {
+        if (!homeViewCheck || homeViewCheck.automationId !== crossing.automationId || homeViewCheck.triggerId !== crossing.triggerId) {
           return refuse('trigger_evidence', HOME_VIEW_CHECK_BINDING_MISMATCH_V1);
         }
       }
@@ -4750,7 +4749,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           }
         }
         if (!crossing) return refuse('trigger_evidence', 'content_unavailable');
-        created = { ...created, snapshot: { ...created.snapshot, homeViewCheckCrossing: crossing } };
+        const activeView = created.snapshot.definition.homeViewCheck?.viewRef;
+        const homeViewCheckCrossing = activeView?.artifactId === scope.viewId && activeView.revision.bodyVersion === scope.viewRevision
+          ? crossing : { ...crossing, originalView: { viewId: scope.viewId, viewRevision: scope.viewRevision } };
+        created = { ...created, snapshot: { ...created.snapshot, homeViewCheckCrossing } };
       }
       const triggerCause = claim.automationCause;
       const approvedOperation = triggerCause.kind === 'trigger'
@@ -5823,8 +5825,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       ? selectWorkflowMetricCheckNow(accepted.definition)?.source.input.viewRef : undefined;
     const sharedChartCheckClient = chartSource?.kind === 'literal' && isWorkflowJsonObject(chartSource.value)
       && chartSource.value.artifactId === claim.sharedChartCheckArtifactId ? createAutomationClaimClient({ token: params.token }) : undefined;
+    const homeViewCheck = 'homeViewCheckCrossing' in accepted ? accepted.homeViewCheckCrossing : undefined;
     const coordinator = createWorkflowCoordinator({
-      ...(accepted.homeViewCheckCrossing ? { homeViewCheck: accepted.homeViewCheckCrossing } : {}),
+      ...(homeViewCheck ? { homeViewCheck } : {}),
       ...(sharedChartCheckClient ? {
         tellSharedChartCheckRecipients: ({ runId, kind, signal }) =>
           sharedChartCheckClient.tellSharedChartCheckRecipients({

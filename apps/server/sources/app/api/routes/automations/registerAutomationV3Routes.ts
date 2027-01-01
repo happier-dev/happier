@@ -824,7 +824,8 @@ export function registerAutomationV3Routes(
                 404: z.strictObject({ error: z.literal('check_response_not_found') }) } },
     }, async (request, reply) => {
         if (request.authOtherComputer) return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
-        const result = await startHomeViewCheckResponse({ accountId: request.userId, trigger: request.params, input: request.body });
+        const result = await startHomeViewCheckResponse({ accountId: request.userId, trigger: request.params, input: request.body,
+            authentication: sessionAccessAuthenticationFromTeamOperation(readTeamOperationAuthenticationFromRequest(request)) });
         return result === null ? reply.code(404).send({ error: 'check_response_not_found' }) : reply.code(200).send(result);
     });
 

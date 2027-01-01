@@ -7,6 +7,7 @@ import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema  } from '../lazyZodSchema.js';
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
 export { WorkflowApprovedOperationV1Schema, type WorkflowApprovedOperationV1 } from '../actions/approvedOperationV1.js';
+import { HomeViewCheckLocatorV1Schema } from '../dataViews/homeViewCheckV1.js';
 import { WorkflowMetricCrossingV1Schema } from './workflowMetricAnomalyV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { AdmittedPresetSecretBindingsV1Schema } from '../profiles/secretReferenceOverlayV1.js';
@@ -395,9 +396,15 @@ export const WorkflowAcceptedAutomationSourceV1Schema = lazyZodSchema(() => z.st
   inlineSavedBy: zMini.optional(WorkflowDefinitionSavedByV1Schema),
 }));
 
+const WorkflowHomeViewCheckCrossingV1Schema = lazyZodSchema(() => z.safeExtend(WorkflowMetricCrossingV1Schema, {
+  /** Present when the crossing came from a different View than the accepted response uses. */
+  originalView: z.optional(z.pick(HomeViewCheckLocatorV1Schema, { viewId: true, viewRevision: true })),
+}));
+export type WorkflowHomeViewCheckCrossingV1 = z.infer<typeof WorkflowHomeViewCheckCrossingV1Schema>;
+
 const WorkflowAcceptedSnapshotAutomationV1Schema = lazyZodSchema(() => z.strictObject({
   /** The original observation, carried into the accepted Run and reused on resume. */
-  homeViewCheckCrossing: z.optional(WorkflowMetricCrossingV1Schema),
+  homeViewCheckCrossing: z.optional(WorkflowHomeViewCheckCrossingV1Schema),
   morningDigestSpan: z.optional(WorkflowMorningDigestSpanV1Schema),
   checkNow: z.optional(WorkflowSeriesConditionV1Schema),
   subject: z.optional(asProtocolZod(TriageEntryRefV1Schema)),

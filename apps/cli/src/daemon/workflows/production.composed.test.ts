@@ -1656,6 +1656,8 @@ it.each([
   { name: 'immediate start', mode: 'plain', granularity: 'day', delay: 0, unavailable: false },
   { name: 'delayed start', mode: 'plain', granularity: 'day', delay: 1, unavailable: false },
   { name: 'encrypted delayed start', mode: 'e2ee', granularity: 'day', delay: 1, unavailable: false },
+  { name: 'encrypted late Start after editing the Chart, duration and prompt', mode: 'e2ee', granularity: 'day', delay: 1, unavailable: false, edited: true },
+  { name: 'encrypted late Start after editing the Chart, duration and Workflow limit', mode: 'e2ee', granularity: 'day', delay: 1, unavailable: false, edited: true, own: true },
   { name: 'encrypted crossing moved to another Chart revision', mode: 'e2ee', granularity: 'day', delay: 1, unavailable: false, tampered: true },
   { name: 'delayed hourly start', mode: 'plain', granularity: 'hour', delay: 1, unavailable: false },
   { name: 'delayed weekly start', mode: 'plain', granularity: 'week', delay: 1, unavailable: false },
@@ -1822,7 +1824,10 @@ it.each([
   );
   const crossingInputs = { observed: 'value', allowed: 'limit', when: 'period', chart: 'view' } as const;
   const workflowRef = '21fbf575-4124-4dcf-9abf-547ca93bf280';
-  const step = { ...onlyStep, execution: { conversation: { kind: 'existing_session' as const, sessionId, machineId } } };
+  const edited = 'edited' in variant;
+  const editedPrompt = 'Use the current response instructions.';
+  const step = { ...onlyStep, ...(edited ? { document: { ...onlyStep.document, text: editedPrompt } } : {}),
+    execution: { conversation: { kind: 'existing_session' as const, sessionId, machineId } } };
   const chosen: WorkflowDefinitionV1 = { version: 1,
     inputs: [
       { name: 'observed', valueType: 'number', required: true },
@@ -1954,7 +1959,9 @@ it.each([
       metricReaction: { name: reaction.name, homeThreshold: reaction.homeThreshold },
       actionId: WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, input: { automationId: { kind: 'literal', value: chosenAutomationId } } }
     : step;
-  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], homeViewCheck, defaults: {}, blocks: [followup] };
+  const currentBinding = edited ? { ...homeViewCheck, granularity: 'hour' as const,
+    viewRef: { artifactId: 'updated-view', revision: { headerVersion: 4, bodyVersion: 8 } } } : homeViewCheck;
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], homeViewCheck: currentBinding, defaults: {}, blocks: [followup] };
   const payload = { inlineDefinition: definition, workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } };
   const claim = { runId, attempt: 0, expectedRevision: 0, accountCurrentness: witness, automationId,
     automationCause, causeWorkDepth: 0, automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: {
@@ -2089,6 +2096,7 @@ it.each([
   ]);
   expect(instructions).not.toContain('{');
   expect(sent[0]).not.toContain('The number is now');
+  if (edited) expect(sent[0]).toContain(editedPrompt);
 });
 
 it.each([

@@ -4271,11 +4271,13 @@ async function executeBlockBody(
         const admitted = context.sourceKey === '$root' ? context.deps.homeViewCheck : undefined;
         const viewRef = context.authoredDefinition.homeViewCheck?.viewRef;
         if (admitted && viewRef) {
-          crossing = { ...admitted, name: metricReaction.name,
+          const { originalView, ...observation } = admitted;
+          crossing = { ...observation, name: metricReaction.name,
             readings: admitted.chart.points.map(({ periodStart, periodEnd, value }) => ({
               period: { from: periodStart, to: periodEnd }, value,
             })),
-            link: { kind: 'data_view', artifactId: viewRef.artifactId, revision: viewRef.revision.bodyVersion } };
+            link: { kind: 'data_view', artifactId: originalView?.viewId ?? viewRef.artifactId,
+              revision: originalView?.viewRevision ?? viewRef.revision.bodyVersion } };
         }
       } else {
         const root = context.automationCause?.kind === 'trigger' && await context.deps.store.read(workflowInvocationKey({

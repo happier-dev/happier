@@ -29,6 +29,7 @@ import { listWorkflowActionTextInputIndexesV1, renderWorkflowActionTextV1, type 
 import { describePreparedReviewForPrompt } from './preparedReviewPrompt';
 import { compactWorkflowPromptContext, projectWorkflowPromptContext, renderWorkflowPromptContext, type WorkflowPromptContext, type WorkflowPromptResultSource } from './workflowPromptContext';
 import { isWorkflowJsonObject, type WorkflowJsonValue } from './workflowValues';
+import type { WorkflowHomeViewCheckCrossingV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { type WorkflowMetricCrossingV1, deriveLatestCompleteMetricPeriod, deriveMetricSeriesRange, evaluateWorkflowMetricSeries, formatWorkflowMetricAlertPeriodLabel, formatWorkflowThresholdNoticeLimit } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 
 export { isWorkflowJsonObject } from './workflowValues';
@@ -599,7 +600,7 @@ export type MaterializedWorkflowStepInput = Readonly<{
   discussionReplyTo?: import('@happier-dev/protocol/workflows/workflowDestinationsV1').WorkflowDiscussionOriginV1;
 }>;
 
-export type WorkflowHomeViewCheckContext = WorkflowMetricCrossingV1;
+export type WorkflowHomeViewCheckContext = WorkflowHomeViewCheckCrossingV1;
 
 function describeWorkflowMetricCrossing(crossing: WorkflowMetricCrossingV1 | WorkflowMetricInvestigationEvidenceV1): string {
   const reading = (value: number, from: number, to: number) =>

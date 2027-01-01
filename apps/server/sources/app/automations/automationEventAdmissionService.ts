@@ -2,7 +2,7 @@ import {
     HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
     isHomeViewCheckReachedEventV1, type HomeViewCheckLocatorV1,
     type StartHomeViewCheckResponseInputV1, type StartHomeViewCheckResponseResultV1,
-    HomeViewCheckInvestigationV1Schema, type HomeViewCheckInvestigationV1,
+    HomeViewCheckReachedEvidenceV1Schema, type HomeViewCheckInvestigationV1,
 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { homeViewCheckSubjectKey, homeViewCheckSubjectKind, readStoredHomeViewCheckTrigger } from './homeViewCheckTrigger';
 import type { BrokerEventWorkflowTriggerV1, BrokerRentalEventProofV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
@@ -18,7 +18,9 @@ import { buildSep3415EventDedupeKeyV1 } from '@happier-dev/protocol/mcp/protocol
 import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema, evaluateAutomationEventFilterResultV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1, readAutomationEventFilterPolicyV1, type AutomationEventAdmitHostEvidenceV1, type AutomationEventAdmitPlainHostEvidenceV1, type AutomationEventTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/event';
 import { AutomationEventAdmitHttpResultV1Schema, type AutomationEventAdmitContinuationV1, type AutomationEventAdmitHttpInputV1, type AutomationEventAdmitItemResultV1, type AutomationEventAdmitHttpResultV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { AutomationStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
-import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { readHomeViewCheckRunEvidenceV1, type AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { resolveArtifactAccessBatchInTx } from '@/app/artifacts/artifactAccessService';
+import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { projectPluginAutomationSubjectsV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
 import { automationSubjectMatchesV1, projectAdmittedEventWorkflowSubjectV1, projectAutomationDatabaseFindingSubjectV1, type WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { readAdmittedAutomationMissedIssueEvidenceV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
@@ -292,7 +294,8 @@ export async function admitHomeViewCheckCrossingInTx(params: {
     tx: Tx; accountId: string; accountFence: ReadyAccountEncryptionTransitionFence;
     source: HomeViewCheckLocatorV1; now: Date;
     investigation: HomeViewCheckInvestigationV1;
-    response?: AutomationTriggerReferenceV1 & Pick<StartHomeViewCheckResponseInputV1, 'occurrenceKey'>;
+    response?: AutomationTriggerReferenceV1 & Pick<StartHomeViewCheckResponseInputV1, 'occurrenceKey'>
+        & Readonly<{ crossingSource: HomeViewCheckLocatorV1 }>;
 }) {
     const { tx, accountId, accountFence, source, now, investigation, response } = params;
     const { at } = investigation;
@@ -310,7 +313,7 @@ export async function admitHomeViewCheckCrossingInTx(params: {
     const starts = triggers.map(trigger => {
         const triggerId = AutomationTriggerIdSchema.parse(trigger.id);
         const { evidence, occurrenceKey } = buildHomeViewCheckReachedOccurrenceV1({
-            source, at, triggerId, sourceSelectorId: trigger.sourceSelectorId ?? '',
+            source: response?.crossingSource ?? source, at, triggerId, sourceSelectorId: trigger.sourceSelectorId ?? '',
         });
         const retained = encodeExecutionTriggerEvidence({
             ...evidence, homeViewCheck: investigation, sourceInstanceId: source.triggerId, sourceContractVersion: 1,
@@ -334,10 +337,10 @@ export async function admitHomeViewCheckCrossingInTx(params: {
     });
     const entries: AutomationTriggerDispositionWrite[] = [];
     for (const [index, result] of results.entries()) {
-        const { trigger, occurrenceKey } = starts[index]!;
+        const { trigger, occurrenceKey, admission } = starts[index]!;
         if (result) collectTriggerRunDisposition(entries, trigger, result, {
             key: occurrenceKey,
-            homeViewCheckInvestigation: investigation,
+            homeViewCheckEvidence: admission.triggerEvidenceEnvelope,
         });
     }
     await appendAutomationTriggerDispositionsInTx(tx, { accountId, observedAt: now, entries });
@@ -346,9 +349,10 @@ export async function admitHomeViewCheckCrossingInTx(params: {
 
 /** Reopen the Run, or admit the exact crossing Home could not place on a Computer. */
 export async function startHomeViewCheckResponse(params: Readonly<{
-    accountId: string; trigger: AutomationTriggerReferenceV1; input: StartHomeViewCheckResponseInputV1;
+    accountId: string; authentication: SessionAccessAuthentication;
+    trigger: AutomationTriggerReferenceV1; input: StartHomeViewCheckResponseInputV1;
 }>): Promise<StartHomeViewCheckResponseResultV1 | null> {
-    const { accountId, trigger: { automationId, triggerId }, input: { at, occurrenceKey } } = params;
+    const { accountId, authentication, trigger: { automationId, triggerId }, input: { at, occurrenceKey } } = params;
     return rejoinAutomationOccurrenceInsertRace(() => inTx(async tx => {
         await acquireWorkflowPublicationLocksInTx(tx, { accountId, automationIds: [automationId] }, { intent: 'exclusive' });
         const eventRef = HOME_VIEW_CHECK_REACHED_EVENT_REF_V1;
@@ -367,19 +371,38 @@ export async function startHomeViewCheckResponse(params: Readonly<{
                 automationId, triggerId, runId: null, reasonCode: 'noEnabledAssignment' },
             select: { missedIssueEvidenceEnvelope: true },
         });
-        const stored = readStoredHomeViewCheckTrigger(trigger.definitionEnvelope);
-        if (!stored || !refused?.missedIssueEvidenceEnvelope) return null;
+        if (!refused) return null;
+        const source = readStoredHomeViewCheckTrigger(trigger.definitionEnvelope)?.homeViewCheck;
+        if (!source || !refused.missedIssueEvidenceEnvelope) return null;
         let raw: unknown;
         try { raw = JSON.parse(refused.missedIssueEvidenceEnvelope); } catch { return null; }
-        const investigation = HomeViewCheckInvestigationV1Schema.safeParse(raw);
-        if (!investigation.success || investigation.data.at !== at) return null;
+        const envelope = AutomationStoredContentEnvelopeV1Schema.safeParse(raw);
+        const retained = envelope.success ? readHomeViewCheckRunEvidenceV1(envelope.data) : null;
+        const crossing = HomeViewCheckReachedEvidenceV1Schema.safeParse(retained?.payload);
+        const investigation = retained?.homeViewCheck;
+        if (!crossing.success || !investigation) return null;
+        const crossingSource = crossing.data;
+        if (investigation.at !== at || crossingSource.at !== at) return null;
+        if (crossingSource.automationId !== source.automationId || crossingSource.triggerId !== source.triggerId) {
+            return { kind: 'unavailable' };
+        }
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'exclusive');
         if (accountFence.status !== 'ready') return { kind: 'unavailable' };
-        const result = await admitHomeViewCheckCrossingInTx({
-            tx, accountId, accountFence, source: stored.homeViewCheck, now: new Date(), investigation: investigation.data,
-            response: { automationId, triggerId, occurrenceKey },
+        const check = await tx.automationTrigger.findFirst({
+            where: { id: source.triggerId, automationId: source.automationId, kind: 'schedule', deletedAt: null,
+                automation: { accountId, deletedAt: null, cloudJobKind: 'data_view_run' } },
+            select: { id: true },
         });
-        if (!result) return null;
+        if (!check) return { kind: 'unavailable' };
+        const viewAccess = await resolveArtifactAccessBatchInTx(tx, {
+            actorAccountId: accountId, authentication, artifactIds: [crossingSource.viewId, source.viewId],
+        });
+        if (!viewAccess.has(crossingSource.viewId) || !viewAccess.has(source.viewId)) return { kind: 'unavailable' };
+        const result = await admitHomeViewCheckCrossingInTx({
+            tx, accountId, accountFence, source, now: new Date(), investigation,
+            response: { automationId, triggerId, occurrenceKey, crossingSource },
+        });
+        if (!result) return { kind: 'unavailable' };
         return result.kind === 'ineligible' ? { kind: 'blocked', reason: result.reason } : { kind: 'run', runId: result.run.id };
     }, { transactionClass: 'automation-event-admit' }));
 }
@@ -847,7 +870,7 @@ function collectTriggerRunDisposition(
         key: string;
         missWithoutComputer?: boolean;
         readMissedIssueEvidenceEnvelope?: () => string | undefined;
-        homeViewCheckInvestigation?: HomeViewCheckInvestigationV1;
+        homeViewCheckEvidence?: string;
     }>,
 ): void {
     if (result.kind === "rejoined") return;
@@ -862,8 +885,8 @@ function collectTriggerRunDisposition(
             missed ? undefined : reasonCode,
         );
         collectTriggerDisposition(entries, trigger, decision, {
-            reasonCode, id, missedIssueEvidenceEnvelope: reasonCode === "noEnabledAssignment" && occurrence.homeViewCheckInvestigation
-                ? JSON.stringify(occurrence.homeViewCheckInvestigation) : missed ? occurrence.readMissedIssueEvidenceEnvelope?.() : undefined,
+            reasonCode, id, missedIssueEvidenceEnvelope: reasonCode === "noEnabledAssignment" && occurrence.homeViewCheckEvidence
+                ? occurrence.homeViewCheckEvidence : missed ? occurrence.readMissedIssueEvidenceEnvelope?.() : undefined,
         });
     } else {
         collectTriggerDisposition(entries, trigger, occurrenceResult(result.kind, result.run));

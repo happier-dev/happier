@@ -191,9 +191,9 @@ export async function saveHomeCheckLook(check: HomeCheckIdentity, edit: HomeChec
     const { stored, step, source, improve, ownWorkflow, savedResponse, homeThreshold } = edit;
     const trigger = stored && findHomeCheckLookTrigger(stored.set, check);
     const locator = trigger?.kind === 'pluginEvent' ? trigger.homeViewCheck : undefined;
-    const replaceTrigger = locator !== undefined && (locator.viewId !== source.viewRef.artifactId
+    const viewChanged = locator !== undefined && (locator.viewId !== source.viewRef.artifactId
         || locator.viewRevision !== source.viewRef.revision.bodyVersion);
-    if (!replaceTrigger && readHomeCheckLookEdit(edit) === null) return;
+    if (!viewChanged && readHomeCheckLookEdit(edit) === null) return;
     if (!step && !improve && !ownWorkflow && !savedResponse) {
         if (stored) await removeHomeCheckLook(stored.set, trigger ?? undefined, stored.saved, accountLifetime);
         return;
@@ -221,13 +221,18 @@ export async function saveHomeCheckLook(check: HomeCheckIdentity, edit: HomeChec
         return;
     }
     const { saved, set } = stored;
-    if (replaceTrigger || (!stored.improve && !improve)) {
+    if (viewChanged || (!stored.improve && !improve)) {
         await updateWorkflowDefinition({ definitionId: saved.definitionId, expectedRevision: saved.revision, metadata, accountLifetime, definition });
-        if (replaceTrigger && trigger) {
-            await addHomeCheckLookTrigger(check, saved.definitionId, { source, machineId: edit.machineId,
-                enabled: set.enabled && trigger.enabled, improve: fixed }, accountLifetime);
-            await removeWorkflowTrigger({ automationId: set.automationId, triggerId: trigger.id, expectedRevision: trigger.revision },
-                { accountLifetime, confirmed: true });
+        if (viewChanged && trigger?.kind === 'pluginEvent' && trigger.sourceSelectorId) {
+            await updateWorkflowTrigger({ automationId: set.automationId, triggerId: trigger.id, expectedRevision: set.revision,
+                patch: {
+                    trigger: homeCheckLookResponseTrigger(check, source, trigger.sourceSelectorId),
+                    ...((improve || stored.improve) ? {
+                        project: fixed?.project ?? { machineId: edit.machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 },
+                        inputs: fixed?.inputs ?? {},
+                    } : {}),
+                } },
+                { accountLifetime, previousSet: set });
         }
         return;
     }
@@ -287,12 +292,18 @@ async function createHomeCheckLook(check: HomeCheckIdentity, look: Pick<SavedWor
     }
 }
 
+function homeCheckLookResponseTrigger(check: HomeCheckIdentity, source: HomeCheckLookEdit['source'], sourceSelectorId: string) {
+    return { kind: 'pluginEvent', eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
+        sourceSelectorId, sourceContractVersion: 1, observationTransport: { kind: 'checkpointedPull' },
+        homeViewCheck: { automationId: check.automationId, triggerId: check.triggerId,
+            viewId: source.viewRef.artifactId, viewRevision: source.viewRef.revision.bodyVersion } } as const;
+}
+
 async function addHomeCheckLookTrigger(check: HomeCheckIdentity, definitionId: string, look: HomeCheckLookArming,
     accountLifetime: ServerAccountScopeLifetime): Promise<void> {
     const { source, machineId, enabled, improve } = look;
     await addWorkflowTrigger({ workflow: definitionId, project: improve?.project ?? { machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 },
-        executionTarget: { kind: 'session' }, inputs: improve?.inputs ?? {}, trigger: { kind: 'pluginEvent', enabled, eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
-            sourceSelectorId: randomUUID(), sourceContractVersion: 1, observationTransport: { kind: 'checkpointedPull' },
-            homeViewCheck: { automationId: check.automationId, triggerId: check.triggerId, viewId: source.viewRef.artifactId, viewRevision: source.viewRef.revision.bodyVersion } } },
+        executionTarget: { kind: 'session' }, inputs: improve?.inputs ?? {},
+        trigger: { ...homeCheckLookResponseTrigger(check, source, randomUUID()), enabled } },
     { accountLifetime });
 }

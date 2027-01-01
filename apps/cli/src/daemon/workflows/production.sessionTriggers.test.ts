@@ -1907,11 +1907,11 @@ describe('scoped workflow claim admission', () => {
   });
 
   it.each([
-    { viewId: 'other-view', viewRevision: 7, limitReached: false },
-    { viewId: 'saved-view', viewRevision: 8, limitReached: false },
-    { viewId: 'saved-view', viewRevision: 7, limitReached: true },
-  ])('refuses a Home crossing for $viewId at revision $viewRevision with limit reached $limitReached',
-    async ({ viewId, viewRevision, limitReached }) => {
+    { checkId: 'other-check', checkTriggerId: 'metric-trigger', limitReached: false },
+    { checkId: 'saved-check', checkTriggerId: 'other-trigger', limitReached: false },
+    { checkId: 'saved-check', checkTriggerId: 'metric-trigger', limitReached: true },
+  ])('refuses a Home crossing for $checkId and $checkTriggerId with limit reached $limitReached',
+    async ({ checkId, checkTriggerId, limitReached }) => {
       const triggerId = AutomationTriggerIdSchema.parse('investigate-home-view');
       const request = claim({ ...definition, homeViewCheck: {
         automationId: 'saved-check', triggerId: AutomationTriggerIdSchema.parse('metric-trigger'), granularity: 'day',
@@ -1923,7 +1923,7 @@ describe('scoped workflow claim admission', () => {
       const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631');
       const occurrence = {
         v: 1 as const, kind: 'pluginEvent' as const, eventRef, sourceSelectorId, occurredAt, occurrenceId: 'first-crossing',
-        payload: { automationId: 'saved-check', triggerId: 'metric-trigger', viewId, viewRevision, at: occurredAt, reached: true },
+        payload: { automationId: checkId, triggerId: checkTriggerId, viewId: 'saved-view', viewRevision: 7, at: occurredAt, reached: true },
       };
       const evidence = AutomationRunPluginEventTriggerEvidenceV1Schema.parse({
         ...occurrence, sourceInstanceId: 'saved-check', observationReceivedAt: occurredAt,
