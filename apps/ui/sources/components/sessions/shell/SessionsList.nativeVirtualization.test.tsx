@@ -8,6 +8,8 @@ vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () =
     splitStreamingRevealTextParts: () => [],
 }));
 
+import { EntityDragDropLayerProvider } from '@/components/ui/treeDragDrop/entityDragDropHooks';
+import { createEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropRuntime';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { replaceCollapsedGroupKeys } from '@/sync/domains/state/disclosureUiState';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -522,10 +524,14 @@ function KeyboardRegistrationObserver() {
 }
 
 function NativeListProviders({ children }: React.PropsWithChildren) {
+    // Drop feedback lives for the drag runtime's lifetime. Give each screen its own.
+    const [dragRuntime] = React.useState(createEntityDragDropRuntime);
     return <AuthProvider initialCredentials={connection?.credentials ?? null}>
         <AppPaneProvider><CommandPaletteProvider>
             <KeyboardRegistrationObserver />
-            {children}
+            <EntityDragDropLayerProvider layer={0} runtime={dragRuntime}>
+                {children}
+            </EntityDragDropLayerProvider>
         </CommandPaletteProvider></AppPaneProvider>
     </AuthProvider>;
 }
