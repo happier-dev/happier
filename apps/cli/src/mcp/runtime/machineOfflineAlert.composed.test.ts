@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
@@ -81,7 +82,7 @@ it.each([false, true])('routes delayed Agent approval through its Account owner;
   vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
     installationId: 'alert-installation', publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
     privateKey: Buffer.from(keys.secretKey).toString('base64url') });
-  const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_alert' } } });
+  const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_alert' } } });
   const nativeFetch = globalThis.fetch;
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => String(url).startsWith(`${serverUrl}/v1/features`)
     || String(url).startsWith(`${serverUrl}/features`) ? Response.json(features) : nativeFetch(url, init));

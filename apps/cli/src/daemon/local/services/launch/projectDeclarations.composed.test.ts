@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { LOCAL_SERVICE_START_ACTION_ID_V1, ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
@@ -1580,7 +1581,7 @@ describe('accepted Project Service declaration starter', () => {
         if (workerExecution) vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
             expect(String(input)).toBe('https://home.example/v1/features/authenticated');
             return new Response(JSON.stringify(FeaturesResponseSchema.parse({ features: {},
-                capabilities: { serverIdentity: { serverIdentityId } } })), { status: 200 });
+                capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } })), { status: 200 });
         });
         const basePolicy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
         const relationship: WorkspaceSyncRelationshipV1 = { v: 1, relationshipId: 'source-worker', controllerMachineId: workspace.machineId,
@@ -4375,7 +4376,7 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         cleanups.push(() => channel.close());
         onTestFinished(publishServerHttpRuntimeOrigin('https://home.example', 'https', undefined, 'home'));
         vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({
-            features: {}, capabilities: { serverIdentity: { serverIdentityId: h.serverIdentityId } },
+            features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: h.serverIdentityId } },
         })));
         await writeFile(join(h.root, 'compose.yaml'), 'services:\n  worker:\n    image: alpine:3.22\n');
         h.setNativeTool({ executablePath: '/installed/docker' });

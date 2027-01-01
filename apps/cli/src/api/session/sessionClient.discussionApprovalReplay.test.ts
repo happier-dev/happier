@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { ApprovalExecutionOriginV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -335,7 +336,7 @@ it.each([
     httpCalls.push({ method: init?.method ?? 'GET', path: `fetch:${new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, serverUrl).pathname}` });
     return new Response(JSON.stringify({ features: { sessions: { enabled: true,
     conversations: { enabled: true } }, sharing: { enabled: true, session: { enabled: true } } }, capabilities: {
-    serverIdentity: { serverIdentityId: advertisedHomeId }, session: { pendingInput: { protocolVersion: 1 },
+    ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: advertisedHomeId }, session: { pendingInput: { protocolVersion: 1 },
       runtimeActivity: { protocolVersion: 2 }, publisherAuthority: { protocolVersion: 1 } } } }), { status: 200 });
   }));
   const publications: DiscussionAgentPublisherPublicationV1[] = [];

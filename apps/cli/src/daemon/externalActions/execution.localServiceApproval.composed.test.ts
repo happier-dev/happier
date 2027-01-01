@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { createDaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
 import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
@@ -252,7 +253,7 @@ it.each(['declared Service', 'owner with portable Home Start approval', 'guest d
     const input = args[0];
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
     if (url.pathname === '/v1/features/authenticated' || url.pathname === '/v1/features') return Response.json(
-      FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
+      FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeId } } }));
     try { return await homeFetch(...args); }
     catch (error) { transportFailures.push(String(error)); throw error; }
   });

@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios, { AxiosHeaders } from 'axios';
@@ -95,7 +96,7 @@ it.each([
   const custodian = accountCredentials(custodianId);
   const foreign = accountCredentials('stranger', true);
   const role = 'manage' as const;
-  const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+  const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeId } } });
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
     credentials: custodian, requesterCredentials: requester, accountActionCredentials: custodian, externalActionAccountId: custodianId,
     homeServerIdentityId: homeId, machineAccess: { admitted: true, custodianAccountId: custodianId, role },

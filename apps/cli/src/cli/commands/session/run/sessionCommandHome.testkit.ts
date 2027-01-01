@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -141,7 +142,7 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
   const read = (route: string): unknown => {
     switch (route) {
       case 'GET /v1/features': case 'GET /v1/features/authenticated': return options.machineOwner || options.answerPlainMachineAction
-        ? { features: {}, capabilities: { serverIdentity: { serverIdentityId: HOME_ID } } } : undefined;
+        ? { features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: HOME_ID } } } : undefined;
       case 'GET /v2/account/settings': return { version: 1, content: home.settings };
       case 'GET /v1/account/encryption': return { mode, updatedAt: 1 };
       case 'GET /v1/account/encryption/currentness':

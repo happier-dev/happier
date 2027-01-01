@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { createManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 import { tmpdir } from 'node:os';
@@ -328,7 +329,7 @@ describe('managed inventory CLI Home adapter', () => {
         })),
       });
     });
-    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } });
+    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_home' } } });
     app.get('/v1/features/authenticated', async request => {
       expect(request.headers.authorization).toBe('Bearer bound');
       return features;
@@ -1123,7 +1124,7 @@ describe('managed inventory CLI Home adapter', () => {
         store: '/srv/lima', image: 'https://example.test/lima.img', arch: 'x86_64', vmType: 'qemu',
         cpus: 2, memoryGiB: 4, diskGiB: 10, mounts: [],
       } } } } };
-    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } });
+    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_home' } } });
     app.get('/v1/features', async () => features);
     app.get('/v1/features/authenticated', async () => features);
     app.get(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, async () => ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
@@ -1220,7 +1221,7 @@ describe('managed inventory CLI Home adapter', () => {
       return { ...DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1, ...DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1 };
     });
     const features = FeaturesResponseSchema.parse({ features: { automations: { enabled: true }, workflows: { enabled: true } },
-      capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } });
+      capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_home' } } });
     app.get('/v1/features', async () => features);
     app.get('/v1/features/authenticated', async request => {
       expect(request.headers.authorization).toBe(`Bearer ${token}`);
@@ -1467,7 +1468,7 @@ describe('managed inventory CLI Home adapter', () => {
       current = false;
       return { machines: [machine] };
     });
-    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } });
+    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_home' } } });
     app.get('/v1/features/authenticated', async request => {
       expect(request.headers.authorization).toBe('Bearer bound');
       return features;

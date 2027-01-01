@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, expect, it, onTestFailed, vi } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
@@ -380,7 +381,7 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
       const body = path === SESSION_FOLLOW_HTTP_PATHS_V1.preferences
         ? SessionAutoFollowPreferencesResponseSchema.parse({ ...DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1,
           ...DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1 })
-        : path === '/v1/features' ? { features: {}, capabilities: { serverIdentity: { serverIdentityId: homeIdentity } } }
+        : path === '/v1/features' ? { features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeIdentity } } }
         : path === '/v1/auth/ping' && request.headers.authorization === `Bearer ${token}` ? { ok: true }
         : path === '/v2/account/settings' ? { version: 1, content: settingsContent }
         : path === '/v1/account/entity-rows/mcp' ? { status: 'present', revision: 1,

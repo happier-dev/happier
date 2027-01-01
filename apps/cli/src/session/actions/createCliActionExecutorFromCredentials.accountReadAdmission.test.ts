@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import axios from 'axios';
 import fastify from 'fastify';
@@ -115,7 +116,7 @@ describe('original CLI Account admission', () => {
                 credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
                 serverId, serverApiUrl: 'https://home.test', serverIdentityId: 'srv_home', externalActionClient: true,
                 resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated',
-                    features: FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } }) }),
+                    features: FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_home' } } }) }),
                 actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
             });
             const execution = await executor.execute(actionId, input, {
@@ -167,7 +168,7 @@ describe('original CLI Account admission', () => {
                 credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
                 serverId, serverApiUrl: 'https://home.test', serverIdentityId: 'srv_home', externalActionClient: true,
                 resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated',
-                    features: FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } }) }),
+                    features: FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_home' } } }) }),
                 actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
             });
             const result = await executor.execute(actionId, input, {
@@ -236,7 +237,7 @@ describe('original CLI Account admission', () => {
                 credentials,
                 serverId: configuration.activeServerId, serverApiUrl: 'https://home.test', machineId, externalActionClient: true,
                 resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated',
-                    features: FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } }) }),
+                    features: FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_home' } } }) }),
                 actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) },
             });
             expect(getActionSpec(actionId).inputSchema.safeParse(input).success).toBe(true);

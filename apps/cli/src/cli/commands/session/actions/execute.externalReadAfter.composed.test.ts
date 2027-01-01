@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { appendFile, mkdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import axios from 'axios';
@@ -68,7 +69,7 @@ it.each(['owner', 'owner-terminal', 'other-person', 'matching-native-record', 'd
 
         vi.stubGlobal('fetch', async (url: string | URL | Request) => {
             if (String(url) === `${home}/v1/features/authenticated`) {
-                return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
+                return Response.json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } });
             }
             throw new Error(`Unexpected fetch: ${url}`);
         });

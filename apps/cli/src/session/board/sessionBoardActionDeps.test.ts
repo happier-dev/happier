@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -165,7 +166,7 @@ describe('CLI Board Action family', () => {
     };
     vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({
       features: { sessions: { enabled: true, board: { enabled: true } }, sharing: { session: { enabled: true } } },
-      capabilities: { serverIdentity: { serverIdentityId: home } },
+      capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: home } },
     })));
     app.get('/v1/account/profile', async () => ({ id: accountId }));
     app.get(`/v2/sessions/${sessionId}`, async () => ({ session: { ...rawSession, id: sessionId, active,
@@ -226,7 +227,7 @@ describe('CLI Board Action family', () => {
     app.get('/v1/account/profile', async () => ({ id: account.accountId }));
     vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({
       features: { sessions: { enabled: true, board: { enabled: true } } },
-      capabilities: { serverIdentity: { serverIdentityId: account.serverId } },
+      capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: account.serverId } },
     })));
     app.get('/v2/sessions/session-one/system-records/record', async request => ({
       record: (request.query as Record<string, string>).kind === 'layout.v1' ? null : {
@@ -532,7 +533,7 @@ describe('CLI Board Action family', () => {
       getServerBinding: () => ({ serverId: 'home-a', serverUrl: 'http://board.test' }),
       getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse({
         features: { sessions: { enabled: true, board: { enabled: true } }, sharing: { session: { enabled: true } } },
-        capabilities: { serverIdentity: { serverIdentityId: 'srv_board_runtime' } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_board_runtime' } },
       }) }),
       rpcHandlerManager: new RpcHandlerManager({ scopePrefix: 'runtime-session', encryptionMode: 'plain' }),
       updateMetadata() {}, getMetadataSnapshot: () => createTestMetadata(),

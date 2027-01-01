@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { getSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -590,7 +591,7 @@ async function unsupportedRuntimeConfigUpdate(): Promise<RuntimeConfigUpdateOutc
 
 type HarnessManagedMcpSelection = 'empty' | 'account-default';
 const harnessHomeFeatures = Object.freeze({ status: 'ready' as const, provenance: 'authenticated' as const,
-  features: FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_runtime_catalog_fixture' } } }) });
+  features: FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_runtime_catalog_fixture' } } }) });
 
 function createSessionFixture(sessionId: string, managedMcpSelection: HarnessManagedMcpSelection = 'empty') {
   const handlers = new Map<string, (payload?: unknown, context?: RpcHandlerContext) => unknown>();
@@ -1385,7 +1386,7 @@ describe('runHostSessionRuntime', () => {
       const closed = scenario === 'exit before join' || scenario === 'nonzero exit code' || interrupted;
       const origin = 'https://invocation-birth.example';
       const features = FeaturesResponseSchema.parse({ features: {}, capabilities: {
-        serverIdentity: { serverIdentityId: 'invocation-birth' },
+        ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'invocation-birth' },
         session: { pendingInput: { protocolVersion: 3 } },
       } });
       let homeOnline = !warmAway;
@@ -5092,7 +5093,7 @@ describe('runHostSessionRuntime', () => {
           contentKeyFingerprint: null, updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } };
         else if (path === '/v1/account/encryption') data = { mode: 'plain', updatedAt: 1 };
         else if (path === '/v1/features/authenticated' || path === '/v1/features') data = FeaturesResponseSchema.parse({
-          features: {}, capabilities: { serverIdentity: { serverIdentityId: 'server-1' } },
+          features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'server-1' } },
         });
         else if (path === '/v1/machines/machine-1') data = { machine: {
           id: 'machine-1', kind: 'persistent', storageMode: 'plain',
@@ -12315,7 +12316,7 @@ describe('runHostSessionRuntime', () => {
     const features = FeaturesResponseSchema.parse({
       features: legacy ? { sharing: { pendingQueueV2: { enabled: true } } } : {},
       capabilities: {
-        serverIdentity: { serverIdentityId: 'srv_hosted_publisher_stop' },
+        ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_hosted_publisher_stop' },
         ...(legacy ? {} : { session: { runtimeActivity: { protocolVersion: 2 }, publisherAuthority: { protocolVersion: 1 } } }),
       },
     });
@@ -17158,7 +17159,7 @@ describe('runHostSessionRuntime', () => {
       homeServerIdentityId: 'srv_startup_account_fixture', accountSettings: { mcpServersStrictMode: true },
       // A saved plain http Home names itself before it receives a signed request.
       homeFeatures: FeaturesResponseSchema.parse({ features: {},
-        capabilities: { serverIdentity: { serverIdentityId: 'srv_startup_account_fixture' } } }),
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_startup_account_fixture' } } }),
       readAdditionalHttpResponse: async (url, request) => {
         const path = new URL(url).pathname;
         if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, []) };
@@ -22089,7 +22090,7 @@ describe('runHostSessionRuntime', () => {
       mentionedAccountIds: [], addressingV1: { throughSeq: 2, participantSessionIds: [destination] } };
     const features = FeaturesResponseSchema.parse({ features: {
       sessions: { enabled: true, conversations: { enabled: true } }, sharing: { enabled: true, session: { enabled: true } },
-    }, capabilities: { serverIdentity: { serverIdentityId: 'srv_discussion_reobserve' } } });
+    }, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_discussion_reobserve' } } });
     const home = 'https://discussion-reobserve.example';
     const originalFetch = globalThis.fetch;
     const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {

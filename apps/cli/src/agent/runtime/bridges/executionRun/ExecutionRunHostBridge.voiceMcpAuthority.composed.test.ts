@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { prepareStandaloneVoicePolicyHarness } from '../../../../../../../apps/ui/sources/dev/testkit/harness/standaloneVoicePolicyHarness';
 import { allowRealServerSocketBoundary } from '../../../../../../../apps/ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
@@ -327,7 +328,7 @@ describe('OpenCode Voice authority through shared MCP', () => {
       serverIdentityId, accountId: 'alice', currentAccount: true,
       // Voice on, without the hosted service, in both the public and the signed-in features answer.
       hostedVoiceEnabled: false });
-    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
+    const features = createRootLayoutFeaturesResponse({ capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } });
     tryWriteServerEnabledBitInPlace(features, 'voice', true);
     let content: Extract<AccountSettingsStoredContentEnvelope, { t: 'plain' }> = { t: 'plain', v: { voice: { ...settingsDefaults.voice, canApproveRequests: canApprove } } };
     let version = 1;

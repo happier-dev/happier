@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, expect, it } from 'vitest';
 import fastify from 'fastify';
 import {
@@ -47,7 +48,7 @@ async function startHome() {
   const machineReads: string[] = [];
   const features = FeaturesResponseSchema.parse({
     features: {},
-    capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } },
+    capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_home' } },
   });
   app.get('/v1/features', async () => features);
   app.get('/v1/features/authenticated', async () => features);

@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { execFile } from 'node:child_process';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -347,7 +348,7 @@ describe('Action command loading', () => {
           credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
           serverId, serverIdentityId: serverId, serverApiUrl: 'http://127.0.0.1:' + server.address().port,
           resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated',
-            features: FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: serverId } } }) }),
+            features: FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: serverId } } }) }),
         });
         const result = await execute.execute('machines.list', {}, {
           surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, serverIdentityId: serverId,

@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import {
   openArtifactManagerRevisionPartV1,
   openArtifactPrivateRevisionMetadata,
@@ -152,7 +153,7 @@ const SEALING_HOME_ID = 'srv_artifact_home';
 /** The fixture Home names itself to the credential that asks. */
 function homeNamesItself() {
   vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
-    features: {}, capabilities: { serverIdentity: { serverIdentityId: SEALING_HOME_ID } } })));
+    features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: SEALING_HOME_ID } } })));
 }
 
 /** The fixture Home names itself to these credentials and serves their own signed X-Wing recipient. */
@@ -565,7 +566,7 @@ describe('createAccountArtifactStore', () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async input => {
       const target = new URL(String(input));
       featureReads.push(`${target.origin}${target.pathname}`);
-      return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeIds[target.origin] } } });
+      return Response.json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeIds[target.origin] } } });
     }));
     mockGet.mockImplementation(async (url: string) => {
       const target = new URL(url);

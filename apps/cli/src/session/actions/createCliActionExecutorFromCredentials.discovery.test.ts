@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { expect, it } from 'vitest';
@@ -19,7 +20,7 @@ it('keeps one authenticated Home observation per credential and rebinds the real
       return;
     }
     reads++;
-    response.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: home } } }));
+    response.end(JSON.stringify({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: home } } }));
   });
   upstream.listen(0, '127.0.0.1');
   await once(upstream, 'listening');

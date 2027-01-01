@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import axios from 'axios';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
@@ -170,7 +171,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       const { pathname } = new URL(request instanceof Request ? request.url : String(request));
       return pathname.startsWith('/v1/features') ? Response.json(FeaturesResponseSchema.parse({
         features: { automations: { enabled: true }, workflows: { enabled: true } },
-        capabilities: { serverIdentity: { serverIdentityId: homeServerIdentityId } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeServerIdentityId } },
       })) : await readHome(request, init);
     });
     // The person's own signed admission, as the Machine keeps it for a Run it admitted.

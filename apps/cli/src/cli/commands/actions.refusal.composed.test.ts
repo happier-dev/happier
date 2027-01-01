@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { createProviderErrorV1, encodePlainMachineStoredContent, FeaturesResponseSchema } from '@happier-dev/protocol';
@@ -247,7 +248,7 @@ it.each(['provider', 'carrier'] as const)('prints a failed spawn with its typed 
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
     const providerError = createProviderErrorV1('provider_endpoint_unavailable', { connectionId: 'pc_work', machineId: 'machine' });
     const features = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true } },
-      capabilities: { serverIdentity: { serverIdentityId: 'srv_cli_provider_refusal' },
+      capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_cli_provider_refusal' },
         encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } });
     const machine = MachinePublishedRowV1Schema.parse({ id: 'machine', managedMachineRef: null,
       metadata: encodePlainMachineStoredContent(MachinePublishedMetadataV1Schema.parse({
@@ -379,7 +380,7 @@ it.each(['native_refusal', 'raw_rpc', 'raw_rpc_text', 'requester_home', 'request
   const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`,
     encryption: null, credentialProvenance: 'stored_session' as const };
   const features = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true } },
-    capabilities: { serverIdentity: { serverIdentityId: 'srv_cli_refusal' } } });
+    capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_cli_refusal' } } });
   vi.stubGlobal('fetch', async () => Response.json(features));
   const home = Fastify();
   registerPlainArtifactRoutes(home, 'owner');

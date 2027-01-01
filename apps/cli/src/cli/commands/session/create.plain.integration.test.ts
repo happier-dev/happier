@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import {
@@ -92,7 +93,7 @@ describe('happier session create --auth on an unencrypted Account (integration)'
 
       if (req.method === 'GET' && url.pathname.startsWith('/v1/features')) {
         res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_create_plain' } } }));
+        res.end(JSON.stringify({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_create_plain' } } }));
         return;
       }
 

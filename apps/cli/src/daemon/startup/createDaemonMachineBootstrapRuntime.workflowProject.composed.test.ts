@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { AutomationExecutionRunLifecycleSourcesResponseSchema } from '@happier-dev/protocol/automations/automationRunLifecycle';
 import { ActionOperationGetV1ResponseSchema, ActionOperationGetV2RequestSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { createServer } from 'node:http';
@@ -539,7 +540,7 @@ it.each(['direct', 'held', 'refused', 'full token', 'limited token', 'CI token']
     machineAccess: { custodianAccountId, role: 'manage' }, machineRpcMethods: [RPC_METHODS.CAPABILITIES_DETECT],
     homeFeatures: FeaturesResponseSchema.parse({
       features: { automations: { enabled: true }, workflows: { enabled: true }, browser: { enabled: true } },
-      capabilities: { serverIdentity: { serverIdentityId: homeServerIdentityId } },
+      capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeServerIdentityId } },
     }),
     accountSettings: { actionsSettingsV1: setActionApprovalOverride({
       settings: normalizeActionsSettingsV1({}), actionId: 'browser.automation.click', surface: 'agent', approvalRequired: false,

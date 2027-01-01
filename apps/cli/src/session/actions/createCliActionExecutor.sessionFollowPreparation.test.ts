@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import { runnerActivationKeyFixture } from '../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
@@ -94,7 +95,7 @@ describe('credentialed CLI relation source-key preparation composition', () => {
     registerAccountHomeHttp(app, { accountId, serverId: serverIdentityId, settings });
     registerPlainArtifactRoutes(app, accountId);
     const snapshot = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true, following: { enabled: true } } },
-      capabilities: { serverIdentity: { serverIdentityId } } });
+      capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } });
     app.get('/v1/features', async () => snapshot);
     app.get('/v1/features/authenticated', async () => snapshot);
     app.get('/v2/sessions/:sessionId', async request => ({ session: createSessionRecordFixture({
@@ -159,7 +160,7 @@ describe('credentialed CLI relation source-key preparation composition', () => {
     const restore = installAxiosFastifyAdapter({ app, origin: new URL(serverUrl).origin });
     const events: string[] = [];
     app.get(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, async () => ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
-    const homeFeatures = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
+    const homeFeatures = FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } });
     app.get('/v1/features', async () => homeFeatures);
     app.get('/v1/features/authenticated', async () => homeFeatures);
     let creationCorrespondence: unknown;
@@ -314,7 +315,7 @@ describe('credentialed CLI relation source-key preparation composition', () => {
       externalActionMachineInstallationId: installation.installationId,
       resolveServerFeaturesSnapshot: async () => ({
         status: 'ready' as const, provenance,
-        features: FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } }),
+        features: FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } }),
       }),
       actionsSettingsProvider: {
         getActionsSettings: () => actionsSettings,

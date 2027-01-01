@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { verifyExternalActionMachineRequestV1, signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { installationRecipientAnswerFixture, installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
@@ -424,7 +425,7 @@ describe('daemon managed Machine Action factory', () => {
         vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
             ...(cloud ? { homeConnectionDescriptor: { v: 1, revision: 2, homeServerIdentityId: 'srv_home',
                 canonicalServerUrl: serverUrl, endpoints: [{ kind: 'https', url: remoteHome }] } } : {}),
-            capabilities: { serverIdentity: { serverIdentityId: 'srv_home' },
+            capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_home' },
                 guestCli: { source: 'home-payload', line: '0.3', channel: 'publicdev', ...(cloud ? { payloads: [
                     { target: { os: 'linux', arch: 'x64' }, sha256: archiveDigest, url: archivePath },
                 ] } : {}) } } })));
@@ -915,7 +916,7 @@ describe('daemon managed Machine Action factory', () => {
         if (remote) {
             if (!observeCommit) releaseAcquire();
             vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({
-                features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home' },
+                features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_home' },
                     guestCli: { source: 'public-release', line: '0.3', channel: 'publicdev' } },
             })));
         }
@@ -2068,7 +2069,7 @@ describe('daemon managed Machine Action factory', () => {
         // HTTP is the only identity boundary substituted; profile resolution,
         // current-origin resolution and the acquisition driver remain real.
         vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({
-            features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home' },
+            features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_home' },
                 guestCli: { source: 'public-release', line: '0.3', channel: 'publicdev' } },
         })), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     });
@@ -2088,7 +2089,7 @@ describe('daemon managed Machine Action factory', () => {
     ] as const)('keeps the refusal of a preset admission ($code) with a $signInKind sign-in', async ({ signInKind, status, code, ...pool }) => {
         vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({
             features: {},
-            capabilities: { serverIdentity: { serverIdentityId: 'srv_home' },
+            capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_home' },
                 guestCli: { source: 'public-release', line: '0.3', channel: 'publicdev' } },
         })));
         const accountId = 'account';
@@ -2799,7 +2800,7 @@ describe('daemon managed Machine Action factory', () => {
         const cloud = placementKind === 'cloud-preset';
         const viaPreset = placementKind === 'preset' || cloud;
         vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
-            capabilities: { serverIdentity: { serverIdentityId: 'srv_home' },
+            capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_home' },
                 guestCli: { source: 'public-release', line: '0.3', channel: 'publicdev' } } })));
         const selection = { kind: 'one-off' as const, homeId: 'srv_home', controller: { machineId: 'controller', installationId: 'installation' },
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'guest', choices: {} },
@@ -2911,7 +2912,7 @@ describe('daemon managed Machine Action factory', () => {
 
     it.each(['success', 'success-update-pending', 'success-update-failed', 'success-devcontainer-project-folder', 'error', 'not-ready', 'cancel'] as const)('retains a pending guest start and observes %s on the same parent request without buying again', async settlement => {
         vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
-            capabilities: { serverIdentity: { serverIdentityId: 'srv_home' },
+            capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_home' },
                 guestCli: { source: 'public-release', line: '0.3', channel: 'publicdev' } } })));
         const updateNotice = settlement === 'success-update-pending' ? { agentId: 'coding', status: 'pending' as const }
             : settlement === 'success-update-failed' ? { agentId: 'coding', status: 'failed' as const } : undefined;
@@ -3002,7 +3003,7 @@ describe('daemon managed Machine Action factory', () => {
         { failure: 'target_unavailable', starts: 1, state: 'failed' },
     ] as const)('asks the new computer again on the same acquire request unless $failure left a Session', async ({ failure, starts, state }) => {
         vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
-            capabilities: { serverIdentity: { serverIdentityId: 'srv_home' },
+            capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_home' },
                 guestCli: { source: 'public-release', line: '0.3', channel: 'publicdev' } } })));
         const selection = { kind: 'one-off' as const, homeId: 'srv_home', controller: { machineId: 'controller', installationId: 'installation' },
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'guest', choices: {} },
@@ -3049,7 +3050,7 @@ describe('daemon managed Machine Action factory', () => {
 
     it.each(['while the computer is made', 'while its Session starts'] as const)('answers a Cancel pressed %s with what really happened', async pressed => {
         vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
-            capabilities: { serverIdentity: { serverIdentityId: 'srv_home' },
+            capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_home' },
                 guestCli: { source: 'public-release', line: '0.3', channel: 'publicdev' } } })));
         const selection = { kind: 'one-off' as const, homeId: 'srv_home', controller: { machineId: 'controller', installationId: 'installation' },
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'guest', choices: {} },
@@ -3817,7 +3818,7 @@ describe('daemon managed Machine Action factory', () => {
         { code: 'agent_signed_out', retained: true }, { code: 'spawn_failed', retained: false },
         { code: 'spawn_failed', retained: true }] as const)('projects a real ordinary Session-start $code refusal into the retained managed operation (retained $retained)', async ({ code, retained }) => {
         vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
-            capabilities: { serverIdentity: { serverIdentityId: 'srv_home' },
+            capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_home' },
                 guestCli: { source: 'public-release', line: '0.3', channel: 'publicdev' } } })));
         const selection = { kind: 'one-off' as const, homeId: 'srv_home', controller: { machineId: 'controller', installationId: 'installation' },
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'guest', choices: {} },

@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { verifyExternalActionMachineRequestV1, signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -1089,7 +1090,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     const calls: string[] = [];
     const packets: unknown[] = [];
     const features = FeaturesResponseSchema.parse({ features: {},
-      capabilities: { serverIdentity: { serverIdentityId: mode === 'wrong-home' ? 'srv_wrong_fx45' : 'srv_fx45' } } });
+      capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: mode === 'wrong-home' ? 'srv_wrong_fx45' : 'srv_fx45' } } });
     app.get('/v1/features', async () => features);
     app.get('/v1/features/authenticated', async request => {
       expect(request.headers.authorization).toBe(`Bearer ${token}`);

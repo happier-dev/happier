@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { readRunConnectedServiceSelectionV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
@@ -678,7 +679,7 @@ it.each([
           serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId,
           actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
           resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
-            features: { workflows: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } },
+            features: { workflows: { enabled: true } }, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeIdentityId } },
           }) }),
         }),
       });
@@ -1589,7 +1590,7 @@ it.each(['app', 'cli', 'cli-rotated', 'app-list', 'cli-list', 'app-binding', 'cl
       catalog: splitProviderSettingsV1(providerSettings).catalog,
     });
     const features = { status: 'ready' as const, features: FeaturesResponseSchema.parse({
-      features: { providers: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } },
+      features: { providers: { enabled: true } }, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeIdentityId } },
     }) };
     const unexpected = async (): Promise<never> => { throw new Error('Unexpected non-Provider effect'); };
     const registry = resolveProviderContributionRegistryView(fixture.contributes,
@@ -2222,7 +2223,7 @@ it.each([...(['e2ee', 'plain'] as const).flatMap(mode => [
       actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
         ...(askFirst ? { actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } } : {}) }), getAccountSettings: () => accountSettingsParse({}) },
       resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
-        features: { providers: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } }) }),
+        features: { providers: { enabled: true } }, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeIdentityId } } }) }),
     });
     const result = await executor.execute(actionId, input, { surface: 'cli', actionCaller: { kind: 'host' },
       // The command itself names no authority; the paired sign-in has to settle it.
@@ -2293,7 +2294,7 @@ it('prints a command that turns the guest’s own Provider on for another person
       return createCliActionExecutorFromCredentials({ serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, credentials,
         actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }), getAccountSettings: () => accountSettingsParse({}) },
         resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
-          features: { providers: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } }) }),
+          features: { providers: { enabled: true } }, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeIdentityId } } }) }),
       }).execute(actionId, input, { surface: 'cli', actionRequestId: 'request-1' });
     });
     const run = async (args: string[]) => {
@@ -2354,7 +2355,7 @@ it.each([
       return { target, executor: createCliActionExecutorFromCredentials({ ...options, serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, credentials,
         actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }), getAccountSettings: () => accountSettingsParse({}) },
         resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
-          features: { providers: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } }) }),
+          features: { providers: { enabled: true } }, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeIdentityId } } }) }),
       }) };
     };
     const runWithHome = async <T>(url: string, run: () => Promise<T>): Promise<T> =>
@@ -2380,7 +2381,7 @@ it.each([
               createCliActionExecutorFromCredentials({ ...options, serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, credentials,
                 actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }), getAccountSettings: () => accountSettingsParse({}) },
                 resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
-                  features: { providers: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } }) }),
+                  features: { providers: { enabled: true } }, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeIdentityId } } }) }),
               }),
           };
           if (command === 'actions') return handleActionsCommand(['invoke', actionId, ...invocation], deps);
@@ -3236,7 +3237,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     }
     if (request.url === '/v1/features' || request.url === '/v1/features/authenticated') {
       return respond(FeaturesResponseSchema.parse({ features: options.ownActionRule ? { workflows: { enabled: true } } : {},
-        capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } }));
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeIdentityId } } }));
     }
     if (options.requesterSavedSecrets && request.url?.startsWith('/v1/account/saved-secrets/resources/materials')) {
       expect(request.headers.authorization).toBe(`Bearer ${token()}`);
@@ -6999,7 +7000,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         const server = createServer(async (request, response) => {
           if (request.method === 'GET') {
             response.setHeader('Content-Type', 'application/json');
-            response.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } }));
+            response.end(JSON.stringify({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeIdentityId } } }));
             return;
           }
           let raw = '';

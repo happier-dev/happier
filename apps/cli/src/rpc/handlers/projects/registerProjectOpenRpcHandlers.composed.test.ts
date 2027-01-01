@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -1019,7 +1020,7 @@ describe('Project Open RPC', () => {
       expect(await handler({ ...folder, serverId: profileId }, context)).toMatchObject({ kind: 'refused', code: 'target_mismatch' });
       // Only the Home HTTP boundary is mocked. Start from the predecessor/Stack
       // URL-only profile and pass the provisioned credential through real startup verification.
-      const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: serverId } },
+      const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: serverId } },
         homeConnectionDescriptor: { v: 1, homeServerIdentityId: serverId, canonicalServerUrl: serverUrl,
           revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] } });
       vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {

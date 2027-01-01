@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
@@ -2201,7 +2202,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       const serverHttpBaseUrl = 'https://cli-public-link.test';
       const sessionId = 'c000000000000000000000001';
       const features = FeaturesResponseSchema.parse({ features: {}, capabilities: {
-        serverIdentity: { serverIdentityId },
+        ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId },
       } });
       vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
         const path = new URL(String(url)).pathname;
@@ -2425,7 +2426,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const serverIdentityId = 'srv_cli-export-home';
     const serverHttpBaseUrl = 'https://cli-export.test';
     const metadata = JSON.stringify({ machineId, path: join(root, 'workspace') });
-    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
+    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } });
     vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);

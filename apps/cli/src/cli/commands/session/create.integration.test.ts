@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 
@@ -134,7 +135,7 @@ describe('happier session create (integration)', () => {
 
       if (req.method === 'GET' && url.pathname.startsWith('/v1/features')) {
         res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } }));
+        res.end(JSON.stringify({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } }));
         return;
       }
 

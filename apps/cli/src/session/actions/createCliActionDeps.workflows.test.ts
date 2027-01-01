@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { verifyMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
@@ -807,7 +808,7 @@ describe('createCliActionDeps workflow boundary', () => {
         throw new Error(`Unexpected Home feature read: ${featuresUrl.origin}${featuresUrl.pathname}`);
       }
       return Response.json(FeaturesResponseSchema.parse({ ...enabledFeatures.features,
-        capabilities: { serverIdentity: { serverIdentityId: 'srv_cli_person' } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_cli_person' } },
       }));
     }));
     const profile = await seedTestServerProfile({ id: serverId, homeId: 'srv_cli_person', serverUrl: serverApiUrl });
@@ -880,7 +881,7 @@ describe('createCliActionDeps workflow boundary', () => {
       if (accountRead) return accountRead;
       if (accountAction && url.endsWith('/v1/account/profile')) return { status: 200, data: { id: readsAsRequester(options) ? requesterAccountId : 'account-1' } };
       if (url.endsWith('/v1/features')) return { status: 200, data: FeaturesResponseSchema.parse({
-        ...enabledFeatures.features, capabilities: { serverIdentity: { serverIdentityId: 'srv_cli_person' } },
+        ...enabledFeatures.features, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_cli_person' } },
       }) };
       if (url.includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
         id: sessionId, share: null, encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine-1',

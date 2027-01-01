@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema, FeaturesResponseSchema } from '@happier-dev/protocol';
@@ -17,7 +18,7 @@ it.each([false, true])('binds the authenticated portable Home instead of the loc
     // HTTP is the boundary; the feature reader, both executors and widget owners remain real.
     vi.stubGlobal('fetch', async (input: Parameters<typeof fetch>[0]) => {
         expect(String(input)).toBe(`${serverApiUrl}/v1/features/authenticated`);
-        return Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } }));
+        return Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } }));
     });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
         const path = new URL(String(url)).pathname;

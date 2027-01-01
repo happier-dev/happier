@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
@@ -154,7 +155,7 @@ it.each([
       new Headers(args[1]?.headers ?? (input instanceof Request ? input.headers : undefined)).get('Authorization') === `Bearer ${custodianCredentials.token}`
         ? custodianAccountId : 'requester' });
     if (url.pathname === '/v1/features/authenticated' || url.pathname === '/v1/features') return Response.json(
-      FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
+      FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeId } } }));
     try { return await homeFetch(...args); }
     catch (error) { transportFailures.push(String(error)); throw error; }
   });

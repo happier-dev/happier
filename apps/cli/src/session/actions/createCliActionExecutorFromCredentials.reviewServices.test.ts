@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -435,7 +436,7 @@ it('keeps host Review services on their captured Home with refreshed Account cre
         expect(String(input)).toBe(`${serverApiUrl}/v1/features/authenticated`);
         expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${current?.token}`);
         return Response.json(FeaturesResponseSchema.parse({ features: {},
-            capabilities: { serverIdentity: { serverIdentityId } } }));
+            capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } }));
     });
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
         reads.push({ url: String(url), authorization: config?.headers?.Authorization });
@@ -502,7 +503,7 @@ it('opens Review records with admitted requester custody on an installed custodi
         featureAccounts.add(bearer === `Bearer ${requester.token}` ? requesterId
             : bearer === `Bearer ${installed.token}` ? custodianId : 'unknown');
         return Response.json(FeaturesResponseSchema.parse({ features: {},
-            capabilities: { serverIdentity: { serverIdentityId } } }));
+            capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } }));
     });
     bindApiSessionSocketMock(socket.io, createApiSessionSocketStub());
     const reviewReads: string[] = [];

@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { signExternalActionApprovalInputV1, verifyScmRefineSavedSessionV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -2455,7 +2456,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       pendingHome.enqueue(recipient.runId, request.body));
     await app.ready();
     const restore = installAxiosFastifyAdapter({ app, origin, restoreSignedRequests: true });
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId }, session: {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId }, session: {
       pendingInput: { protocolVersion: 3 }, runtimeActivity: { protocolVersion: 2 }, publisherAuthority: { protocolVersion: 1 },
     } } }), { status: 200 })));
     nativeOpen.mockImplementation(async request => {
@@ -2512,7 +2513,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
           // The mounted review contribution owns preparation; Session admission still validates its result.
           transformSessionInputBeforeCommit,
           getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
-            features: FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } }) }),
+            features: FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } }) }),
           startAttachmentRequester: { sessionId, homeServerIdentityId: serverIdentityId,
             identity: { kind: 'isolated', separationRequired: false, presentPerson: true,
               requester: { serverId: serverIdentityId, accountId: authorAccountId, machineId: 'machine-1', installationId: 'waiter-installation' } },
@@ -3214,7 +3215,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     vi.stubGlobal('fetch', (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
       const url = new URL(input instanceof Request ? input.url : input);
       return url.origin === origin && url.pathname.startsWith('/v1/features')
-        ? Promise.resolve(Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: serverId } } }))
+        ? Promise.resolve(Response.json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: serverId } } }))
         : originalFetch(input, init);
     });
     onTestFinished(async () => { accountObservation.mockRestore(); vi.unstubAllGlobals(); restoreHttp(); await home.close(); });

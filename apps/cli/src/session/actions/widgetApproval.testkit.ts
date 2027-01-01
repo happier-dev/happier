@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
@@ -179,7 +180,7 @@ export function registerAccountHomeHttp(app: FastifyInstance, input: Readonly<{ 
             credentialRevision: credential.credentialRevision, configurationRevision: credential.configurationRevision });
     });
     return FeaturesResponseSchema.parse({ features: { sessions: { enabled: true, board: { enabled: true } } },
-        capabilities: { serverIdentity: { serverIdentityId: input.serverId } } });
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: input.serverId } } });
 }
 
 type MachineReceiverFixtureInput = Readonly<{

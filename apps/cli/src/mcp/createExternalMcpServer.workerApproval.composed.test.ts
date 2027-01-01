@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join, sep } from 'node:path';
@@ -330,7 +331,7 @@ it.skipIf(process.platform !== 'linux').each(['create', 'recover', 'retire', 're
   // Original issuance, signed control RPCs and carrier grants use real Home
   // HTTP/socket admission. Finite seed transfer keeps its canonical listener boundary.
   const features = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true, board: { enabled: true } } },
-    capabilities: { serverIdentity: { serverIdentityId: setup.installed.homeServerIdentityId } } });
+    capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: setup.installed.homeServerIdentityId } } });
   const fixtureFetch = globalThis.fetch;
   vi.stubGlobal('fetch', async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;

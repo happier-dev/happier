@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -220,7 +221,7 @@ describe('exact-machine filesystem Actions', () => {
     const realFetch = globalThis.fetch;
     vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0], init?: RequestInit) =>
       String(url) === `${resolveActiveHomeHttpBaseUrl()}/v1/features`
-        ? Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } })
+        ? Response.json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeIdentityId } } })
         : await realFetch(url, init));
     const machine = (id: string) => MachinePublishedRowV1Schema.parse({ id, kind: 'persistent',
       managedMachineRef: null, active: true, revokedAt: null, replacedByMachineId: null,
@@ -767,7 +768,7 @@ describe('exact-machine filesystem Actions', () => {
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args: Parameters<typeof fetch>) => {
         const url = new URL(String(args[0]));
         if (url.origin === new URL(fixture.serverHttpBaseUrl).origin && url.pathname.startsWith('/v1/features')) return Response.json({ features: {}, capabilities: {
-          serverIdentity: { serverIdentityId: fixture.homeIdentityId }, machines: { peerMediation: { grantSigningKeys: [trustRoot] } } },
+          ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: fixture.homeIdentityId }, machines: { peerMediation: { grantSigningKeys: [trustRoot] } } },
           homeConnectionDescriptor: descriptor });
         return nativeFetch(...args);
       });
@@ -1519,7 +1520,7 @@ describe('exact-machine filesystem Actions', () => {
       const parsed = new URL(String(url)); networkPaths.push(parsed.pathname);
       if (parsed.origin === 'https://destination.example.test'
         && (parsed.pathname === '/v1/features' || parsed.pathname === '/v1/features/authenticated')) {
-        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_destination' } } });
+        return Response.json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_destination' } } });
       }
       throw new Error(`Unexpected copy network effect: ${parsed.pathname}`);
     });
@@ -1742,11 +1743,11 @@ describe('exact-machine filesystem Actions', () => {
     const network = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       const parsed = new URL(String(url));
       if (parsed.pathname === '/v1/features') return Response.json({ features: {}, capabilities: {
-        serverIdentity: { serverIdentityId: `srv_${home(parsed.href)}` },
+        ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: `srv_${home(parsed.href)}` },
       } });
       if (parsed.pathname === '/v1/features/authenticated') {
         expect(init?.headers).toMatchObject({ Authorization: `Bearer ${token(home(parsed.href))}` });
-        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: `srv_${home(parsed.href)}` }, machines: { peerMediation: { grantSigningKeys: [{ keyId: 'home-key',
+        return Response.json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: `srv_${home(parsed.href)}` }, machines: { peerMediation: { grantSigningKeys: [{ keyId: 'home-key',
           publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }] } } } });
       }
       return await nativeFetch(url, init);

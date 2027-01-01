@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { createNativeSoftwareInstallFixture, osStore } from '@/testkit/machines/nativeSoftwareInstall';
@@ -555,7 +556,7 @@ describe('ApiMachine own Session Account read custody', () => {
             project: { machineId: workflowHostMachineId, directory: '/reviewed' } } } })).resolves.toMatchObject({ admission: 'created' });
         // Workflows consumes the canonical Automations feature dependency.
         const features = FeaturesResponseSchema.parse({ features: { automations: { enabled: true }, workflows: { enabled: true } },
-          capabilities: { serverIdentity: { serverIdentityId: input.homeId } } });
+          capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: input.homeId } } });
         vi.stubGlobal('fetch', async (request: string | URL | Request) => {
           const path = new URL(String(request)).pathname;
           if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);

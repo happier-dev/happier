@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AxiosError } from 'axios';
@@ -250,7 +251,7 @@ describe('a message send after Stop', () => {
       if (!url.endsWith('/v1/features') && !url.endsWith('/v1/features/authenticated')) {
         throw new Error(`Unexpected fetch request: ${url}`);
       }
-      return Response.json({ features: { workflows: { enabled: false } }, capabilities: { serverIdentity: { serverIdentityId } } });
+      return Response.json({ features: { workflows: { enabled: false } }, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } });
     });
     onTestFinished(() => { fetchFeatures.mockRestore(); });
     const target = { kind: 'machine' as const, machineId };
@@ -470,7 +471,7 @@ describe('a message send after Stop', () => {
         if (!url.endsWith('/v1/features') && !url.endsWith('/v1/features/authenticated')) {
           throw new Error(`Unexpected fetch request: ${url}`);
         }
-        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
+        return Response.json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } });
       });
       try {
         if (managed) {

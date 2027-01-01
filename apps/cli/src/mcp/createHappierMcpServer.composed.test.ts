@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { writeFile } from 'node:fs/promises';
@@ -952,7 +953,7 @@ describe('createHappierMcpServer real host admission', () => {
       agentStartCaller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 }, discussionAddressing: addressing };
     const features = FeaturesResponseSchema.parse({ features: {
       sessions: { enabled: true, conversations: { enabled: true } }, sharing: { enabled: true, session: { enabled: true } },
-    }, capabilities: snapshotKind === 'ready' ? { serverIdentity: { serverIdentityId } } : {} });
+    }, capabilities: snapshotKind === 'ready' ? { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } : {} });
     const app = fastify();
     const restoreHttp = installAxiosFastifyAdapter({ app, origin: binding.serverUrl });
     app.get('/v1/features', async () => features);
@@ -3009,7 +3010,7 @@ describe('createHappierMcpServer', () => {
       provenance: 'authenticated' as const,
       features: {
         features: {},
-        capabilities: { serverIdentity: { serverIdentityId: 'srv_stable-home-identity' } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_stable-home-identity' } },
       },
     }));
 
