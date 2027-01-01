@@ -1,3 +1,4 @@
+/// <reference lib="dom" />
 import type { BrowserAutomationActionRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
 import type { LoopbackWebSocketJsonClientV1 } from '../../../../plugins/runtime/exec/privateContract';
 

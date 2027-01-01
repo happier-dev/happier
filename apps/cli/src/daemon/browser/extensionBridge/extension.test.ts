@@ -638,7 +638,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     }
     async function joinedView(tabId: number) {
       const view = await vi.waitFor(() => {
-        const viewId = controller.getAttachedTabs().get(tabId)?.viewId;
+        const viewId = (controller.getAttachedTabs().get(tabId) as { viewId?: string } | undefined)?.viewId;
         if (!viewId || !daemon.broker.ownsView({ browserSessionId, viewId })) throw new Error('Expected attached Chrome tab');
         return { browserSessionId, viewId };
       });

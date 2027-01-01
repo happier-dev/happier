@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, type Readable, type Writable } from 'node:stream';
 import { expect, it } from 'vitest';
+import { MachineLiveStreamReceiptV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/receipts';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { createMachineLiveStreamCaptureRegistry } from '../../peer/mediation/stream/captureRegistry';
 import { createDaemonMachineLiveStreamCaptureAdapter } from '../../peer/mediation/stream/captureAdapter';
@@ -121,7 +122,7 @@ it.skipIf(!executable).each(['producer', 'relay'] as const)(
             machineId: 'machine', nowMs: Date.now, captureAdapter: createDaemonMachineLiveStreamCaptureAdapter(registry),
             emitEnvelope(envelope) {
                 const message = envelope.message;
-                if (message.kind === 'receipt' && message.receipt.terminal) terminalReceipts.push({ trial, receipt: message.receipt });
+                if (message.kind === 'receipt' && MachineLiveStreamReceiptV1Schema.parse(message.receipt).terminal) terminalReceipts.push({ trial, receipt: message.receipt });
                 if (message.kind !== 'frame') return;
                 const frame = message.frame;
                 if (frame.payloadKind === 'metadata') metadataFrames++;
