@@ -246,6 +246,8 @@ describe('app rail model', () => {
         expect(focused('/artifacts/artifact-1').selectedRailEntryId).toBe('artifacts');
         expect(focused('/plugins/acme.notes/notes/today').selectedRailEntryId).toBe('sessions');
         expect(focused('/session/abc').selectedRailEntryId).toBeNull();
+        // A folder's Work is marked on the folder's own row, as a Session is on its.
+        expect(focused('/session-folder/abc')).toMatchObject({ selectedRailEntryId: null, railEntryId: 'sessions' });
         expect(focused('/runs').selectedRailEntryId).toBe('runs');
         expect(focused('/').selectedRailEntryId).toBe('sessions');
     });

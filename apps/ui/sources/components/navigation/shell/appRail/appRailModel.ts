@@ -209,7 +209,7 @@ export type AppShellLocation = Readonly<{
     current: CompactAppDestination | null;
     /** The enclosing section, including while a Session is focused in it. */
     railEntryId: string | null;
-    /** The destination to paint as selected. Session occurrences have their own row selection. */
+    /** The destination to paint as selected. Session and folder occurrences have their own row selection. */
     selectedRailEntryId: string | null;
     /** The column beside the page. */
     column: AppShellColumn;
@@ -232,9 +232,11 @@ export function resolveAppShellLocation(
 ): AppShellLocation {
     const current = resolveCurrentAppDestination(catalog, pathname);
     const focusedRoute = matchWorkspaceDestinationRoute(focusedPathname)?.routeKey;
-    const sessionFocused = focusedRoute === 'session/[id]' || focusedRoute?.startsWith('session/[id]/') === true;
+    // A Session and a folder's Work are marked on their own row of the list.
+    const ownRowFocused = focusedRoute === 'session/[id]' || focusedRoute?.startsWith('session/[id]/') === true
+        || focusedRoute === 'session-folder/[folderId]';
     const railEntryId = resolveDestinationRailEntryId(catalog, current);
-    const selectedRailEntryId = sessionFocused ? null : focusedPathname === pathname ? railEntryId
+    const selectedRailEntryId = ownRowFocused ? null : focusedPathname === pathname ? railEntryId
         : resolveDestinationRailEntryId(catalog, resolveCurrentAppDestination(catalog, focusedPathname));
     const column = current?.placement.kind === 'column' ? builtinAppShellColumn(current.placement.column)
         : (current && resolveAppRailEntryColumn(current)) ?? NO_COLUMN;
