@@ -14,8 +14,7 @@ import type {
   HappierWorkTimelineLine,
 } from './workTimeline.js';
 import { softenHappierWorkColor } from './workStatus.js';
-import { measureLongestWord } from './wordWidth.js';
-import { HAPPIER_WORK_TEXT, resolveHappierWorkHost, useHappierWorkTheme, type HappierWorkHost, type HappierWorkTheme } from './workTheme.js';
+import { resolveHappierWorkHost, useHappierWorkTheme, type HappierWorkHost, type HappierWorkTheme } from './workTheme.js';
 
 /**
  * The one Work timeline renderer (agents-at-work lab, story 12): a job as lines through time. The lead is the
@@ -266,20 +265,34 @@ function HappierWorkTimelineViewInner<TOpen>(props: HappierWorkTimelineViewProps
         ].filter(Boolean).join(', ');
         const nowActor = item.kind === 'now' ? item.line?.members[0] ?? timeline.lead : null;
         const dim = highlightKey !== null && !touches(item, trackByKey);
-        const described = (
+        const now = item.kind === 'now';
+        const title = (
+          <Text {...(now && words.trailing ? { numberOfLines: 1 } : {})} role={page ? 'pageTimelineWords' : 'timelineWords'} strong={words.strong} style={{ color: words.danger ? theme.colors.danger.textForeground ?? theme.colors.danger.foreground : dim ? theme.colors.mutedText : words.strong || item.kind === 'now' ? theme.colors.text : theme.colors.secondaryText }}>
+            {words.title.map((part, at) => typeof part === 'string' ? part : (
+              <Text key={at} role={page ? 'pageTimelineName' : 'timelineName'} strong={words.strong} style={{ color: dim ? theme.colors.secondaryText : theme.colors.text }}>{part.name}</Text>
+            ))}
+          </Text>
+        );
+        const detail = words.detail ? <Text role="timelineDetail" style={{ color: theme.colors.secondaryText }}>{words.detail}</Text> : null;
+        // How it stands keeps its words on the name's line, and the name is cut short for it. What it does
+        // now stands beside the name on a page and runs under both in a pane.
+        const described = now ? (
+          <View style={styles.words}>
+            <View style={styles.nowLine}>
+              <View style={[styles.nowName, { flexBasis: NOW_NAME_MIN * metricScale }]}>{title}{page ? detail : null}</View>
+              {words.trailing ? <View style={styles.nowTrailing}>{words.trailing}</View> : null}
+            </View>
+            {page ? null : detail}
+            {words.below}
+          </View>
+        ) : (
           <>
-            <View style={item.kind === 'now' ? [page ? styles.nowWords : styles.words, {
-              flexBasis: Math.max(NOW_WORDS_MIN, measureLongestWord(spoken, HAPPIER_WORK_TEXT[page ? 'pageTimelineName' : 'timelineName'].fontSize * metricScale)),
-            }] : styles.words}>
-              <Text role={page ? 'pageTimelineWords' : 'timelineWords'} strong={words.strong} style={{ color: words.danger ? theme.colors.danger.textForeground ?? theme.colors.danger.foreground : dim ? theme.colors.mutedText : words.strong || item.kind === 'now' ? theme.colors.text : theme.colors.secondaryText }}>
-                {words.title.map((part, at) => typeof part === 'string' ? part : (
-                  <Text key={at} role={page ? 'pageTimelineName' : 'timelineName'} strong={words.strong} style={{ color: dim ? theme.colors.secondaryText : theme.colors.text }}>{part.name}</Text>
-                ))}
-              </Text>
-              {words.detail ? <Text role="timelineDetail" style={{ color: theme.colors.secondaryText }}>{words.detail}</Text> : null}
+            <View style={styles.words}>
+              {title}
+              {detail}
               {words.below}
             </View>
-            {words.trailing ? <View style={item.kind === 'now' ? styles.nowTrailing : styles.trailing}>{words.trailing}</View> : null}
+            {words.trailing ? <View style={styles.trailing}>{words.trailing}</View> : null}
           </>
         );
         const content = (
@@ -289,8 +302,7 @@ function HappierWorkTimelineViewInner<TOpen>(props: HappierWorkTimelineViewProps
             ) : (
               <Text role={page ? 'pageTimelineTime' : 'timelineTime'} style={{ width: timeWidth + TIME_GAP, color: theme.colors.secondaryText }}>{time}</Text>
             )}
-            {/* How it stands goes under the name and its line where the two don't fit beside each other. */}
-            {item.kind === 'now' ? <View style={styles.nowRow}>{described}</View> : described}
+            {described}
           </>
         );
         const textStyle = [styles.text, { marginBottom: gapAfter(index), minHeight: band, paddingVertical: (band - 20) / 2, marginStart: (item.kind === 'now' ? 0 : metrics.textGap) - (item.kind === 'now' ? 0 : TEXT_INSET), borderRadius: theme.radii.control }];
@@ -537,8 +549,8 @@ function Band<TOpen>(props: Readonly<{
   }
 }
 
-/** What a name and its line keep beside how it stands. */
-const NOW_WORDS_MIN = 100;
+/** Where not even this much of the name is left beside how it stands, that goes under it. */
+const NOW_NAME_MIN = 40;
 /** What a message that asks or answers ends in. */
 const diamond = (x: number, y: number) => `M${x - 5.5} ${y}l5.5 -5.5 5.5 5.5 -5.5 5.5z`;
 
@@ -553,12 +565,11 @@ const styles = StyleSheet.create({
   count: { position: 'absolute', right: -7, bottom: -6, minWidth: 16, height: 16, paddingHorizontal: 3, borderRadius: 8, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
   countText: { fontSize: 9, lineHeight: 12 },
   text: { flex: 1, minWidth: 0, flexDirection: 'row', paddingHorizontal: TEXT_INSET },
-  nowRow: { flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', columnGap: 8 },
+  nowLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', columnGap: 8 },
   words: { flex: 1, minWidth: 0 },
-  // On a page what it does now stands on its name's line.
-  nowWords: { flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', columnGap: 9 },
+  nowName: { flexGrow: 1, flexShrink: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', columnGap: 9 },
   nowMark: { width: 15, height: 20, marginEnd: 8, justifyContent: 'center' },
-  nowTrailing: { minHeight: 20, justifyContent: 'center' },
+  nowTrailing: { minHeight: 20, maxWidth: '100%', justifyContent: 'center' },
   trailing: { marginStart: 8, minHeight: 20, alignSelf: 'flex-start', justifyContent: 'center' },
 });
 
