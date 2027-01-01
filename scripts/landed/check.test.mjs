@@ -1097,7 +1097,6 @@ test('a run that lost a part to memory keeps what was known, adds what failed, a
   write('apps/stack/bin/hstack-exec', launcher);
   commit('test: more memory', 'THREE');
   assert.deepEqual(Object.keys((await tests()).failures), ['packages/a/src/good.test.ts is good']);
-  assert.match(readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').at(-1), /--large --queue-first /u, 'they run again with more memory, and before the runs that wait');
 });
 
 for (const failing of [false, true]) {
@@ -1209,19 +1208,23 @@ test('a round takes the tests of Runs, the last landed files and some of the old
   assert.equal(Object.keys((await tests()).ran).length, 88);
 });
 
-test('ordinary tests that a time limit cut off get a run of their own with more time', async t => {
-  const { repo, write, commit, file, tests } = await repositoryWithTests(t);
-  // Every run that may take the usual 15 minutes needs longer.
+test('ordinary tests whose run lacked time or memory come again in smaller runs, and only one that lacks memory alone gets a large one', async t => {
+  const { repo, entry, write, commit, file, tests } = await repositoryWithTests(t);
+  // A run of several files never ends in time, and one file needs more memory than an ordinary run may use.
   const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
   write('apps/stack/bin/hstack-exec', launcher.replace('unset NODE_TEST_CONTEXT', `unset NODE_TEST_CONTEXT
-printf '#!/bin/sh\\n[ "$3" = 15m ] && exit 124\\nshift 3; exec "$@"\\n' >"$copy/node_modules/.bin/timeout"; chmod +x "$copy/node_modules/.bin/timeout"`));
-  write('packages/cli-common/registerSourceRuntime.mjs', '');
-  write('scripts/git/long.test.mjs', "import test from 'node:test'; test('is long', () => {});");
-  file('long', "it('is long', () => expect(value).toBe(1));");
-  commit('test: add two long ones', 'TWO');
+printf '#!/bin/sh\\ncase "$3 $*" in 15m*.test.*.test.*) exit 124 ;; 15m*heavy*) echo OUT OF MEMORY; exit 137 ;; esac\\nshift 3; exec "$@"\\n' >"$copy/node_modules/.bin/timeout"; chmod +x "$copy/node_modules/.bin/timeout"`));
+  for (const name of ['one', 'two', 'heavy']) file(name, `it('is ${name}', () => expect(value).toBe(1));`);
+  commit('test: add three', 'TWO');
+  const [one, two, heavy] = ['one', 'two', 'heavy'].map(name => `packages/a/src/${name}.test.ts`);
   assert.deepEqual(Object.keys((await tests()).ran), []);
-  const { ran, page } = await tests();
-  assert.deepEqual(Object.keys(ran).sort(), ['packages/a/src/long.test.ts', 'scripts/git/long.test.mjs'], page);
+  assert.ok([one, two, heavy].every(file => !entry.open[file].large), 'lack of time is no lack of memory');
+  const second = await tests();
+  assert.deepEqual(Object.keys(second.ran).sort(), [one, two], second.page);
+  assert.equal(entry.open[heavy].large, true);
+  const last = await tests();
+  assert.ok(last.ran[heavy], last.page);
+  assert.match(readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').at(-1), /--large --queue-first /u, 'before the runs that wait');
 });
 
 test('ordinary tests have one place in the line, the others wait in the same line, scheduled repeats behind it, and what needs more memory runs again with more', async t => {

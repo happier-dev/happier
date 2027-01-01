@@ -672,6 +672,7 @@ export async function tests({ entry, sha, tell, only, busy = new Set() }) {
     return 'usual';
   };
   const large = file => Boolean(entry.open[file]?.large);
+  const atOnce = file => entry.open[file]?.atOnce ?? TESTS_AT_ONCE;
   const loopOf = file => large(file) ? 'large' : ['usual', 'node'].includes(kindOf(file)) ? 'ordinary' : kindOf(file);
   const mine = [...new Set([...waiting, ...failed])].filter(file => !busy.has(file) && !integrationNode(file) && (!only || only === loopOf(file)));
   // One that failed has no open entry: its failure says when it last ran, or it would come before all that wait.
@@ -685,12 +686,12 @@ export async function tests({ entry, sha, tell, only, busy = new Set() }) {
   const chosen = [...newest, ...never.slice(newest.length - fresh), ...again.sort((a, b) => lastTry(a) - lastTry(b)).slice(0, repeated)];
   for (const file of chosen) taken.set(file, entry.open[file]?.since);
   const folderOf = file => NODE_TEST.test(file) && !STACK_TEST.test(file) ? '.' : packageOf(file);
-  const groups = [...Map.groupBy(chosen, file => `${folderOf(file)} ${kindOf(file)} ${large(file)}`).values()].flatMap(all => {
+  const groups = [...Map.groupBy(chosen, file => `${folderOf(file)} ${kindOf(file)} ${large(file)} ${atOnce(file)}`).values()].flatMap(all => {
     const folder = folderOf(all[0]);
     const kind = kindOf(all[0]);
     const setups = kind === 'integration' ? setupsOf(folder) : configuredSuites.find(suite => suite.kind === kind)?.setups ?? [known.has(`${folder}/vitest.config.ts`) ? 'vitest.config.ts' : posix.relative(folder, 'vitest.config.ts')];
     const quickly = loopOf(all[0]) === 'ordinary';
-    const size = quickly ? TESTS_AT_ONCE : kind === 'database' ? all.length : INTEGRATION_AT_ONCE;
+    const size = quickly ? atOnce(all[0]) : kind === 'database' ? all.length : INTEGRATION_AT_ONCE;
     return Array.from({ length: Math.ceil(all.length / size) }, (_, i) => ({ folder, kind, quickly, large: large(all[0]), setups, setup: 0, group: all.slice(i * size, (i + 1) * size) }));
   });
   const command = ({ folder, group, setups, setup, kind }) => {
@@ -766,8 +767,12 @@ export async function tests({ entry, sha, tell, only, busy = new Set() }) {
         }
       }
     }
-    // Ordinary tests that needed more memory or time than their run may use get a large run of their own in the other loop.
-    if (one.quickly && (noMemory(run) || code === 124)) for (const file of group) if (entry.open[file]?.next === 'round') entry.open[file].large = true;
+    // One file takes the memory or the time of all its run. So what such a run left comes again in smaller ones, and only a file
+    // that lacks memory alone gets a large run, in the other loop: on 1 January 2027 76 of the 207 there had only lacked time.
+    if (one.quickly && (noMemory(run) || code === 124)) for (const file of group) if (entry.open[file]?.next === 'round') {
+      if (one.group.length === 1 && code !== 124) entry.open[file].large = true;
+      else entry.open[file].atOnce = one.group.length > INTEGRATION_AT_ONCE ? INTEGRATION_AT_ONCE : 1;
+    }
     const next = leftOut.length && setups[setup + 1] && { ...one, setup: setup + 1, group: leftOut };
     if (kind === 'node') leave(leftOut, `Node did not finish these files: ${cause(reason)}`, 'round');
     else leave(leftOut, LEFT_OUT, 'change');
