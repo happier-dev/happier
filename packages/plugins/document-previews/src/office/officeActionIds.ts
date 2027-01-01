@@ -1,5 +1,6 @@
-export const DOCUMENT_PREVIEWS_PLUGIN_ID = 'happier.document-previews';
-export const OFFICE_ACTION_IDS = { inspect: 'office/inspect', edit: 'office/edit', settle: 'office/settle' } as const;
+import { documentPreviewsOfficeActions } from '@happier-dev/plugin-sdk/actions';
+
+export const { pluginId: DOCUMENT_PREVIEWS_PLUGIN_ID, actionIds: OFFICE_ACTION_IDS } = documentPreviewsOfficeActions;
 
 export const OFFICE_ACTION_REFS = {
     inspect: { pluginId: DOCUMENT_PREVIEWS_PLUGIN_ID, localId: OFFICE_ACTION_IDS.inspect },

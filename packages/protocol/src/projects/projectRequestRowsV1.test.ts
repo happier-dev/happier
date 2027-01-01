@@ -39,6 +39,20 @@ describe('an encrypted guest\'s folders on another person\'s computer', () => {
       'machine', scope.workspaceIds)).toEqual({ workspaceRefs: [folder('a', 'machine', '/a')] });
   });
 
+  it.each([
+    ['office/inspect', false], ['office/inspect', true], ['office/edit', true], ['office/settle', false],
+  ] as const)('sends just the named checkout for %s (address: %s)', (localId, addressed) => {
+    const source = { kind: 'workspaceFile', machineId: 'machine', workspaceId: 'a', path: 'report.docx' };
+    const request = { action: { pluginId: 'happier.document-previews', localId },
+      input: addressed ? { address: { source } } : { source } };
+    expect(readProjectRequestRowsScopeV1('action.invoke', request, 'other')).toBeUndefined();
+    const scope = readProjectRequestRowsScopeV1('action.invoke', request, 'machine');
+    expect(scope).toEqual({ kind: 'checkouts', workspaceIds: ['a'] });
+    if (scope?.kind !== 'checkouts') throw new Error('Office preview needs its named checkout');
+    expect(selectProjectRequestRowsV1({ workspaceRefs: [folder('a', 'machine', '/a'), folder('b', 'machine', '/b')], organizations: [] },
+      'machine', scope.workspaceIds)).toEqual({ workspaceRefs: [folder('a', 'machine', '/a')] });
+  });
+
   it('sends only that computer\'s folders and their saved setup, without names, pins or instructions', () => {
     const key = (projectKey: string) => ({ kind: 'project-organization' as const, serverId: 'home', projectKey });
     const environmentBindings = { v: 1 as const, bindings: { TOKEN: 'secret-ref' } } as never;

@@ -31,6 +31,7 @@ export async function readPictureBefore({ host, change, delta, signal }: {
         if (change.source.kind === 'workspaceFile' || !host.before) {
             const result = await host.executeAction(OFFICE_ACTION_REFS.inspect, {
                 changeId: change.changeId, pictureBefore: place,
+                ...(change.source.kind === 'workspaceFile' ? { source: change.source } : {}),
             }, { signal });
             if (!result || typeof result !== 'object' || !('kind' in result) || result.kind !== 'picture_before'
                 || !('base64' in result) || typeof result.base64 !== 'string'

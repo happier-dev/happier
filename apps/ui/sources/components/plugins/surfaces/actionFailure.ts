@@ -16,6 +16,8 @@ import type { PluginUiHostApiErrorPayloadV1, PluginUiJsonValueV1 } from '@happie
 import type { PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { PluginUiActionProjection } from '@/sync/domains/plugins/ui/projection';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
+import { resolveRequesterAccountMaterialCauseCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { RESTRICTED_MACHINE_REASON } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
@@ -53,7 +55,10 @@ type FailureMetadata = Omit<Failure, 'ok' | 'code' | 'reason'>;
 type ActionEffectDeclaration = Pick<PluginUiActionProjection, 'readOnly' | 'accountActionDeclaration'>;
 
 export function createPluginSurfaceActionFailure(code: string, reason: string, author?: FailureMetadata): Failure {
-    const message = author?.message ?? (reason === 'plugin_surface_client_action_unavailable'
+    const cause = author?.failureCause;
+    const restrictedMessage = cause && 'nativeErrorReason' in cause && cause.nativeErrorReason === RESTRICTED_MACHINE_REASON
+        ? resolveRequesterAccountMaterialCauseCopy(code, cause) : undefined;
+    const message = restrictedMessage ?? author?.message ?? (reason === 'plugin_surface_client_action_unavailable'
         ? resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: reason }).body
         : undefined);
     return {

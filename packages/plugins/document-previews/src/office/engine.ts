@@ -535,7 +535,7 @@ export async function inspectOffice(input: OfficeInspectInput, context: PluginIn
         let change: OfficeChange | undefined;
         try {
             const base = await requesterDirectory(context);
-            if ('source' in input) {
+            if (!('pictureBefore' in input) && 'source' in input) {
                 const source = input.source;
                 const observed = input.observedSha256;
                 let marker: unknown;

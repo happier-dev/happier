@@ -235,6 +235,26 @@ async function setup(input: 'text' | 'number' = 'text') {
     };
 }
 
+it('shows the Restricted Machine refusal once on the Office page', async () => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    const sentence = "Not available on this Machine. It's Restricted.";
+    page.action.mockRejectedValue(new PluginError({
+        code: 'access_denied', message: sentence,
+        failureCause: { phase: 'execution_authorization', errorClass: 'RpcError', errorCode: 'access_denied',
+            nativeErrorReason: 'restricted_machine', httpStatus: null },
+    }));
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    await act(async () => root.render(officeSurface({ loadAdapter: page.loadAdapter, file })({
+        surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'kiln' } }),
+        plugin: { id: 'happier.document-previews', version: '1' }, signal: new AbortController().signal,
+        hostApi: { ...page.options.host, readResource: vi.fn<PluginUiHostApi['readResource']>() } as RenderContext['hostApi'],
+    })));
+    await settle(() => expect(container.textContent?.split(sentence)).toHaveLength(2));
+});
+
 it('keeps the opened workbook and its review during an outage and opens the next edition on recovery', async () => {
     const page = await setup();
     page.action.mockResolvedValue({ kind: 'review', state: 'prepared', change });
@@ -786,7 +806,7 @@ it('opens a kept Workspace Word change and reads its pair only to produce a sepa
     }));
     page.action.mockImplementation(async (_ref, request) => {
         if (request && typeof request === 'object' && 'copyPair' in request) {
-            expect(request).toEqual({ changeId, copyPair: { afterSha256 } });
+            expect(request).toEqual({ changeId, copyPair: { afterSha256 }, source: page.options.file.source });
             return readPair();
         }
         if (request && typeof request === 'object' && 'operation' in request) return { kind: 'kept' };
@@ -1774,7 +1794,7 @@ it('reconciles an unconfirmed Undo against the newly read bytes and permits expl
     await act(async () => { await page.view().undo(); });
     expect(page.view().review).toMatchObject({ state: 'original', code: 'reply_lost', busy: null });
     expect(page.action.mock.calls.map(([, input]) => input)).toEqual([
-        expect.objectContaining({ source }), { changeId, operation: { kind: 'undo' } },
+        expect.objectContaining({ source }), { changeId, source, operation: { kind: 'undo' } },
         expect.objectContaining({ source, changeId }),
     ]);
 });

@@ -58,7 +58,7 @@ test('reads the original picture, sends both picture sources, and joins only the
     function Probe() { view = useDeckPictures(options); return null; }
     await act(async () => root.render(createElement(Probe)));
     await vi.waitFor(() => expect(view.before?.type).toBe('image/png'));
-    expect(executeAction).toHaveBeenLastCalledWith(OFFICE_ACTION_REFS.inspect, { changeId, pictureBefore: place }, expect.anything());
+    expect(executeAction).toHaveBeenLastCalledWith(OFFICE_ACTION_REFS.inspect, { changeId, pictureBefore: place, source }, expect.anything());
     await act(async () => view.fromFiles(place));
     expect(executeAction).toHaveBeenCalledTimes(1);
     expect(view.problem).toBeNull();
@@ -157,4 +157,9 @@ test('reads only the earlier artifact edition and handles an expired history ver
     expect(readOpenableContent).toHaveBeenLastCalledWith({ ref: before.ref, expectedRevision: before.revision }, expect.anything());
     expect(await readPictureBefore(input)).toBeNull();
     expect(executeAction).not.toHaveBeenCalled();
+
+    await readPictureBefore({ ...input, host: { readOpenableContent, executeAction } });
+    expect(executeAction).toHaveBeenLastCalledWith(OFFICE_ACTION_REFS.inspect, {
+        changeId, pictureBefore: input.delta.place,
+    }, expect.anything());
 });

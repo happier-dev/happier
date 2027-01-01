@@ -56,8 +56,8 @@ const writtenPicture = object({ ...writtenSlide, picture: nonempty }, closed);
 export const OfficeInspectInputSchema = union([
     object({ address: OfficeReadAddressSchema }, closed),
     object({ changeId }, closed),
-    object({ changeId, copyPair: object({ afterSha256: OfficeHashSchema }, closed) }, closed),
-    object({ changeId, pictureBefore: pptxPlace }, closed),
+    object({ changeId, copyPair: object({ afterSha256: OfficeHashSchema }, closed), source: WorkspaceOfficeSourceSchema.optional() }, closed),
+    object({ changeId, pictureBefore: pptxPlace, source: WorkspaceOfficeSourceSchema.optional() }, closed),
     object({ source: OfficeSourceSchema, changeId: changeId.optional(), observedSha256: OfficeHashSchema.optional() }, closed),
 ]);
 export const OfficeInspectResultSchema = union([
@@ -110,7 +110,7 @@ export const OfficeEditInputSchema = object({
 }, closed);
 /** The person's answer to an open change or the warning carried to their typed edition. */
 export const OfficeSettleInputSchema = union([
-    object({ changeId,
+    object({ changeId, source: WorkspaceOfficeSourceSchema.optional(),
         operation: object({ kind: union([literal('undo'), literal('applyAgain'), literal('keep')]) }, closed),
     }, closed),
     object({ source: WorkspaceOfficeSourceSchema,

@@ -22,14 +22,15 @@ import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { prepareRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createDaemonShutdownCancellationDomains } from '@/daemon/startup/shutdownCancellationDomains';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
-import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
-import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { encodeRequesterCredentials, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
+import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture, type AdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import type { OpenWorktreeCheckout } from '@/plugins/runtime/invocation/services/worktreeCheckout';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -58,6 +59,7 @@ type PluginFixtures = Parameters<typeof createAuthoredAdmittedPluginRuntimeFixtu
 type SealExtras = Readonly<{ approvedAsk?: NonNullable<ReturnType<typeof projectCarriedAskV1>>['approvedAsk'];
   secretAnswer?: RequestedSecretAnswerV1;
   restrictedTarget?: true;
+  withoutRequesterContext?: true;
   confirmed?: true;
   /** The requester's own Projects on this Machine, as their App reads them. */
   projectRows?: ProjectRequestRowsV1;
@@ -85,14 +87,15 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
   mode: 'plain' | 'e2ee';
   encryptedCustodian?: true;
   signerId?: string;
+  mountInstalledExecutor?: true;
   plugins?: PluginFixtures;
   /** The bundled Plugins this Machine runs, under its owner's sign-in. */
   bundledPlugins?: Readonly<{
-    pluginIds: readonly string[]; openWorktreeCheckout: OpenWorktreeCheckout;
+    pluginIds: readonly string[]; openWorktreeCheckout?: OpenWorktreeCheckout;
     publishDocumentListener?: import('@/api/api').ApiClient['publishDocumentListener'];
   }>;
   /** What else the Home serves. */
-  homeRoutes?(app: FastifyInstance): void;
+  homeRoutes?(app: FastifyInstance, artifacts: ReturnType<typeof registerAccountArtifactRoutes>): void;
   /** Other Actions the Home confirms as signed. */
   signedActionIds?: readonly ActionId[];
   /** The Machine's own Browser and desktop owner. */
@@ -102,6 +105,13 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
   artifactId: string;
   requests: readonly string[];
   pluginHome?: string;
+  runtimeRegistry?: AdmittedPluginRuntimeFixture['registry'];
+  prepareGuestSession(sessionId: string): Promise<{
+    serverId: string;
+    admission: NonNullable<ActionExecutorContext['machineAdmission']>;
+    bootstrap: NonNullable<Awaited<ReturnType<typeof prepareRequesterSessionBootstrap>>>['admitted'];
+    cleanup(): Promise<void>;
+  }>;
   /** The Ask's stored body, as the Home has it and opened. */
   row(): string;
   readStored(): unknown;
@@ -151,9 +161,10 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
       const response = await app.inject({ method: 'GET', url: `${url.pathname}${url.search}` });
       return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
     });
-    input.homeRoutes?.(app);
+    input.homeRoutes?.(app, home);
     const installed: StoredCredentials = { token: tokenFor(custodianId, 'custodian-signature'),
       encryption: input.encryptedCustodian ? { type: 'legacy', secret: nacl.randomBytes(32) } : null };
+    if (input.mountInstalledExecutor) await writeStoredCredentialsForServerId(serverId, installed);
     const runtime = input.bundledPlugins ? await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
       runtimeOptions: { ...input.bundledPlugins, resolveCurrentMachineId: () => machineId,
         resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }),
@@ -164,6 +175,20 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
       plugins: input.plugins });
     try {
       const installation = await readOrCreateInstallationIdentity();
+
+      const prepareGuestSession = async (sessionId: string) => {
+        const admission = { actorAccountId: signerId, custodianAccountId: custodianId, machineId,
+          installationId: installation.installationId, role: 'use' as const, encryptionMode: mode };
+        const prepared = await prepareRequesterSessionBootstrap({
+          ownRequestEvidence: { kind: 'admitted' }, credentials: requester, homeServerIdentityId: homeId,
+          readInstalledAccountCredentials: async () => installed,
+          machineAdmission: admission, attribution: { serverId, accountId: signerId, machineId, installationId: installation.installationId },
+          boundary: { serverId, serverHttpBaseUrl: endpoint, happyHomeDir: configuration.happyHomeDir },
+          verifyMachineAdmissionCurrent: async () => true, preparedSessionId: sessionId, boundSessionId: sessionId,
+        });
+        if (!prepared) throw new Error('Expected requester Session custody');
+        return { serverId, admission, bootstrap: prepared.admitted, cleanup: prepared.cleanupOnFailure };
+      };
 
       const asked = await input.ask(serverId);
       // Sealed with the Ask's own content key, which only the requester's App holds.
@@ -211,7 +236,7 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
           ...(envelope.v === 2 && envelope.approvalDecisionAdmission ? { approvalDecisionAdmission: envelope.approvalDecisionAdmission } : {}),
         } });
         // Restricted authorizations cannot carry Account sign-in. Own-Account commands use the installed sign-in.
-        if (extras.restrictedTarget || signerId === custodianId) return { actionId, role, authorization: root, envelope, material };
+        if (extras.restrictedTarget || extras.withoutRequesterContext || signerId === custodianId) return { actionId, role, authorization: root, envelope, material };
         const hostContext = { surface: 'ui', actionCaller: { kind: 'host' }, authority: 'present_user',
           runtimeAccountId: signerId, actionRequestId: requestId, serverIdentityId: homeId, externalActionTarget: target } as const;
         const invocation = projectExternalActionRequesterInvocationV1({ actionId,
@@ -279,7 +304,7 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
             acquirePluginRuntimeRegistryLease: () => acquireAuthoritativePluginRuntimeRegistryLease({
               happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController }) } : {}),
           currentInstallationId: installation.installationId, externalActionMachineRequestPrivateKey: installation.privateKey,
-          verifyExecutionAuthorization: async () => true, resolveTarget: async request => request.target ?? null, executor: signerId === custodianId ? createExternal(installed) : unmounted('installedExecutor'),
+          verifyExecutionAuthorization: async () => true, resolveTarget: async request => request.target ?? null, executor: signerId === custodianId || input.mountInstalledExecutor ? createExternal(installed) : unmounted('installedExecutor'),
           prepareRequesterAccountContext: request => runWithServerHttpBaseUrl(endpoint, () => prepareInstalledRequesterAccountActionContext({
             ...request, purpose: request.purpose ?? { kind: 'external_action' }, isRetainedCustodyCurrent: async () => true,
             machineId, serverId, serverHttpBaseUrl: endpoint, ownCredentials: installed,
@@ -292,7 +317,7 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
         return envelope.v === 2 ? openExternalActionResponseV2({ envelope: received.response, binding: { ...signer, actionId }, material, request: envelope })
           : ExternalActionResponseEnvelopeV1Schema.parse(received.response).execution;
       };
-      return await run({ artifactId, requests, pluginHome: runtime?.happyHomeDir, row, readStored, sealDecision, sealAction, deliver });
+      return await run({ artifactId, requests, pluginHome: runtime?.happyHomeDir, runtimeRegistry: runtime?.registry, prepareGuestSession, row, readStored, sealDecision, sealAction, deliver });
     } finally {
       await runtime?.dispose();
       await channel.close();

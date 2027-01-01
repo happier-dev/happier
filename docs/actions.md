@@ -3371,7 +3371,13 @@ requires a matching App sender and daemon reader. When Home marks a signed
 request by a guest as Restricted, the computer refuses all three with
 `access_denied` and reason `restricted_machine` before opening requester custody
 or an editor. The owner of a Restricted computer uses the ordinary Office
-path. Actions without a signed role declaration use
+path. Office Review Inspect, Edit, and Settle also declare Use for Full guests.
+They use the same signed Workspace projection and Restricted refusal through
+`action.invoke`. A direct qualified ID on that transport returns
+`invalid_action`. Review staging belongs to the requester, and nested Artifact
+reads and writes require their Account access. Agent edits still require
+confirmation, and Settle is only available to a person in the App.
+Actions without a signed role declaration use
 the wrapper's Manage policy. A plugin page in the App reads
 the same declaration, so it doesn't refuse a call that Home admits, and sends
 the call through Home's signed admission when the person can't manage the

@@ -1,4 +1,5 @@
 import type { CurrentUiContextSnapshotV1, PluginUiTargetedContributionsV1 } from '@happier-dev/protocol/plugins/ui';
+import { DOCUMENT_PREVIEWS_PLUGIN_ID, OFFICE_ACTION_IDS } from '@happier-dev/protocol/actions/documentPreviewsActionMetadata';
 import type { ActionResolvedSessionTargetsV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 export { databaseActionMetadata, databaseActionOperationClass, projectReturnedDatabaseFailureV1 } from '@happier-dev/protocol/actions/databaseActionMetadata';
 export { isDelegatedActionRequesterV1 } from '@happier-dev/protocol/actions/delegatedRequesterV1';
@@ -27,6 +28,12 @@ import type { ArtifactDesignBuildsService } from '../services/artifactDesignBuil
 
 import type { PluginActionReadObserver as RegistrationActionReadObserver } from '@happier-dev/cli-common/plugins/registration/contracts';
 export type { PluginActionReadInvalidation } from '@happier-dev/cli-common/plugins/registration/contracts';
+
+/** Canonical identity and local Action IDs for the bundled Office review surface. */
+export const documentPreviewsOfficeActions = {
+    pluginId: DOCUMENT_PREVIEWS_PLUGIN_ID,
+    actionIds: OFFICE_ACTION_IDS,
+} as const;
 
 export type PluginActionReadObserver<I extends JsonValue = JsonValue, TContext = PluginInvocationContext> = RegistrationActionReadObserver<I, TContext>;
 

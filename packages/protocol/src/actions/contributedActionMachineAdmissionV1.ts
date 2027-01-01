@@ -5,7 +5,8 @@ import {
 import type { PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { readDatabaseActionMachineAdmissionV1 } from './databaseActionMetadata.js';
-import { readOfficeEditorActionMachineAdmissionV1 } from './officeEditorActionMetadata.js';
+import { DOCUMENT_PREVIEWS_PLUGIN_ID, readDocumentPreviewsActionMachineAdmissionV1 } from './documentPreviewsActionMetadata.js';
+import { OFFICE_EDITOR_PLUGIN_ID, readOfficeEditorActionMachineAdmissionV1 } from './officeEditorActionMetadata.js';
 
 export function isOwnSessionReviewCountActionV1(action: PluginContributionIdentityV1): boolean {
   return action.localId === 'count'
@@ -26,5 +27,12 @@ export function readContributedActionMachineAdmissionV1(
       : undefined;
   }
   return readOfficeEditorActionMachineAdmissionV1(action)
+    ?? readDocumentPreviewsActionMachineAdmissionV1(action)
     ?? readDatabaseActionMachineAdmissionV1(formatQualifiedPluginActionId(action));
+}
+
+/** The Office page Actions admitted for Use on a Full Machine. */
+export function isFullUseOfficeActionV1(action: PluginContributionIdentityV1): boolean {
+  return (action.pluginId === OFFICE_EDITOR_PLUGIN_ID || action.pluginId === DOCUMENT_PREVIEWS_PLUGIN_ID)
+    && readContributedActionMachineAdmissionV1(action) === 'use';
 }

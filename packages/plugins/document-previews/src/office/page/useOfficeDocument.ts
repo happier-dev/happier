@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { computeSha256HexDigest, decodeBase64, encodeBase64, isMachineRequestReachabilityFailureV1, isMachineTransferReachabilityFailureCodeV1, readArtifactOpenableContentBodyVersion } from '@happier-dev/plugin-sdk/protocol';
 import type { OpenableContentRef, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
@@ -55,6 +56,7 @@ type Review = {
     state: 'prepared' | 'original' | 'changed' | 'could_not_check';
     change?: OfficeChange;
     code?: string;
+    refusal?: string;
     index: number;
     /** What was pressed and is still being done. */
     busy: ReviewOperation | null;
@@ -195,7 +197,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         }
 
         function showReview(next: Review | null) {
-            review = next?.state === 'could_not_check' && !changeId ? null : next;
+            review = next?.state === 'could_not_check' && !changeId && !next.refusal ? null : next;
             publish({ review: review ?? undoing });
             const change = next?.state === 'prepared' ? next.change : undefined;
             const gone = file.format === 'docx' && change?.notices.includes('earlier_version_gone');
@@ -294,7 +296,11 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 if (computerAway || lostWorkspaceConnection(code)) return;
                 changeId = selectedChange ?? previous;
                 publish({ trackedCopy: null });
-                showReview({ ...review, state: 'could_not_check', index: review?.index ?? 0, code, busy: actionPending });
+                const pluginError = isPluginError(error) ? error : undefined;
+                const cause = pluginError?.data.failureCause;
+                const refusal = cause && 'nativeErrorReason' in cause && cause.nativeErrorReason === 'restricted_machine'
+                    ? pluginError?.message : undefined;
+                showReview({ ...review, state: 'could_not_check', index: review?.index ?? 0, code, refusal, busy: actionPending });
             }
         }
 
@@ -487,7 +493,10 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 showReview({ ...review, busy: kind });
                 try {
                     const result = OfficeEditResultSchema.parse(
-                        await host.executeAction(OFFICE_ACTION_REFS.settle, { changeId: requested, operation: { kind } }, { signal }),
+                        await host.executeAction(OFFICE_ACTION_REFS.settle, {
+                            changeId: requested, operation: { kind },
+                            ...(file.source?.kind === 'workspaceFile' ? { source: file.source } : {}),
+                        }, { signal }),
                     );
                     if (signal.aborted || changeId !== requested) return;
                     if (result.kind === 'kept' || result.kind === 'undone') {
@@ -547,8 +556,10 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                     before = earlier.bytes;
                     after = current.bytes;
                 } else {
-                    const result = OfficeInspectResultSchema.parse(await host.executeAction(OFFICE_ACTION_REFS.inspect,
-                        { changeId, copyPair: { afterSha256 } }, { signal }));
+                    const result = OfficeInspectResultSchema.parse(await host.executeAction(OFFICE_ACTION_REFS.inspect, {
+                        changeId, copyPair: { afterSha256 },
+                        ...(file.source?.kind === 'workspaceFile' ? { source: file.source } : {}),
+                    }, { signal }));
                     if (result.kind !== 'docx_copy_pair') return copyFailed;
                     before = decodeBase64(result.beforeBase64, 'base64');
                     after = decodeBase64(result.afterBase64, 'base64');

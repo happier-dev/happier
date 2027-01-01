@@ -383,7 +383,8 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
         {office.previousPictureMayRemain && !pictureDelta && file.source?.kind !== 'artifact' ? <p className="office-note" data-testid="office-previous-picture">{copy('officePage.mayRemain')}</p> : null}
         {/* The card of a change says it too, where the change can no longer be undone. */}
         {changedSince && review?.state !== 'changed' ? <p role="status" className="office-note" data-testid="office-changed-since-edit">{copy('officePage.changedSinceEdit')}</p> : null}
-        {review ? <OfficeChangeCard readOnly={computerAway} key={review.change?.changeId} review={pictures.busy ? { ...review, busy: 'picture' } : review}
+        {review?.refusal ? <p role="status" className="office-note">{review.refusal}</p>
+            : review ? <OfficeChangeCard readOnly={computerAway} key={review.change?.changeId} review={pictures.busy ? { ...review, busy: 'picture' } : review}
             notes={paragraph ? [
                 ...notices.includes('table_of_contents_present') ? [copy('word.contents')]
                     : review.change?.changes.length === 1 && !earlierInCopy ? [copy('officePage.restAsWas')] : [],

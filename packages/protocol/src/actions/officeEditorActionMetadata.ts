@@ -1,6 +1,6 @@
 import type { PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 
-const OFFICE_EDITOR_PLUGIN_ID = 'happier.office-editor';
+export const OFFICE_EDITOR_PLUGIN_ID = 'happier.office-editor';
 
 // Each Action works on the requester's reviewed Workspace file or a draft held for that requester.
 const officeEditorMachineAdmission: ReadonlyMap<string, 'use'> = new Map([
