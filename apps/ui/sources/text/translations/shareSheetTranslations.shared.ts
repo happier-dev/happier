@@ -123,7 +123,9 @@ export type ShareSheetTranslations = Readonly<{
         signedInLink: Readonly<{ title: string; off: string; on: string; replace: string }>;
         /** Sharing one version as its own document. */
         version: Readonly<{ choice: string; whole: string; only: (params: { n: number }) => string; note: (params: { n: number }) => string;
-            level: string; saved: string; shared: string; open: string }>;
+            level: string; saved: string; shared: string; open: string;
+            who: string; people: string; mayHaveArrived: string;
+            inDiscussion: (params: { n: number; title: string }) => string; sent: (params: { n: number; name: string }) => string }>;
         /** The People summary's facts: the live item, and its sealing for an end-to-end encrypted item. */
         summary: Readonly<{ live: string; sealed: string; commentReaders: string; reviewReaders: string }>;
         /** A Design Work's Link tab before any frozen preview exists. */
@@ -311,7 +313,9 @@ export const shareSheetTranslationsEnglish = { en: {
             publishDescription: 'A public copy anyone can find, use and remix',
             signedInLink: { title: 'Anyone signed in with the link', off: 'Off. Only the people above can open it.', on: 'On. Anyone signed in to this Home with the link can open it.', replace: 'Make a new link' },
             version: { choice: 'What to share', whole: 'Whole document', only: ({ n }: { n: number }) => `Only version ${n}`, note: ({ n }: { n: number }) => `They get their own copy of version ${n}, not the original, its history or later changes.`,
-                level: 'Change this on the copy after sharing.', saved: 'The copy is saved. Share again only gives the access that is missing.', shared: 'Shared. The copy is a new document in your Artifacts.', open: 'Open copy' },
+                level: 'Change this on the copy after sharing.', saved: 'The copy is saved. Share again only gives the access that is missing.', shared: 'Shared. The copy is a new document in your Artifacts.', open: 'Open copy',
+                who: 'Who gets it', people: 'People or a link', mayHaveArrived: 'The version may have arrived.',
+                inDiscussion: ({ n, title }: { n: number; title: string }) => `Version ${n} is in ${title}`, sent: ({ n, name }: { n: number; name: string }) => `Version ${n} went to ${name}` },
             summary: { commentReaders: 'People who can open this item in the app can read its comments.', reviewReaders: 'People with the public link can read the parts of this review shared with them.', live: 'The live copy. Changes sync for everyone with access.', sealed: 'Sealed to each person’s key. Your Home never sees the content.' },
             guestPreview: { emptyTitle: 'No public link yet', emptyBody: 'Anyone with the link can open a frozen preview of this Work, without an account.', publish: 'Publish a frozen preview' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? 'person' : 'people'}`; const tl = `${teams} ${teams === 1 ? 'Team' : 'Teams'}`; if (teams === 0 && people <= 1) return 'Only you can open it.'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl} and ${tl} can open it.` : `${only} can open it.`; },

@@ -11,11 +11,11 @@ import { describeCopyClosedTo, useCopyReaders, withWhatTheyDo } from '@/componen
 import { useWritableDiscussions } from '@/components/discussions/useWritableDiscussions';
 import { usePluginUiPeopleDirectory } from '@/components/plugins/surfaces/usePluginUiPeopleDirectory';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
-import { documentShareRefusal } from '@/components/sharing/documents/documentShareRefusal';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FlowSelectField } from '@/components/ui/forms/dropdown/FlowSelectField';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -23,7 +23,9 @@ import { createDiscussionEditionPost, createPersonEditionPost, readPersonAudienc
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
-const ONLY_YOU = 'only-you';
+import { documentShareRefusal } from './documentShareRefusal';
+
+const NOWHERE = 'only-you';
 const PEOPLE_MORE = 'people:more';
 const PEOPLE_RETRY = 'people:retry';
 const personRow = (accountId: string) => `person:${accountId}`;
@@ -35,11 +37,21 @@ const PERSON_MARK_PX = 20;
 type Somebody = Readonly<{ accountId: string; name: string; handle: string | null }>;
 type Place = Readonly<{ kind: 'discussion'; title: string }> | (Somebody & Readonly<{ kind: 'person' }>);
 
+/** What a window says about its own choice of a place. */
+type CopyPlaceWords = Readonly<{
+    testID: string;
+    label: string;
+    /** The first choice, where the copy goes to no Discussion and nobody gets a message. */
+    nowhere: Readonly<{ title: string; subtitle?: string; icon: IconName }>;
+    /** An earlier press may have delivered it. */
+    mayHaveArrived: string;
+}>;
+
 /**
- * Where a snapshot goes: to nobody else, into one of the person's own Discussions, or to one person as a message. A
+ * Where a copy of one version goes: nowhere, into one of the person's own Discussions, or to one person as a message. A
  * Discussion is posted to with the people the window showed, on the same road a Task's result takes.
  */
-export function useSnapshotPlace(account: ServerAccountScope) {
+export function useCopyPlace(account: ServerAccountScope, { testID, label, nowhere, mayHaveArrived }: CopyPlaceWords) {
     const { scope, repository, discussions } = useWritableDiscussions(account);
     const [query, setQuery] = React.useState('');
     // A message to somebody starts a Discussion, so nobody is offered where this Home has none.
@@ -83,7 +95,7 @@ export function useSnapshotPlace(account: ServerAccountScope) {
     // One post for each place, so a second press there goes on with the copy it made.
     const posts = React.useRef(new Map<string, ReturnType<typeof createDiscussionEditionPost>>());
     const messages = React.useRef(new Map<string, ReturnType<typeof createPersonEditionPost>>());
-    const post = React.useCallback(async (edition: Omit<TaskReturnEdition, 'copyId'>, prepare: () => Promise<void>): Promise<Readonly<{ kind: 'posted'; discussionId: string }> | Readonly<{ kind: 'failed'; message: string }>> => {
+    const post = React.useCallback(async (edition: Omit<TaskReturnEdition, 'copyId'>, prepare?: () => Promise<void>): Promise<Readonly<{ kind: 'posted'; discussionId: string }> | Readonly<{ kind: 'failed'; message: string }>> => {
         const failed = { kind: 'failed', message: t('keptPages.failed') } as const;
         if (!place || !at || !scope || audience.status !== 'ready') return failed;
         const key = JSON.stringify([edition.artifactId, at]);
@@ -109,7 +121,7 @@ export function useSnapshotPlace(account: ServerAccountScope) {
         // Other sentences follow it, and some of these labels are written without an end.
         const stopped = /[.!?\u3002]$/.test(label) ? label : `${label}${t('errors.sentenceEnd')}`;
         // Whether to write some other way depends on it, so a later refusal doesn't hide it.
-        const reason = result.mayHaveArrived && code !== 'outcome_unknown' ? `${stopped} ${t('keptPages.snapshotMayHaveArrived')}` : stopped;
+        const reason = result.mayHaveArrived && code !== 'outcome_unknown' ? `${stopped} ${mayHaveArrived}` : stopped;
         // Next to somebody who was refused, the ones who have it are the others.
         const others = result.shared === true && result.reader && place.kind === 'discussion' ? t('keptPages.snapshotOthersOpen', { title: place.title }) : null;
         setProblem({ reason, others });
@@ -118,22 +130,22 @@ export function useSnapshotPlace(account: ServerAccountScope) {
         // Who can read it now has to be seen before the next press.
         if (code === 'discussion_audience_changed' || result.withoutKey) retry();
         return { kind: 'failed', message: [reason, others ?? (shared ? openCopyLabel(new Map([[at, { place, opened: shared }]])) : null)].filter(Boolean).join(' ') };
-    }, [at, audience, closedTo, discussionId, place, repository, retry, scope]);
+    }, [at, audience, closedTo, discussionId, mayHaveArrived, place, repository, retry, scope]);
 
+    const { title: nowhereTitle, subtitle: nowhereSubtitle, icon: nowhereIcon } = nowhere;
     const items = React.useMemo((): readonly DropdownMenuItem[] => [
-        { id: ONLY_YOU, title: t('friends.peopleTeamOnlyYou'), subtitle: t('memoryContext.memory.accessPrivate'),
-            icon: <OnlyYouMark /> },
+        { id: NOWHERE, title: nowhereTitle, ...(nowhereSubtitle ? { subtitle: nowhereSubtitle } : {}), icon: <PlaceMark name={nowhereIcon} /> },
         ...discussions.map((row): DropdownMenuItem => ({ id: row.id, title: row.title!.trim(), subtitle: readDiscussionRowSecondLine(row, account), subtitleLines: 1,
             icon: <DiscussionRowMark discussion={row} viewerScope={account} showKindMark slotSize={PERSON_MARK_PX} markSize={16} /> })),
         ...people.map((somebody): DropdownMenuItem => ({ id: personRow(somebody.accountId), title: t('keptPages.snapshotMessageTo', { name: somebody.name }),
             subtitle: joinHappierFacts(t('keptPages.snapshotOnly', { name: somebody.name }), somebody.handle), subtitleLines: 1,
             icon: <Avatar id={somebody.accountId} size={PERSON_MARK_PX} /> })),
         ...(directory.status === 'failed' ? [{ id: PEOPLE_RETRY, title: t('keptPages.snapshotPeopleFailed'), subtitle: t('common.retry'),
-            icon: <PeopleFailedMark />, keepMenuOpen: true, keepWhileSearching: true as const }]
+            icon: <PlaceMark name="warning" />, keepMenuOpen: true, keepWhileSearching: true as const }]
             : continuation ? [{ id: PEOPLE_MORE, title: continuation.label, disabled: continuation.loading, keepMenuOpen: true, keepWhileSearching: true as const }]
                 : directory.status === 'loading' ? [{ id: 'people:loading', title: t('common.loading'), disabled: true, keepWhileSearching: true as const }] : []),
-    ], [account, continuation, directory.status, discussions, people]);
-    // Nothing to choose from: a snapshot stays the person's own. Once offered, the choice stays while a search lists others.
+    ], [account, continuation, directory.status, discussions, nowhereIcon, nowhereSubtitle, nowhereTitle, people]);
+    // Nothing to choose from: there is no field. Once offered, the choice stays while a search lists others.
     const [offered, setOffered] = React.useState(false);
     if (!offered && (discussions.length > 0 || people.length > 0 || directory.status === 'failed')) setOffered(true);
     // The window's foot names this person as the only one who sees it. What is left to say is whether the Home can read it too.
@@ -141,31 +153,34 @@ export function useSnapshotPlace(account: ServerAccountScope) {
     const closedSaid = !place || audience.status !== 'ready' ? null
         : nobodyOpens ? withWhatTheyDo(place.kind === 'person' ? t('keptPages.snapshotPersonCantOpen', { name: place.name }) : t('keptPages.snapshotNobodyOpens', { title: place.title }), unsaid)
             : describeCopyClosedTo(unsaid);
+    /** Everybody there, or the one person, can open it for certain. Of an encrypted Account's copy that takes an answer about each person's key. */
+    const everybody = place !== null && audience.status === 'ready' && !audience.preview.includesFutureTeamMembers
+        && closedTo.size === 0 && (accountMode === 'plain' || accountMode === 'e2ee' && readers.every(({ key }) => readiness.get(key)?.readyCount === 1));
     return {
-        /** The Discussion or the person chosen, or null when only the person themselves sees it. */
+        /** The Discussion or the person chosen, or null when it goes nowhere from here. */
         place,
+        /** Who sees what goes there. */
+        reach: place === null ? null : place.kind === 'person' ? t(everybody ? 'keptPages.snapshotOnlySees' : 'keptPages.snapshotGoesOnlyTo', { name: place.name })
+            : t(everybody ? 'keptPages.snapshotEverybody' : 'keptPages.snapshotGoesTo', { title: place.title }),
         ready: place === null || audience.status === 'ready' && !nobodyOpens,
         /** Nobody there could open it, so it goes nowhere. */
         nobodyOpens,
-        /** Everybody there, or the one person, can open it for certain. Of an encrypted Account's copy that takes an answer about each person's key. */
-        everybody: place !== null && audience.status === 'ready' && !audience.preview.includesFutureTeamMembers
-            && closedTo.size === 0 && (accountMode === 'plain' || accountMode === 'e2ee' && readers.every(({ key }) => readiness.get(key)?.readyCount === 1)),
         problem: problem?.reason ?? null,
         openAlready: problem?.others ?? openCopyLabel(openIn),
         /** Something about who reads it stands under the field; other words, when more is known. */
         readersSaid: closedSaid ?? (place !== null && audience.status !== 'loading' && !(namedBelow && !audience.preview.homeReadable && audience.cannotOpen.length === 0)),
         post,
         field: !offered ? null : <View style={styles.place}>
-            <FlowSelectField testID="page-snapshot.where" label={t('keptPages.snapshotWhere')} items={items}
-                selectedId={person ? personRow(person.accountId) : discussionId ?? ONLY_YOU}
-                value={person ? t('keptPages.snapshotMessageTo', { name: person.name }) : title ?? t('friends.peopleTeamOnlyYou')} fact={person?.handle}
+            <FlowSelectField testID={`${testID}.where`} label={label} items={items}
+                selectedId={person ? personRow(person.accountId) : discussionId ?? NOWHERE}
+                value={person ? t('keptPages.snapshotMessageTo', { name: person.name }) : title ?? nowhereTitle} fact={person?.handle}
                 search={discussions.length + people.length >= SEARCH_FROM || continuation !== undefined || query !== ''}
                 searchControl={{ value: query, onValueChange: setQuery }} onSelect={select} />
             {place === null ? null
                 : <HappierBodyEdgeContext.Provider value>
-                    <DiscussionAudienceLine testID="page-snapshot.readers" audience={audience} viewerAccountId={account.accountId} onRetry={retry} readersSaid={namedBelow} />
+                    <DiscussionAudienceLine testID={`${testID}.readers`} audience={audience} viewerAccountId={account.accountId} onRetry={retry} readersSaid={namedBelow} />
                 </HappierBodyEdgeContext.Provider>}
-            {closedSaid ? <Text testID="page-snapshot.closedTo" variant="body" style={styles.closed} accessibilityLiveRegion="polite">{closedSaid}</Text> : null}
+            {closedSaid ? <Text testID={`${testID}.closedTo`} variant="body" style={styles.closed} accessibilityLiveRegion="polite">{closedSaid}</Text> : null}
         </View>,
     };
 }
@@ -183,14 +198,25 @@ function openCopyLabel(places: OpenPlaces): string | null {
         maybePeople.length > 0 ? t('keptPages.snapshotPersonMayOpen', { count: maybePeople.length, names: joinList(maybePeople) }) : null].filter(Boolean).join(' ') || null;
 }
 
-function PeopleFailedMark() {
+function PlaceMark({ name }: Readonly<{ name: IconName }>) {
     const { theme } = useUnistyles();
-    return <Icon name="warning" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
+    return <Icon name={name} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
 }
 
-function OnlyYouMark() {
-    const { theme } = useUnistyles();
-    return <Icon name="lock" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
+/**
+ * Says what came of a copy on its way. The window can be closed meanwhile, also when a lost connection keeps an answer
+ * away: then a failure is said outside. Once it is there, the window closes and the way to it stands outside.
+ */
+export function useCopyOutcome(onClose: () => void, onOpen: (href: string) => void) {
+    const open = React.useRef(true);
+    React.useEffect(() => { open.current = true; return () => { open.current = false; }; }, []);
+    return React.useMemo(() => ({
+        failed: (key: string, message: string) => { if (!open.current) publishPresentationNotice({ key, severity: 'error', message }); },
+        done: (key: string, message: string, href: string) => {
+            publishPresentationNotice({ key, severity: 'info', message, action: { label: t('common.open'), run: () => onOpen(href) } });
+            onClose();
+        },
+    }), [onClose, onOpen]);
 }
 
 const styles = StyleSheet.create(theme => ({

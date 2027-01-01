@@ -10,7 +10,7 @@ import { usePageHeight } from '@/components/artifacts/usePageHeight';
 import { VisualSnapshotWords } from '@/components/artifacts/VisualSnapshotWords';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
 import type { HostedHtmlVisualSnapshotReader } from '@/components/plugins/hostedWeb/hostedHtmlVisualSnapshotCapture';
-import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { useCopyOutcome, useCopyPlace } from '@/components/sharing/documents/useCopyPlace';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -30,7 +30,6 @@ import { shadowLevelStyle } from '@/shadowElevation';
 
 import { snapshotDay } from './PageSnapshotCard';
 import type { VisualSnapshotCapture, VisualSnapshotPreview } from './visualSnapshot';
-import { useSnapshotPlace } from './useSnapshotPlace';
 import { useVisualSnapshot } from './useVisualSnapshot';
 
 type Form = 'page' | 'words';
@@ -95,28 +94,21 @@ export function SessionPageSnapshotWindow(props: SessionPageSnapshotInput & Cust
 
     const { post } = snapshot;
     const { serverId } = props.account;
-    const place = useSnapshotPlace(props.account);
+    const place = useCopyPlace(props.account, { testID: 'page-snapshot', label: t('keptPages.snapshotWhere'), mayHaveArrived: t('keptPages.snapshotMayHaveArrived'),
+        nowhere: { title: t('friends.peopleTeamOnlyYou'), subtitle: t('memoryContext.memory.accessPrivate'), icon: 'lock' } });
     const { place: to, post: postTo } = place;
     const person = to?.kind === 'person' ? to.name : null;
     const [sending, setSending] = React.useState(false);
-    // Cancel can't take back what is on its way, so it waits. The window can always be closed, also when a lost connection
-    // keeps an answer away; what came of it is then said outside.
-    const open = React.useRef(true);
-    React.useEffect(() => { open.current = true; return () => { open.current = false; }; }, []);
+    // Cancel can't take back what is on its way, so it waits. The window can always be closed.
+    const outcomeOf = useCopyOutcome(onClose, onOpen);
     const keep = React.useCallback(async () => {
         if (!preview) return;
         // One for each snapshot, so what came of an earlier one isn't replaced by the next.
         const noticeKey = `snapshot:${preview.artifactId}`;
-        const failed = (message: string) => { if (!open.current) publishPresentationNotice({ key: noticeKey, severity: 'error', message }); };
-        const done = (message: string, href: string) => {
-            publishPresentationNotice({ key: noticeKey, severity: 'info', message,
-                action: { label: t('common.open'), run: () => onOpen(href) } });
-            onClose();
-        };
         if (!to) {
             const result = await post();
-            if (!result || !('approvalId' in result) && !result.ok) failed(t('keptPages.failed'));
-            else if (!('approvalId' in result)) done(t('keptPages.snapshotKept'), artifactViewRoute(result.value.artifactId, { serverId }));
+            if (!result || !('approvalId' in result) && !result.ok) outcomeOf.failed(noticeKey, t('keptPages.failed'));
+            else if (!('approvalId' in result)) outcomeOf.done(noticeKey, t('keptPages.snapshotKept'), artifactViewRoute(result.value.artifactId, { serverId }));
             return;
         }
         setSending(true);
@@ -126,13 +118,12 @@ export function SessionPageSnapshotWindow(props: SessionPageSnapshotInput & Cust
             const result = await post();
             if (!result || 'approvalId' in result || !result.ok) throw new Error('page_snapshot_not_kept');
         }).finally(() => setSending(false));
-        if (sent.kind === 'posted') done(to.kind === 'person' ? t('keptPages.snapshotSent', { name: to.name }) : t('keptPages.snapshotInDiscussion', { title: to.title }),
+        if (sent.kind === 'posted') outcomeOf.done(noticeKey, to.kind === 'person' ? t('keptPages.snapshotSent', { name: to.name }) : t('keptPages.snapshotInDiscussion', { title: to.title }),
             buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId }, discussionId: sent.discussionId } }));
-        else failed(sent.message);
-    }, [onClose, onOpen, post, postTo, preview, serverId, title, to]);
+        else outcomeOf.failed(noticeKey, sent.message);
+    }, [outcomeOf, post, postTo, preview, serverId, title, to]);
     const ready = preview !== null;
-    const reach = to === null ? t('memoryContext.memory.accessPrivate') : to.kind === 'person' ? t(place.everybody ? 'keptPages.snapshotOnlySees' : 'keptPages.snapshotGoesOnlyTo', { name: to.name })
-        : place.everybody ? t('keptPages.snapshotEverybody', { title: to.title }) : t('keptPages.snapshotGoesTo', { title: to.title });
+    const reach = place.reach ?? t('memoryContext.memory.accessPrivate');
     const posting = ready && (snapshot.pending || sending);
     const problem = posting || !ready ? null : snapshot.failure ? t('keptPages.failed') : place.problem;
     const status = [problem, place.openAlready].filter(Boolean).join(' ') || null;
