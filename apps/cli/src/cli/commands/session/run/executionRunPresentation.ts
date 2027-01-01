@@ -42,7 +42,7 @@ const runStartContentOmissionLabels = {
   project_setup: 'Project setup',
 } satisfies Record<NonNullable<ExecutionRunPublicState['startContentOmissions']>[number], string>;
 
-function printRunStartContentOmissions(run: ExecutionRunPublicState): void {
+function printRunStartContentOmissions(run: Pick<ExecutionRunPublicState, 'runId' | 'startContentOmissions'>): void {
   if (!run.startContentOmissions?.length) return;
   const omissions = new Set<string>(run.startContentOmissions);
   const names = Object.entries(runStartContentOmissionLabels)
@@ -121,6 +121,7 @@ export const EXECUTION_RUN_START_PRESENTATION: ActionCliPresentation = {
       return true;
     }
     console.log(chalk.green('✓'), 'execution run started');
+    printRunStartContentOmissions(result);
     await writeJsonStdout(result, { pretty: true });
     return true;
   },

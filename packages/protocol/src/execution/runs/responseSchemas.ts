@@ -758,6 +758,7 @@ export const ExecutionRunStartResponseSchema: z.ZodMiniObject<{
     requestedConfiguration: z.ZodMiniOptional<typeof ExecutionRunRequestedConfigurationSchema>;
     resolvedSelection: z.ZodMiniOptional<typeof ExecutionRunResolvedSelectionSchema>;
     wait: z.ZodMiniOptional<typeof ExecutionRunWaitResultSchema>;
+    startContentOmissions: z.ZodMiniOptional<typeof RunStartContentOmissionsV1Schema>;
     quietReport: z.ZodMiniOptional<typeof HelperQuietReportDecisionV1Schema>;
     preparedInstructionsFor: z.ZodMiniOptional<typeof ExecutionRunPreparedInstructionsForSchema>;
     voiceImageDestination: z.ZodMiniOptional<z.ZodMiniString<string>>;
@@ -776,6 +777,7 @@ export const ExecutionRunStartResponseSchema: z.ZodMiniObject<{
   requestedConfiguration: z.optional(ExecutionRunRequestedConfigurationSchema),
   resolvedSelection: z.optional(ExecutionRunResolvedSelectionSchema),
   wait: z.optional(ExecutionRunWaitResultSchema),
+  startContentOmissions: z.optional(RunStartContentOmissionsV1Schema),
   /** The managed quiet-report choice made by the detached Run host. */
   quietReport: z.optional(HelperQuietReportDecisionV1Schema),
   preparedInstructionsFor: z.optional(ExecutionRunPreparedInstructionsForSchema),

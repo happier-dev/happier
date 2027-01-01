@@ -273,6 +273,7 @@ export type ExecutionRunStartResult = Readonly<{
   preparedInstructionsFor?: import('@/agent/voice/agent/voiceAgentTypes').VoicePromptPreparation['preparedInstructionsFor'];
   voiceImageDestination?: string;
   voiceReady?: ExecutionRunStartResponse['voiceReady'];
+  startContentOmissions?: ExecutionRunStartResponse['startContentOmissions'];
   quietReport?: ExecutionRunStartResponse['quietReport'];
 }>;
 

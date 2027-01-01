@@ -213,6 +213,13 @@ function admitExecutionRunMachinePolicy(params: StartExecutionRunArgs['params'])
 
 export { deriveExecutionRunIdFromActionRequestId };
 
+function projectRunStartReceipt(
+  run: Pick<ExecutionRunState, 'runId' | 'callId' | 'sidechainId' | 'startContentOmissions'>,
+): Pick<ExecutionRunStartResult, 'runId' | 'callId' | 'sidechainId' | 'startContentOmissions'> {
+  const { runId, callId, sidechainId, startContentOmissions } = run;
+  return { runId, callId, sidechainId, ...(startContentOmissions ? { startContentOmissions } : {}) };
+}
+
 export function projectExistingExecutionRunStartResult(run: ExecutionRunState): ExecutionRunStartResult {
   if (run.intent === 'voice_agent' && run.status === 'failed' && run.error) {
     throw new VoiceAgentError(run.error.code, run.error.message ?? run.error.code, run.error.uxDiagnostic, run.error.details);
@@ -225,9 +232,7 @@ export function projectExistingExecutionRunStartResult(run: ExecutionRunState): 
     effortOptionId: run.effortOptionId,
   });
   return {
-    runId: run.runId,
-    callId: run.callId,
-    sidechainId: run.sidechainId,
+    ...projectRunStartReceipt(run),
     ...(run.launch?.workspace ? { workspace: run.launch.workspace } : {}),
     ...(run.launch?.quietReport ? { quietReport: run.launch.quietReport } : {}),
     ...(run.actionInvocation ? { actionInvocation: run.actionInvocation } : {}),
@@ -1074,11 +1079,10 @@ async function startAdmittedExecutionRunInWorkspace(
     teamCredentialModel: childSelection.teamCredentialModel,
     connectedServices: childSelection.connectedServices,
   });
+  const runStart = projectRunStartReceipt({ runId, callId, sidechainId, startContentOmissions: args.startContentOmissions });
   const startResult: ExecutionRunStartResult = {
-    runId,
+    ...runStart,
     ...(args.params.actionInvocation ? { actionInvocation: args.params.actionInvocation } : {}),
-    callId,
-    sidechainId,
     ...(args.params.workspace ? { workspace: args.params.workspace } : {}),
     ...(args.params.quietReport ? { quietReport: args.params.quietReport } : {}),
     ...(requestedConfiguration ? { requestedConfiguration } : {}),
@@ -1212,7 +1216,7 @@ async function startAdmittedExecutionRunInWorkspace(
       args.budgetRegistry?.tryAcquireExecutionRun(runId, args.params.intent, args.params.requesterWorkAttributionV1);
     }
     args.runs.set(runId, {
-      runId,
+      ...runStart,
       ...(savedTask ? { settleSavedTask: savedTask.settleSavedTask } : {}),
       ...(args.params.retentionPolicy === 'resumable' && savedTask?.savedTaskAdmission
         ? { savedTaskAdmission: savedTask.savedTaskAdmission } : {}),
@@ -1223,13 +1227,10 @@ async function startAdmittedExecutionRunInWorkspace(
       ...(readScmComparisonOperations() ? { scmComparisonOperations: readScmComparisonOperations() } : {}),
       ...(args.params.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: args.params.requesterWorkAttributionV1 } : {}),
       ...(args.broughtStartContent ? { broughtStartContent: args.broughtStartContent } : {}),
-      ...(args.startContentOmissions ? { startContentOmissions: args.startContentOmissions } : {}),
       ...(args.params.installedReviewCustody ? { installedReviewCustody: args.params.installedReviewCustody } : {}),
       ...(args.params.attachedReviewUsesRunSignIns !== undefined
         ? { attachedReviewUsesRunSignIns: args.params.attachedReviewUsesRunSignIns } : {}),
       ...(args.params.requesterReviewPorts ? { requesterReviewPorts: args.params.requesterReviewPorts } : {}),
-      callId,
-      sidechainId,
       sessionId: args.params.sessionId,
       ...(args.params.workerUpdateParentRunId ? { parentRunId: args.params.workerUpdateParentRunId } : {}),
       ...(args.params.workflowRunId ? {

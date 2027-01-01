@@ -7,6 +7,7 @@ import { findCompiledActionCliCommand } from '@/cli/actions/compiledCommands';
 import {
   EXECUTION_RUN_GET_PRESENTATION,
   EXECUTION_RUN_LIST_PRESENTATION,
+  EXECUTION_RUN_START_PRESENTATION,
   EXECUTION_RUN_WAIT_PRESENTATION,
 } from '@/cli/commands/session/run/executionRunPresentation';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
@@ -297,14 +298,17 @@ it.each(['attached', 'detached'] as const)('resumes a Run (%s) with the ordinary
           machineAdmission: { actorAccountId: requester.accountId, custodianAccountId: 'other-account',
             machineId: requester.machineId, installationId: requester.installationId, role: 'use' as const, encryptionMode: 'e2ee' as const } },
       } : undefined;
-      const started = await bridge.start({
+      const startParams: Parameters<typeof bridge.start>[0] = {
+        actionRequestId: 'preset-run-start',
         sessionId: detached ? null : fixture.session.sessionId, launchProfileId: selection.profileId, intent: detached ? 'plan' : 'delegate',
         backendTarget: { kind: 'builtInAgent', agentId }, instructions: 'Begin the work.',
         permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded',
         ioMode: 'request_response', modelSelection: null, connectedServices: null, promptCredentials: fixture.credentials,
         ...(authorization ? { requesterWorkAttributionV1: requester, requesterExecutionAuthorization: authorization, projectLaunchContext,
           capabilitySelection: { mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [], forceExcludeServerIds: ['excluded-tool'] } } } : {}),
-      }, detached ? undefined : { heldStartEnvironment: startEnvironment });
+      };
+      const startCaller = detached ? undefined : { heldStartEnvironment: startEnvironment };
+      const started = await bridge.start(startParams, startCaller);
       if (!detached) {
         await native.waitForInputs(1);
         native.complete();
@@ -314,8 +318,12 @@ it.each(['attached', 'detached'] as const)('resumes a Run (%s) with the ordinary
       expect(run?.status, JSON.stringify(run?.error)).toBe('succeeded');
       expect(run?.startContentOmissions).toEqual(startContentOmissions);
       if (!run) throw new Error('The host lost the Run after completion');
+      const repeated = await bridge.start(startParams, startCaller);
+      expect(repeated.runId).toBe(started.runId);
+      expect(repeated.startContentOmissions).toEqual(run.startContentOmissions);
       const get = { run };
       const cases = [
+        ['start', EXECUTION_RUN_START_PRESENTATION, started],
         ['get', EXECUTION_RUN_GET_PRESENTATION, get],
         ['list', EXECUTION_RUN_LIST_PRESENTATION, { runs: bridge.listPublic() }],
         ['wait', EXECUTION_RUN_WAIT_PRESENTATION, projectRetainedRunWaitSnapshot(get, {})],
@@ -338,7 +346,14 @@ it.each(['attached', 'detached'] as const)('resumes a Run (%s) with the ordinary
           await presentation.presentSuccess!(answer, { command, json: true, input, callerInput: input });
           expect(json.logs).toHaveLength(1);
           expect(json.json()).toMatchObject({ ok: true });
-          if (detached) expect(json.logs[0]).toContain('"startContentOmissions":');
+          if (verb === 'start') {
+            expect.soft(json.json(), 'start JSON').toMatchObject({
+              data: { runId: started.runId, ...(detached ? { startContentOmissions } : {}) },
+            });
+            if (!detached) expect(json.json()).not.toHaveProperty('data.startContentOmissions');
+          } else if (detached) {
+            expect(json.logs[0]).toContain('"startContentOmissions":');
+          }
         } finally {
           json.restore();
         }
@@ -546,7 +561,9 @@ it.each([
       isCurrent: async () => true, isCustodyCurrent: async () => true, isRetainedCustodyCurrent: async () => true,
       createExecutor: () => createActionExecutor({}) });
     const ownAgents = ownAgent ? [{ definition: agentsNamedFor(script, 'guest').definitions[0]!, secretEnvironment: { MY_AGENT_KEY: 'guest-agent-key' } }] : [];
-    const custody = await admit(seal({ runSignIns: { ...lentToRun, ...(ownAgent === 'sent' ? { ownAgents } : {}) } }));
+    const custody = await admit(seal({ runSignIns: { ...lentToRun,
+      ...(ownAgent === 'sent' ? { ownAgents, startContentOmissions: ['git_identity'] } : {}),
+    } }));
     if (!custody) throw new Error('The signed requester was not admitted');
     // The guest's device has already armed the Workflow. The child uses the installation-held copy.
     const workflowId = 'workflow';
@@ -668,8 +685,9 @@ it.each([
     }
     const result = await start(ownAgent === 'sent' ? 'agent' : 'plan');
     if (!result.ok) throw new Error(`Start refused: ${JSON.stringify(result)}`);
-    const { runId } = ExecutionRunStartResponseSchema.parse(result.result);
+    const { runId, startContentOmissions } = ExecutionRunStartResponseSchema.parse(result.result);
     try {
+      if (ownAgent === 'sent') expect(startContentOmissions).toEqual(['git_identity']);
       if (ownAgent) {
         await vi.waitFor(() => expect(bridge.getPublic(runId)?.status).not.toBe('running'), SLOW);
         if (workflowPreset) {
