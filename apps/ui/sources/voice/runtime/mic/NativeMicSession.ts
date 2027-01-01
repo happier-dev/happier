@@ -182,13 +182,14 @@ export function createNativeMicSession(options: CreateNativeMicSessionOptions = 
 export function createExpoAudioRecordingMicSession(
     options: CreateExpoAudioRecordingMicSessionOptions = {},
 ): RecordingMicSession {
-    let recorder: ExpoAudioRecorderLike | null = null;
-    let nativeFileRecording: VoiceFileRecording | null = null;
-    type NativeRecordingAttempt = {
+    type RecordingRetirement = { retiring?: Promise<void> };
+    type NativeRecordingAttempt = RecordingRetirement & {
         recording: VoiceFileRecording;
         started: Promise<void>;
-        retiring?: Promise<void>;
     };
+    type ExpoRecordingAttempt = RecordingRetirement & { recording: ExpoAudioRecorderLike };
+    let recorder: ExpoRecordingAttempt | null = null;
+    let nativeFileRecording: NativeRecordingAttempt | null = null;
     // End may admit another start while an uncancellable native start is still
     // pending. Keep each actual resource until native stop acknowledges it.
     const nativeRecordingAttempts = new Set<NativeRecordingAttempt>();
@@ -210,22 +211,40 @@ export function createExpoAudioRecordingMicSession(
         if (result.kind === 'failed') throw result.error;
     };
 
-    const retireNativeRecording = (attempt: NativeRecordingAttempt): Promise<void> => {
+    const retireRecording = (
+        attempt: RecordingRetirement,
+        stop: () => Promise<string | null>,
+        consume: (uri: string | null) => void | Promise<void>,
+    ): Promise<void> => {
         if (attempt.retiring) return attempt.retiring;
-        const retiring = (async () => {
-            await attempt.started;
-            const uri = await attempt.recording.stop();
-            nativeRecordingAttempts.delete(attempt);
-            if (nativeFileRecording === attempt.recording) nativeFileRecording = null;
-            // Artifact deletion failure is observable, but cannot turn an
-            // acknowledged native stop back into physical microphone custody.
-            await discardTerminalArtifact(uri);
-        })().finally(() => {
+        // Only the caller initiating the physical stop owns the resulting file.
+        const retiring = stop().then(consume).finally(() => {
             if (attempt.retiring === retiring) attempt.retiring = undefined;
         });
         attempt.retiring = retiring;
         return retiring;
     };
+
+    const retireNativeRecording = (
+        attempt: NativeRecordingAttempt,
+        consume: (uri: string | null) => void | Promise<void> = discardTerminalArtifact,
+    ) => retireRecording(attempt, async () => {
+        await attempt.started;
+        const uri = await attempt.recording.stop();
+        nativeRecordingAttempts.delete(attempt);
+        if (nativeFileRecording === attempt) nativeFileRecording = null;
+        return uri;
+    }, consume);
+
+    const retireExpoRecording = (
+        attempt: ExpoRecordingAttempt,
+        consume: (uri: string | null) => void | Promise<void> = discardTerminalArtifact,
+    ) => retireRecording(attempt, async () => {
+        await attempt.recording.stop();
+        if (recorder === attempt) recorder = null;
+        // Expo's web recorder creates its Blob URL during stop().
+        return attempt.recording.uri ?? null;
+    }, consume);
 
     const releaseAudioMode = async (activeLease = audioModeLease): Promise<void> => {
         if (!activeLease) return;
@@ -243,11 +262,11 @@ export function createExpoAudioRecordingMicSession(
             }
 
             if (nativeFileRecording) {
-                await nativeFileRecording.setMuted(nextMuted);
+                await nativeFileRecording.recording.setMuted(nextMuted);
             } else if (recorder) {
                 // Expo acknowledges pause/resume synchronously at this seam.
-                if (nextMuted) recorder.pause();
-                else recorder.record();
+                if (nextMuted) recorder.recording.pause();
+                else recorder.recording.record();
             }
             muted = nextMuted;
         },
@@ -260,17 +279,11 @@ export function createExpoAudioRecordingMicSession(
             // Expo checks this lease before record(); native start is not abortable.
             try {
                 if (options?.mode === 'read_aloud') {
-                    await Promise.all([...nativeRecordingAttempts].map(retireNativeRecording));
-                } else {
-                    const active = [...nativeRecordingAttempts].find(attempt => attempt.recording === nativeFileRecording);
-                    if (active) await retireNativeRecording(active);
+                    await Promise.all([...nativeRecordingAttempts].map(attempt => retireNativeRecording(attempt)));
+                } else if (nativeFileRecording) {
+                    await retireNativeRecording(nativeFileRecording);
                 }
-                const activeRecorder = recorder;
-                if (activeRecorder) {
-                    await activeRecorder.stop();
-                    if (recorder === activeRecorder) recorder = null;
-                    await discardTerminalArtifact(activeRecorder.uri ?? null);
-                }
+                if (recorder) await retireExpoRecording(recorder);
             } catch (error) {
                 // End remains best-effort. Read aloud needs acknowledged physical
                 // retirement, and a rejected stop retains the same handle to retry.
@@ -331,12 +344,12 @@ export function createExpoAudioRecordingMicSession(
                         }
                         throw error;
                     }
-                    nativeFileRecording = nextNativeRecording;
+                    nativeFileRecording = attempt;
                     return;
                 }
                 const nextRecorder: ExpoAudioRecorderLike = options.createRecorder?.() ?? createExpoAudioRecorder({
                     onFailure: failure => {
-                        if (recorder === nextRecorder) options.onFailure?.(failure);
+                        if (recorder?.recording === nextRecorder) options.onFailure?.(failure);
                     },
                 });
                 await nextRecorder.prepareToRecordAsync();
@@ -352,7 +365,7 @@ export function createExpoAudioRecordingMicSession(
                     return;
                 }
                 nextRecorder.record();
-                recorder = nextRecorder;
+                recorder = { recording: nextRecorder };
                 if (muted) {
                     nextRecorder.pause();
                 }
@@ -367,24 +380,15 @@ export function createExpoAudioRecordingMicSession(
         },
         stopRecording: async () => {
             const retiringAudioModeLease = audioModeLease;
-            const activeNativeRecording = nativeFileRecording;
-            const activeRecorder = recorder;
+            let uri: string | null = null;
+            const keepArtifact = (recordedUri: string | null) => { uri = recordedUri; };
             try {
-                if (activeNativeRecording) {
-                    const uri = await activeNativeRecording.stop();
-                    if (nativeFileRecording === activeNativeRecording) nativeFileRecording = null;
-                    for (const attempt of nativeRecordingAttempts) {
-                        if (attempt.recording === activeNativeRecording) nativeRecordingAttempts.delete(attempt);
-                    }
-                    return uri;
+                if (nativeFileRecording) {
+                    await retireNativeRecording(nativeFileRecording, keepArtifact);
+                } else if (recorder) {
+                    await retireExpoRecording(recorder, keepArtifact);
                 }
-                if (!activeRecorder) return null;
-                await activeRecorder.stop();
-                if (recorder === activeRecorder) recorder = null;
-                // Expo Audio's web recorder creates its Blob URL while stop()
-                // finalizes the MediaRecorder. Reading `uri` before that await
-                // silently drops valid browser recordings and skips STT.
-                return activeRecorder.uri ?? null;
+                return uri;
             } finally {
                 await releaseAudioMode(retiringAudioModeLease);
             }
