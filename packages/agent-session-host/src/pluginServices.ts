@@ -22,6 +22,7 @@ export const PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE = 'plugin_host_access_res
 
 export type PluginServiceUnavailableDiagnostic = Readonly<{
     code?: string;
+    message?: string;
     requiredInvocationPlacement?: 'daemon' | 'runner';
 }>;
 
@@ -31,11 +32,11 @@ export function unavailableMethod(
     diagnostic?: PluginServiceUnavailableDiagnostic,
 ): () => never {
     return (): never => {
-        const message = code === PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE
+        const message = diagnostic?.message ?? (code === PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE
             ? `Plugin service '${serviceId}' requires a selected host resource`
             : diagnostic?.requiredInvocationPlacement !== undefined
-                    ? `Plugin service '${serviceId}' requires a ${diagnostic.requiredInvocationPlacement} invocation host`
-                    : `Plugin service '${serviceId}' is unavailable in the current invocation host`;
+                ? `Plugin service '${serviceId}' requires a ${diagnostic.requiredInvocationPlacement} invocation host`
+                : `Plugin service '${serviceId}' is unavailable in the current invocation host`);
         throw new PluginError({
             code,
             message,
@@ -457,24 +458,26 @@ export const PLUGIN_SERVICE_DEFAULTS = Object.freeze({
 export function createUnavailablePluginServices(params?: Readonly<{
     deniedServiceIds?: readonly PluginServiceId[];
     unavailableDiagnostics?: Readonly<Partial<Record<PluginServiceId, PluginServiceUnavailableDiagnostic>>>;
+    unavailableDiagnostic?: PluginServiceUnavailableDiagnostic;
     bindings?: Partial<Omit<PluginServices, 'availability'>>;
 }>): PluginServices {
     const deniedServiceIds = new Set(params?.deniedServiceIds ?? []);
-    const diagnostics = params?.unavailableDiagnostics;
+    const diagnosticFor = (id: PluginServiceId) => params?.unavailableDiagnostics?.[id] ?? params?.unavailableDiagnostic;
     const bindings = params?.bindings;
     const serviceIds = Object.keys(PLUGIN_SERVICE_DEFAULTS) as PluginServiceId[];
     const services = Object.fromEntries(serviceIds.map((id) => {
         const denied = deniedServiceIds.has(id);
+        const diagnostic = diagnosticFor(id);
         return [id, denied
             ? PLUGIN_SERVICE_DEFAULTS[id](PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE)
-            : bindings?.[id] ?? PLUGIN_SERVICE_DEFAULTS[id](diagnostics?.[id]?.code, diagnostics?.[id])];
+            : bindings?.[id] ?? PLUGIN_SERVICE_DEFAULTS[id](diagnostic?.code, diagnostic)];
     })) as Omit<PluginServices, 'availability'>;
     return Object.freeze({
         availability: (id: PluginServiceId) => deniedServiceIds.has(id)
             ? Object.freeze({ status: 'denied' as const, code: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE })
             : bindings?.[id] !== undefined
                 ? Object.freeze({ status: 'available' as const })
-                : Object.freeze({ status: 'unavailable' as const, code: diagnostics?.[id]?.code ?? PLUGIN_SERVICE_UNAVAILABLE_CODE }),
+                : Object.freeze({ status: 'unavailable' as const, code: diagnosticFor(id)?.code ?? PLUGIN_SERVICE_UNAVAILABLE_CODE }),
         ...services,
     });
 }

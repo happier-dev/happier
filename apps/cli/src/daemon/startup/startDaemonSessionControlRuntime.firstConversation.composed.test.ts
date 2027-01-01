@@ -22,6 +22,12 @@ import { createSessionNotificationContextFixture, createSessionRecordFixture } f
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { readStoredCredentialsForServerId } from '@/persistence';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { ComposerAttachmentResolveRequestV1Schema, HappierStructuredInputV1Schema } from '@happier-dev/protocol';
+import { CHANNELS_PLUGIN_ID } from '@happier-dev/channels-protocol/v1';
+import { DESIGN_MIX_ATTACHMENT_ID, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+import { designImplementMessage } from '../../../../../packages/plugins/design/src/actions/designMixActions';
+import { frameId, pinned, work } from '../../../../../packages/plugins/design/testkit/designMixFixture';
+import { prepareSessionInputForProviderDispatch } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 
 const boundary = vi.hoisted(() => ({
   control: null as Parameters<typeof startDaemonControlServer>[0] | null,
@@ -163,6 +169,142 @@ it.each([
     await outcome;
     await relay?.close();
   }
+}, 120_000);
+
+it.each([
+  { access: 'own rented Restricted', team: false, inline: true },
+  { access: 'Team member Restricted', team: true, inline: false },
+])('dispatches Design Build on $access while refusing Account reads', async ({ team, inline }) => {
+  retainBoundaryCleanup();
+  const installedAccountId = team ? 'installed' : 'requester';
+  const installed = {
+    token: `e30.${Buffer.from(JSON.stringify({ sub: installedAccountId })).toString('base64url')}.signature`,
+    encryption: null,
+  };
+  const id = 'acme.project-launch';
+  const accountAttachment = definePlugin({ id, version: '1.0.0', composer: { attachments: {
+    account: { title: 'Account', icon: 'error', cardinality: 'one',
+      value: defineProtocolObject({}, { policy: 'closed' }),
+      runtime: { resolveForDispatch: async () => ({ attachments: [] }) },
+    },
+  } } });
+  const plugin = { manifest: { ...conversationAgent.manifest, contributes: {
+    ...conversationAgent.manifest.contributes,
+    composerAttachments: accountAttachment.manifest.contributes?.composerAttachments,
+    settings: [{ id: 'preferences', version: 1, title: 'Preferences', scope: 'account' as const,
+      target: { kind: 'plugin' as const }, fields: [{ id: 'endpoint', title: 'Endpoint', schema: { type: 'string' as const } }],
+      presentation: { sections: [], subagentSections: [] } }],
+  } }, files: { ...conversationAgent.files, 'daemon.mjs': `import { factory } from './agent.mjs';
+    export function activate(api) {
+      api.agents.register('agent', factory, { sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1 } });
+      api.composerAttachments.register('account', { async resolveForDispatch(request, context) {
+        if (context.session?.id !== request.sessionId) throw new Error('Missing admitted Session');
+        const endpoint = await context.services.settings.forScope({ kind: 'account' }).get('endpoint');
+        return { attachments: [{ instanceId: request.attachments[0].instanceId, status: 'ready', context: endpoint }] };
+      } });
+    }` } };
+  const readInstalledSettings = vi.fn(async () => ({
+    status: 'present' as const, revision: 1, values: { endpoint: 'installed-only' },
+  }));
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, plugin, undefined, {
+    credentials: installed, externalActionAccountId: installedAccountId, freshRequesterCustody: true,
+    ...(team ? { machineAccess: { custodianAccountId: installedAccountId, role: 'use' as const } } : {}),
+    additionalPluginIds: [DESIGN_PLUGIN_ID, CHANNELS_PLUGIN_ID],
+    pluginRuntimeOptions: {
+      scopedActionRuntime: { credentials: installed, actionsSettingsProvider: createActionSettingsProvider() },
+      accountSettingsRecordAdapter: { bindOperation: async () => ({
+        readRecord: readInstalledSettings,
+        writeRecord: async () => ({ status: 'unavailable' }),
+      }) },
+    },
+  });
+  const { attribution, homeServerIdentityId } = h.requester.bootstrap;
+  if (!homeServerIdentityId) throw new Error('Missing requester Home');
+  expect(attribution.accountId).toBe('requester');
+  h.tracked.scopedSessionRequester = { attribution, homeServerIdentityId,
+    start: { v: 1, token: 'signed-start', binding: { serverIdentityId: homeServerIdentityId, accountId: attribution.accountId,
+      machineId: attribution.machineId, installationId: attribution.installationId, custodianAccountId: installedAccountId,
+      actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+      requestId: 'restricted-start', requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true,
+      target: { kind: 'machine', machineId: attribution.machineId } } },
+  };
+
+  const accountRead = { attachment: { pluginId: id, localId: 'account' },
+    request: { sessionId: h.sessionId, localId: 'settings-input', attachments: [{ instanceId: 'settings', key: 'settings', value: {} }] } };
+  const registry = h.plugin.registry.composerAttachments;
+  if (!registry) throw new Error('Missing Composer attachment registry');
+  await expect(registry.resolveForDispatch({ ...accountRead, signal: h.signal })).resolves.toMatchObject({
+    attachments: [{ instanceId: 'settings', status: 'ready', context: 'installed-only' }],
+  });
+  expect(readInstalledSettings).toHaveBeenCalledTimes(1);
+  readInstalledSettings.mockClear();
+
+  const destination = pinned('selected-design');
+  const design = work(inline ? 'A selected layer' : 'Design content. '.repeat(2_000));
+  const { text, attachments: [selection] } = designImplementMessage({ destination, variants: [] },
+    { work: design, frame: design.frames[frameId]! }, {});
+  if (!selection) throw new Error('Design did not attach the selected frame');
+  const localId = 'design-build-input';
+  const structuredInput = HappierStructuredInputV1Schema.parse({ v: 1, composerAttachments: [{
+    v: 1, instanceId: 'design-selection', attachment: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_MIX_ATTACHMENT_ID },
+    ...selection.value, presentation: { ...selection.value.presentation, typeLabel: 'Design' },
+  }] });
+  const prepared = await prepareSessionInputForProviderDispatch({
+    prompt: { text, localId, structuredInput },
+    transformedUserText: text, signal: h.signal, localId, providerNativeCommand: false,
+    services: {
+      sessionId: h.sessionId,
+      async resolveComposerAttachmentForDispatch({ attachment, request }) {
+        const response = await h.dispatch({ kind: 'turn_contributions.resolve', requestId: localId,
+          request: { kind: 'composerAttachment', attachment, request: ComposerAttachmentResolveRequestV1Schema.parse(request) } });
+        expect.soft(response).toMatchObject({ ok: true, result: { kind: 'turn_contributions', status: 'resolved' } });
+        if (!response.ok || response.result.kind !== 'turn_contributions' || response.result.status !== 'resolved'
+          || response.result.contributions.kind !== 'composerAttachment') throw new Error('Missing resolved Design attachment');
+        return response.result.contributions.result;
+      },
+    },
+  });
+  const [beforeData, rest] = prepared.requiredPrompt.split('<happier_references v="1">');
+  const [data, afterData] = rest!.split('</happier_references>');
+  expect(beforeData! + afterData).toContain('Build the attached design selection in the project code.');
+  const contextLine = data?.split('\n').find(line => line.startsWith('context='));
+  if (!contextLine) throw new Error('Missing Design selection from the agent prompt');
+  const context: unknown = JSON.parse(JSON.parse(contextLine.slice('context='.length)));
+  expect(context).toMatchObject({ destination, selection: { kind: 'revision', revision: destination.revision } });
+  if (inline) {
+    expect(context).toMatchObject({ bundle: { destination: { frame: {
+      layerTree: { nodes: { copy: { text: 'A selected layer' } } },
+    } } } });
+  } else {
+    expect(context).toMatchObject({ bundleStatus: 'attachment_limit',
+      views: { viewports: expect.arrayContaining([expect.objectContaining({ width: expect.any(Number) })]) } });
+    expect(context).not.toHaveProperty('bundle');
+  }
+  expect(await h.dispatch({ kind: 'turn_contributions.resolve', requestId: 'account-reader',
+    request: { kind: 'composerAttachment', ...accountRead } })).toMatchObject({
+    ok: false, error: { code: 'plugin_action_caller_unavailable',
+      message: 'Runner PluginServices preparation failed (dispatch: plugin_action_caller_unavailable)',
+      cause: { code: 'plugin_action_caller_unavailable', stage: 'dispatch' } },
+  });
+  const channelFile = {
+    attachment: { pluginId: CHANNELS_PLUGIN_ID, localId: 'channel-file' },
+    request: { sessionId: h.sessionId, localId: 'channel-file-input', attachments: [{
+      instanceId: 'channel-file', key: 'file', value: {
+        connectionId: 'connection', connectionAuthorityEpoch: 1, messageId: 'message', contentProvenance: 'original',
+        descriptor: { attachmentId: 'attachment', name: 'file.txt', mediaType: 'text/plain' },
+      },
+    }] },
+  };
+  await expect(registry.resolveForDispatch({ ...channelFile, signal: h.signal })).resolves.toMatchObject({
+    attachments: [{ instanceId: 'channel-file', status: 'unavailable' }],
+  });
+  expect(await h.dispatch({ kind: 'turn_contributions.resolve', requestId: 'channel-file',
+    request: { kind: 'composerAttachment', ...channelFile } })).toMatchObject({
+    ok: false, error: { code: 'plugin_action_caller_unavailable',
+      message: 'Runner PluginServices preparation failed (dispatch: plugin_action_caller_unavailable)',
+      cause: { code: 'plugin_action_caller_unavailable', stage: 'dispatch' } },
+  });
+  expect(readInstalledSettings).not.toHaveBeenCalled();
 }, 120_000);
 
 it.each([false, true])('composes the admitted agent Session with requester data and refuses a different person’s Session (owner proof of the installed Account: %s)', async withInstalledProof => {

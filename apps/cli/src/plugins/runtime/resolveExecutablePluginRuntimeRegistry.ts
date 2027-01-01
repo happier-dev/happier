@@ -221,7 +221,7 @@ import type {
     ExternalSessionPluginAdmissionOwner,
 } from '@/session/actions/externalSessions/pluginExternalSessionAdmissionOwner';
 import { createTargetVoiceSpeechRegistry } from './lifecycle/contributions/targetVoiceSpeech';
-import { createTargetComposerAttachmentRegistry } from './lifecycle/contributions/targetComposerAttachments';
+import { COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE, createTargetComposerAttachmentRegistry } from './lifecycle/contributions/targetComposerAttachments';
 import { createTargetComposerReferenceRegistry } from './lifecycle/contributions/targetComposerReferences';
 import { createTargetSecretSources, type SecretSourceCallOptionsV1 } from './lifecycle/contributions/targetSecretSources';
 import { assertVoiceSpeechHttpRecipient, assertVoiceSpeechPlaintextDestinationLocal } from './lifecycle/contributions/voiceSpeechHttpPolicy';
@@ -6303,7 +6303,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
             }
             const lifetime = createPluginInvocationLifetime(input.signal);
             const immutableGenerationId = immutableGenerationIdsByPluginId.get(input.attachment.pluginId);
-            const currentSession = input.scope.kind === 'session'
+            const accountCustodyWithheld = input.requesterAccount === null;
+            const currentSession = !accountCustodyWithheld && input.scope.kind === 'session'
                 ? resolveCurrentSessionUiBinding(input.scope.sessionId)
                 : null;
             const sourceCustody = readCurrentPluginSourceCustody(input.attachment.pluginId);
@@ -6339,8 +6340,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 })
                 : undefined;
             try {
-                const serviceBinding = resolveDeclaredInvocationServiceBinding(seed);
-                const services = invocationServiceOwners.createServices(seed, serviceBinding);
+                const services = accountCustodyWithheld
+                    ? createUnavailablePluginServices({ unavailableDiagnostic: COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE })
+                    : invocationServiceOwners.createServices(seed, resolveDeclaredInvocationServiceBinding(seed));
                 const scope = input.scope;
                 const context = scope.kind === 'session'
                     ? Object.freeze({

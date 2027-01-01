@@ -598,6 +598,7 @@ import {
 import { persistProtectedRunnerOwnerMetadata } from '../agentRuntime/persistProtectedRunnerNativeSessionIdentity';
 import { authorizeRunnerAgentNewTurn, authorizeRunnerAgentTurnAdmission, type RunnerSessionBrokeredTeamEndpoint } from '../agentRuntime/runnerAgentTurnAdmission';
 import { createRunnerAgentDaemonFacetService, resolveRetainedAgentFollowContribution, resolveRetainedAgentVoiceAuthority } from '../agentRuntime/runnerAgentDaemonFacetService';
+import { COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE } from '@/plugins/runtime/lifecycle/contributions/targetComposerAttachments';
 import { projectRunnerDaemonPluginServiceOperationFailure, projectRunnerDaemonPluginServicesFailure, projectRunnerDaemonPluginServicesFailureDiagnostic } from '../agentRuntime/runnerDaemonPluginServicesHost';
 
 import { authorizeTrackedRunnerAgentDaemonServiceOperation } from '../agentRuntime/authorizeTrackedRunnerAgentDaemonServiceOperation';
@@ -17848,10 +17849,11 @@ export async function startDaemonSessionControlRuntime(
                   }) } };
               }
               const attribution = trackedSession?.requesterWorkAttributionV1 ?? trackedSession?.spawnOptions?.requesterWorkAttributionV1;
+              const accountContentClosed = keepsAccountContentClosed(trackedSession, params.externalActionAccountId);
               const withRunnerSessionRequester = async <T>(
                 operate: (requester: TargetHookSessionRequester | null) => Promise<T>,
                 settings: 'eager' | 'onDemand' = 'eager',
-              ) => keepsAccountContentClosed(trackedSession, params.externalActionAccountId) ? await operate(null) :
+              ) => accountContentClosed ? await operate(null) :
                 await withSessionAccountContext(sessionId, async requester => {
                   if (requester) return await operate({
                     sessionId, account: requester.bootstrap.savedSecretOperationContext,
@@ -18046,13 +18048,10 @@ export async function startDaemonSessionControlRuntime(
                   attachment: operationRequest.attachment,
                   request: operationRequest.request,
                   withRequesterAccount: (run) => withRunnerSessionRequester(async (requester) => {
-                    if (!requester) {
-                      throw new PluginError({
-                        code: 'plugin_action_caller_unavailable',
-                        message: 'The admitted Session requester Account is unavailable',
-                      });
+                    if (!requester && !accountContentClosed) {
+                      throw new PluginError(COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE);
                     }
-                    return await run(requester.account);
+                    return await run(requester?.account ?? null);
                   }),
                   signal: context.signal ?? new AbortController().signal,
                 });
