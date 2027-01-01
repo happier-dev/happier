@@ -41,7 +41,7 @@ import { resolveWorkflowProjectTargetMachineV1 } from '@happier-dev/protocol/wor
 import { ConnectedAccountActionFormSharedSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
-import { listRestrictedStartProviderSessionGrantsV1, projectSealedSessionStartSettingsV1, type CopiedSessionStart } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { createWorkflowOwnAgentPresetCheckV1, listRestrictedStartProviderSessionGrantsV1, projectSealedSessionStartSettingsV1, type CopiedSessionStart } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { deriveScopedStartSessionIdV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { SessionBirthMemoryV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
@@ -1687,19 +1687,17 @@ async function readCliWorkflowChoices(input: Parameters<typeof readWorkflowRunAp
       ? readWorkflowStartLaunchChoicesV1({ ...input, replay: input.replay, originalChoices: input.originalLaunchChoices, restricted: true }).selectedLaunches
       : input.originalLaunchChoices?.filter(choice => 'selector' in choice).map(choice => ({ ...choice, allowMissingProfile: false }))
         ?? readWorkflowRunLaunchSelectionsV1(input).map(selector => ({ selector, sources: undefined, allowMissingProfile: false }));
-  for (const { selector, sources, allowMissingProfile } of selections) {
-    const prepared = await requester.prepareRunStartEnvironment({
-      launchProfileId: selector.profileId, secretReferenceOverlay: selector.secretReferenceOverlay,
-      ...('environmentVariables' in selector ? { environmentVariables: selector.environmentVariables } : {}),
-    }, sources, undefined, allowMissingProfile);
-    if (!prepared) continue;
-    if (!prepared.ok) throw createActionExecuteFailureError(prepared);
-    const { values, launchProfile } = prepared.environment;
-    const selection = 'environmentVariableNames' in selector ? selector : projectRunStartEnvironmentSelectorV1(selector);
-    launchChoices.push({ selector: selection, sources: prepared.sources });
-    if (launchProfile) launchProfiles.set(launchProfile.id, launchProfile);
-    const plainProfile = input.accountMode === 'plain' ? launchProfile : undefined;
-    if (Object.keys(values).length || plainProfile) startEnvironments.push({ selection, values, ...(plainProfile ? { launchProfile: plainProfile } : {}) });
+  const profilesById = new Map<string, ReturnType<typeof requester.readPreparedRunStartProfile>>();
+  const readProfile: typeof requester.readPreparedRunStartProfile = (id, crew, missing) => {
+    const read = profilesById.get(id) ?? requester.readPreparedRunStartProfile(id, crew, missing);
+    profilesById.set(id, read);
+    return read;
+  };
+  for (const { selector, allowMissingProfile } of selections) {
+    if (!selector.profileId) continue;
+    const profile = await readProfile(selector.profileId, undefined, allowMissingProfile);
+    if (profile?.ok === false) throw createActionExecuteFailureError(profile);
+    if (profile) launchProfiles.set(profile.launchProfile.id, profile.launchProfile);
   }
   const sources = input.accessClass === 'restricted' ? readWorkflowReplaySignInChoicesV1(input, input.replay) : input;
   const choices = { ...sources, launchProfiles: [...launchProfiles.values()] };
@@ -1710,10 +1708,28 @@ async function readCliWorkflowChoices(input: Parameters<typeof readWorkflowRunAp
     return readCliRequesterRoles({ credentials, serverHttpBaseUrl, readOperation, roleIds, signal });
   })() : undefined;
   const needs = readWorkflowRunSignInNeedsV1({ ...choices, roles });
+  const checkPresetBindings = input.accessClass === 'restricted' && readAccountIdFromToken(credentials.token) !== input.custodianAccountId
+    ? createWorkflowOwnAgentPresetCheckV1(needs.restrictedOwnAgentStarts, async id => {
+      const profile = await profilesById.get(id);
+      return profile?.ok ? profile : undefined;
+    }) : undefined;
   const { readFullWorkflowRunSignIns, readRestrictedWorkflowRunSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
   const lent = input.accessClass === 'restricted'
-    ? await readRestrictedWorkflowRunSignIns(input, needs, machineId, input.plainGuest)
+    ? await readRestrictedWorkflowRunSignIns(input, needs, machineId, input.plainGuest, checkPresetBindings)
     : { signIns: await readFullWorkflowRunSignIns(input, needs, machineId), lentTeamModels: [] };
+  for (const { selector, sources, allowMissingProfile } of selections) {
+    const prepared = await requester.prepareRunStartEnvironment({
+      launchProfileId: selector.profileId, secretReferenceOverlay: selector.secretReferenceOverlay,
+      ...('environmentVariables' in selector ? { environmentVariables: selector.environmentVariables } : {}),
+    }, sources, undefined, allowMissingProfile, readProfile);
+    if (!prepared) continue;
+    if (!prepared.ok) throw createActionExecuteFailureError(prepared);
+    const { values, launchProfile } = prepared.environment;
+    const selection = 'environmentVariableNames' in selector ? selector : projectRunStartEnvironmentSelectorV1(selector);
+    launchChoices.push({ selector: selection, sources: prepared.sources });
+    const plainProfile = input.accountMode === 'plain' ? launchProfile : undefined;
+    if (Object.keys(values).length || plainProfile) startEnvironments.push({ selection, values, ...(plainProfile ? { launchProfile: plainProfile } : {}) });
+  }
   const profileIds = readWorkflowRunApprovalProfileIdsV1(input);
   const [{ readCliSavedApprovalProfile }, { bootstrapAccountSettingsContext }] = await Promise.all([
     import('@/settings/actionsSettingsProvider'), import('@/settings/accountSettings/bootstrapAccountSettingsContext'),

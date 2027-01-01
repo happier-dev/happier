@@ -43,6 +43,7 @@ import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallati
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readRestrictedSessionHttpAuthority } from '@/daemon/spawn/commitRestrictedDaemonSessionBirth';
 import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
+import { refuseStartAgentV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { readDefaultSessionAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
 
@@ -209,7 +210,11 @@ export function prepareHeldSessionAction(deps: Readonly<{
       return { ok: true, result: started ?? { sessionId } };
     } catch (error) {
       if (!(error instanceof WorkflowSessionCompositionError)) throw error;
-      return { ok: false, errorCode: error.code, error: error.message, ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
+      const details = error.details;
+      const missingAgent = details && 'code' in details && details.code === 'ACP_CATALOG_UNAVAILABLE' ? details : undefined;
+      return { ok: false, errorCode: error.code, error: error.message,
+        ...(missingAgent ? { details: { definitionId: missingAgent.definitionId } } : {}),
+        ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
     }
   } } };
 }
@@ -220,6 +225,11 @@ export function prepareHeldSessionAction(deps: Readonly<{
  * The Run key the guest's device sent stands in for that device. A repeated step finds the Session it started before.
  * A cold computer of the person's own does the same for the one Run it was enrolled for, as that computer.
  */
+function unavailableWorkflowStepOwnAgent(definitionId: string): WorkflowSessionCompositionError {
+  const refusal = refuseStartAgentV1(definitionId);
+  return new WorkflowSessionCompositionError(refusal.errorCode, refusal.error, { code: 'ACP_CATALOG_UNAVAILABLE', definitionId });
+}
+
 export async function prepareHeldWorkflowSessionStart(input: Readonly<{
   credentials: StoredCredentials;
   runId: string;
@@ -258,6 +268,10 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
   const managedId = ownScope?.managedEnrollment?.managedId;
   const { secretReferenceOverlay, ...start } = input.admission.input;
   const savedSignIns = heldWorkflowRun.birth.signIns;
+  const ownAgent = selectRunOwnAgentV1(savedSignIns?.ownAgents, start.agentTarget);
+  if (pressed && start.agentTarget?.definitionId && !ownAgent) {
+    throw unavailableWorkflowStepOwnAgent(start.agentTarget.definitionId);
+  }
   const accounts = readWorkflowStepAccountsV1(start, savedSignIns);
   const usesPool = Object.values(accounts?.bindingsByServiceId ?? {}).some(binding =>
     binding.source === 'connected' && binding.selection === 'group');
@@ -351,7 +365,6 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
       ...(connectedServices === undefined ? {} : { connectedServices }),
       ...(modelSelection === undefined ? {} : { modelSelection }) };
     // These stand-ins carry the guest's choices and keys where this computer can't read their settings.
-    const ownAgent = selectRunOwnAgentV1(signIns?.ownAgents, sessionInput.agentTarget);
     let recipient: VerifiedOtherResourceRecipientV1;
     if (pressed) {
       if (!credentials.accountXWingPublicKey || !pressed.recipientFingerprint) throw new WorkflowSessionCompositionError('credential_scope_denied');
@@ -459,11 +472,14 @@ async function preparePlainPressedWorkflowSessionStart(
 ): ReturnType<typeof prepareHeldWorkflowSessionStart> {
   const { runId, creationKey, machineId, installation, serverIdentityId, serverHttpBaseUrl, signal } = input;
   const target = { kind: 'machine' as const, machineId };
-  const acceptedStep = await input.isAcceptedStep(creationKey);
-  if (!acceptedStep) throw new WorkflowSessionCompositionError('credential_scope_denied');
   const saved = input.credentials.pressedWorkflowRun;
   const signIns = saved?.signIns;
   const { secretReferenceOverlay, ...start } = input.admission.input;
+  const ownAgent = selectRunOwnAgentV1(signIns?.ownAgents, start.agentTarget);
+  const definitionId = start.agentTarget?.definitionId;
+  if (definitionId && !ownAgent) throw unavailableWorkflowStepOwnAgent(definitionId);
+  const acceptedStep = await input.isAcceptedStep(creationKey);
+  if (!acceptedStep) throw new WorkflowSessionCompositionError('credential_scope_denied');
   const presetId = readLaunchValuesPresetIdV1({ admittedPreset: input.admission.context.admittedPresetSecretBindingsV1,
     profileId: start.profileId });
   const carried = selectRunStartEnvironmentV1(signIns?.startEnvironments, { ...start, profileId: presetId, secretReferenceOverlay });
@@ -512,7 +528,6 @@ async function preparePlainPressedWorkflowSessionStart(
     const value = brought.toolKeys?.[name];
     return value === undefined ? [] : [[name, value]];
   }));
-  const ownAgent = selectRunOwnAgentV1(signIns?.ownAgents, sessionInput.agentTarget);
   const launchProfile = carried?.launchProfile ?? (presetId ? saved?.launchProfiles?.find(profile => profile.id === presetId) : undefined);
   const environment = { ...carried?.values, ...ownAgent?.secretEnvironment, ...named?.keys, ...toolKeys };
   const startKeyNames = Object.keys(environment);

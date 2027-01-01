@@ -1500,6 +1500,13 @@ describe('requester bootstrap installation confidentiality', () => {
     const sealValues = (startValues: Parameters<typeof bootstrap.sealManagedControllerActionCodecV1>[0]['startValues']) =>
       bootstrap.sealManagedControllerActionCodecV1({ ...input, startValues, installationXWing: { publicKey: recipient.publicKey, kem } });
     expect(sealValues({})).toBeDefined();
+    expect(() => bootstrap.sealManagedControllerActionCodecV1({
+      ...input, installationXWing: { publicKey: recipient.publicKey, kem },
+      runSignIns: { defaultsByAgentTargetKey: {}, accounts: [], ownAgents: [{
+        definition: { id: 'own', name: 'Own', title: 'Own', launch: { kind: 'command', command: 'own' },
+          env: {}, createdAt: 1, updatedAt: 1 },
+      }] },
+    })).toThrow();
     const own = (roleId: string) => ({ roleId, role: { name: roleId, instructions: [], runsAs: { kind: 'session' as const },
       workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true } });
     const change = (roleId: string) => ({ status: 'ready' as const, overrides: { [roleId]: { roleId, workspaceWrites: 'allow' as const } } });

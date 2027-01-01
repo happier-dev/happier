@@ -1565,16 +1565,19 @@ async function answerOwnProject(machineId: string, rootPath: string, secrets: Re
 }
 
 /** This person's own Agents on the Home, one of them with somebody else's secret. Returns how `mine` goes to another person's computer. */
-async function answerOwnAgents(sealing: Omit<Parameters<typeof sealAcpCatalogContentV1>[0], 'record' | 'mode'>, lender = 'other-owner') {
+async function answerOwnAgents(sealing: Omit<Parameters<typeof sealAcpCatalogContentV1>[0], 'record' | 'mode'>, lender = 'other-owner',
+    includeReplayAgent = false) {
     const borrowed = formatSharedSavedSecretRefV1('somebody-elses');
-    const record = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [['mine', { t: 'literal', v: 'mine-key' }], ['borrowed', { t: 'savedSecret', secretId: borrowed }]].map(([id, key]) => ({
+    const agents = [['mine', { t: 'literal', v: 'mine-key' }], ['borrowed', { t: 'savedSecret', secretId: borrowed }]];
+    if (includeReplayAgent) agents.push(['replay-agent', { t: 'literal', v: 'replay-key' }]);
+    const record = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: agents.map(([id, key]) => ({
         id, name: id, title: id, launch: { kind: 'command', command: `/guest/${String(id)}` }, env: { MODE: { t: 'literal', v: 'quiet' }, API_KEY: key }, createdAt: 1, updatedAt: 1 })) });
     homes.answer(serverId, `GET ${ACP_CATALOG_ROWS_ROUTE_V1}`, { body: { status: 'present', revision: 1, content: sealAcpCatalogContentV1({ mode: 'e2ee', ...sealing, record }) } });
     homes.answer(serverId, 'GET /v1/account/saved-secrets/resources/materials', { body: { resources: [{ resourceId: 'somebody-elses', encryptionMode: 'plain', recipientEnvelope: null,
         storedContent: { t: 'plain', v: { v: 1, name: 'Lent', kind: 'token', value: 'somebody-elses-key' } },
         entry: { ref: borrowed, source: 'shared_resource', relationship: 'recipient', ownerAccountId: lender, name: 'Lent', kind: 'token', revision: 1, materialStatus: 'ready',
             capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } } }] } });
-    return ['mine-key', 'somebody-elses-key'].map((key, index) => ({ definition: { ...record.definitions[index]!, env: { MODE: { t: 'literal', v: 'quiet' } } },
+    return ['mine-key', 'somebody-elses-key', ...(includeReplayAgent ? ['replay-key'] : [])].map((key, index) => ({ definition: { ...record.definitions[index]!, env: { MODE: { t: 'literal', v: 'quiet' } } },
         secretEnvironment: { API_KEY: key } }));
 }
 
@@ -8600,8 +8603,12 @@ it('continues a retained Workflow press when the controller has no published acc
     expect(ExternalActionExecutionAuthorizationRequestV1Schema.parse(requests[0]?.input).envelope).toEqual(envelope);
 });
 
+const replayOwnAgentTarget = (definitionId: string) => ({
+    kind: 'agent' as const, identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId,
+});
+
 async function answerPressedWorkflowReplay(params: {
-    account: NonNullable<typeof account>; machineId: string; secret?: Uint8Array; discussionId?: string;
+    account: NonNullable<typeof account>; machineId: string; secret?: Uint8Array; discussionId?: string; ownAgents?: boolean; deletedPresetInstallationId?: string;
 }) {
     const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
     const { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } =
@@ -8616,28 +8623,60 @@ async function answerPressedWorkflowReplay(params: {
     const roleId = 'replay-writer';
     const targetKey = 'agent:happier.agent.codex/codex';
     const roleOverrides = [{ roleId, engine: { agentTargetKey: targetKey, providerConnectionId, modelId: 'writer-model' } }];
-    const definition = { version: 1, defaults: {}, inputs: [],
+    const installationId = params.deletedPresetInstallationId;
+    const preset = installationId ? {
+        v: SESSION_PRESET_BODY_VERSION, id: 'guest-deleted-preset', name: 'Guest Preset', createdAt: 1, updatedAt: 1,
+    } : undefined;
+    const definition = params.ownAgents ? {
+        version: 1, defaults: {}, blocks: [
+            { kind: 'step', id: 'check', document: { text: 'Write it' }, execution: { agentTarget: replayOwnAgentTarget('mine'),
+                ...(preset ? { profileId: preset.id } : {}) } },
+            { kind: 'step', id: 'replace', document: { text: 'Review it' }, execution: { agentTarget: replayOwnAgentTarget('borrowed') } },
+        ],
+    } : { version: 1, defaults: {}, inputs: [],
         roles: [{ roleId, name: 'Writer', instructions: [], runsAs: { kind: 'session' }, engine: { agentTargetKey: targetKey } }],
         blocks: [{ kind: 'step', id: 'check', document: { text: 'Write it' }, execution: { roleId } }],
     };
     const accepted = await materializeWorkflowAcceptedSnapshotV1({
-        definition, roleOverrides, admission: { kind: 'user' },
+        definition, roleOverrides: params.ownAgents ? undefined : roleOverrides, admission: { kind: 'user' },
         context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
             workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
             origin: { kind: 'direct', ...(params.discussionId ? { discussion: { messageId: 'earlier-message', throughSeq: 1,
                 discussion: { serverId: binding.serverIdentityId, discussionId: params.discussionId } } } : {}) },
             authorization: { principal: { kind: 'host' } } },
-        effects: { resolveTargetAvailability: async () => true },
+        effects: { resolveTargetAvailability: async () => true, readLaunchProfile: async id => preset?.id === id ? preset : null },
     });
     if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
     const contentRoot = secret && deriveAccountContentRootV2(secret);
+    const startChoicesReceipt = preset && installationId && contentRoot && await (async () => {
+        const { sealProfileTransferContentV1 } = await import('@happier-dev/protocol/profiles/profileTransferV1');
+        const { sealRunStartChoicesReceiptV1 } = await import('@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1');
+        const { projectRunStartEnvironmentSelectorV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
+        const transferControl = { status: 'present', revision: 1, content: sealProfileTransferContentV1({
+            mode: 'e2ee', material: { type: 'contentRoot', contentRoot }, randomBytes: getRandomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+            record: { v: 1, phase: 'active', sourceSettingsVersion: 0, migratedLogicalRevision: 0,
+                inventory: [{ kind: 'account_row', id: preset.id, revision: 1 }] },
+        }) };
+        homes.answer(serverId, `POST ${PROFILE_RECORD_READ_ROUTE_V1}`, { body: { transferControl, row: { status: 'deleted', revision: 2 } } });
+        const { PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/profiles/profileRecordV1');
+        const { AUTHORING_MEMORY_ROUTE_V1 } = await import('@happier-dev/protocol/account/authoringMemory');
+        homes.answer(serverId, `GET ${PROFILE_ROWS_ROUTE_V1}`, { body: { status: 'listed',
+            rows: [{ id: preset.id, revision: 2, content: null }], nextCursor: null, complete: true,
+            referenceGuardRevision: 'absent', transferControl, diagnostics: [] } });
+        homes.answer(serverId, `GET ${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile`, { body: { status: 'absent' } });
+        homes.answer(serverId, `GET ${PROFILE_REFERENCE_GUARD_ROUTE_V1}`, { body: { status: 'absent' } });
+        return sealRunStartChoicesReceiptV1(contentRoot, { serverIdentityId: binding.serverIdentityId, accountId: ownerAccountId, installationId, runId },
+            [{ selector: projectRunStartEnvironmentSelectorV1({ profileId: preset.id }), sources: {} }], getRandomBytes);
+    })();
     const runDataKey = contentRoot && getRandomBytes(32);
     const dataEncryptionKey = contentRoot && runDataKey
         ? encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'workflow-run', contentRoot, dataKey: runDataKey, randomBytes: getRandomBytes }))
         : null;
     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
         ...(runDataKey ? { mode: 'e2ee' as const, runDataKey, randomBytes: getRandomBytes } : { mode: 'plain' as const }),
-        acceptedSnapshot: accepted.snapshot, binding: { v: 1, purpose: 'accepted_snapshot', accountId: ownerAccountId, runId },
+        acceptedSnapshot: { ...accepted.snapshot, ...(startChoicesReceipt ? { startChoicesReceipt } : {}) },
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: ownerAccountId, runId },
     }));
     const mode = secret ? 'e2ee' : 'plain';
     homes.answer(serverId, 'POST /v3/automations/runs/workflow-storage', { body: {
@@ -9231,6 +9270,8 @@ async function loadPackagedPlugins() {
 
 it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'explicit Team model', 'picked API key', 'withdrawn picked account',
     'unusable picked account', 'deleted own Agent',
+    'requester custom Agent', 'deleted requester custom Agent',
+    'requester custom Agent full replay', 'requester custom Agent full replay with deleted Preset',
     'Team model full replay with present preset', 'Team model full replay with deleted preset',
     'Team model full replay with deleted preset with a secret'] as const)(
     'checks the custodian signature before sealing a pressed Workflow (%s)', async signer => {
@@ -9299,6 +9340,9 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
     const runId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
     const replay = signer === 'encrypted occurrence replay'
         ? await answerPressedWorkflowReplay({ account: captured, machineId, secret }) : undefined;
+    const ownAgentReplay = signer.startsWith('requester custom Agent full replay')
+        ? await answerPressedWorkflowReplay({ account: captured, machineId, secret, ownAgents: true,
+            ...(signer.endsWith('deleted Preset') ? { deletedPresetInstallationId: installationId } : {}) }) : undefined;
     const deletedPresetWithSecret = signer === 'Team model full replay with deleted preset with a secret';
     const presentPreset = signer === 'Team model full replay with present preset';
     const teamReplay = presentPreset || signer === 'Team model full replay with deleted preset' || deletedPresetWithSecret ? await (async () => {
@@ -9351,6 +9395,13 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
     homes.answer(serverId, actionPath, { body: {} });
     const discussionId = '7a7b8f43-55c8-4a7b-9f0c-6d2f7e1f4b10';
     const answersDiscussion = signer === 'custodian';
+    const customAgent = signer.includes('requester custom Agent');
+    const deletedCustomAgent = signer === 'deleted requester custom Agent';
+    const ownAgents = customAgent ? await answerOwnAgents({
+        randomBytes: getRandomBytes,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+        material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
+    }, undefined, Boolean(ownAgentReplay)) : undefined;
     const presetId = 'guest-run-preset';
     const presetValue = 'fixture-preset-value';
     const startAction = (await import('@happier-dev/protocol/actions/actionIds')).SESSION_SPAWN_NEW_ACTION_ID_V1;
@@ -9410,7 +9461,7 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
     }
 
     const result = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
-        binding: root, authority: 'present_user', input: { runId, ...(presetSource ? { executionTarget: { kind: 'session' } } : {}),
+        binding: root, authority: 'present_user', input: { runId, ...(presetSource || customAgent ? { executionTarget: { kind: 'session' } } : {}),
             ...(answersDiscussion ? { origin: { kind: 'discussion',
             discussion: { serverId: homeId, discussionId }, addressingMessageId: 'question' },
             inputs: { reviewRound: { reviewId: 'signed-review', roundOrdinal: 1 } } } : {}), source: presetSource ?? { kind: 'inline',
@@ -9419,9 +9470,16 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
                 sourceAttemptId: 'check-attempt',
             } } : {}),
             ...(teamReplay ? { replay: { runId: teamReplay.runId } } : {}),
-            definition: teamReplay?.definition ?? replay?.definition ?? {
+            ...(ownAgentReplay ? { replay: { runId: ownAgentReplay.runId,
+                agentOverride: { sourceKey: '$root', blockId: 'replace', agentTarget: replayOwnAgentTarget('replay-agent') },
+            } } : {}),
+            definition: teamReplay?.definition ?? ownAgentReplay?.definition ?? replay?.definition ?? {
             version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'check',
                 document: { text: 'Read the project', references: [], attachments: [] }, input: [], result: { kind: 'text' },
+                ...(customAgent ? { execution: { conversation: { kind: 'fresh' },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' },
+                        definitionId: deletedCustomAgent ? 'gone' : 'mine' },
+                } } : {}),
                 ...(model ? { execution: { conversation: { kind: 'fresh' },
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
                     modelSelection: { v: 2, ref: { source: 'team_resource', ...model }, updatedAt: 1 },
@@ -9439,10 +9497,16 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
     expect(homes.requestsFor(mintPath), JSON.stringify(result)).toHaveLength(1);
     const { workflowRequesterConfirmation: named } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(homes.requestsFor(mintPath)[0]?.input);
     expect(named?.discussionId).toBe(answersDiscussion ? discussionId : undefined);
-    expect(named?.sourceRunId).toBe(teamReplay?.runId ?? replay?.runId);
+    expect(named?.sourceRunId).toBe(teamReplay?.runId ?? ownAgentReplay?.runId ?? replay?.runId);
     if (deletedPresetWithSecret) {
         expect(result).toMatchObject({ ok: false, errorCode: 'profile_launch_unavailable', effectAttempted: false,
             details: { profileId: 'team-preset' } });
+        expect(homes.requestsFor(actionPath)).toHaveLength(0);
+        return;
+    }
+    if (deletedCustomAgent) {
+        expect(result).toMatchObject({ ok: false, errorCode: 'ACP_CATALOG_UNAVAILABLE', effectAttempted: false,
+            details: { definitionId: 'gone' } });
         expect(homes.requestsFor(actionPath)).toHaveLength(0);
         return;
     }
@@ -9489,6 +9553,12 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
             expect(sent).not.toContain(value);
             expect(JSON.stringify(opened)).not.toContain(value);
         }
+    }
+    if (customAgent) {
+        expect(opened?.restrictedWorkflowBirth?.birth.signIns?.ownAgents).toEqual(
+            ownAgentReplay ? [ownAgents?.[0], ownAgents?.[2]] : [ownAgents?.[0]],
+        );
+        expect(JSON.stringify(executionAuthorization)).not.toContain('mine-key');
     }
     if (presentPreset) {
         const { readWorkflowRunLaunchProfileV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');

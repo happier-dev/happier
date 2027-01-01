@@ -27772,6 +27772,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
             notOpened: ({ address }: { address: string | null }) => address ? `瀏覽器無法開啟 ${address} 的頁面。` : '瀏覽器無法開啟該頁面。',
         },
         answerCameTooLate: '這個回答來得太晚，已被略過：對應的問題已不再開放。如果有新問題取代了它，新問題仍在等待回答。',
+        ownAgentUnavailable: ({ agent }: { agent: string }) => `此步驟無法使用你的自訂代理「${agent}」。請為它選擇其他代理，然後重新啟動工作流程。`,
         stepAnswerWrongFormat: '代理程式的回答不符合此步驟要求的格式。',
         stepResultWrongForm: '結果與此步驟設定的形式不符。',
         selfTarget: '此工作流程會繼續啟動它的工作階段，因此可能再次觸發自身。',

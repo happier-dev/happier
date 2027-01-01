@@ -147,12 +147,7 @@ function readPresetStartLiterals(literals: readonly ProfileEnvironmentVariable[]
     && !Object.hasOwn(input.environmentVariables ?? {}, name)).map(({ name, value }) => [name, value]));
 }
 
-/** A remote Run opens the same explicit and Preset choices as a Session before sending the sealed start. */
-export async function prepareRestrictedRunStartEnvironmentV1(input: StartEnvironmentInput,
-  profile: PreparedLaunchProfile | undefined,
-  read: (binding: SavedSecretReferenceV1) => Promise<{ value: string } | { reason: StartSecretRefusal }>,
-  expectedSources?: Readonly<Record<string, string | null>>,
-  checkSavedSecrets?: (bindings: ReadonlyMap<string, SavedSecretReferenceV1>) => Promise<ActionExecuteFailure | null>) {
+function selectRunStartSecretBindings(input: StartEnvironmentInput, profile: PreparedLaunchProfile | undefined) {
   const selected = selectExplicitStartSecrets(input);
   if (!selected.ok) return selected;
   const { bindings } = selected;
@@ -161,7 +156,42 @@ export async function prepareRestrictedRunStartEnvironmentV1(input: StartEnviron
     bindings.set(name, { ref });
     return null;
   });
-  if (refusal) return refusal;
+  return refusal ?? selected;
+}
+
+export type RestrictedWorkflowOwnAgentStartV1 = StartEnvironmentInput & Readonly<{ definitionId: string; profileId?: string | null }>;
+
+export type WorkflowOwnAgentPresetCheckV1 = (
+  definitionId: string, secrets: ReturnType<typeof splitStartAgentSecretsV1>['secrets'],
+) => Promise<ActionExecuteFailure | null>;
+
+/** Compare the Preset and the Agent's bindings using the profiles already read for this launch. */
+export function createWorkflowOwnAgentPresetCheckV1(starts: readonly RestrictedWorkflowOwnAgentStartV1[],
+  readProfile: (id: string) => Promise<PreparedLaunchProfile | undefined>): WorkflowOwnAgentPresetCheckV1 {
+  return async (definitionId, secrets) => {
+    for (const start of starts) {
+      if (start.definitionId !== definitionId || !(start.profileId || start.secretReferenceOverlay)) continue;
+      const profile = start.profileId ? await readProfile(start.profileId) : undefined;
+      const selected = selectRunStartSecretBindings(start, profile);
+      if (!selected.ok) return selected;
+      for (const [name, value] of secrets) {
+        const ref = selected.bindings.get(name)?.ref;
+        if (value.t === 'savedSecret' && ref !== undefined && ref !== value.secretId) return refuseSavedSecret(name, 'conflict');
+      }
+    }
+    return null;
+  };
+}
+
+/** A remote Run opens the same explicit and Preset choices as a Session before sending the sealed start. */
+export async function prepareRestrictedRunStartEnvironmentV1(input: StartEnvironmentInput,
+  profile: PreparedLaunchProfile | undefined,
+  read: (binding: SavedSecretReferenceV1) => Promise<{ value: string } | { reason: StartSecretRefusal }>,
+  expectedSources?: Readonly<Record<string, string | null>>,
+  checkSavedSecrets?: (bindings: ReadonlyMap<string, SavedSecretReferenceV1>) => Promise<ActionExecuteFailure | null>) {
+  const selected = selectRunStartSecretBindings(input, profile);
+  if (!selected.ok) return selected;
+  const { bindings } = selected;
   const values = new Map(Object.entries(readPresetStartLiterals(profile?.literals ?? [], input, name => bindings.has(name))));
   const sources = Object.fromEntries<string | null>([
     ...[...values.keys()].map(name => [name, null] as const),
@@ -463,7 +493,7 @@ export function refuseSavedSecret(name: string, reason: 'not_shareable' | 'belon
   return refuse('saved_secret_unavailable', errors[reason], { name, reason: reason === 'belongs_to_somebody_else' ? 'not_shareable' : reason });
 }
 
-const refuseAgent = (definitionId: string) => refuse('ACP_CATALOG_UNAVAILABLE', 'The selected custom Agent is unavailable.', { definitionId });
+export const refuseStartAgentV1 = (definitionId: string) => refuse('ACP_CATALOG_UNAVAILABLE', 'The selected custom Agent is unavailable.', { definitionId });
 
 /**
  * This person's own Agents among those a Run uses, as they go along with it. A background Run names one Agent, which must exist.
@@ -472,6 +502,7 @@ const refuseAgent = (definitionId: string) => refuse('ACP_CATALOG_UNAVAILABLE', 
 export async function prepareRunOwnAgentsV1(agentTargets: Iterable<AgentExecutionTargetV1>, input: Readonly<{
   required: boolean;
   skipUnavailableSecrets?: true;
+  checkPresetBindings?: WorkflowOwnAgentPresetCheckV1;
   readAgentDefinition(definitionId: string): Promise<AcpCatalogDefinitionV1 | null>;
   readSavedSecretValues: Parameters<typeof readStartAgentSecretsV1>[1];
 }>): Promise<Readonly<{ ok: true; ownAgents: RunOwnAgentV1[] }> | ActionExecuteFailure> {
@@ -479,10 +510,14 @@ export async function prepareRunOwnAgentsV1(agentTargets: Iterable<AgentExecutio
   for (const definitionId of new Set([...agentTargets].flatMap(target => target.definitionId ? [target.definitionId] : []))) {
     const definition = await input.readAgentDefinition(definitionId);
     if (!definition) {
-      if (input.required) return refuseAgent(definitionId);
+      if (input.required) return refuseStartAgentV1(definitionId);
       continue;
     }
     const { agent, secrets } = splitStartAgentSecretsV1(definition);
+    if (input.checkPresetBindings) {
+      const conflict = await input.checkPresetBindings(definitionId, secrets);
+      if (conflict) return conflict;
+    }
     const values = await readStartAgentSecretsV1(secrets, input.readSavedSecretValues);
     if (!values.ok) {
       if (input.skipUnavailableSecrets) continue;
@@ -982,7 +1017,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     try {
       const definition = await input.readAgentDefinition(definitionId);
       if (!definition || definition.id !== definitionId) {
-        refusal = refuseAgent(definitionId);
+        refusal = refuseStartAgentV1(definitionId);
       } else {
         const split = splitStartAgentSecretsV1(definition);
         for (const [name, value] of split.secrets) {

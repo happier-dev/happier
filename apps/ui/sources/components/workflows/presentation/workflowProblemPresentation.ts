@@ -694,6 +694,12 @@ function resolveWorkflowProblemCopy(
     if (scope !== 'run' && code === 'workflow_outcome_unresolved') {
         return present(code, { ...workflowProblemShape(code), messageKey: 'workflows.problem.unanswered' });
     }
+    // Without a named agent the list itself could not be read, which has its own sentence.
+    const ownAgentId = workflowError?.rawCode === 'ACP_CATALOG_UNAVAILABLE'
+        ? (workflowError.rawDetails as { definitionId?: unknown } | undefined)?.definitionId : undefined;
+    if (typeof ownAgentId === 'string') {
+        return { ...present(code, { ...GENERIC_SHAPE, repair: 'none' }), message: t('workflows.recovery.ownAgentUnavailable', { agent: ownAgentId }) };
+    }
     if (failure?.errorCode === 'workflow_conversation_unavailable' && failure.details) {
         return { ...present(code, workflowProblemShape('workflow_conversation_unavailable')),
             message: formatWorkflowReasonDetails(failure.details) };
@@ -1097,6 +1103,7 @@ export function formatWorkflowReasonDetails(details: WorkflowReasonDetailsV1): s
     if ('kind' in details) return t('workflows.triggers.checks.startRefused', {
         workflow: details.name ?? t('workflows.triggers.checks.aCheckLead'),
     });
+    if (details.code === 'ACP_CATALOG_UNAVAILABLE') return t('workflows.recovery.ownAgentUnavailable', { agent: details.definitionId });
     return details.code === 'provider_secret_missing'
         ? presentMissingPresetSecret(details.missingPresetSecret)
         : t(`workflows.problem.conversationChecks.${details.reason}`);

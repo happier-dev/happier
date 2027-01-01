@@ -39,6 +39,8 @@ export type WorkflowMaterializationHostDepsV1 = Readonly<{
   callMachineAction: (input: Readonly<{ machineId: string; method: string; request: unknown; signal?: AbortSignal }>) => Promise<unknown>;
   readRoleSelection: (roleId: string, signal?: AbortSignal) => Promise<RoleSelection>;
   acpCatalogSnapshot?: AcpCatalogSnapshotV1;
+  /** A pressed Run's Session admission opens the specific Agent admitted for its step. */
+  deferSessionAgentCatalogToStep?: boolean;
   readAcpCatalog?: (signal?: AbortSignal) => Promise<AcpCatalogSnapshotV1>;
   readLaunchProfile: (profileId: string, signal?: AbortSignal) => Promise<AiLaunchProfile | null>;
   /** The Agent an ordinary new Session on this Machine starts with when neither its Preset nor its Role names one. */
@@ -447,7 +449,9 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
           }
           const agentTarget = participant?.kind === 'model' ? participant.launch.agentTarget : selection.agentTarget;
           if (!agentTarget) return unavailable('selection_unavailable');
-          const definitionIds = agentTarget.definitionId === undefined ? [] : await readDefinitionIds(true);
+          const definitionIds = agentTarget.definitionId === undefined ? []
+            : deps.deferSessionAgentCatalogToStep && leaf.executionTarget.kind === 'session'
+              ? [agentTarget.definitionId] : await readDefinitionIds(true);
           if (agentTarget.definitionId !== undefined && !definitionIds.includes(agentTarget.definitionId)) return unavailable('selection_unavailable');
           const key = buildBackendTargetKeyV2(agentTarget);
           const roster = await readAgentRoster();

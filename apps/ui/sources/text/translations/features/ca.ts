@@ -27892,6 +27892,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
             notOpened: ({ address }: { address: string | null }) => address ? `El navegador no ha pogut obrir la pàgina a ${address}.` : 'El navegador no ha pogut obrir la pàgina.',
         },
         answerCameTooLate: 'Aquesta resposta ha arribat massa tard i s’ha omès: la seva pregunta ja no estava oberta. Si una pregunta nova l’ha substituïda, aquesta encara espera una resposta.',
+        ownAgentUnavailable: ({ agent }: { agent: string }) => `El teu agent personalitzat «${agent}» no s’ha pogut fer servir en aquest pas. Tria’n un altre i torna a iniciar el workflow.`,
         stepAnswerWrongFormat: 'La resposta de l’agent no tenia el format que demana aquest pas.',
         stepResultWrongForm: 'El resultat no tenia la forma definida per a aquest pas.',
         selfTarget: 'Aquest flux de treball continuaria la sessió que el va iniciar i, per tant, es podria tornar a iniciar tot sol.',

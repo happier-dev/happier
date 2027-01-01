@@ -14,7 +14,7 @@ import { readMissingProfileUpgradeRefusalV1 } from '@happier-dev/protocol/profil
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import type { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
 import type { AccountServerActionFixedHome } from '@/api/accountServerActionDeps';
 import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -282,9 +282,13 @@ function createLocalFactsMaterializationHost(input: Pick<WorkflowMaterialization
   'serverId' | 'serverIdentityId' | 'callMachineAction' | 'readHostActionContract' | 'readWorkflowDefinition'>
   & Pick<WorkflowMaterializationHostDeps, 'credentials' | 'serverHttpBaseUrl' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'>
   & Readonly<{ originSession?: Readonly<{ caller: ActionExecutorContext; observation?: WorkflowAuthorizedSession }> }>) {
-  const birth = input.credentials.heldWorkflowRun?.birth ?? input.credentials.pressedWorkflowRun;
+  const { pressedWorkflowRun, token } = input.credentials;
+  const birth = input.credentials.heldWorkflowRun?.birth ?? pressedWorkflowRun;
+  const installedAccountId = pressedWorkflowRun ? readAccountIdFromToken(token) : null;
   const materialize = createPortableWorkflowMaterializationHostV1({ ...input,
     acpCatalogSnapshot: readAdmittedWorkflowAcpCatalog(input.credentials),
+    deferSessionAgentCatalogToStep: pressedWorkflowRun !== undefined && installedAccountId !== null
+      && pressedWorkflowRun.requesterAccountId !== installedAccountId,
     sessionActionPermissionDefaults: birth?.signIns?.managedDefaults?.memberDefaults?.permissionModeByAgentTargetKey,
     isHomeEquivalent: id => id === input.serverId || id === input.serverIdentityId,
     readAuthorizedSession: async (sessionId, signal) => {
@@ -427,12 +431,10 @@ export function createCredentialedWorkflowMaterializationHostV1(params: Omit<Wor
       if (heldRun && resolveHeldRun) return { ...await resolveHeldRun(target), agentStartPolicySnapshot: heldRun.birth.launchFacts };
       const operation = params.savedSecretOperationContext;
       const [
-        { readAccountIdFromToken },
         { getActiveAccountSettingsSnapshotLifetimeToken, getActiveAccountSettingsSnapshot },
         { createRoleSourceReader },
         { runWithServerHttpBaseUrl },
       ] = await Promise.all([
-        import('@/cloud/decodeJwtPayload'),
         import('@/settings/accountSettings/activeAccountSettingsSnapshot'),
         import('@/session/roles/roleSources'),
         import('@/api/client/serverHttpBaseUrl'),

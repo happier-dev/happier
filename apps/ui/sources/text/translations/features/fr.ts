@@ -27952,6 +27952,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
             notOpened: ({ address }: { address: string | null }) => address ? `Le navigateur n’a pas pu ouvrir la page à l’adresse ${address}.` : 'Le navigateur n’a pas pu ouvrir la page.',
         },
         answerCameTooLate: 'Cette réponse est arrivée trop tard et a été ignorée : sa question n’était plus ouverte. Si une nouvelle question l’a remplacée, celle-ci attend toujours une réponse.',
+        ownAgentUnavailable: ({ agent }: { agent: string }) => `Votre agent personnalisé « ${agent} » n’a pas pu être utilisé pour cette étape. Choisissez-en un autre, puis relancez le workflow.`,
         stepAnswerWrongFormat: 'La réponse de l’agent n’était pas dans le format attendu pour cette étape.',
         stepResultWrongForm: 'Le résultat n’avait pas la forme définie pour cette étape.',
         selfTarget: 'Ce workflow continuerait la session qui l’a lancé et pourrait ainsi se relancer tout seul.',

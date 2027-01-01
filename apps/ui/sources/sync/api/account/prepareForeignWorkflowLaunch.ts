@@ -1,6 +1,6 @@
 import type { RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
-import { prepareRestrictedRunStartEnvironmentV1, prepareRestrictedStartLaunchProfileV1, refuseSavedSecret } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { createWorkflowOwnAgentPresetCheckV1, prepareRestrictedRunStartEnvironmentV1, prepareRestrictedStartLaunchProfileV1, refuseSavedSecret } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { readKeptSavedSecretRevisionV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { projectRunStartEnvironmentSelectorV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
@@ -28,6 +28,16 @@ export async function readForeignRunLaunchProfile(account: LazyActionAccountCont
     }, crew);
     return { profile: !profile.ok && reason ? { ...profile, details: { profileId, reason } } : profile,
         version, reason, missing: reason === 'profile-not-found' || reason === 'disabled' };
+}
+
+export function createForeignWorkflowOwnAgentPresetCheck(
+    starts: Parameters<typeof createWorkflowOwnAgentPresetCheckV1>[0],
+    profiles: ReadonlyMap<string, ReturnType<typeof readForeignRunLaunchProfile>>,
+) {
+    return createWorkflowOwnAgentPresetCheckV1(starts, async id => {
+        const resolved = await profiles.get(id);
+        return resolved?.profile.ok ? resolved.profile : undefined;
+    });
 }
 
 export async function prepareForeignRunLaunch(account: LazyActionAccountContext,

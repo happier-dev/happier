@@ -27751,6 +27751,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
             notOpened: ({ address }: { address: string | null }) => address ? `浏览器无法打开 ${address} 的页面。` : '浏览器无法打开该页面。',
         },
         answerCameTooLate: '这个回答来得太晚，已被跳过：对应的问题已不再开放。如果有新问题取代了它，新问题仍在等待回答。',
+        ownAgentUnavailable: ({ agent }: { agent: string }) => `此步骤无法使用你的自定义智能体“${agent}”。请为它选择其他智能体，然后重新启动工作流。`,
         stepAnswerWrongFormat: '智能体的回答不符合此步骤要求的格式。',
         stepResultWrongForm: '结果与此步骤设定的形式不符。',
         selfTarget: '此工作流会继续启动它的会话，因此可能再次触发自身。',

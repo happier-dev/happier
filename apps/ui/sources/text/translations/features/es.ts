@@ -27814,6 +27814,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
             notOpened: ({ address }: { address: string | null }) => address ? `El navegador no pudo abrir la página en ${address}.` : 'El navegador no pudo abrir la página.',
         },
         answerCameTooLate: 'Esta respuesta llegó demasiado tarde y se omitió: su pregunta ya no estaba abierta. Si una pregunta nueva la reemplazó, esa sigue esperando una respuesta.',
+        ownAgentUnavailable: ({ agent }: { agent: string }) => `Tu agente personalizado «${agent}» no se pudo usar en este paso. Elige otro agente y vuelve a iniciar el workflow.`,
         stepAnswerWrongFormat: 'La respuesta del agente no tenía el formato que pide este paso.',
         stepResultWrongForm: 'El resultado no tenía la forma definida para este paso.',
         selfTarget: 'Este flujo de trabajo continuaría la sesión que lo inició, así que podría volver a iniciarse por sí solo.',

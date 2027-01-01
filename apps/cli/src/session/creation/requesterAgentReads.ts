@@ -71,17 +71,22 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
       throw error;
     }
   };
+  const readPreparedRunStartProfile = async (profileId: string, crew?: Readonly<{ roleId?: string }>, allowMissingProfile = false) => {
+    let missingProfile = false;
+    const resolved = await prepareRestrictedStartLaunchProfileV1(profileId,
+      id => readLaunchProfile(id, () => { missingProfile = true; }), crew);
+    if (resolved?.ok === false && !(allowMissingProfile && missingProfile)) return resolved;
+    return resolved.ok ? resolved : undefined;
+  };
   const prepareRunStartEnvironment = async (input: unknown, expectedSources?: RunStartChoiceV1['sources'],
-    crew?: Readonly<{ roleId?: string }>, allowMissingProfile = false) => {
+    crew?: Readonly<{ roleId?: string }>, allowMissingProfile = false,
+    readProfile = readPreparedRunStartProfile) => {
     const run = readRecord(input);
     const profileId = typeof run.launchProfileId === 'string' ? run.launchProfileId : undefined;
     const secretReferenceOverlay = SecretReferenceOverlayV1Schema.safeParse(run.secretReferenceOverlay).data;
     if (!profileId && !secretReferenceOverlay) return null;
-    let missingProfile = false;
-    const resolved = profileId ? await prepareRestrictedStartLaunchProfileV1(profileId,
-      id => readLaunchProfile(id, () => { missingProfile = true; }), crew) : undefined;
-    if (resolved?.ok === false && !(allowMissingProfile && missingProfile)) return resolved;
-    const profile = resolved?.ok ? resolved : undefined;
+    const profile = profileId ? await readProfile(profileId, crew, allowMissingProfile) : undefined;
+    if (profile?.ok === false) return profile;
     const environmentVariables = SessionSpawnEnvironmentVariablesV2Schema.safeParse(run.environmentVariables).data;
     const selection = { profileId, secretReferenceOverlay, environmentVariables };
     const prepared = await prepareRestrictedRunStartEnvironmentV1(selection, profile, async ({ ref, revision }) => {
@@ -133,5 +138,5 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
       references: [...resourceIds].map(resourceId => ({ ref: formatSharedSavedSecretRefV1(resourceId), required: false })) }));
     return { definitions, secretRevisions: new Map(savedSecretResources.map(({ resourceId, revision }) => [resourceId, revision])) };
   };
-  return { readOperation, readAcpCatalog, readSavedSecretValues, readLaunchProfile, prepareRunStartEnvironment, readAgentDefinition, readOwnAgentVersionSource };
+  return { readOperation, readAcpCatalog, readSavedSecretValues, readLaunchProfile, readPreparedRunStartProfile, prepareRunStartEnvironment, readAgentDefinition, readOwnAgentVersionSource };
 }

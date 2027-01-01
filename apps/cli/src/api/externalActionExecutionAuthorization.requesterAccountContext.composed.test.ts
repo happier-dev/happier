@@ -6205,6 +6205,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     'CLI Preset', 'CLI Preset with a removed Agent', 'named Preset', 'named Preset inside a Session', 'named Preset on a Restricted Machine',
     'Workflow Preset on a Restricted Machine', 'Workflow Preset on a Full Machine', 'Workflow Preset on my Restricted Machine',
     'Workflow Preset on a Restricted Machine with a picked API key', 'Workflow Preset on a Restricted Machine with a plain Account', 'Workflow own rule on a Restricted Machine with a plain Account',
+    'Workflow own Agent on a Restricted Machine', 'Workflow own Agent that was deleted',
+    'Workflow own Agent on a Restricted Machine with a plain Account', 'Workflow own Agent with a conflicting Preset',
+    'Workflow own Agent with somebody else’s key', 'Workflow own Agent with a key that computer’s owner shared',
     'Workflow disabled rule on a Restricted Machine with a plain Account',
     'Workflow unreadable notify rule on a Restricted Machine with a plain Account',
     'missing Provider', 'named Provider', 'named Provider inside a Session', 'named account and Pool with a Provider', 'unlendable account with a Provider', 'empty Pool with a Provider',
@@ -6215,12 +6218,16 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const { sealQualifiedConnectedAccountContentEnvelope } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope');
     const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
     const events: string[] = [];
-    const workflowPreset = variant.startsWith('Workflow Preset');
+    const conflictingWorkflowAgent = variant === 'Workflow own Agent with a conflicting Preset';
+    const workflowPreset = variant.startsWith('Workflow Preset') || conflictingWorkflowAgent;
     const disabledRule = variant === 'Workflow disabled rule on a Restricted Machine with a plain Account';
     const unreadableNotify = variant === 'Workflow unreadable notify rule on a Restricted Machine with a plain Account';
     const plainRuleOnlyWorkflow = disabledRule || unreadableNotify || variant === 'Workflow own rule on a Restricted Machine with a plain Account';
-    const workflowStart = workflowPreset || plainRuleOnlyWorkflow;
-    const plainWorkflow = plainRuleOnlyWorkflow || variant === 'Workflow Preset on a Restricted Machine with a plain Account';
+    const workflowAgent = variant.startsWith('Workflow own Agent');
+    const deletedWorkflowAgent = variant === 'Workflow own Agent that was deleted';
+    const workflowStart = workflowPreset || plainRuleOnlyWorkflow || workflowAgent;
+    const plainWorkflow = plainRuleOnlyWorkflow || workflowPreset && variant.endsWith('with a plain Account')
+      || workflowAgent && variant.endsWith('with a plain Account');
     const fullWorkflow = variant === 'Workflow Preset on a Full Machine';
     const workflowRunId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
     const actionId = workflowStart ? WORKFLOW_RUN_START_ACTION_ID_V1 : 'execution.run.start' as const;
@@ -6295,10 +6302,11 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     });
     const presetKey = formatSharedSavedSecretRefV1('guest-preset-key');
     const presetId = 'guest-run-preset';
+    const presetVariable = conflictingWorkflowAgent ? 'API_KEY' : 'RUN_TOKEN';
     const launchProfile = ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true, promptStack: [],
-      secretBindings: cliPreset || workflowPreset ? { RUN_TOKEN: presetKey } : {},
+      secretBindings: cliPreset || workflowPreset ? { [presetVariable]: presetKey } : {},
       definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Guest Run preset', createdAt: 1, updatedAt: 2,
-        ...(cliPreset || workflowPreset ? { envVarRequirements: [{ name: 'RUN_TOKEN', kind: 'secret', required: true }] } : {}),
+        ...(cliPreset || workflowPreset ? { envVarRequirements: [{ name: presetVariable, kind: 'secret', required: true }] } : {}),
         ...(removedPresetAgent ? { connectedAccounts: [{
           purpose: { consumer: { pluginId: 'example.removed-agent', localId: 'removed' }, purpose: 'auth' },
           choice: { account: 'own' },
@@ -6313,7 +6321,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const lender = variant.endsWith('owner shared') ? 'alice' : variant.endsWith('else’s key') ? 'olivia' : undefined;
     const ownAgents = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: ['mine', 'other'].map(id => ({ id, name: id, title: id,
       launch: { kind: 'command', command: `/guest/${id}` }, env: { MODE: { t: 'literal', v: 'quiet' },
-        API_KEY: lender && id === 'mine' ? { t: 'savedSecret', secretId: sharedKey } : { t: 'literal', v: `${id}-key` } }, createdAt: 1, updatedAt: 1 })) });
+        API_KEY: (lender || conflictingWorkflowAgent) && id === 'mine' ? { t: 'savedSecret', secretId: sharedKey } : { t: 'literal', v: `${id}-key` } }, createdAt: 1, updatedAt: 1 })) });
     const input = workflowStart
       ? {
           runId: workflowRunId,
@@ -6331,6 +6339,10 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
                   executionTarget: { kind: 'literal' as const, value: { serverId: homeIdentityId, machineId: 'alice-machine' } },
                   directory: { kind: 'literal' as const, value: { kind: 'path' as const, path: '/tmp' } },
                   ...(workflowPreset ? { profileId: { kind: 'literal' as const, value: presetId } } : {}),
+                  ...(workflowAgent ? { agentTarget: { kind: 'literal' as const, value: {
+                    kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' },
+                    definitionId: deletedWorkflowAgent ? 'gone' : 'mine',
+                  } } } : {}),
                   teamCredentialBindings: { kind: 'literal' as const, value: [] },
                 },
               }, ...(pickedWorkflowKey ? [{
@@ -6374,7 +6386,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     })() : undefined;
     const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session',
       encryption: plainWorkflow ? null : { type: 'legacy', secret } };
-    const sealCurrentness = workflowPreset && !plainWorkflow
+    const sealCurrentness = (workflowPreset || workflowAgent) && !plainWorkflow
       ? await createAccountSealCurrentnessFixture(credentials, homeIdentityId) : undefined;
     const target = await home(plainWorkflow ? 'plain' : 'e2ee', events, { originalOwnAction: actionId,
       switchedRequesterInput: sharedPool && 'intent' in input
@@ -6433,7 +6445,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
             content: sealProfileRecordContentV1({ ...presetContentMode, record: launchProfile }) }],
             nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 5, transferControl: transfer }
           : url.pathname === `${PROFILE_ROWS_ROUTE_V1}/reference-guard` ? { status: 'ready', revision: 5 }
-          : url.pathname === ACP_CATALOG_ROWS_ROUTE_V1 ? { status: 'present', revision: 1, content: sealAcpCatalogContentV1({ mode: 'e2ee', ...sealing, record: ownAgents }) }
+          : url.pathname === ACP_CATALOG_ROWS_ROUTE_V1 ? { status: 'present', revision: 1, content: sealAcpCatalogContentV1({ ...presetContentMode, record: ownAgents }) }
           : url.pathname === '/v1/account/entity-rows/connected-accounts/purposes' ? { status: 'present', revision: 1,
             content: sealConnectedAccountCatalogContentV1({ mode: 'e2ee', ...sealing, record: { key: 'purposes', value: { v: 1, bindings: [{
               purpose: { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'primary' },
@@ -6490,6 +6502,17 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       onTestFinished(resetInMemoryAccountSettingsContextForTests);
       return await dispatch();
     }) : await dispatch();
+    if (conflictingWorkflowAgent) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable', effectAttempted: false,
+        details: { name: 'API_KEY', reason: 'conflict' } });
+      expect(requestedPaths.some(path => path?.startsWith('/v1/account/saved-secrets/resources/materials'))).toBe(false);
+      expect(target.readReceived()).toBeUndefined();
+      return;
+    }
+    const expectedOwnAgent = {
+      definition: { ...ownAgents.definitions[0], env: { MODE: { t: 'literal', v: 'quiet' } } },
+      secretEnvironment: { API_KEY: 'mine-key' },
+    };
     if (plainWorkflow) {
       expect(events, JSON.stringify(result)).toContain('dispatch');
       const delivery = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
@@ -6503,6 +6526,10 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         automationId: 'own-start-rule', triggerId: 'before-session', triggerRevision: 1, name: 'Confirm the guest Session start',
         trigger: { kind: 'action', phase: 'before', actionIds: [SESSION_SPAWN_NEW_ACTION_ID_V1], mode: 'wait', onFailure: 'refuse' },
       }]);
+      if (workflowAgent) {
+        expect(signIns?.ownAgents).toEqual([expectedOwnAgent]);
+        expect(JSON.stringify(delivery)).not.toContain('mine-key');
+      }
       if (workflowPreset) {
         expect(signIns?.startEnvironments).toMatchObject([{ selection: { profileId: presetId },
           launchProfile: { id: presetId }, values: { RUN_TOKEN: 'fixture-preset-value' } }]);
@@ -6517,7 +6544,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       return;
     }
     if (lender === 'olivia') {
-      expect(result).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable', details: { name: 'API_KEY', reason: 'not_shareable' } });
+      expect(result).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable', details: {
+        name: 'API_KEY', reason: 'not_shareable',
+      } });
       expect(target.readReceived()).toBeUndefined();
       return;
     }
@@ -6530,6 +6559,12 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     if (variant === 'empty Pool' || emptyWithProvider || unlendable || variant === 'own Agent that is gone') {
       expect(result).toMatchObject({ ok: false, errorCode: variant === 'own Agent that is gone' ? 'ACP_CATALOG_UNAVAILABLE'
         : unlendable ? 'connected_service_credential_reconnect_required' : 'connected_account_not_lendable' });
+      expect(target.readReceived()).toBeUndefined();
+      return;
+    }
+    if (deletedWorkflowAgent) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'ACP_CATALOG_UNAVAILABLE', effectAttempted: false,
+        details: { definitionId: 'gone' } });
       expect(target.readReceived()).toBeUndefined();
       return;
     }
@@ -6596,6 +6631,13 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       const selected = selectWorkflowStepProviderV1(opened?.runSignIns, model, { machineId: 'alice-machine', own: false });
       expect(selected?.ok && Object.values(selected.keys).includes(providerValue)).toBe(true);
       expect(JSON.stringify(target.readReceived()).includes(providerValue)).toBe(false);
+      return;
+    }
+    if (workflowAgent) {
+      const birth = scopedAccount?.restrictedWorkflowBirth?.birth;
+      expect(birth?.signIns?.ownAgents).toEqual([expectedOwnAgent]);
+      expect(requestedPaths.filter(path => path === ACP_CATALOG_ROWS_ROUTE_V1)).toHaveLength(1);
+      expect(JSON.stringify(target.readReceived())).not.toContain('mine-key');
       return;
     }
     if (workflowPreset) {

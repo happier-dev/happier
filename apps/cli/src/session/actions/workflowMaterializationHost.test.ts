@@ -235,6 +235,46 @@ describe('exact-machine workflow materialization effects', () => {
     expect(seed(accepted.snapshot.materializedLeaves[0]?.actionInput?.permissionMode,
       createWithheldRequesterAccountSettings(scoped, 0).settings)).toBe(explicit ?? (missingSettings ? 'default' : 'read-only'));
   });
+  it('defers an uncarried Session Agent only for a guest on a Restricted computer', async () => {
+    const homeId = 'srv_workflow_home';
+    const machineId = 'run-machine';
+    const directory = '/repo';
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const owner = 'installed-account';
+    const installed = { token: `fixture.${Buffer.from(JSON.stringify({ sub: owner })).toString('base64url')}.fixture`, encryption: null };
+    const identity = CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1;
+    const agentTarget = { kind: 'agent', identity, definitionId: 'uncarried' };
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [{
+      kind: 'step', id: 'work', document: { text: 'Do the work' }, execution: { agentTarget },
+    }] });
+
+    const materialize = async (requesterAccountId: string) => {
+      const host = createRestrictedWorkflowMaterializationHostV1({
+        credentials: bindPressedRestrictedStartToCredentials(installed, runId, requesterAccountId, null),
+        serverId: homeId,
+        machineTransport: { machineId, invoke: async method => {
+          if (method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            throw new Error(`Unexpected Machine boundary: ${method}`);
+          }
+          return { protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: { 'custom-acp': {
+            id: 'custom-acp', identity, capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+          } } } };
+        } },
+      });
+      const { effects } = await host({ machineId, directory });
+      return materializeWorkflowAcceptedSnapshotV1({ definition, effects, admission: { kind: 'user' },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+          workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } }, origin: { kind: 'direct' },
+          authorization: { principal: { kind: 'host' } } } });
+    };
+
+    await expect(materialize('guest')).resolves.toMatchObject({ ok: true, snapshot: { materializedLeaves: [{
+      blockId: 'work', executionTarget: { kind: 'session' }, selection: { agentTarget },
+    }] } });
+    await expect(materialize(owner)).resolves.toMatchObject({ ok: false,
+      error: { code: 'target_unavailable', reason: 'selection_unavailable', blockId: 'work' } });
+  });
+
   it.each(['account Session', 'external requester without content custody'] as const)(
     'uses one exact Session observation for Goal sourcing and target resolution for %s', async (requester) => {
       const goal = { id: 'installed-goal', kind: 'goal', title: 'Measure page load', status: 'active', origin: 'happier',

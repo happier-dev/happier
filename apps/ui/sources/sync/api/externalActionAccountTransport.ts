@@ -168,7 +168,7 @@ import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
 import { prepareRetainedCrewRunStartsV1, type RetainedCrewRunStartsV1 } from '@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1';
 import type { RunOwnAgentV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartAgentV1';
-import { prepareForeignRunLaunch, readForeignRunLaunchProfile } from '@/sync/api/account/prepareForeignWorkflowLaunch';
+import { createForeignWorkflowOwnAgentPresetCheck, prepareForeignRunLaunch, readForeignRunLaunchProfile } from '@/sync/api/account/prepareForeignWorkflowLaunch';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
 import type { CarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
@@ -2085,24 +2085,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const { readWorkflowLentBrokeredModelsV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
                 const { selectedLaunches } = readWorkflowStartLaunchChoicesV1({ ...choices, replay: restrictedReplay, restricted: true });
                 const startEnvironments: RunStartEnvironmentV1[] = [];
-                const launchProfiles: RestrictedStartLaunchProfileV1[] = [];
-                if (plainGuestBackgroundStart) {
-                    const cache = new Map<string, ReturnType<typeof readForeignRunLaunchProfile>>();
-                    for (const { selector, sources, allowMissingProfile } of selectedLaunches) {
-                        const launch = await prepareForeignRunLaunch(account, selector, params.signal, cache, sources,
-                            undefined, undefined, allowMissingProfile);
-                        if (!launch.ok) return launch;
-                        const { launchProfile, selection, values } = launch;
-                        if (launchProfile) launchProfiles.push(launchProfile);
-                        if (launchProfile || Object.keys(values).length) {
-                            startEnvironments.push({ selection, values, ...(launchProfile ? { launchProfile } : {}) });
-                        }
-                    }
-                } else {
-                    const launchProfileIds = new Set(selectedLaunches.flatMap(({ selector }) => selector.profileId ? [selector.profileId] : []));
-                    launchProfiles.push(...(await Promise.all([...launchProfileIds].map(id => readForeignRunLaunchProfile(account, id, params.signal))))
-                        .flatMap(({ profile }) => profile.ok && profile.launchProfile ? [profile.launchProfile] : []));
+                const cache = new Map<string, ReturnType<typeof readForeignRunLaunchProfile>>();
+                for (const { selector: { profileId } } of selectedLaunches) {
+                    if (profileId && !cache.has(profileId)) cache.set(profileId, readForeignRunLaunchProfile(account, profileId, params.signal));
                 }
+                const launchProfiles = (await Promise.all(cache.values())).flatMap(({ profile }) => profile.ok ? [profile.launchProfile] : []);
                 const { readOwnSessionStartRulesInContext } = await import('@/sync/ops/actions/actionAutomations');
                 const sessionStartRules = plainGuestBackgroundStart ? await readOwnSessionStartRulesInContext(account, params.signal) : [];
                 const signInChoices = { ...readWorkflowReplaySignInChoicesV1(choices, restrictedReplay), launchProfiles };
@@ -2115,10 +2102,24 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 ]);
                 const settings = settingsParse(snapshot.raw);
                 const needs = readWorkflowRunSignInNeedsV1({ ...signInChoices, roles });
+                const checkPresetBindings = plainGuestBackgroundStart && account.accountId !== custody.custodian.accountId
+                    ? createForeignWorkflowOwnAgentPresetCheck(needs.restrictedOwnAgentStarts, cache) : undefined;
                 const signIns = await readWorkflowRunSignInsInContext(account, needs,
                     { machineId: receivingMachineId, custodianAccountId: custody.custodian.accountId }, params.signal,
                     plainGuestBackgroundStart ? 'plain-restricted' : 'plain-own-restricted',
-                    account.accountId !== custody.custodian.accountId ? settings.sessionDefaultPermissionModeByTargetKey : undefined);
+                    account.accountId !== custody.custodian.accountId ? settings.sessionDefaultPermissionModeByTargetKey : undefined,
+                    checkPresetBindings);
+                if (plainGuestBackgroundStart) {
+                    for (const { selector, sources, allowMissingProfile } of selectedLaunches) {
+                        const launch = await prepareForeignRunLaunch(account, selector, params.signal, cache, sources,
+                            undefined, undefined, allowMissingProfile);
+                        if (!launch.ok) return launch;
+                        const { launchProfile, selection, values } = launch;
+                        if (launchProfile || Object.keys(values).length) {
+                            startEnvironments.push({ selection, values, ...(launchProfile ? { launchProfile } : {}) });
+                        }
+                    }
+                }
                 lentTeamModels = readWorkflowLentBrokeredModelsV1(needs.poolModelChoices, signIns?.pools);
                 plainWorkflowSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...signIns,
                     ...(startEnvironments.length ? { startEnvironments } : {}),
@@ -3196,6 +3197,16 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         const { selectedLaunches, inheritedLaunches, originSelection, reuseOriginalChoices, originalReview } =
                             restrictedLaunchSetup ?? await readWorkflowStartLaunchSetup(sources, replaySource, root.machineId,
                                 root.installationId, contentRoot, encryptedRestrictedWorkflow);
+                        const { readWorkflowRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
+                        const readLentSignIns = (needs: Awaited<ReturnType<typeof readWorkflowStartSignInNeeds>>['needs']) => !replay || replaySource
+                            ? readWorkflowRunSignInsInContext(account, needs,
+                                { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal,
+                                encryptedRestrictedWorkflow ? 'restricted' : 'full',
+                                encryptedRestrictedWorkflow && account.accountId !== root.custodianAccountId ? requesterSettings?.sessionDefaultPermissionModeByTargetKey : undefined,
+                                encryptedRestrictedWorkflow && account.accountId !== root.custodianAccountId
+                                    ? createForeignWorkflowOwnAgentPresetCheck(needs.restrictedOwnAgentStarts, cache) : undefined)
+                            : undefined;
+                        const restrictedSignIns = restrictedSignInInput && await readLentSignIns(restrictedSignInInput.needs);
                         const launchChoices: RunStartChoiceV1[] = [];
                         for (const { selector, sources: expectedSources, allowMissingProfile } of [...selectedLaunches, ...inheritedLaunches]) {
                             const launch = await prepareForeignRunLaunch(account, selector, params.signal, cache, expectedSources,
@@ -3210,13 +3221,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         const selectedProfiles = [...launchProfiles.values()];
                         const { roles, needs } = restrictedSignInInput
                             ?? await readWorkflowStartSignInNeeds(sources, replaySource, selectedProfiles, originSelection);
-                        const { readWorkflowRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
-                        const lentSignIns = !replay || replaySource
-                            ? await readWorkflowRunSignInsInContext(account, needs,
-                                { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal,
-                                encryptedRestrictedWorkflow ? 'restricted' : 'full',
-                                encryptedRestrictedWorkflow && account.accountId !== root.custodianAccountId ? requesterSettings?.sessionDefaultPermissionModeByTargetKey : undefined)
-                            : undefined;
+                        const lentSignIns = restrictedSignInInput ? restrictedSignIns : await readLentSignIns(needs);
                         const signIns = startEnvironments.length
                             ? { defaultsByAgentTargetKey: {}, accounts: [], ...lentSignIns,
                                 startEnvironments: await sealWorkflowStartEnvironmentsV1({ environments: startEnvironments,

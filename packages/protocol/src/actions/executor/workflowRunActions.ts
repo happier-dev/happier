@@ -667,7 +667,7 @@ export async function prepareWorkflowReplaySourceV1(params: Readonly<{
   const matchesOverride = (leaf: { sourceKey?: string; blockId: string }) => leaf.sourceKey === sourceKey && leaf.blockId === blockId;
   const frozen = sourceKey && 'origin' in accepted ? accepted.materializedLeaves.find(matchesOverride) : undefined;
   const override = frozen && !frozen.unavailableEngine && !frozen.participantBindings && workflowStepStartsAgentV1(frozen)
-    ? { defaults: frozen.selection, step } : undefined;
+    ? { selection: { defaults: frozen.selection, step }, executionTarget: frozen.executionTarget } : undefined;
   const signInChoices = acceptedStarts && { acceptedStarts: override ? acceptedStarts.filter(leaf => !matchesOverride(leaf)) : acceptedStarts, override };
   const approvalProfileIds = 'materializedLeaves' in accepted
     ? accepted.materializedLeaves.flatMap(leaf => [leaf.selection, ...leaf.engineBindings?.selections.map(choice => choice.selection) ?? [],

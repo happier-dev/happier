@@ -25,7 +25,7 @@ import { PersonalSessionModelRefSchema, SessionModelSelectionSchema, type Sessio
 import { TeamCredentialProviderModelSelectionV1Schema } from '../teams/credentials/providerModelSelectionV1.js';
 import { readAuthoredSessionModelSelection, type SessionTeamCredentialBindingIntentListV1 } from '../teams/credentials/sessionBindingIntentV1.js';
 import { projectSessionStartPresetV1 } from '../sessions/creation/resolveSessionStartV1.js';
-import type { RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
+import type { RestrictedStartLaunchProfileV1, RestrictedWorkflowOwnAgentStartV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import type { ArmedWorkflowCopyV1 } from './armedWorkflowCopyV1.js';
 import { readBackgroundRunSignInNeedsV1, readWorkflowStepDefaultAccountAgentV1, type WorkflowPoolModelChoiceV1, type WorkflowSignInNeeds } from './workflowRunSignInsV1.js';
 import { getBuiltInApprovalProfileV1, resolveWorkflowApprovalProfileSelectionV1, workflowStepWritesIntoExistingSessionV1,
@@ -314,7 +314,10 @@ export function readRestrictedWorkflowActionRefusalV1(
 
 type AcceptedWorkflowStarts = Readonly<{
   acceptedStarts: readonly MaterializedWorkflowLeafV1[];
-  override?: ResolveWorkflowStepSelectionV1Input;
+  override?: Readonly<{
+    selection: ResolveWorkflowStepSelectionV1Input;
+    executionTarget: NonNullable<WorkflowRunStartRequestV1['executionTarget']>;
+  }>;
 }>;
 
 /** The selections of new Sessions and detached Runs, drawn from the operands that start them. */
@@ -324,7 +327,7 @@ export function readWorkflowRunLaunchSelectionsV1(
   if ('acceptedStarts' in input) {
     const selections = input.acceptedStarts.map(({ facts }) => readSpawnLaunchFields(facts));
     if (input.override) selections.push(readSpawnLaunchFields(resolveWorkflowStepSelectionV1({
-      ...input.override, purpose: 'authoring',
+      ...input.override.selection, purpose: 'authoring',
     }).selection));
     return selections.filter(selection => selection.profileId || selection.secretReferenceOverlay);
   }
@@ -412,11 +415,13 @@ type WorkflowSignInRequest = Readonly<{
   source: unknown;
   inputs?: unknown;
   roleOverrides?: WorkflowRunStartRequestV1['roleOverrides'];
+  executionTarget?: WorkflowRunStartRequestV1['executionTarget'];
 }>;
 
 type WorkflowRunSignInNeeds = WorkflowSignInNeeds & Readonly<{
   startAgentTargets: ReadonlyMap<string, AgentExecutionTargetV1>;
   stepAgentDefinitionIds: ReadonlySet<string>;
+  restrictedOwnAgentStarts: readonly RestrictedWorkflowOwnAgentStartV1[];
   permissionDefaultAgentTargetKeys: ReadonlySet<string>;
   poolModelChoices: readonly WorkflowPoolModelChoiceV1[];
 }>;
@@ -440,6 +445,7 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   const agentTargets = new Map<string, AgentExecutionTargetV1>();
   const startAgentTargets = new Map<string, AgentExecutionTargetV1>();
   const stepAgentDefinitionIds = new Set<string>();
+  const restrictedOwnAgentStarts: RestrictedWorkflowOwnAgentStartV1[] = [];
   const permissionDefaultAgentTargetKeys = new Set<string>();
   const defaultServiceIdsByAgentTargetKey = new Map<string, ReadonlySet<string>>();
   const connectedServices: ConnectedServiceBindingsV2[] = [];
@@ -487,12 +493,16 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
     addAccounts(connectedServices);
     return agentTarget;
   };
-  const needs = { agentTargets, startAgentTargets, stepAgentDefinitionIds, permissionDefaultAgentTargetKeys,
+  const needs = { agentTargets, startAgentTargets, stepAgentDefinitionIds, restrictedOwnAgentStarts, permissionDefaultAgentTargetKeys,
     connectedServices, providerConnectionIds, roleIds, defaultServiceIdsByAgentTargetKey, poolModelChoices };
 
+  const addOwnAgentStart = (target: AgentExecutionTargetV1 | undefined, start: WorkflowLaunchSelection) => {
+    if (target?.definitionId) restrictedOwnAgentStarts.push({ ...start, definitionId: target.definitionId });
+  };
   if ('acceptedStarts' in input) {
-    for (const { facts } of input.acceptedStarts) {
-      addSignIns(facts.agentTarget, facts.modelSelection, facts.connectedServices, undefined, facts.connectedServicesDefaultServiceIds);
+    for (const { facts, runsAs } of input.acceptedStarts) {
+      const target = addSignIns(facts.agentTarget, facts.modelSelection, facts.connectedServices, undefined, facts.connectedServicesDefaultServiceIds);
+      if (runsAs.kind === 'session') addOwnAgentStart(target, readSpawnLaunchFields(facts));
     }
     if (!input.override) return needs;
   }
@@ -536,19 +546,28 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   };
 
   const addParticipant = (definition: WorkflowDefinitionV1 | undefined, participant: NonNullable<ReturnType<typeof normalizeAuthoredExecutableParticipantSelectionV1>>) => {
-    if (participant.kind === 'model') addStart(definition, participant.launch);
-    if (participant.kind === 'agent') addStart(definition, participant.choice.kind === 'role' ? { roleId: participant.choice.roleId }
+    if (participant.kind === 'model') return addStart(definition, participant.launch);
+    if (participant.kind === 'agent') return addStart(definition, participant.choice.kind === 'role' ? { roleId: participant.choice.roleId }
       : { profileId: participant.choice.presetId, presetFallback: participant.presetEngineFallback });
   };
   const collect = (definition: WorkflowDefinitionV1 | undefined, choice: WorkflowStartChoice) => {
-    if (choice.kind === 'participant') return addParticipant(definition, choice.participant);
+    if (choice.kind === 'participant') {
+      const target = addParticipant(definition, choice.participant);
+      addOwnAgentStart(target, readParticipantLaunch(choice.participant) ?? {});
+      return;
+    }
     try {
       const engine = resolveWorkflowEngineSelectionV1(choice.selection);
       const roleId = engine && 'role' in engine ? engine.role : undefined;
       const authored = { ...choice.selection, purpose: 'authoring' as const };
+      const { step, defaults } = choice.selection;
+      const sessionTarget = step?.executionTarget ?? defaults.executionTarget;
+      const producerExecutionTarget = choice.selection.producerExecutionTarget
+        ?? ((step?.conversation ?? defaults.conversation)?.kind === 'from_step' && sessionTarget?.kind === 'session'
+          ? sessionTarget : undefined);
       let selected;
       try {
-        selected = resolveWorkflowStepSelectionV1({ ...choice.selection, roleSelection: roleSelection(definition) });
+        selected = resolveWorkflowStepSelectionV1({ ...choice.selection, producerExecutionTarget, roleSelection: roleSelection(definition) });
       } catch (error) {
         if (!roleId || !(error instanceof WorkflowStepSelectionErrorV1)) throw error;
         // A missing Role can still leave independent Action starts known.
@@ -558,6 +577,11 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
       if (choice.kind === 'step') {
         const target = addStart(definition, { ...selected.selection, roleId }, selectedRoleId);
         if (target?.definitionId) stepAgentDefinitionIds.add(target.definitionId);
+        const runTarget = 'request' in input ? input.request.executionTarget : input.override?.executionTarget;
+        const authoredTarget = choice.selection.step?.executionTarget
+          ?? (selected.role ? { kind: selected.role.runsAs.kind === 'session' ? 'session' : 'detached_run' } : undefined)
+          ?? runTarget ?? choice.selection.defaults.executionTarget;
+        if (authoredTarget?.kind !== 'detached_run') addOwnAgentStart(target, readSpawnLaunchFields(selected.selection));
         return;
       }
       const resolved = resolveWorkflowActionStart(choice, selected.selection);
@@ -584,6 +608,9 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
           }
         } else {
           const target = addStart(definition, { ...request.facts, roleId: roleId ?? request.roleId }, selectedRoleId);
+          if (request.kind === 'spawn_new') {
+            addOwnAgentStart(target, readSpawnLaunchFields({ ...(resolved.ok ? resolved.effectiveInput : undefined), ...request.facts }));
+          }
           if (target && request.kind === 'spawn_new' && isSessionSpawnNewActionIdV1(choice.actionId)
             && request.facts.permissionMode === undefined) permissionDefaultAgentTargetKeys.add(buildBackendTargetKeyV2(target));
         }
@@ -610,7 +637,7 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
     }
   };
   if ('acceptedStarts' in input) {
-    if (input.override) collect(undefined, { kind: 'step', selection: input.override });
+    if (input.override) collect(undefined, { kind: 'step', selection: input.override.selection });
   } else {
     const root = readWorkflowRunDefinitionChoicesV1(input);
     if (root) visitWorkflowDefinitionStartChoicesV1({ ...root, read: input.readChild ?? root.read }, collect);

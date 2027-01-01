@@ -32,6 +32,7 @@ vi.mock('@/text', async () => {
 
 import {
     describeKnownWorkflowRunFailure,
+    formatWorkflowReasonDetails,
     describeWorkflowStepSignInRefusal,
     describeWorkflowReplyHandoffProblem,
     formatWorkflowRunMissedCause,
@@ -618,6 +619,12 @@ describe('workflowProblemPresentation', () => {
             failure: { ok: false, errorCode: 'workflow_conversation_unavailable', error: 'workflow_conversation_unavailable',
                 details: { code: 'workflow_conversation_unavailable', reason: 'agentTarget', expected: { kind: 'agent' }, observed: { kind: 'unset' } } } });
         expect(resolveWorkflowProblemPresentation(error)).toMatchObject({ message: 'workflows.problem.conversationChecks.agentTarget', repair: 'none' });
+    });
+    it('names the own agent a start could not take along, and keeps the list sentence when none is named', () => {
+        const refusal = (rawDetails?: unknown) => new WorkflowActionError({ rawCode: 'ACP_CATALOG_UNAVAILABLE', message: 'private diagnostics', rawDetails });
+        expect(resolveWorkflowProblemPresentation(refusal({ definitionId: 'my-reviewer' })).message).toContain('workflows.recovery.ownAgentUnavailable');
+        expect(resolveWorkflowProblemPresentation(refusal()).message).toBe('settings.acpCatalogUnavailable');
+        expect(formatWorkflowReasonDetails({ code: 'ACP_CATALOG_UNAVAILABLE', definitionId: 'my-reviewer' })).toContain('workflows.recovery.ownAgentUnavailable');
     });
     it('presents the exact-machine Agent probe repair rather than an opaque target refusal', () => {
         const error = new WorkflowActionError({ rawCode: 'target_unavailable', message: 'private diagnostics',

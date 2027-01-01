@@ -874,6 +874,10 @@ export const WorkflowReasonDetailsV1Schema = lazyZodSchema(() => z.union([
   AutomaticCheckStartRefusalV1Schema,
   WorkflowConversationUnavailableDetailsV1Schema,
   z.strictObject({
+    code: z.literal('ACP_CATALOG_UNAVAILABLE'),
+    definitionId: z.string().check(z.minLength(1)),
+  }),
+  z.strictObject({
     code: z.literal('provider_secret_missing'),
     missingPresetSecret: MissingPresetSecretV1Schema,
   }),

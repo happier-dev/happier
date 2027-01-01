@@ -12,7 +12,7 @@ import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '@happier-dev/protocol/co
 import { readBackgroundRunAgentTargetV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createOwnAgentVersionSourceV1, type OwnAgentVersionSourceV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
-import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { type WorkflowOwnAgentPresetCheckV1, prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { assertRunProviderPlacementV1, lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readArmedWorkflowSignInNeedsV1, type readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { createRestrictedWorkflowUnsealedAccountRefusalV1, lendRunConnectedAccountV1, listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readPressedWorkflowOwnMachineRefusalV1, readRestrictedWorkflowSignInChoicesV1, resolveWorkflowRunPoolSignInsV1, withRunOwnAgentsV1, withWorkflowRunPermissionDefaultsV1, type LentRunConnectedAccountV1, type WorkflowRunSignInsV1, type WorkflowSignInNeeds } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
@@ -240,8 +240,9 @@ export async function readKeptWorkflowSignInsInContext(account: LazyActionAccoun
 
 /** The person's own Agents a Run uses, which that computer can't read, added to its accounts. */
 async function withOwnAgentsInContext(account: LazyActionAccountContext, signIns: WorkflowRunSignInsV1 | undefined,
-    agentTargets: Iterable<AgentExecutionTargetV1>, required: boolean, { custodianAccountId }: OtherComputer, signal?: AbortSignal): Promise<WorkflowRunSignInsV1 | undefined> {
-    const own = await prepareRunOwnAgentsV1(agentTargets, { required,
+    agentTargets: Iterable<AgentExecutionTargetV1>, required: boolean, { custodianAccountId }: OtherComputer, signal?: AbortSignal,
+    checkPresetBindings?: WorkflowOwnAgentPresetCheckV1): Promise<WorkflowRunSignInsV1 | undefined> {
+    const own = await prepareRunOwnAgentsV1(agentTargets, { required, checkPresetBindings,
         readAgentDefinition: async definitionId => {
             const { catalog } = await readAcpCatalogInContext(account, signal);
             return catalog.status === 'ready' ? catalog.record.definitions.find(definition => definition.id === definitionId) ?? null : null;
@@ -256,7 +257,8 @@ async function withOwnAgentsInContext(account: LazyActionAccountContext, signIns
 export async function readWorkflowRunSignInsInContext(account: LazyActionAccountContext,
     needs: ReturnType<typeof readWorkflowRunSignInNeedsV1>, computer: OtherComputer, signal?: AbortSignal,
     access: 'full' | 'restricted' | 'plain-restricted' | 'plain-own-restricted' = 'full',
-    permissionSettings?: Readonly<Record<string, string>>): Promise<WorkflowRunSignInsV1 | undefined> {
+    permissionSettings?: Readonly<Record<string, string>>,
+    checkPresetBindings?: WorkflowOwnAgentPresetCheckV1): Promise<WorkflowRunSignInsV1 | undefined> {
     if (access === 'plain-own-restricted') {
         const chosen = await readRestrictedWorkflowSignInChoicesV1(() =>
             readSignInChoicesInContext(account, { ...needs, poolModelChoices: undefined }, computer.machineId, signal));
@@ -279,7 +281,7 @@ export async function readWorkflowRunSignInsInContext(account: LazyActionAccount
         });
     }
     return withOwnAgentsInContext(account, withWorkflowRunPermissionDefaultsV1(signIns,
-        needs.permissionDefaultAgentTargetKeys, permissionSettings), needs.startAgentTargets.values(), true, computer, signal);
+        needs.permissionDefaultAgentTargetKeys, permissionSettings), needs.startAgentTargets.values(), true, computer, signal, checkPresetBindings);
 }
 
 /** The same for one background Run. An account that can't be lent stops the start here, by its reason. */

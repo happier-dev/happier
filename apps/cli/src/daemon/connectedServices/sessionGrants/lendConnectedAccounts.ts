@@ -10,7 +10,7 @@ import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/c
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE, readConnectedAccountAccessOnlyExpiryMsV1, readPersonalConnectedAccountSessionRefusalV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef, type ReviewedConnectedAccountV1 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { ProviderConnectionId } from '@happier-dev/protocol/providers/ids';
-import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { type WorkflowOwnAgentPresetCheckV1, prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { assertRunProviderPlacementV1, lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readArmedWorkflowSignInNeedsV1, type readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { readDetachedStartProviderConnectionIdsV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
@@ -207,7 +207,7 @@ export async function prepareCliBorrowedBackgroundRunModel(lender: RunLender, in
 }
 
 export async function readRestrictedWorkflowRunSignIns(lender: RunLender,
-  needs: RunSignInNeeds & Pick<ReturnType<typeof readWorkflowRunSignInNeedsV1>, 'startAgentTargets'>, machineId: string, plainGuest: boolean): Promise<Readonly<{
+  needs: RunSignInNeeds & Pick<ReturnType<typeof readWorkflowRunSignInNeedsV1>, 'startAgentTargets'>, machineId: string, plainGuest: boolean, checkPresetBindings?: WorkflowOwnAgentPresetCheckV1): Promise<Readonly<{
     signIns?: WorkflowRunSignInsV1;
     lentTeamModels: ReturnType<typeof readWorkflowLentBrokeredModelsV1>;
   }>> {
@@ -228,7 +228,8 @@ export async function readRestrictedWorkflowRunSignIns(lender: RunLender,
   assertRunProviderPlacementV1(signIns);
   const refusal = readPressedWorkflowOwnMachineRefusalV1(signIns);
   if (refusal) throw createActionExecuteFailureError(refusal);
-  const own = await prepareRunOwnAgentsV1(needs.startAgentTargets.values(), { required: true, ...createRequesterAgentReads(lender) });
+  const own = await prepareRunOwnAgentsV1(needs.startAgentTargets.values(), { required: true, ...createRequesterAgentReads(lender),
+    checkPresetBindings });
   if (!own.ok) throw createActionExecuteFailureError(own);
   return { signIns: withRunOwnAgentsV1(signIns, own.ownAgents),
     lentTeamModels: readWorkflowLentBrokeredModelsV1(needs.poolModelChoices ?? [], signIns?.pools) };

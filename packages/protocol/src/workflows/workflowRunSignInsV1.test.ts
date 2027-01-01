@@ -172,6 +172,32 @@ it('preserves account lending for Runs inside Sessions and Runs on Team Provider
   }
 });
 
+it.each(['implicit', 'step', 'defaults'] as const)('collects loop continuation sign-ins with a %s Session target', targetSource => {
+  const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'mine' };
+  const modelSelection = { v: 1, updatedAt: 1, ref: {
+    agentTargetKey: buildBackendTargetKeyV2(agentTarget), modelId: 'model-a', providerConnectionId: 'pc_personal',
+  } };
+  const connectedServices = bindings(work.connected);
+  const executionTarget = { kind: 'session' };
+  const defaults = targetSource === 'defaults' ? { executionTarget } : {};
+  const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults, blocks: [{
+    kind: 'loop', id: 'rounds', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [{
+      kind: 'step', id: 'continue-work', document: { text: 'Continue the work' }, execution: {
+        conversation: { kind: 'from_step', producer: { blockId: 'work', scope: { kind: 'previous_iteration', loopBlockId: 'rounds' } } },
+        agentTarget, modelSelection, connectedServices,
+        ...(targetSource === 'step' ? { executionTarget } : {}),
+      },
+    }, { kind: 'step', id: 'work', document: { text: 'Do the work' } }],
+  }] });
+  expect(readWorkflowRunSignInNeedsV1({ request: { source: { kind: 'inline', definition } }, savedSources: [] })).toMatchObject({
+    restrictedOwnAgentStarts: [{ definitionId: 'mine' }],
+    startAgentTargets: new Map([[buildBackendTargetKeyV2(agentTarget), agentTarget]]),
+    stepAgentDefinitionIds: new Set(['mine']),
+    connectedServices: [connectedServices],
+    providerConnectionIds: new Set(['pc_personal']),
+  });
+});
+
 it.each([
   { name: 'Provider only', provider: true, fallback: false },
   { name: 'named accounts', accounts: true, fallback: false },
