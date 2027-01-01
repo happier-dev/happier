@@ -725,10 +725,14 @@ export async function getDiscussion(input: Reader & Readonly<{ discussionId: str
         const projected = await projectDiscussionForViewerInTx(tx, { context, discussion,
             viewerAccountId: input.actorAccountId, authentication: input.authentication });
         if (!projected.ok) return projected;
+        const publicReviewHasGuestReaders = projected.value.publicReviewLinkV1 !== undefined
+            ? projected.value.publicReviewLinkV1 !== null
+            : discussion.publicReviewArtifactId !== null && (await readOwnedReviewDiscussionLinksInTx(tx, {
+                accountId: discussion.ownerAccountId, discussionIds: [discussion.id],
+            })).has(discussion.id);
         return discussionSuccess({
-            discussion: recipientKeyPreparationRequired === undefined
-                ? projected.value
-                : { ...projected.value, recipientKeyPreparationRequired },
+            discussion: { ...projected.value, publicReviewHasGuestReaders,
+                ...(recipientKeyPreparationRequired === undefined ? {} : { recipientKeyPreparationRequired }) },
             // The projection above names a link, or null, only to the review's owner.
             ...(input.includeReviewedArtifact && projected.value.publicReviewLinkV1 !== undefined && discussion.publicReviewArtifactId !== null
                 ? { publicReviewArtifactId: discussion.publicReviewArtifactId } : {}),

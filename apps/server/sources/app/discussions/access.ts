@@ -195,6 +195,7 @@ export interface DiscussionContext {
     plainReplyBlockedByItemMode?: true;
     /** Only the commented item lets them read; they hold no place in the Discussion itself. */
     throughItem?: true;
+    commentedArtifactId?: string | null;
     keyReadiness: boolean;
     dataEncryptionKey: string | null;
     taskKey?: DiscussionTaskKeyContextV1;
@@ -550,6 +551,8 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
             continue;
         }
         const throughItem = ownAccess ? {} : { throughItem: true as const };
+        const itemId = row.anchorArtifactId;
+        const commentedArtifactId = itemId !== null && (itemAccess?.has(itemId) || itemAudiences?.has(itemId)) ? itemId : null;
         const admittedAccess = scopedSessionId && access.level !== "view" ? { ...access, level: "edit" as const } : access;
         const actorAudience = params.includeActorAudience && itemAudiences ? {
             audienceAccountIds: projectDiscussionAudienceFromFacts(row, commentedItemReaders(row, itemAudiences)), explicitGrantFacts: discussionGrantFacts(row),
@@ -560,7 +563,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
                 && row.anchorArtifactId !== null && itemAccess?.get(row.anchorArtifactId)?.encryptionMode === 'e2ee';
             contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, viewerAccountMode, storageMode: "plain",
                 ...(plainReplyBlockedByItemMode ? { plainReplyBlockedByItemMode: true } : {}),
-                access: admittedAccess, keyReadiness: true, dataEncryptionKey: null, ...throughItem, ...actorAudience,
+                access: admittedAccess, keyReadiness: true, dataEncryptionKey: null, commentedArtifactId, ...throughItem, ...actorAudience,
                 ...(params.includeDiscussionRow ? { discussionRow: row } : {}) });
             continue;
         }
@@ -574,7 +577,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
             recipientContentPublicKeyFingerprint: ownerFingerprint } : row.keyEnvelopes?.[0];
         const key = envelope ? projectResourceRecipientEnvelope(account, envelope, readiness, otherRecipient ?? undefined) : null;
         const context: DiscussionContext = { discussionId: row.id, ownerAccountId: row.ownerAccountId, viewerAccountMode, storageMode: "e2ee", access: admittedAccess,
-            keyReadiness: key !== null, dataEncryptionKey: key ? privacyKit.encodeBase64(key) : null, ...throughItem, ...actorAudience,
+            keyReadiness: key !== null, dataEncryptionKey: key ? privacyKit.encodeBase64(key) : null, commentedArtifactId, ...throughItem, ...actorAudience,
             ...(params.includeDiscussionRow ? { discussionRow: row } : {}) };
         contexts.set(row.id, context);
         if (!key && row.anchorArtifactId !== null && row.artifactWrappedKey && itemAccess?.has(row.anchorArtifactId)) {

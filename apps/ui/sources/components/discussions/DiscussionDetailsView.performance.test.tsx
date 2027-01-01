@@ -5209,3 +5209,142 @@ it.each(['own', 'shared'])('uses the current worker’s agent mark in Discussion
         await screen.unmount();
     }
 });
+
+it.each(['owner', 'Discussion-only invitee', 'inline item reader', 'deleted item', 'source link', 'public review'] as const)(
+    'shows the right People surface for %s', async viewer => {
+        const { serverId, scope, client, fixture, roster, setRoster } = await prepareDiscussionHome(undefined, { signedInActions: true });
+        const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+        const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+        const { t } = await import('@/text');
+        const discussionId = 'committed-thread';
+        const path = `/v1/discussions/${discussionId}`;
+        const artifactId = '11111111-1111-4111-8111-111111112981';
+        const doc = { ref: { kind: 'doc' as const, artifactId, serverId }, revision: { headerVersion: 1, bodyVersion: 1 } };
+        expect((await client.create({ creationLocalId: 'doc-readers', messageLocalId: 'root', title: 'Read the report',
+            content: { v: 1, parts: [{ t: 'text', text: 'Check the totals' }] } })).kind).toBe('succeeded');
+        const discussion = fixture.stored()!.discussion;
+        const inline = viewer === 'inline item reader';
+        const itemComment = viewer === 'owner' || viewer === 'Discussion-only invitee' || inline;
+        const viewerOwnsDiscussion = viewer === 'owner' || viewer === 'deleted item' || viewer === 'source link';
+        const canOpenItem = viewer === 'owner' || inline;
+        const ownerAccountId = viewerOwnsDiscussion ? 'alice' : 'person-0';
+        const grantAccountId = viewerOwnsDiscussion ? 'person-0' : 'alice';
+        const access = viewerOwnsDiscussion ? 'owner' : 'edit';
+        const grants = inline ? [] : [{
+            ...roster.grants[0]!, principal: { kind: 'account' as const, accountId: grantAccountId },
+            createdByAccountId: ownerAccountId,
+        }];
+        homes.answer(serverId, `GET ${path}`, { body: { discussion: {
+            ...discussion, ownerAccountId, access, anchor: viewer === 'public review' ? null : { kind: 'doc', doc },
+            capabilities: { ...discussion.capabilities, manageAccess: viewerOwnsDiscussion },
+            commentedArtifactId: itemComment ? artifactId : null, publicReviewHasGuestReaders: viewer === 'public review',
+        } } });
+        setRoster({ ...roster, ownerAccountId, access, grants });
+        const grantsPath = `${path}/access/grants`;
+        if (viewer === 'owner') {
+            homes.answer(serverId, `GET ${grantsPath}`, { body: { discussionId, ownerAccountId, access, grants } });
+            homes.answer(serverId, `DELETE ${grantsPath}`, { select: input => {
+                expect(input).toEqual({ principal: grants[0]!.principal });
+                setRoster({ ...roster, ownerAccountId, access, grants: [] });
+                homes.answer(serverId, `GET ${grantsPath}`, { body: { discussionId, ownerAccountId, access, grants: [] } });
+                return { body: { discussionId, ownerAccountId, access, grants: [], changed: true } };
+            } });
+        }
+        if (canOpenItem) {
+            const artifacts = homes.artifacts(serverId);
+            artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+                id: artifactId, rawHeader: { kind: 'text', title: 'The report' }, title: 'The report',
+                body: 'Totals', access: viewerOwnsDiscussion ? 'owner' : 'view', isDecrypted: true,
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            }, ownerAccountId));
+            if (inline) artifacts.seedAccountGrant(artifactId, scope.accountId, 'view');
+        }
+        const share = vi.spyOn(Modal, 'show').mockReturnValue('artifact-readers');
+        const view = <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface />;
+        const pane = { current: null as ReturnType<typeof useAppPaneScope> | null };
+        function PaneControls() { pane.current = useAppPaneScope(`discussion:${discussionId}`); return null; }
+        const screen = await renderScreen(<AppPaneProvider>{inline ? <><PaneControls />
+            <DiscussionPaneHost discussionId={discussionId} scope={scope} main={view} /></> : view}</AppPaneProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Check the totals'));
+            if (inline) await act(async () => { pane.current!.openRight({ tabId: 'discussionParticipants' }); });
+            else await screen.pressByTestIdAsync('discussion-participants-toggle');
+            const panel = () => screen.findByTestId(inline ? 'discussion-participants-tab' : 'discussion-participants-panel')!;
+            const note = itemComment ? 'shareSheet.documents.summary.commentReaders'
+                : viewer === 'public review' ? 'shareSheet.documents.summary.reviewReaders'
+                : t('session.collaboration.discussion.participants.privateNote');
+            await vi.waitFor(() => expect(screen.getTextContent(panel())).toContain(note));
+            if (grants.length > 0) {
+                expect(panel().findAllByProps({ testID: `discussion-participants-share:discussion-participants-grant-account:${grantAccountId}` }).length)
+                    .toBeGreaterThan(0);
+            }
+            if (canOpenItem) {
+                await vi.waitFor(() => expect(screen.findByTestId('discussion-item-sharing')).not.toBeNull());
+                await screen.pressByTestIdAsync('discussion-item-sharing');
+                expect(share).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({ artifactId }) }));
+            } else {
+                expect(screen.findByTestId('discussion-item-sharing')).toBeNull();
+                expect(homes.requestsFor(`/v1/artifacts/${artifactId}/access/grants`)).toHaveLength(0);
+            }
+            if (itemComment || viewer === 'public review') {
+                expect(screen.getTextContent(screen.findByTestId('session-discussion-header')!))
+                    .not.toContain(t('session.collaboration.discussion.participants.invitedOnly'));
+            }
+            if (viewer === 'owner') {
+                const controls = 'discussion-participants-share:discussion-participants';
+                await screen.pressByTestIdAsync(`${controls}-level:account:person-0`);
+                await screen.pressByTestIdAsync(`${controls}-remove:account:person-0`);
+                await vi.waitFor(() => expect(screen.getTextContent(panel())).not.toContain('Person 0'));
+                await screen.pressByTestIdAsync('discussion-participants-toggle');
+                await screen.pressByTestIdAsync('session-discussion-invite');
+                await screen.pressByTestIdAsync('discussion-invite-access');
+                expect(screen.getTextContent()).toContain('Who has access');
+                expect(screen.getTextContent()).not.toContain('Person 0');
+            }
+        } finally {
+            share.mockRestore();
+            await screen.unmount();
+        }
+    });
+
+it('keeps the Discussion page idle on a saved Doc body version while People is closed', async () => {
+    const { serverId, client, fixture } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { sync } = await import('@/sync/sync');
+    const discussionId = 'committed-thread';
+    const artifactId = '11111111-1111-4111-8111-111111112982';
+    const title = 'The report';
+    const save = (body: string, version: number) => homes.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({
+        id: artifactId, rawHeader: { kind: 'text', title }, title, body, isDecrypted: true,
+        headerVersion: 1, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version,
+    }, 'alice'));
+    save('Totals', 1);
+    expect((await client.create({ creationLocalId: 'doc-body-save', messageLocalId: 'root', title: 'Read the report',
+        content: { v: 1, parts: [{ t: 'text', text: 'Check the totals' }] } })).kind).toBe('succeeded');
+    const doc = { ref: { kind: 'doc' as const, artifactId, serverId }, revision: { headerVersion: 1, bodyVersion: 1 } };
+    homes.answer(serverId, `GET /v1/discussions/${discussionId}`, { body: { discussion: {
+        ...fixture.stored()!.discussion, anchor: { kind: 'doc', doc }, commentedArtifactId: artifactId, publicReviewHasGuestReaders: false,
+    } } });
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView active standaloneSurface
+        target={{ kind: 'discussion', address: { serverId }, discussionId }} /></AppPaneProvider>);
+    try {
+        await vi.waitFor(() => {
+            expect(screen.getTextContent()).toContain('Check the totals');
+            expect(storage.getState().artifacts[artifactId]?.bodyVersion).toBe(1);
+        });
+        expect(screen.findByTestId('discussion-participants-panel')).toBeNull();
+        const counter = counters.get('session-discussion-details')!;
+        const idle = { renders: 0, commits: 0 };
+        await vi.waitFor(async () => {
+            counter.reset();
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 250)); });
+            expect(counter.read()).toEqual(idle);
+        }, { timeout: 10_000 });
+        save('Updated totals', 2);
+        await act(async () => { await sync.refreshArtifactsByIds([artifactId]); });
+        expect(storage.getState().artifacts[artifactId]?.bodyVersion).toBe(2);
+        expect(counter.read()).toEqual(idle);
+    } finally {
+        await screen.unmount();
+    }
+});

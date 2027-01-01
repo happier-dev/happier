@@ -44,7 +44,7 @@ import { getDiscussion, listDiscussions, readDiscussionMessageInTx, readDiscussi
 import { readDiscussionAttention } from './attentionFacts';
 import { readDiscussionAccountEncryptionInventoryInTx } from './accountEncryptionMigration';
 import { setDiscussionReadCursor } from './readState';
-import { inviteDiscussionParticipant } from './accessService';
+import { inviteDiscussionParticipant, listDiscussionParticipants, removeDiscussionParticipant } from './accessService';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 const text = (value: string) => ({ v: 1, parts: [{ t: 'text', text: value }] });
@@ -380,6 +380,10 @@ describe('Doc passage Discussions through the canonical writer and client codec 
             const list = await app.inject({ method: 'GET', url: `/v1/discussions?${scope}&limit=1` });
             expect(list.statusCode).toBe(200);
             expect(list.json().discussions.map((row: { id: string }) => row.id)).toEqual([first.discussion.id]);
+            expect(list.json().discussions[0].commentedArtifactId).toBe(doc.ref.artifactId);
+            const details = await app.inject({ method: 'GET', url: `/v1/discussions/${first.discussion.id}` });
+            expect(details.statusCode, details.body).toBe(200);
+            expect(details.json().discussion.commentedArtifactId).toBe(doc.ref.artifactId);
             expect(list.json().discussions[0].latestMessage).not.toHaveProperty('content');
             expect(list.json().discussions[0].firstMessage).toMatchObject({ id: first.firstMessage.id, seq: 1,
                 content: request.firstMessage.content, replyTarget: request.firstMessage.replyTarget });
@@ -522,13 +526,13 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         if (!created.ok) throw new Error(created.error);
         const discussionId = created.value.discussion.id;
         const anchor = { kind: 'doc', doc };
-        expect(DiscussionSummaryV1Schema.parse(created.value.discussion)).toMatchObject({ anchor });
+        expect(DiscussionSummaryV1Schema.parse(created.value.discussion)).toMatchObject({ anchor, commentedArtifactId: doc.ref.artifactId });
         expect(await getDiscussion({ authentication, actorAccountId: reader.id, discussionId })).toMatchObject({ ok: false });
         expect(await db.artifactGrant.count({ where: { principalKind: 'account', artifactId: doc.ref.artifactId } })).toBe(0);
         expect(await db.discussionGrant.count({ where: { principalKind: 'account', discussionId } })).toBe(0);
         await db.artifact.delete({ where: { id: doc.ref.artifactId } });
         const opened = await getDiscussion({ authentication, actorAccountId: owner.id, discussionId });
-        expect(opened).toMatchObject({ ok: true, value: { discussion: { id: discussionId, anchor } } });
+        expect(opened).toMatchObject({ ok: true, value: { discussion: { id: discussionId, anchor, commentedArtifactId: null } } });
         if (!opened.ok) throw new Error(opened.error);
         expect(DiscussionSummaryV1Schema.parse(opened.value.discussion).latestMessage.content).toBeUndefined();
         expect(await readDiscussionMessages({ authentication, actorAccountId: owner.id, discussionId }))
@@ -536,7 +540,7 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         const linkedOnly = await createDiscussion({ authentication, actorAccountId: owner.id,
             request: { ...request, creationLocalId: randomUUID(), firstMessage: { localId: randomUUID(),
                 content: { t: 'plain', v: text('A link without copied source content') }, mentionedAccountIds: [] } } });
-        expect(linkedOnly).toMatchObject({ ok: true, value: { discussion: { anchor } } });
+        expect(linkedOnly).toMatchObject({ ok: true, value: { discussion: { anchor, commentedArtifactId: null } } });
     });
 
     it('lets whoever can open the Doc read its comments, and nobody who cannot', async () => {
@@ -607,6 +611,31 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         expect(await listed(late.id)).toEqual([]);
         expect(await attention(late.id)).toEqual([]);
         expect(await getDiscussion({ authentication, actorAccountId: late.id, discussionId: byReader.discussionId })).toMatchObject({ ok: false });
+    });
+
+    it('lists and removes a Discussion-only invitee on a Doc comment', async () => {
+        const { owner, reader, doc, request } = await fixture();
+        const created = await createDiscussion({
+            authentication, actorAccountId: owner.id, request: { ...request, anchor: { kind: 'doc', doc } },
+        });
+        if (!created.ok) throw new Error(created.error);
+        const discussionId = created.value.discussion.id;
+        const principal = { kind: 'account' as const, accountId: reader.id };
+        const actor = { authentication, actorAccountId: owner.id, discussionId };
+        expect(await inviteDiscussionParticipant({ ...actor, request: { participant: principal } })).toMatchObject({ ok: true });
+        for (const actorAccountId of [owner.id, reader.id]) {
+            expect(await getDiscussion({ ...actor, actorAccountId })).toMatchObject({ ok: true, value: {
+                discussion: { commentedArtifactId: doc.ref.artifactId },
+            } });
+            expect(await listDiscussionParticipants({ ...actor, actorAccountId })).toMatchObject({ ok: true, value: {
+                grants: [{ principal }],
+            } });
+        }
+        expect(await db.artifactGrant.count({ where: { artifactId: doc.ref.artifactId, accountId: reader.id } })).toBe(0);
+        expect(await readDiscussionMessages({ ...actor, actorAccountId: reader.id })).toMatchObject({ ok: true, value: { messages: [] } });
+        expect(await removeDiscussionParticipant({ ...actor, request: { participant: principal } })).toMatchObject({ ok: true });
+        expect(await listDiscussionParticipants(actor)).toMatchObject({ ok: true, value: { grants: [] } });
+        expect(await getDiscussion({ ...actor, actorAccountId: reader.id })).toMatchObject({ ok: false });
     });
 
     it('takes the answer of whoever views a set of photos under their own name, until the access is taken away', async () => {

@@ -339,6 +339,13 @@ describe('passing a public review comment into a private Discussion', () => {
             };
             expect(await ownReview()).toMatchObject({ discussion: { publicReviewLinkV1: { artifactId, shareId: publicShare.id } }, publicReviewArtifactId: artifactId });
             await readersWithoutTheQuestion();
+            const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.discussionGrant.create({ data: { discussionId: reviewId, principalKind: 'account', accountId: reader.id,
+                accessLevel: 'view', createdByAccountId: owner.id } });
+            const activeReader = await readReview(await accountHeaders(reader.id), '');
+            expect(activeReader.statusCode, activeReader.body).toBe(200);
+            expect(activeReader.json().discussion.publicReviewHasGuestReaders).toBe(true);
+            expect(activeReader.body).not.toContain(artifactId);
             const closed = await app.inject({ method: 'DELETE', url: `/v1/public-shares/${publicShare.id}`, headers: ownerHeaders });
             expect(closed.statusCode, closed.body).toBe(200);
             expect(await ownReview()).toMatchObject({ discussion: { publicReviewLinkV1: null }, publicReviewArtifactId: artifactId });
@@ -347,11 +354,9 @@ describe('passing a public review comment into a private Discussion', () => {
             const refused = await readReview(await accountHeaders(stranger.id));
             expect(refused.statusCode).not.toBe(200);
             expect(refused.body).not.toContain(artifactId);
-            const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
-            await db.discussionGrant.create({ data: { discussionId: reviewId, principalKind: 'account', accountId: reader.id,
-                accessLevel: 'view', createdByAccountId: owner.id } });
             const shared = await readReview(await accountHeaders(reader.id));
             expect(shared.statusCode, shared.body).toBe(200);
+            expect(shared.json().discussion.publicReviewHasGuestReaders).toBe(false);
             expect(shared.json()).not.toHaveProperty('publicReviewArtifactId');
             expect(shared.body).not.toContain(artifactId);
             const afterClosing = await post(destination.id, receipt, crypto.randomUUID(), false, lastSource);

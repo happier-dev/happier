@@ -879,7 +879,10 @@ export function createDiscussionRepository(options: Readonly<{
         const messages = summaryMessages.length > 0
             ? mergeDiscussionMessages(current?.messages ?? [], summaryMessages) : current?.messages;
         const root = firstMessage && messages?.find(message => message.id === firstMessage.id);
-        const candidate = root && root !== incoming.firstMessage ? { ...incoming, firstMessage: root } : incoming;
+        const publicReviewHasGuestReaders = incoming.publicReviewHasGuestReaders ?? current?.summary?.publicReviewHasGuestReaders;
+        const withRoot = root && root !== incoming.firstMessage ? { ...incoming, firstMessage: root } : incoming;
+        const candidate = publicReviewHasGuestReaders === incoming.publicReviewHasGuestReaders
+            ? withRoot : { ...withRoot, publicReviewHasGuestReaders };
         // One admitted summary can itself be unchanged (e.g. a deliberate warm
         // detail refresh). Preserve that fact here, never by comparing a whole
         // inventory again each time a changed row is patched.

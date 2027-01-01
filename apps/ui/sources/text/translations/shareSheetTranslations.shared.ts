@@ -125,7 +125,7 @@ export type ShareSheetTranslations = Readonly<{
         version: Readonly<{ choice: string; whole: string; only: (params: { n: number }) => string; note: (params: { n: number }) => string;
             level: string; saved: string; shared: string; open: string }>;
         /** The People summary's facts: the live item, and its sealing for an end-to-end encrypted item. */
-        summary: Readonly<{ live: string; sealed: string }>;
+        summary: Readonly<{ live: string; sealed: string; commentReaders: string; reviewReaders: string }>;
         /** A Design Work's Link tab before any frozen preview exists. */
         guestPreview: Readonly<{ emptyTitle: string; emptyBody: string; publish: string }>;
         /** Who can open it, counting the owner among the people. */

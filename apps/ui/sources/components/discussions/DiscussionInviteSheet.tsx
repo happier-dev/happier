@@ -851,6 +851,7 @@ type DiscussionInviteButtonProps = Readonly<{
 }> & (
   | Readonly<{
       draft?: undefined;
+      itemReaders?: boolean;
       discussionId: string;
       discussionTitle: string;
       roster?: DiscussionParticipantRoster | null;
@@ -1096,7 +1097,7 @@ export const DiscussionInviteButton = React.memo(
                       ? t('session.collaboration.discussion.newPage.inviteTitle')
                       : t('session.collaboration.discussion.invite.title', { title: props.discussionTitle })}
                     subtitle={crewStep !== null ? t('session.collaboration.discussion.controls.crewKeeps')
-                      : props.draft || (listsCandidates && !accessStep) ? undefined : t('session.collaboration.discussion.manage.inviteSubtitle')}
+                      : props.draft || props.itemReaders || (listsCandidates && !accessStep) ? undefined : t('session.collaboration.discussion.manage.inviteSubtitle')}
                     {...(accessStep ? { onBack: () => setAccessStep(false) } : listsCandidates && crewStep === null ? { link: {
                       testID: 'discussion-invite-access', label: t('shareSheet.whoHasAccess'), onPress: () => setAccessStep(true) } } : {})}
                   />

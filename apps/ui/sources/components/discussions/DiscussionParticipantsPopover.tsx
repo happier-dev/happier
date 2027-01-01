@@ -46,6 +46,11 @@ import { useDiscussionCrewGroups } from './useDiscussionCrewGroups';
 import type { useDiscussionParticipantManagement } from './useDiscussionParticipantManagement';
 import { ShareRowAction } from '@happier-dev/plugin-ui/components';
 import type { SharePrincipalPresentation } from '@/components/sharing/shareSheetTypes';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { artifactViewRoute } from '@/components/artifacts/artifactBrowserModel';
+import { useArtifactHeaderProjections } from '@/components/artifacts/useArtifactTitleProjections';
+import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { showTaskShareSheet } from '@/components/sharing/tasks/showTaskShareSheet';
 import { TaskShareSheet, type TaskShareSheetProps } from '@/components/sharing/tasks/TaskShareSheet';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
@@ -129,7 +134,10 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 /** A Task's comments are read by whoever may open the Task: its own sharing window says who, the roster can't. */
-type DiscussionTaskShareRef = Pick<TaskShareSheetProps, 'taskId' | 'ownerAccountId' | 'scope'>;
+export type DiscussionShareRef =
+  | (Readonly<{ kind: 'task' }> & Pick<TaskShareSheetProps, 'taskId' | 'ownerAccountId' | 'scope'>)
+  | Readonly<{ kind: 'artifact'; artifactId: string }>
+  | Readonly<{ kind: 'publicReview' }>;
 
 /** What the roster says about this Discussion: who reads it, and who may answer. */
 export type DiscussionRosterFacts = Readonly<{
@@ -325,10 +333,10 @@ export const DiscussionParticipantsPopover = React.memo(
       canManage?: boolean;
       /** The owner handed the Discussion over and left. */
       onLeft?: () => void;
-      taskShareRef?: DiscussionTaskShareRef | null;
+      shareRef?: DiscussionShareRef | null;
     }>,
   ) {
-    const { taskShareRef } = props;
+    const { shareRef } = props;
     const [open, setOpen] = React.useState(false);
     const anchorRef = React.useRef<View>(null);
     const management = props.management ?? null;
@@ -342,7 +350,7 @@ export const DiscussionParticipantsPopover = React.memo(
     const viewerIsOwner =
       props.roster !== null &&
       props.roster.ownerAccountId === props.viewerAccountId;
-    const subtitle = props.roster
+    const subtitle = props.roster && !shareRef
       ? `${props.discussionTitle} · ${formatDiscussionRosterLine(summarizeDiscussionRoster(props.roster))}`
       : props.discussionTitle;
     return (
@@ -362,7 +370,7 @@ export const DiscussionParticipantsPopover = React.memo(
             expanded={open}
             hasPopup="dialog"
             onPress={(event) => {
-              if (taskShareRef) showTaskShareSheet({ ...taskShareRef, anchor: resolvePressTriggerAnchor(event) });
+              if (shareRef?.kind === 'task') showTaskShareSheet({ ...shareRef, anchor: resolvePressTriggerAnchor(event) });
               else if (open) close();
               else setOpen(true);
             }}
@@ -458,6 +466,7 @@ export const DiscussionParticipantsPopover = React.memo(
                     />
                   ) : props.roster ? (
                     <DiscussionRosterWithAgents
+                      shareRef={shareRef}
                       scope={props.scope}
                       {...(props.accountLifetime ? { accountLifetime: props.accountLifetime } : {})}
                       discussionId={props.discussionId}
@@ -780,6 +789,7 @@ function useDiscussionRosterAgentSections(
 }
 
 type DiscussionRosterProps = Readonly<{
+  shareRef?: DiscussionShareRef | null;
   scope: ServerAccountScope;
   accountLifetime?: ServerAccountScopeLifetime;
   discussionId: string;
@@ -800,11 +810,47 @@ function DiscussionRosterWithAgents(props: DiscussionRosterProps & Readonly<{ se
   return <DiscussionRoster {...props} management={props.canManage ? props.management : null} afterAccess={afterAccess} />;
 }
 
+function readDiscussionAnchorHeader(artifact: Extract<DecryptedArtifact, { isDecrypted: true }>) {
+  return artifact;
+}
+
 function DiscussionRoster(
   props: DiscussionRosterProps & Readonly<{ afterAccess?: readonly SelectionListSectionDescriptor[]; peopleOnly?: boolean }>,
 ) {
-  const { roster } = props;
+  const { roster, shareRef, scope } = props;
   const facts = summarizeDiscussionRoster(roster);
+  const artifactId = shareRef?.kind === 'artifact' ? shareRef.artifactId : null;
+  const artifactIds = React.useMemo(() => artifactId ? [artifactId] : [], [artifactId]);
+  const artifact = useArtifactHeaderProjections(scope, artifactIds, readDiscussionAnchorHeader, true, undefined, props.accountLifetime)[0];
+  const afterAccess = React.useMemo<readonly SelectionListSectionDescriptor[]>(() => {
+    const sections = props.afterAccess ?? NO_SECTIONS;
+    if (!artifactId || artifact?.id !== artifactId) return sections;
+    const header = artifact.rawHeader ?? artifact.header;
+    const source = {
+      artifactId, kind: typeof header?.kind === 'string' ? header.kind : null,
+      name: artifact.title || t('artifacts.untitled'), linkPath: artifactViewRoute(artifactId),
+      sealed: artifact.storageMode === 'e2ee',
+      ...(artifact.bodyVersion === undefined ? {} : {
+        revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion },
+      }),
+    };
+    return [{
+      id: 'item-sharing',
+      kind: 'static',
+      options: [{
+        id: 'item-sharing',
+        testID: 'discussion-item-sharing',
+        label: t('shareSheet.documents.shareTitle', { name: source.name }),
+        onSelect: () => showDocumentShareSheet({
+          ...source, scope, ...(source.kind === DESIGN_WORK_ARTIFACT_KIND_V1 ? { readDesignAlbum: true } : {}),
+        }),
+      }],
+    }, ...sections];
+  }, [artifact, artifactId, props.afterAccess, scope]);
+  const note = shareRef?.kind === 'artifact' ? t('shareSheet.documents.summary.commentReaders')
+    : shareRef?.kind === 'publicReview' ? t('shareSheet.documents.summary.reviewReaders')
+    : t(facts.inherited ? 'session.collaboration.discussion.participants.inheritedNote'
+        : 'session.collaboration.discussion.participants.privateNote');
   const principalTags = React.useCallback(
     (principal: SharePrincipalPresentation) =>
       principal.ref.kind === 'account' &&
@@ -822,11 +868,9 @@ function DiscussionRoster(
       discussionTitle={props.discussionTitle}
       roster={roster}
       management={props.management}
-      afterAccess={props.afterAccess ?? NO_SECTIONS}
+      afterAccess={afterAccess}
       principalTags={principalTags}
-      notes={[facts.inherited
-        ? t('session.collaboration.discussion.participants.inheritedNote')
-        : t('session.collaboration.discussion.participants.privateNote')]}
+      notes={[note]}
       {...(props.peopleOnly ? { peopleOnly: true } : {})}
       {...(props.onChanged ? { onChanged: props.onChanged } : {})}
       onRequestClose={props.onRequestClose}
@@ -1092,7 +1136,7 @@ export function DiscussionParticipantsPanel(
     onLeave?: () => void;
     management?: DiscussionParticipantManagement | null;
     onLeft?: () => void;
-    taskShareRef?: DiscussionTaskShareRef | null;
+    shareRef?: DiscussionShareRef | null;
   }>,
 ) {
   const management = props.management ?? null;
@@ -1116,10 +1160,11 @@ export function DiscussionParticipantsPanel(
             resolveAccountLabel={props.resolveAccountLabel}
             onLeft={() => props.onLeft?.()}
           />
-        ) : props.taskShareRef ? (
-          <TaskShareSheet {...props.taskShareRef} presentation="inline" {...(bodyHeight === null ? {} : { maxHeight: bodyHeight })} />
+        ) : props.shareRef?.kind === 'task' ? (
+          <TaskShareSheet {...props.shareRef} presentation="inline" {...(bodyHeight === null ? {} : { maxHeight: bodyHeight })} />
         ) : props.roster ? (
           <DiscussionRoster
+            shareRef={props.shareRef}
             scope={props.scope}
             {...(props.accountLifetime ? { accountLifetime: props.accountLifetime } : {})}
             discussionId={props.discussionId}

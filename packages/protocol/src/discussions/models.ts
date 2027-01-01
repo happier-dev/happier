@@ -105,6 +105,8 @@ export const DiscussionSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   ownerAccountId: DiscussionAccountIdSchema,
   encryptionMode: AccountEncryptionModeSchema,
   anchor: z.nullable(DiscussionAnchorV1Schema),
+  /** The live item whose comments this Discussion carries, or null. */
+  commentedArtifactId: z.optional(z.nullable(DiscussionIdSchema)),
   /** Absent on older responses; null means no known built-in round outcome. */
   roundOutcomeV1: z.optional(z.nullable(DiscussionRoundOutcomeV1Schema)),
   /** Active passage roots matching the Doc anchor; replies are not additional roots. */
@@ -140,6 +142,8 @@ export const DiscussionSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   archivedAt: z.nullable(z.number().check(z.int())),
   /** Only on the link owner's own review Discussion; null once guests can no longer read its comments. */
   publicReviewLinkV1: z.optional(z.nullable(DiscussionPublicReviewLinkV1Schema)),
+  /** Included in the detail read. */
+  publicReviewHasGuestReaders: z.optional(z.boolean()),
   capabilities: DiscussionCapabilitiesV1Schema,
 }));
 export type DiscussionSummaryV1 = z.infer<typeof DiscussionSummaryV1Schema>;
