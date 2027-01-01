@@ -3349,11 +3349,17 @@ fork and live updates. It resolves the merged native-mode override before the
 permission mapping: explicit mode wins, clearing selects the current mapped
 permission intent, and a null mapping returns to the mode the Agent reported on
 opening (an Agent that reported none keeps its current mode).
-Mapped live permission changes use ACP `session/set_mode`; launch-only permission
-arguments still require restart. Host-mediated tool permission enforcement stays
-separate. The bundled UI generator derives the same mapping from the admitted
-Agent runtime declaration, and the existing permission description consumes that
-fact with the canonical current/requested/pending session-mode projection.
+Mapped live permission changes use ACP `session/set_mode`. A saved custom ACP
+Agent with no permission mapping and a launch independent of Permissions applies
+changes in the current vendor conversation. Read only or Plan reopens the Agent
+if it received an Always allow response, or if the runner took over a process
+whose earlier responses are unknown. This also applies to an individual message.
+If the Agent has no resume capability, the message waits with a reason and the
+current conversation remains available in Default. Reopening a stopped Agent
+requires its declared resume capability. Native permissions applied at launch
+still require a restart. The bundled UI generator derives the same mapping from
+the admitted Agent runtime declaration, and the existing permission description
+consumes that fact with the canonical current/requested/pending session-mode projection.
 
 Two further declarations stay data-only for the same reason as the rest: a Session opened by the
 out-of-process Session runner rebuilds its runtime from the attested manifest and never loads plugin

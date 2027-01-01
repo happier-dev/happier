@@ -1054,6 +1054,7 @@ export class AcpBackend implements CatalogAcpBackend {
     this.acpSessionId = null;
     this.sessionHolderAdoption = null;
     this.adoptingHeldAgent = false;
+    this.lastingPermissionSent = false;
     this.acceptsImageInput = false;
     this.agentInitializationMetadata = null;
     this.negotiatedAgentVersion = undefined;
@@ -1574,12 +1575,20 @@ export class AcpBackend implements CatalogAcpBackend {
       },
     });
     const answerElicitation = providerClientHandlers.createElicitation;
+    const permissionProcess = this.process;
     const clientHandlers: typeof providerClientHandlers = {
       ...providerClientHandlers,
       // A running prompt waiting on these answers cannot take a steer; hold steering until it moves on.
-      requestPermission: (request) => this.answerProviderInputRequest(
-        async () => await providerClientHandlers.requestPermission(request),
-      ),
+      requestPermission: (request) => this.answerProviderInputRequest(async () => {
+        const response = await providerClientHandlers.requestPermission(request);
+        const { outcome } = response;
+        if (!this.lastingPermissionSent && permissionProcess && this.process === permissionProcess
+          && !this.connection?.signal.aborted && outcome.outcome === 'selected'
+          && request.options.some(option => option.optionId === outcome.optionId && option.kind === 'allow_always')) {
+          this.lastingPermissionSent = true;
+        }
+        return response;
+      }),
       ...(answerElicitation
         ? { createElicitation: (request, context) => this.answerProviderInputRequest(async () => await answerElicitation(request, context)) }
         : {}),
@@ -2890,6 +2899,7 @@ export class AcpBackend implements CatalogAcpBackend {
   private waitingForResponse = false;
   /** This launch attached to an Agent a previous runner started. */
   private adoptingHeldAgent = false;
+  private lastingPermissionSent = false;
   private sessionHolderAdoption: SessionHolderAdoption | null = null;
   private providerTurns: AcpProviderTurns | null = null;
   private sessionCancellation: Promise<void> | null = null;
@@ -3167,6 +3177,10 @@ export class AcpBackend implements CatalogAcpBackend {
   /** This launch attached to an Agent a previous runner started, with that runner's start arguments. */
   hasAdoptedAgent(): boolean {
     return this.adoptingHeldAgent;
+  }
+
+  hasSentLastingPermission(): boolean {
+    return this.lastingPermissionSent;
   }
 
   /** After adopt: the Agent is still answering the previous runner's prompt (resumed as this backend's turn). */

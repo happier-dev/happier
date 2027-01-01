@@ -2042,9 +2042,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   };
   const modeDescriptor = getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(dependencies.agentId));
   const approvalLevelModeIds = readApprovalLevelModeIds(modeDescriptor, permissionMapping);
-  const usesHostPermissionIntent = !isRunInteraction && !permissionMapping && resolvedLaunch.kind === 'stdio'
-    && resolvedLaunch.permissionIndependentLaunch === true && !options.definition?.permissionModeArgv
-    && !options.definition?.workspaceAskModeId && !planModeEntry && !modeDescriptor?.planModeId;
+  const hostPermissions = !isRunInteraction && !permissionMapping && resolvedLaunch.kind === 'stdio'
+    && !options.definition?.permissionModeArgv && !options.definition?.workspaceAskModeId && !planModeEntry
+    && !modeDescriptor?.planModeId ? resolvedLaunch.permissionIndependentLaunch : undefined;
   const readAgentModeId = (configuration: AgentSessionConfigurationSnapshot | null): string | null => {
     if (isRunPermissionModeLocked(configuration)) return null;
     const modeId = resolveSessionAgentModeId(modeDescriptor, configuration?.mode.value, configuration?.permissionIntent.value);
@@ -2116,7 +2116,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     resolveTurnId: () => activeTurn?.turnId ?? null,
     resolveCausalPermissionAuthority: () => (activeTurn && readTurnPermissionContext(activeTurn).causalPermissionAuthority) ?? null,
     resolveFollowsSessionPolicy: followsSessionPolicy,
-    hostPermissionIntent: usesHostPermissionIntent,
+    hostPermissionIntent: hostPermissions !== undefined,
     preservesProviderApproval: () => {
       if (!permissionSessionModeIds) return false;
       const buildMode = resolveDelegatedBuildMode(currentConfiguration?.permissionIntent.value ?? null);
@@ -2998,13 +2998,21 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       return { status: 'rejected', diagnostic: diagnostic('acp_turn_already_active') };
     }
     if (permissionChanged && !applyOptions?.initial && !permissionMapping) {
-      return {
-        status: 'unsupported',
-        diagnostic: diagnostic(
-          'acp_permission_intent_update_requires_provider_restart',
-          'The ACP provider applies permission intent when its process is launched.',
-        ),
-      };
+      const mode = nextConfiguration.permissionIntent.value;
+      // A process that got a lasting choice no longer asks, so these modes need a new one.
+      const needsNewProcess = (mode === 'read-only' || mode === 'plan')
+        && (backend.hasSentLastingPermission() || backend.hasAdoptedAgent());
+      if (!hostPermissions || needsNewProcess) {
+        return {
+          status: 'unsupported',
+          diagnostic: hostPermissions?.canReopen === false
+            ? diagnostic('acp_default_mode_restore_unsupported', AGENT_STARTUP_FAILURE_PREVIEWS.acp_permission_intent_unsupported)
+            : diagnostic(
+              'acp_permission_intent_update_requires_provider_restart',
+              'The ACP provider applies permission intent when its process is launched.',
+            ),
+        };
+      }
     }
     if (!applyOptions?.initial && (
       (modeChanged && update.mode.value === null && !permissionMapping && !workflowDefaultMode && previousAgentModeId === null)
@@ -3119,7 +3127,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         }
       }
       if (modeChanged) changed.push('mode');
-      if (permissionChanged && permissionMapping) {
+      if (permissionChanged && (permissionMapping || !applyOptions?.initial)) {
         changed.push('permissionIntent');
         // A permission change applied in the running session is a policy boundary, as a restart was.
         if (!applyOptions?.initial) providerTurns?.rebaseOnLiveWork();

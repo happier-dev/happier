@@ -256,7 +256,7 @@ async function buildConfiguredAcpHostLaunch(
   const definition = normalizeConfiguredAcpDefinition({ backend, launch: { kind: 'ready', ...resolved }, launchEnv });
   const launch = await resolveAcpRuntimeLaunch({ definition, cwd: request.cwd, processEnv });
   return Object.freeze({
-    permissionIndependentLaunch: true as const,
+    permissionIndependentLaunch: Object.freeze({ canReopen: backend.capabilities.supportsLoadSession === true }),
     command: launch.command, args: Object.freeze([...launch.args]), env: Object.freeze({ ...launch.env }),
     unsetEnv: Object.freeze([]),
     timeouts: Object.freeze({}),

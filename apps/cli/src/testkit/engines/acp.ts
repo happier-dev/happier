@@ -132,6 +132,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       leaveCloseUnanswered(): void;
       /** Every conversation this Agent began, the ones without a message too. */
       readStartedConversations(): number;
+      openRequests: readonly string[];
       captureAcpPrompt(): CapturedAcpPrompt;
       fsCapabilities: Readonly<{ readTextFile?: boolean; writeTextFile?: boolean }>;
       supportsFormElicitation: boolean;
@@ -148,6 +149,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     const modeOptionSelections: string[] = [];
     const steers: string[] = [];
     const openMcpNames: string[][] = [];
+    const openRequests: string[] = [];
     const effortOption = wire.effortOption ?? 'effort';
     const promptText = (blocks: readonly { type: string; text?: string }[]) =>
       blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('');
@@ -326,6 +328,9 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
               pending?.resolve(result);
             }
             continue;
+          }
+          if (method === 'initialize' || method === 'session/new' || method === 'session/load' || method === 'session/resume') {
+            openRequests.push(method);
           }
           if (method === 'initialize') {
             fsCapabilities = params.clientCapabilities?.fs ?? {};
@@ -714,6 +719,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
           },
           leaveCloseUnanswered() { closeUnanswered = true; },
           readStartedConversations: () => conversations,
+          openRequests,
           holdNextLoad() {
             return new Promise<HeldLoad>(resolve => { heldLoad = resolve; });
           },
