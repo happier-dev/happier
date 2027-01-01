@@ -120,6 +120,51 @@ it('lets the person retry saving Disconnect after the native connection has clos
   } finally { save.resolve(); closePopup(); controller.disconnect(); }
 });
 
+it('shows when Chromium Reconnect could not save startup, then lets the person retry', async () => {
+  const mock = createMockChrome();
+  const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+  const controller = createExtensionController(mock.chrome);
+  await controller.init();
+  await mock.sendPopupMessage({ kind: 'popup_connect' });
+  mock.emitNativeMessage({ kind: 'bridge_ready' });
+  const closePopup = await mountPreferencePopup(mock);
+  const preference = 'happierStayConnected';
+  const save = mock.chrome.storage.local.set.getMockImplementation()!;
+  const restarted = createMockChrome();
+  restarted.chrome.storage.local.get.mockImplementation(mock.chrome.storage.local.get);
+  try {
+    expect(await mock.sendPopupMessage({ kind: 'popup_disconnect' })).toEqual({ ok: true });
+    mock.chrome.storage.local.set.mockImplementation(async (values) => {
+      if (values[preference] === true) throw new Error('Could not write browser storage.');
+      await save(values);
+    });
+    document.getElementById('connectBtn')!.click();
+    await vi.waitFor(() => expect(mock.chrome.runtime.connectNative).toHaveBeenCalledTimes(2));
+    mock.emitNativeMessage({ kind: 'bridge_ready' });
+
+    await createExtensionController(restarted.chrome).init();
+    expect(restarted.chrome.runtime.connectNative).not.toHaveBeenCalled();
+    await vi.waitFor(() => {
+      expect(document.getElementById('statusText')?.textContent).toBe('Connected');
+      const warning = document.getElementById('connectionSaveWarning');
+      expect(warning?.hidden).toBe(false);
+      expect(warning?.textContent).toContain('connect again');
+    });
+
+    mock.chrome.storage.local.set.mockImplementation(save);
+    document.getElementById('moreMenuBtn')!.click();
+    const reconnect = document.getElementById('refreshStatusBtn')!;
+    expect(reconnect.closest('[hidden]')).toBeNull();
+    expect(reconnect.textContent).toBe('Reconnect');
+    reconnect.click();
+    await vi.waitFor(() => expect(document.getElementById('connectionSaveWarning')?.hidden).toBe(true));
+    expect(mock.chrome.runtime.connectNative).toHaveBeenCalledTimes(2);
+    restarted.stopWorker();
+    await createExtensionController(restarted.chrome).init();
+    expect(restarted.chrome.runtime.connectNative).toHaveBeenCalledOnce();
+  } finally { closePopup(); controller.disconnect(); }
+});
+
 it.each([false, true])('uses the saved destination on the next popup only when the write succeeds (write rejected: %s)', async (writeRejected) => {
   const mock = createMockChrome();
   const tab = { id: 76, url: 'https://example.test', title: 'Page', groupId: -1, windowId: 1 };
@@ -610,7 +655,14 @@ it('shows why an empty console capture leaves the Session draft alone', async ()
 });
 
 describe('toolbar element capture handoff', () => {
-  it.each([
+  const cases: Array<{
+    injection: 'normal' | 'missing' | 'rejected';
+    browser?: 'chromium' | 'firefox';
+    ack: { ok: boolean; errorCode?: string; error?: string; details?: unknown };
+    repeat?: boolean;
+    activation?: 'Enter' | 'Space';
+    dom?: { length: number; character: string; truncated: boolean; id?: string; selectorPath?: string; legacy?: boolean };
+  }> = [
     { injection: 'normal', browser: 'chromium', ack: { ok: true }, repeat: true, activation: 'Enter' },
     ...[
       { length: 8000, character: 'a', truncated: false, id: 'release_button-1', selectorPath: 'read-only=button#release_button-1' },
@@ -618,7 +670,7 @@ describe('toolbar element capture handoff', () => {
       { length: 9017, character: 'a', truncated: true },
       { length: 6000, character: '界', truncated: true },
       { length: 8000, character: 'a', truncated: false, legacy: true },
-    ].map(dom => ({ injection: 'normal', browser: 'chromium', ack: { ok: true }, dom })),
+    ].map(dom => ({ injection: 'normal', browser: 'chromium', ack: { ok: true }, dom } as const)),
     { injection: 'normal', browser: 'firefox', ack: { ok: true }, activation: 'Space' },
     { injection: 'normal', ack: { ok: false, errorCode: 'capture_target_unavailable', error: 'Choose a running Session.' } },
     { injection: 'normal', ack: {
@@ -627,7 +679,8 @@ describe('toolbar element capture handoff', () => {
     } },
     { injection: 'missing', ack: { ok: false, errorCode: 'capture_page_unavailable', error: 'Happier cannot capture this page.' } },
     { injection: 'rejected', ack: { ok: false, errorCode: 'capture_page_unavailable', error: 'Happier cannot capture this page.' } },
-  ])('closes before picking and presents the actual outcome: $injection / $browser / $ack.ok / $dom / $activation', async ({ ack, injection, browser, dom, repeat, activation }) => {
+  ];
+  it.each(cases)('closes before picking and presents the actual outcome: $injection / $browser / $ack.ok / $dom / $activation', async ({ ack, injection, browser, dom, repeat, activation }) => {
     const mock = createMockChrome();
     const tab = { id: 25, url: 'https://example.test', title: 'Example', groupId: -1, windowId: 1 };
     mock.tabs.set(tab.id, tab);
@@ -787,18 +840,17 @@ describe('toolbar element capture handoff', () => {
         await vi.waitFor(() => expect(submissions()).toHaveLength(2));
         expect(submissions()[1]?.payload).toMatchObject({ tagName: 'button', text: 'Save changes' });
         const lastPick = mock.sendPopupMessage({ kind: 'popup_capture', mode: 'element' });
-        await vi.waitFor(() => expect(shadows).toHaveLength(3));
-        mock.emitNativeMessage({ kind: 'capture_ack', requestId: submissions()[1]!.requestId, ...ack });
-        await expect(nextPick).resolves.toMatchObject(ack);
-        const cancel = shadows[2]!.querySelector('button')!;
-        expect(cancel).not.toBeNull();
-        expect(cancel.closest('[hidden]')).toBeNull();
-        cancel.dispatchEvent(new pageWindow.MouseEvent('click', { bubbles: true, composed: true, cancelable: true }));
-        await expect(lastPick).resolves.toMatchObject({ cancelled: true });
+        await vi.waitFor(() => expect(mock.chrome.scripting.executeScript).toHaveBeenCalledTimes(3));
+        const refusal = { ok: false, errorCode: 'composer_attachment_limit',
+          error: 'Attachment limit reached (64). Remove one first.' };
+        mock.emitNativeMessage({ kind: 'capture_ack', requestId: submissions()[1]!.requestId, ...refusal });
+        await expect(nextPick).resolves.toMatchObject(refusal);
+        expect(shadows[1]?.host.isConnected).toBe(true);
+        expect(shadows[1]?.querySelector('[role="alert"]')?.textContent).toBe(refusal.error);
+        await expect(lastPick).resolves.toMatchObject({ ok: false, error: 'Sending to Happier…' });
         expect(submissions()).toHaveLength(2);
-        expect(cancel.isConnected).toBe(false);
         const followingPick = mock.sendPopupMessage({ kind: 'popup_capture', mode: 'element' });
-        await vi.waitFor(() => expect(shadows).toHaveLength(4));
+        await vi.waitFor(() => expect(shadows).toHaveLength(3));
         clickHoveredPageButton();
         await vi.waitFor(() => expect(submissions()).toHaveLength(3));
         mock.emitNativeMessage({ kind: 'capture_ack', requestId: submissions()[2]!.requestId, ...ack });

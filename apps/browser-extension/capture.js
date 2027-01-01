@@ -417,9 +417,12 @@ export function runActiveTabCapture(mode, requestId) {
   }
 
   function startElementPicker() {
+    const sendingMessage = 'Sending to Happier…';
+    if (globalThis.__happierCancelElementPick?.(true) === false) {
+      return { kind: 'element', pending: true, error: sendingMessage };
+    }
     return new Promise((resolve) => {
-      // Replace the previous picker or its feedback before intercepting page clicks.
-      globalThis.__happierCancelElementPick?.();
+      let awaitingResult = false;
       const host = document.createElement('div');
       host.setAttribute('data-happier-element-picker', '1');
       host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
@@ -488,6 +491,7 @@ export function runActiveTabCapture(mode, requestId) {
 
       function onResult(message) {
         if (message?.kind !== 'capture_result' || message.requestId !== requestId) return false;
+        awaitingResult = false;
         globalThis.chrome.runtime.onMessage.removeListener(onResult);
         const result = document.createElement('div');
         result.className = 'result';
@@ -504,7 +508,8 @@ export function runActiveTabCapture(mode, requestId) {
         return false;
       }
 
-      function cancel() {
+      function cancel(replacing = false) {
+        if (replacing && awaitingResult) return false;
         cleanup();
         resolve({ kind: 'element', cancelled: true });
       }
@@ -550,7 +555,8 @@ export function runActiveTabCapture(mode, requestId) {
         }
         if (requestId) {
           box.remove();
-          hint.textContent = 'Sending to Happier…';
+          awaitingResult = true;
+          hint.textContent = sendingMessage;
           hint.setAttribute('role', 'status');
         }
         const sensitiveValues = collectSensitiveFieldValues();

@@ -2,6 +2,7 @@ import { readBrowserTabGroupStatus } from './tabGroupStatus.js';
 
 const DESTINATION_STORAGE_KEY = 'happierDefaultCaptureDestination';
 const SAVE_FAILURE_MESSAGE = 'Could not save that.';
+const CONNECTION_SAVE_FAILURE_MESSAGE = 'Could not save this connection. After a browser restart, you will have to connect again.';
 function normalizeLabel(value, fallback = 'session') {
   if (typeof value === 'string' && value.trim()) {
     return value.trim();
@@ -288,6 +289,7 @@ async function initPopup() {
   const disconnectBtn = document.getElementById('disconnectBtn');
   const agentPointerBtn = document.getElementById('agentPointerBtn');
   const refreshStatusBtn = document.getElementById('refreshStatusBtn');
+  const connectionSaveWarning = document.getElementById('connectionSaveWarning');
 
   const connectSection = document.getElementById('connectSection');
   const groupsSection = document.getElementById('groupsSection');
@@ -420,7 +422,10 @@ async function initPopup() {
     agentPointerBtn.setAttribute('aria-checked', String(vm.agentPointerVisible));
     connectBtn.disabled = vm.connecting;
     connectBtn.textContent = vm.connecting ? 'Connecting…' : 'Connect';
-    refreshStatusBtn.textContent = vm.connected ? 'Refresh status' : 'Reconnect';
+    const connectionSaveFailed = status?.errorCode === 'connection_save_failed';
+    connectionSaveWarning.hidden = !connectionSaveFailed;
+    connectionSaveWarning.textContent = connectionSaveFailed ? CONNECTION_SAVE_FAILURE_MESSAGE : '';
+    refreshStatusBtn.textContent = vm.connected && !connectionSaveFailed ? 'Refresh status' : 'Reconnect';
 
     if (vm.mode === 'offline') {
       connectSection.hidden = false;
@@ -503,7 +508,10 @@ async function initPopup() {
   }
 
   async function refreshStatus() {
+    const previousStatus = uiState.lastStatus;
     const status = await chrome.runtime.sendMessage({ kind: 'popup_status' }).catch(() => null);
+    // A worker push may have delivered the current connection state while the read was in flight.
+    if (uiState.lastStatus !== previousStatus) return;
     render(status ?? { connected: false, supportsCdpAutomation: Boolean(chrome.debugger?.attach) });
   }
 
@@ -635,8 +643,8 @@ async function initPopup() {
 
   const connectOrRefresh = async () => {
     setMenuOpen(false);
-    if (!uiState.lastStatus?.connected) {
-      setFeedback('');
+    if (!uiState.lastStatus?.connected) setFeedback('');
+    if (!uiState.lastStatus?.connected || uiState.lastStatus.errorCode === 'connection_save_failed') {
       await chrome.runtime.sendMessage({ kind: 'popup_connect' }).catch(() => null);
     }
     await refreshStatus();

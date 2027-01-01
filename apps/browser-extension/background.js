@@ -511,6 +511,19 @@ export function createExtensionController(chromeApi) {
     }
   }
 
+  async function saveStartupConnection() {
+    const port = nativePort;
+    const saved = await rememberStayConnected(true);
+    if (nativePort === port && connected) {
+      const errorCode = saved ? undefined : 'connection_save_failed';
+      if (connectionErrorCode !== errorCode) {
+        connectionErrorCode = errorCode;
+        publishPopupStatus();
+      }
+    }
+    return saved;
+  }
+
   function disconnectNativePort(errorCode) {
     // A lost connection is usually a daemon restart: try once more, never in a loop.
     if (connected && errorCode && supportsCdpAutomation) {
@@ -1140,7 +1153,7 @@ export function createExtensionController(chromeApi) {
     if (message.kind === 'bridge_ready') {
       setConnectionStatus(true, undefined, typeof message.machineLabel === 'string' ? message.machineLabel : undefined);
       void chromeApi.alarms?.clear(RECONNECT_ALARM_NAME);
-      if (supportsCdpAutomation) void rememberStayConnected(true);
+      if (supportsCdpAutomation) await saveStartupConnection();
       return;
     }
     if (message.kind === 'bridge_error') {
@@ -1527,7 +1540,10 @@ export function createExtensionController(chromeApi) {
       }
 
       if (!payload || typeof payload !== 'object') return pageUnavailable;
-      if (payload && typeof payload === 'object' && payload.cancelled === true) {
+      if (captureMode === 'element' && payload.pending === true) {
+        return { ok: false, errorCode: 'capture_pending', error: payload.error };
+      }
+      if (payload.cancelled === true) {
         return { ok: false, cancelled: true };
       }
 
@@ -1571,7 +1587,7 @@ export function createExtensionController(chromeApi) {
     }
 
     const outcome = await captureAndSubmit();
-    if (captureMode === 'element') {
+    if (captureMode === 'element' && outcome.errorCode !== 'capture_pending') {
       try {
         await chromeApi.tabs.sendMessage(activeTab.id, { kind: 'capture_result', requestId, result: outcome });
       } catch {
@@ -2008,6 +2024,10 @@ export function createExtensionController(chromeApi) {
           return false;
         }
         if (msg.kind === 'popup_connect') {
+          if (connected && connectionErrorCode === 'connection_save_failed') {
+            void saveStartupConnection().then(ok => sendResponse({ ok }));
+            return true;
+          }
           if (stayConnected === false) void rememberStayConnected(null);
           sendResponse(connect());
           return false;
