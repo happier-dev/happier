@@ -341,6 +341,45 @@ describe('ConnectedServiceProfileDetailView', () => {
     expect(header?.props.subtitle).toBeUndefined();
   });
 
+  it.each([
+    {
+      serviceId: 'openai',
+      title: 'connectedServices.detail.prompts.apiKeyTitle',
+      body: 'connectedServices.detail.prompts.openAiApiKeyBody',
+      placeholder: 'connectedServices.detail.prompts.openAiApiKeyPlaceholder',
+    },
+    {
+      serviceId: 'openai-codex',
+      title: 'connectedServices.detail.actions.replaceToken',
+      body: undefined,
+      placeholder: undefined,
+    },
+  ])('prompts for the correct token when replacing a saved $serviceId credential', async ({
+    serviceId, title, body, placeholder,
+  }) => {
+    routeParams.serviceId = serviceId;
+    profileState.current = {
+      connectedServicesV2: [{
+        serviceId,
+        profiles: [{ profileId: 'work', status: 'connected', kind: 'token' }],
+        groups: [],
+      }],
+    };
+    modalSpies.prompt.mockResolvedValueOnce(null);
+
+    const { ConnectedServiceProfileDetailView } = await import('./ConnectedServiceProfileDetailView');
+    const { tree } = await renderScreen(<ConnectedServiceProfileDetailView />);
+    const actionHost = tree.root.findAll((node) => (node.type as unknown) === 'ItemRowActions')[0];
+    const actions = (actionHost?.props?.actions ?? []) as ReadonlyArray<{ id: string; onPress: () => void }>;
+    const replaceToken = actions.find((action) => action.id === 'replace-token');
+    expect(replaceToken).toBeDefined();
+
+    await act(async () => replaceToken?.onPress());
+
+    expect(modalSpies.prompt).toHaveBeenCalledWith(title, body, expect.objectContaining({ placeholder }));
+    expect(connectedServiceCredentialSpies.storeConnectedServiceCredentialForAccount).not.toHaveBeenCalled();
+  });
+
   it('offers reconnect for a healthy OAuth profile', async () => {
     const { ConnectedServiceProfileDetailView } = await import('./ConnectedServiceProfileDetailView');
     const screen = await renderScreen(<ConnectedServiceProfileDetailView />);

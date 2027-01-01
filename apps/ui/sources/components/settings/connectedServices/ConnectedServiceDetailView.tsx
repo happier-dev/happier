@@ -335,10 +335,7 @@ export const ConnectedServiceDetailView = React.memo(function ConnectedServiceDe
     if (!serviceId || !entry) return;
     const profileId = await promptProfileId();
     if (!profileId) return;
-    const tokenValue = await promptConnectedServiceTokenValue(entry.tokenKind ?? null, {
-      bodyKey: entry.tokenPromptBodyKey,
-      placeholderKey: entry.tokenPromptPlaceholderKey,
-    });
+    const tokenValue = await promptConnectedServiceTokenValue(entry.tokenCopy);
     if (!tokenValue) return;
     await storeTokenProfile(profileId, tokenValue);
   };
@@ -353,10 +350,7 @@ export const ConnectedServiceDetailView = React.memo(function ConnectedServiceDe
       );
       return;
     }
-    const tokenValue = await promptConnectedServiceTokenValue(entry.tokenKind ?? null, {
-      bodyKey: entry.tokenPromptBodyKey,
-      placeholderKey: entry.tokenPromptPlaceholderKey,
-    });
+    const tokenValue = await promptConnectedServiceTokenValue(entry.tokenCopy);
     if (!tokenValue) return;
     await storeTokenProfile(profileId, tokenValue);
   };
@@ -608,9 +602,7 @@ export const ConnectedServiceDetailView = React.memo(function ConnectedServiceDe
         oauthPasteSubtitle={getConnectedServiceOauthAdapter(serviceId)?.allowRawAuthorizationCode
           ? resolveConnectedServiceOauthPasteCopy(serviceId).connectWebDescription
           : undefined}
-        supportsToken={Boolean(entry.supportsToken)}
-        tokenKind={entry.tokenKind ?? null}
-        connectTokenSubtitleKey={entry.connectTokenSubtitleKey}
+        tokenCopy={entry.tokenCopy}
         tokenSetupUrl={entry.tokenSetupUrl ?? null}
         onAddOauthProfile={(method) => void handleAddOauthProfile(method)}
         onImportNativeLogin={handleImportNativeLogin}

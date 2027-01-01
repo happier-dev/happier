@@ -3,6 +3,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import type { ConnectedServiceTokenCopy } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { t } from '@/text';
 import { Icon } from '@/components/ui/icons/Icon';
 
@@ -11,9 +12,7 @@ export const ConnectedServiceDetailActionsGroup = React.memo(function ConnectedS
   oauthAddActionModes?: ReadonlyArray<'device' | 'paste' | 'browser'>;
   oauthAddActionTitle?: string;
   oauthPasteSubtitle?: string;
-  supportsToken: boolean;
-  tokenKind: 'access-token' | 'api-key' | 'setup-token' | null;
-  connectTokenSubtitleKey?: 'connectedServices.detail.connectOpenAiApiKeySubtitle';
+  tokenCopy?: ConnectedServiceTokenCopy;
   tokenSetupUrl?: string | null;
   onAddOauthProfile: (method: 'device' | 'paste' | 'browser' | null) => void;
   onImportNativeLogin?: () => void;
@@ -35,30 +34,16 @@ export const ConnectedServiceDetailActionsGroup = React.memo(function ConnectedS
         icon={<Icon name="download" size={20} color={theme.colors.accent.blue} />}
         onPress={props.onImportNativeLogin}
       /> : null}
-      {props.supportsToken ? (
+      {props.tokenCopy ? (
         <Item
           testID="connected-services-action:connect-token"
-          title={
-            props.tokenKind === 'setup-token'
-              ? t('connectedServices.detail.connectSetupTokenTitle')
-              : props.tokenKind === 'access-token'
-                ? t('connectedServices.detail.connectAccessTokenTitle')
-                : t('connectedServices.detail.connectApiKeyTitle')
-          }
-          subtitle={
-            props.connectTokenSubtitleKey
-              ? t(props.connectTokenSubtitleKey)
-              : props.tokenKind === 'setup-token'
-                ? t('connectedServices.detail.connectSetupTokenSubtitle')
-                : props.tokenKind === 'access-token'
-                  ? t('connectedServices.detail.connectAccessTokenSubtitle')
-                  : t('connectedServices.detail.connectApiKeySubtitle')
-          }
+          title={t(props.tokenCopy.actionTitleKey)}
+          subtitle={t(props.tokenCopy.actionSubtitleKey)}
           icon={<Icon name="key" size={20} color={theme.colors.accent.blue} />}
           onPress={props.onConnectToken}
         />
       ) : null}
-      {props.tokenKind === 'access-token' && tokenSetupUrl ? (
+      {tokenSetupUrl ? (
         <Item
           testID="connected-services-action:open-github-token-template"
           title={t('connectedServices.detail.openGithubTokenTemplateTitle')}
