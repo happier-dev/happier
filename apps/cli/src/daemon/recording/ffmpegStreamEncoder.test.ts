@@ -242,6 +242,51 @@ describe('recording encoder output ownership', () => {
     }
   });
 
+  it.each([
+    { title: 'the pipe is backpressured', blocked: true, at: [1_000, 1_090, 1_210],
+      expected: ['All invoices', 'All invoices', 'Saved filter: paid', 'Saved filter: paid'] },
+    { title: 'its slot already holds an earlier paint', blocked: false, at: [1_000, 1_110, 1_130],
+      expected: ['All invoices', 'Paid selected', 'Saved filter: paid', 'Saved filter: paid'] },
+  ])('holds the last paint of a page that stands still when $title', async ({ blocked, at, expected }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-encoder-last-paint-'));
+    const pictures: string[] = [];
+    let releaseFirstWrite: (() => void) | undefined;
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new Writable({
+        highWaterMark: blocked ? 1 : 1_024,
+        write(chunk, _encoding, callback) {
+          pictures.push(chunk.toString());
+          if (blocked && pictures.length === 1) releaseFirstWrite = callback;
+          else callback();
+        },
+        final(callback) { callback(); queueMicrotask(() => child.emit('close', 0, null)); },
+      }),
+      kill: () => true,
+    });
+    try {
+      const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
+        workingDirectory: directory, resolveFfmpegBinaryPath: async () => createProbeFixture(directory),
+        spawnFfmpeg: (_binary, args) => {
+          writeFileSync(args.at(-1)!, 'encoded recording');
+          queueMicrotask(() => child.emit('spawn'));
+          return child;
+        },
+      });
+      const encoder = await factory({ recording });
+      let frameCount = 0;
+      for (const [sequence, picture] of ['All invoices', 'Paid selected', 'Saved filter: paid'].entries()) {
+        if (encoder.appendFrame({ sequence, timestampMs: at[sequence]!, payloadKind: 'image_keyframe', payload: Buffer.from(picture) }) !== false) frameCount += 1;
+      }
+      const result = encoder.finish({ recording, frameCount, durationMs: 310 });
+      releaseFirstWrite?.();
+      await (await result).cleanup?.();
+      expect(pictures).toEqual(expected);
+    } finally {
+      child.emit('close', 0, null);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('waits for close after a spawn error before rejecting admission and deleting partial output', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-encoder-spawn-retirement-'));
     const child = Object.assign(new EventEmitter(), {

@@ -249,13 +249,18 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
       if (this.avccInput) return this.avccInput.appendFrame(input);
       // JPEG has no timestamps. Sample its fixed-rate slots on the capture clock,
       // keeping the last picture across gaps. Retain only the held and pending pictures.
-      if (this.child.stdin.writableNeedDrain) return false;
+      // A page sends nothing more once it stands still, so its newest picture is never dropped.
       this.flushPendingFrame();
-      if (this.pendingFrame || this.child.stdin.writableNeedDrain) return false;
       const index = Math.max(0, Math.floor((input.timestampMs - this.startedAtMs) * this.fps / 1_000));
-      if (index < this.writtenFrames) return false;
+      if (index < this.writtenFrames) {
+        // This slot already has an earlier picture. The next slots hold the newer one.
+        this.lastFrame = input.payload;
+        return false;
+      }
+      const replaces = this.pendingFrame !== null;
       this.pendingFrame = { index, payload: input.payload };
       this.flushPendingFrame();
+      if (replaces) return false;
     } catch (error) {
       const failure = this.fail(error);
       this.stopChild();

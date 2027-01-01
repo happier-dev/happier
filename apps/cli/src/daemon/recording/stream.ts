@@ -29,7 +29,7 @@ export type BrowserRecordingStreamFrameEncoderOutput = Readonly<{
 }>;
 
 export type BrowserRecordingStreamFrameEncoder = Readonly<{
-  /** false means this input did not contribute a video frame. */
+  /** false means this input added no video frame of its own; the next frames may still show it. */
   appendFrame(input: BrowserRecordingStreamFrameEncoderFrame): false | void;
   finish(input: Readonly<{
     recording: RecordingSession;
