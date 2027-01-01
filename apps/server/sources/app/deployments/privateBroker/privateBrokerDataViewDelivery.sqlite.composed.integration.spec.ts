@@ -77,7 +77,7 @@ import { claimNextCloudAutomationRun, readHostedDataViewDeliveryForClaim, startC
 import { acquireAccountEncryptionTransitionFenceInTx, applyAccountEncryptionTransitionInTx } from '@/app/encryption/accountEncryptionTransition';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { AutomationSourceSelectorIdV1Schema, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol';
-import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
+import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1, startHomeViewCheckResponsePathV1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { ASSIGNMENT_FIX_STARTER_KEY_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { createAutomationTrigger } from '@/app/automations/automationCrudService';
@@ -2219,7 +2219,7 @@ it.each([
                             'details.alertAvailability.observation.unavailableSince', firstRefusal,
                         );
                     }
-                    expect(retainedJobs.get(approval.ref.permissionId)).not.toHaveProperty('result.investigationPeriod');
+                    expect(retainedJobs.get(approval.ref.permissionId)).not.toHaveProperty('result.investigation.at');
                     if (lapseInvestigation) expect(await investigationPeriods(lapseInvestigation)).toEqual([]);
                     expect(await readSettledReading(analyticsTrigger, run.id)).toMatchObject({ at: due, outcome: 'failed' });
                 }
@@ -2242,7 +2242,7 @@ it.each([
                 expect(await inbox()).toHaveLength(priorNotices.length + lapse.length + 1);
                 if (lapseInvestigation) {
                     const crossingPeriod = relapseBucket + hourMs;
-                    expect(retainedJobs.get(approval.ref.permissionId)).toHaveProperty('result.investigationPeriod', crossingPeriod);
+                    expect(retainedJobs.get(approval.ref.permissionId)).toHaveProperty('result.investigation.at', crossingPeriod);
                     expect(await investigationPeriods(lapseInvestigation)).toEqual([crossingPeriod]);
                 }
                 return;
@@ -2972,7 +2972,10 @@ it.each([
                     reading: expect.anything(),
                     decision, observation: { signal, consecutiveFailures, lastObservedPeriodTo: due, lastDeliveredAt: decision === 'deliver' ? null : privateDeliveredAt,
                         conditionFingerprint: expect.any(String) },
-                    ...(decision === 'deliver' ? { crossings: [due], investigationPeriod: due } : {}),
+                    ...(decision === 'deliver' ? { crossings: [due],
+                        ...(encryptionMode === 'plain' ? { investigation: { at: due, evidence: { t: 'plain', v: {
+                            period: { from: due - hour, to: due }, value: 2, limit: 10, chart: metricCurve,
+                        } } } } : {}) } : {}),
                     ...(decision === 'deliver' && encryptionMode === 'plain'
                         ? { facts: [{ value: 2, limit: 10, direction: 'below', periodStart: due - hour, periodEnd: due }] }
                         : {}),
@@ -3092,6 +3095,9 @@ it.each([
                 automationId: privateAutomationId, triggerId: privateTriggerId,
                 viewId: armedPrivate.viewArtifactId, viewRevision: privateOperand.view.revision,
             }) : undefined;
+            if (investigationId) await db.automationAssignment.updateMany({
+                where: { automationId: investigationId }, data: { enabled: false },
+            });
             await runDue(privateAutomationId, resumedAt, 'succeeded');
             expect(retainedJobs.get(resumed.permission.ref.permissionId)).toMatchObject({ ok: true, result: { decision: 'deliver',
                 reading: expect.anything(),
@@ -3106,7 +3112,7 @@ it.each([
                     expect.objectContaining({ value: 2, periodEnd: catchUpPeriods[0] }),
                     expect.objectContaining({ value: 2, periodEnd: catchUpPeriods[1] }),
                 ]));
-                expect(await investigationPeriods(investigationId)).toEqual([resumedAt]);
+                expect(await investigationPeriods(investigationId)).toEqual([]);
             } else {
                 const privateCatchUp = retainedJobs.get(resumed.permission.ref.permissionId);
                 expect(privateCatchUp).not.toHaveProperty('result.metricCurve');
@@ -3162,36 +3168,7 @@ it.each([
                 expect(catchUp).toHaveProperty('result.facts', expect.not.arrayContaining([
                     expect.objectContaining({ periodEnd: recoveredAt }),
                 ]));
-                expect(await investigationPeriods(investigationId)).toEqual([resumedAt]);
-                if (!investigationId || !firstBadInvestigationId) throw new Error('Expected two linked checks');
-                const admitted = await db.automationRun.findFirstOrThrow({
-                    where: { automationId: investigationId, causeOccurredAt: new Date(resumedAt) },
-                    select: { id: true, occurrenceKey: true },
-                });
-                const companionTrigger = await db.automationTrigger.findFirstOrThrow({
-                    where: { automationId: investigationId, kind: 'pluginEvent' },
-                });
-                const source = HomeViewCheckLocatorV1Schema.parse({ automationId: privateAutomationId, triggerId: privateTriggerId,
-                    viewId: armedPrivate.viewArtifactId, viewRevision: privateOperand.view.revision });
-                const keyAt = (at: number) => buildHomeViewCheckReachedOccurrenceV1({
-                    source, at, triggerId: companionTrigger.id, sourceSelectorId: companionTrigger.sourceSelectorId ?? '',
-                }).occurrenceKey;
-                const occurrenceKey = keyAt(resumedAt);
-                expect(admitted.occurrenceKey).toBe(occurrenceKey);
-                const listOccurrence = async (automationId: string, occurrenceKey: string, deviceToken: string) => {
-                    const response = await api.inject({
-                        method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
-                        headers: { authorization: `Bearer ${deviceToken}` },
-                        payload: { operation: 'list', request: { automationId, occurrenceKey, projection: 'membership', limit: 1 }, pageByteLimit: 16000 },
-                    });
-                    expect(response.statusCode, response.body).toBe(200);
-                    return response.json().runs;
-                };
-                expect(await listOccurrence(investigationId, keyAt(resumedAt - 2 * hour), token)).toEqual([]);
-                expect(await listOccurrence(investigationId, occurrenceKey, token)).toMatchObject([{ id: admitted.id }]);
-                const secondDevice = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
-                expect(await listOccurrence(investigationId, occurrenceKey, secondDevice)).toMatchObject([{ id: admitted.id }]);
-                expect(await listOccurrence(firstBadInvestigationId, occurrenceKey, token)).toEqual([]);
+                expect(await investigationPeriods(investigationId)).toEqual([]);
             } else {
                 expect(catchUp).not.toHaveProperty('result.facts');
                 expect(catchUp).not.toHaveProperty('result.metricCurve');
@@ -3209,6 +3186,56 @@ it.each([
             expect(BrokerDataViewDeliveryResultV1Schema.parse((changedResult as { result: unknown }).result)
                 .observation?.conditionFingerprint).not.toBe(prior?.conditionFingerprint);
             expect(telegramCalls).toBe(priorSends);
+
+            if (encryptionMode === 'plain') {
+                if (!investigationId || !firstBadInvestigationId) throw new Error('Expected two linked checks');
+                const companionTrigger = await db.automationTrigger.findFirstOrThrow({
+                    where: { automationId: investigationId, kind: 'pluginEvent' },
+                });
+                const source = HomeViewCheckLocatorV1Schema.parse({ automationId: privateAutomationId, triggerId: privateTriggerId,
+                    viewId: armedPrivate.viewArtifactId, viewRevision: privateOperand.view.revision });
+                const keyAt = (at: number) => buildHomeViewCheckReachedOccurrenceV1({
+                    source, at, triggerId: companionTrigger.id, sourceSelectorId: companionTrigger.sourceSelectorId ?? '',
+                }).occurrenceKey;
+                const occurrenceKey = keyAt(resumedAt);
+                await db.automationAssignment.updateMany({ where: { automationId: investigationId }, data: { enabled: true } });
+                const readCount = postgresBoundary.calls;
+                const startResponse = () => api.inject({ method: 'POST',
+                    url: startHomeViewCheckResponsePathV1({ automationId: investigationId, triggerId: companionTrigger.id }),
+                    headers: { authorization: `Bearer ${token}` },
+                    payload: { at: resumedAt, occurrenceKey },
+                });
+                const response = await startResponse();
+                expect(response.statusCode, response.body).toBe(200);
+                const admitted = await db.automationRun.findFirstOrThrow({
+                    where: { automationId: investigationId, causeOccurredAt: new Date(resumedAt) },
+                    select: { id: true, occurrenceKey: true, triggerEvidenceEnvelope: true },
+                });
+                expect(JSON.parse(admitted.triggerEvidenceEnvelope!)).toMatchObject({ t: 'plain', v: {
+                    homeViewCheck: { at: resumedAt, evidence: { t: 'plain', v: {
+                        period: { from: resumedAt - hour, to: resumedAt }, value: 2, limit: 10,
+                        chart: { points: expect.arrayContaining([{ periodStart: resumedAt - hour, periodEnd: resumedAt, value: 2 }]) },
+                    } } },
+                } });
+                expect(response.json()).toEqual({ kind: 'run', runId: admitted.id });
+                expect((await startResponse()).json()).toEqual(response.json());
+                expect(postgresBoundary.calls).toBe(readCount);
+                expect(admitted.occurrenceKey).toBe(occurrenceKey);
+                const listOccurrence = async (automationId: string, occurrenceKey: string, deviceToken: string) => {
+                    const response = await api.inject({
+                        method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                        headers: { authorization: `Bearer ${deviceToken}` },
+                        payload: { operation: 'list', request: { automationId, occurrenceKey, projection: 'membership', limit: 1 }, pageByteLimit: 16000 },
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json().runs;
+                };
+                expect(await listOccurrence(investigationId, keyAt(resumedAt - 2 * hour), token)).toEqual([]);
+                expect(await listOccurrence(investigationId, occurrenceKey, token)).toMatchObject([{ id: admitted.id }]);
+                const secondDevice = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                expect(await listOccurrence(investigationId, occurrenceKey, secondDevice)).toMatchObject([{ id: admitted.id }]);
+                expect(await listOccurrence(firstBadInvestigationId, occurrenceKey, token)).toEqual([]);
+            }
 
             const failedDue = changedAt + privateSchedule.everyMs;
             failDatabaseLook = true;

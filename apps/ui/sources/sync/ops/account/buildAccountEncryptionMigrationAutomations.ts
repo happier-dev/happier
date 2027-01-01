@@ -14,7 +14,8 @@ import { createAccountScopedBlobHistoryReader, createAccountScopedCryptoMaterial
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { openAutomationTemplateStoredV1, openAutomationTemplateStoredForMigrationV1,
     readAutomationTemplateStoredEnvelopeV1, readAutomationTemplateStoredPayloadV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
-import { parseAutomationRunExecutionRecipeV1, parseAutomationStoredDefinitionExecutionRecipeV1, readPublicHomeMonitorEvidenceV1, readPublicHomeMonitorOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { HomeViewCheckReachedEvidenceV1Schema, openHomeViewCheckInvestigationV1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
+import { parseAutomationRunExecutionRecipeV1, parseAutomationStoredDefinitionExecutionRecipeV1, readPublicHomeMonitorEvidenceV1, readPublicHomeMonitorOccurrenceEvidenceV1, readHomeViewCheckRunEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { AutomationRunExecutionInputV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationTriggerDefinitionStoredPayloadV1Schema } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2';
@@ -486,7 +487,23 @@ export function createAccountEncryptionMigrationAutomationConverter(params: Auto
         let occurrenceEvidenceEqualityTag: AutomationOccurrenceEvidenceEqualityTagV1 | null = null;
         if (triggerEvidenceEnvelope !== null) {
             const envelope = parseStoredEnvelope(triggerEvidenceEnvelope);
-            if (!readPublicHomeMonitorOccurrenceEvidenceV1(envelope)) {
+            const check = readHomeViewCheckRunEvidenceV1(envelope);
+            if (check?.homeViewCheck) {
+                const locator = HomeViewCheckReachedEvidenceV1Schema.parse(check.payload);
+                const homeId = params.targetRecipientHomeId;
+                if (!homeId) return onUnreadableRun();
+                const scope = { ...locator, homeId };
+                const crossing = params.fromMode === 'plain' && check.homeViewCheck.evidence.t === 'plain'
+                    ? check.homeViewCheck.evidence.v : params.fromMode === 'e2ee'
+                        ? await openHomeViewCheckInvestigationV1(check.homeViewCheck, scope,
+                            (kind, c) => openEnvelope({ t: 'encrypted', c }, kind, onUnreadableRun))
+                        : null;
+                if (!crossing) return onUnreadableRun();
+                const converted = parseStoredEnvelope(seal({ scope: locator, crossing }, 'automation_trigger_evidence'));
+                const evidence = converted.t === 'encrypted' ? { ...converted, key: { kind: 'account' } }
+                    : { t: 'plain', v: crossing };
+                triggerEvidenceEnvelope = JSON.stringify({ t: 'plain', v: { ...check, homeViewCheck: { at: locator.at, evidence } } });
+            } else if (!readPublicHomeMonitorOccurrenceEvidenceV1(envelope)) {
                 const payload = await openEnvelope(envelope, 'automation_trigger_evidence', onUnreadableRun);
                 if (target) {
                     if (!row.automationId || !row.occurrenceKey) throw new Error('automation_occurrence_binding_unavailable');

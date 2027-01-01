@@ -14,8 +14,9 @@ import {
     BROKER_DATA_VIEW_RUN_ANSWER_KIND_V1, BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1, BrokerDataViewDeliveryOperandV1Schema, createBrokerDataViewDeliveryOperandContextV1, projectBrokerDataViewReadingV1,
     type BrokerDataViewDeliveryOperandV1, type BrokerDataViewDeliveryResultV1, type BrokerDataViewPrivateAlertResultV1,
 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
+import { sealHomeViewCheckInvestigationV1, type BrokerHomeViewCheckInvestigationV1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { buildWorkflowMetricNoticeCurveV1, foldWorkflowMetricAlertObservations, formatWorkflowMetricAlertPeriodLabel, observeWorkflowMetricAvailability, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { buildWorkflowMetricNoticeCurveV1, foldWorkflowMetricAlertObservations, formatWorkflowMetricAlertPeriodLabel, observeWorkflowMetricAvailability, readWorkflowMetricAlertSeries, retainWorkflowMetricCrossingV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -301,11 +302,24 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             ? buildWorkflowMetricNoticeCurveV1(series.data.periods, noticeCurvePeriodTo,
                 condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } : undefined)
             : undefined;
-        const investigationPeriod = decision.investigation.crossing?.period.to;
+        const selected = decision.investigation.crossing;
+        const crossing = selected && retainWorkflowMetricCrossingV1(selected, series.data.periods,
+            condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } : undefined);
+        let investigation: BrokerHomeViewCheckInvestigationV1 | undefined;
+        if (crossing && includeHomeFacts) {
+            investigation = { at: crossing.period.to, evidence: { t: 'plain', v: crossing } };
+        } else if (crossing && operand.answerKey) {
+            const key = decodeBase64(operand.answerKey, 'base64url');
+            try {
+                investigation = sealHomeViewCheckInvestigationV1(crossing, input.permissionId, operand.view.revision, key, randomBytes);
+            } finally {
+                key.fill(0);
+            }
+        }
         const result: BrokerDataViewPrivateAlertResultV1 = {
             decision: kind, observation: availability?.state ?? state, ...reading, ...missingUpdates, ...cleanup,
             ...(crossings.length > 0 ? { crossings } : {}),
-            ...(investigationPeriod === undefined ? {} : { investigationPeriod }),
+            ...(investigation === undefined ? {} : { investigation }),
             ...(facts && includeHomeFacts ? { facts } : {}), ...(metricCurve ? { metricCurve } : {}) };
         if (telegram && delivers) {
             if (signal.aborted) return { ...brokerUnavailable(), details: { ...cleanup, ...reading } };

@@ -7,7 +7,7 @@ import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 }
 import { PluginJsonValueV2Schema } from '../plugins/contributions/publicTypes.js';
 
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { isHomeViewCheckReachedEventV1, isPublicHomeViewCheckReachedEvidenceV1 } from '../dataViews/homeViewCheckV1.js';
+import { HomeViewCheckInvestigationV1Schema, isHomeViewCheckReachedEventV1, isPublicHomeViewCheckReachedEvidenceV1 } from '../dataViews/homeViewCheckV1.js';
 import { isJsonObject } from '../json/strictJsonValue.js';
 import { HOME_MONITOR_EVENT_REFS_V1, HomeMonitorTransitionPayloadV1Schema, isHomeMonitorTransitionEventV1 } from '../deployments/healthCheckV1.js';
 import {
@@ -118,6 +118,7 @@ export const AutomationRunPluginEventTriggerEvidenceV1Schema =
   lazyZodSchema(() => z.strictObject({
     ...AutomationPluginEventOccurrenceEvidenceV1Schema.shape,
     subjectContexts: z.optional(z.array(AutomationSubjectContextV1Schema)),
+    homeViewCheck: z.optional(HomeViewCheckInvestigationV1Schema),
     sourceInstanceId: AutomationEventSourceInstanceIdV1Schema,
     sourceContractVersion: AutomationEventPositiveSafeIntegerV1Schema,
     observationReceivedAt: z.number().check(z.int(), z.nonnegative(), z.int()),
@@ -125,8 +126,9 @@ export const AutomationRunPluginEventTriggerEvidenceV1Schema =
       version: z.nullable(z.literal(1)),
       result: z.literal('matched'),
     }),
-  }).check(z.refine((evidence) => !isHomeViewCheckReachedEventV1(evidence.eventRef)
-    || isPublicHomeViewCheckReachedEvidenceV1(evidence))));
+  }).check(z.refine((evidence) => isHomeViewCheckReachedEventV1(evidence.eventRef)
+    ? isPublicHomeViewCheckReachedEvidenceV1(evidence) && (evidence.homeViewCheck === undefined || evidence.homeViewCheck.at === evidence.occurredAt)
+    : evidence.homeViewCheck === undefined)));
 export type AutomationRunPluginEventTriggerEvidenceV1 = z.infer<
   typeof AutomationRunPluginEventTriggerEvidenceV1Schema
 >;
@@ -759,7 +761,8 @@ export function readPublicHomeMonitorEvidenceV1(envelope: AutomationRunExecution
   if (envelope?.t !== 'plain') return null;
   const parsed = AutomationRunPluginEventTriggerEvidenceV1Schema.safeParse(envelope.v);
   // Subject contexts can hold any text and the Home never writes them, so they are not its public status.
-  return parsed.success && parsed.data.subjectContexts === undefined && isPublicHomeWorkflowEvidence(parsed.data) ? parsed.data : null;
+  return parsed.success && parsed.data.subjectContexts === undefined
+    && parsed.data.homeViewCheck?.evidence.t !== 'plain' && isPublicHomeWorkflowEvidence(parsed.data) ? parsed.data : null;
 }
 
 /** Bounded Home-authored evidence retained without the recipe's execution fields. */
@@ -767,8 +770,20 @@ export function readPublicHomeMonitorOccurrenceEvidenceV1(
   envelope: Readonly<{ t: 'plain'; v?: unknown }> | Readonly<{ t: 'encrypted' }>,
 ): AutomationPluginEventOccurrenceEvidenceV1 | null {
   if (envelope.t !== 'plain') return null;
-  const parsed = AutomationPluginEventOccurrenceEvidenceV1Schema.safeParse(envelope.v);
+  const retained = readHomeViewCheckRunEvidenceV1(envelope);
+  const parsed = retained
+    ? AutomationPluginEventOccurrenceEvidenceV1Schema.safeParse(AutomationOccurrenceEvidenceV1ReadSchema.parse(retained))
+    : AutomationPluginEventOccurrenceEvidenceV1Schema.safeParse(envelope.v);
   return parsed.success && isPublicHomeWorkflowEvidence(parsed.data) ? parsed.data : null;
+}
+
+/** The private crossing shares the occurrence's storage, while routing reads only its identity. */
+export function readHomeViewCheckRunEvidenceV1(
+  envelope: Readonly<{ t: 'plain'; v?: unknown }> | Readonly<{ t: 'encrypted' }>,
+): AutomationRunPluginEventTriggerEvidenceV1 | null {
+  if (envelope.t !== 'plain') return null;
+  const parsed = AutomationRunPluginEventTriggerEvidenceV1Schema.safeParse(envelope.v);
+  return parsed.success && parsed.data.subjectContexts === undefined && parsed.data.homeViewCheck ? parsed.data : null;
 }
 
 function isPublicHomeWorkflowEvidence(evidence: AutomationPluginEventOccurrenceEvidenceV1): boolean {

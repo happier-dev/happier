@@ -2,6 +2,7 @@ import {
     HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
     isHomeViewCheckReachedEventV1, type HomeViewCheckLocatorV1,
     type StartHomeViewCheckResponseInputV1, type StartHomeViewCheckResponseResultV1,
+    HomeViewCheckInvestigationV1Schema, type HomeViewCheckInvestigationV1,
 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { homeViewCheckSubjectKey, homeViewCheckSubjectKind, readStoredHomeViewCheckTrigger } from './homeViewCheckTrigger';
 import type { BrokerEventWorkflowTriggerV1, BrokerRentalEventProofV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
@@ -290,10 +291,13 @@ export function readHomeViewCheckTriggerCandidatesInTx(tx: Tx, accountId: string
 export async function admitHomeViewCheckCrossingInTx(params: {
     tx: Tx; accountId: string; accountFence: ReadyAccountEncryptionTransitionFence;
     source: HomeViewCheckLocatorV1; now: Date;
-    at: number;
+    investigation: HomeViewCheckInvestigationV1;
     response?: AutomationTriggerReferenceV1 & Pick<StartHomeViewCheckResponseInputV1, 'occurrenceKey'>;
 }) {
-    const { tx, accountId, accountFence, source, now, at, response } = params;
+    const { tx, accountId, accountFence, source, now, investigation, response } = params;
+    const { at } = investigation;
+    const mode = accountFence.account.currentness.encryptionMode;
+    if (investigation.evidence.t !== (mode === 'plain' ? 'plain' : 'encrypted')) return;
     const eventRef = HOME_VIEW_CHECK_REACHED_EVENT_REF_V1;
     const candidates = await readHomeViewCheckTriggerCandidatesInTx(tx, accountId, source);
     if (!candidates.length) return;
@@ -308,16 +312,16 @@ export async function admitHomeViewCheckCrossingInTx(params: {
         const { evidence, occurrenceKey } = buildHomeViewCheckReachedOccurrenceV1({
             source, at, triggerId, sourceSelectorId: trigger.sourceSelectorId ?? '',
         });
+        const retained = encodeExecutionTriggerEvidence({
+            ...evidence, homeViewCheck: investigation, sourceInstanceId: source.triggerId, sourceContractVersion: 1,
+            observationReceivedAt: now.getTime(), filter: { version: null, result: 'matched' },
+        });
         return { trigger, occurrenceKey, admission: {
             automationId: trigger.automationId, now,
             queuedRunDisposition: resolveWorkflowOverlapAdmissionV1({
                 triggerKind: 'pluginEvent', distinctOccurrence: true, activeRuns: [],
             }).queuedRunDisposition,
-            triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(evidence),
-            executionTriggerEvidenceEnvelope: encodeExecutionTriggerEvidence({
-                ...evidence, sourceInstanceId: source.triggerId, sourceContractVersion: 1,
-                observationReceivedAt: now.getTime(), filter: { version: null, result: 'matched' },
-            }),
+            triggerEvidenceEnvelope: retained,
             cause: { kind: 'trigger' as const, triggerId, triggerRevision: trigger.revision,
                 triggerKind: 'pluginEvent' as const, occurrenceKey, occurredAt: at,
                 evidence: { eventRef, sourceSelectorId: evidence.sourceSelectorId } },
@@ -331,7 +335,10 @@ export async function admitHomeViewCheckCrossingInTx(params: {
     const entries: AutomationTriggerDispositionWrite[] = [];
     for (const [index, result] of results.entries()) {
         const { trigger, occurrenceKey } = starts[index]!;
-        if (result) collectTriggerRunDisposition(entries, trigger, result, { key: occurrenceKey });
+        if (result) collectTriggerRunDisposition(entries, trigger, result, {
+            key: occurrenceKey,
+            homeViewCheckInvestigation: investigation,
+        });
     }
     await appendAutomationTriggerDispositionsInTx(tx, { accountId, observedAt: now, entries });
     return results[0];
@@ -358,14 +365,18 @@ export async function startHomeViewCheckResponse(params: Readonly<{
         const refused = await tx.automationTriggerDisposition.findFirst({
             where: { id: eventOccurrenceDispositionId({ triggerId, occurrenceKey }, 'noEnabledAssignment'),
                 automationId, triggerId, runId: null, reasonCode: 'noEnabledAssignment' },
-            select: { id: true },
+            select: { missedIssueEvidenceEnvelope: true },
         });
         const stored = readStoredHomeViewCheckTrigger(trigger.definitionEnvelope);
-        if (!refused || !stored) return null;
+        if (!stored || !refused?.missedIssueEvidenceEnvelope) return null;
+        let raw: unknown;
+        try { raw = JSON.parse(refused.missedIssueEvidenceEnvelope); } catch { return null; }
+        const investigation = HomeViewCheckInvestigationV1Schema.safeParse(raw);
+        if (!investigation.success || investigation.data.at !== at) return null;
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'exclusive');
         if (accountFence.status !== 'ready') return { kind: 'unavailable' };
         const result = await admitHomeViewCheckCrossingInTx({
-            tx, accountId, accountFence, source: stored.homeViewCheck, now: new Date(), at,
+            tx, accountId, accountFence, source: stored.homeViewCheck, now: new Date(), investigation: investigation.data,
             response: { automationId, triggerId, occurrenceKey },
         });
         if (!result) return null;
@@ -836,6 +847,7 @@ function collectTriggerRunDisposition(
         key: string;
         missWithoutComputer?: boolean;
         readMissedIssueEvidenceEnvelope?: () => string | undefined;
+        homeViewCheckInvestigation?: HomeViewCheckInvestigationV1;
     }>,
 ): void {
     if (result.kind === "rejoined") return;
@@ -850,7 +862,8 @@ function collectTriggerRunDisposition(
             missed ? undefined : reasonCode,
         );
         collectTriggerDisposition(entries, trigger, decision, {
-            reasonCode, id, missedIssueEvidenceEnvelope: missed ? occurrence.readMissedIssueEvidenceEnvelope?.() : undefined,
+            reasonCode, id, missedIssueEvidenceEnvelope: reasonCode === "noEnabledAssignment" && occurrence.homeViewCheckInvestigation
+                ? JSON.stringify(occurrence.homeViewCheckInvestigation) : missed ? occurrence.readMissedIssueEvidenceEnvelope?.() : undefined,
         });
     } else {
         collectTriggerDisposition(entries, trigger, occurrenceResult(result.kind, result.run));

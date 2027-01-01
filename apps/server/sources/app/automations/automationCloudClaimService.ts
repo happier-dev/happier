@@ -46,6 +46,7 @@ import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker
 import { hostedAlertObservationEvent, hostedAlertReadingEvent } from '@/app/dataViews/hostedDataViewAlertRunEvents';
 import { projectBrokerDataViewReadingV1, type BrokerDataViewSealedReadingV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import type { HomeViewCheckInvestigationV1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { WorkflowCheckReadingV1Schema, type WorkflowCheckReadingV1, type WorkflowCheckToldNoticeV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { readHostedDataViewDeliveryBindingInTx } from '@/app/dataViews/hostedDataViewPublication';
 import { readCurrentHostedChannelsArmInTx, readCurrentPlainHostedDataViewDeliveryInTx, readPlainHostedDataViewDeliverySubject } from './automationArmingGrant';
@@ -766,6 +767,7 @@ export async function readHostedDataViewDeliveryForClaim(input: Readonly<{ claim
             if (!pin.input) return brokerDeliveryRearmRequired;
             const prior = await readPreviousHostedDataViewAlertObservation(tx, claim, pin.permission);
             return { kind: 'broker' as const, pin: { ...pin, input: pin.input },
+                brokerDeliveryReview: observation.brokerDeliveryReview,
                 previousObservation: prior?.observation ?? null, inboxOwed: prior?.inboxOwed ?? [],
                 plainName: fence.account.currentness.encryptionMode === 'plain' ? run.automation.name : undefined };
         }
@@ -916,7 +918,7 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
     projection?: Readonly<{ ciphertext: Uint8Array; rowCount: number }>;
     reading?: WorkflowCheckReadingV1;
     sealedReading?: BrokerDataViewSealedReadingV1;
-    investigationPeriod?: number;
+    investigation?: HomeViewCheckInvestigationV1;
     dataViewInboxOwed?: readonly HostedDataViewInboxNotice[];
     dataViewInboxOwedPermission?: BrokerPermissionRefV1;
     dataViewInboxTold?: ReadonlyMap<string, true | WorkflowCheckToldNoticeV1>;
@@ -946,9 +948,9 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
         } else if (isVersionClose && params.outcome.kind === 'succeeded') return false;
         const preparedVersionClose = await params.deploymentVersionClose?.prepare(tx);
         const check = run.cloudJobKind === 'data_view_run' && params.outcome.kind !== 'retry'
-            && params.outcome.alertObservation && params.investigationPeriod !== undefined && run.automationId && run.triggerId && run.causeTriggerRevision !== null
+            && params.outcome.alertObservation && params.investigation !== undefined && run.automationId && run.triggerId && run.causeTriggerRevision !== null
             ? { automationId: run.automationId, triggerId: AutomationTriggerIdSchema.parse(run.triggerId), triggerRevision: run.causeTriggerRevision,
-                investigationPeriod: params.investigationPeriod }
+                investigation: params.investigation }
             : null;
         const crossingCandidates = check ? await readHomeViewCheckTriggerCandidatesInTx(tx, run.accountId, check) : [];
         const intent = check ? 'exclusive' : params.workflowOutput?.document || params.deploymentVersionClose?.writesNotice
@@ -1088,7 +1090,7 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
                 tx, accountId: run.accountId, accountFence: fence, now,
                 source: { automationId: check.automationId, triggerId: check.triggerId, viewId: view.viewArtifactId,
                     viewRevision: run.cloudDataViewRevision },
-                at: check.investigationPeriod,
+                investigation: check.investigation,
             });
         }
         if (settled) afterTx(tx, () => publishHomeWorkerWake('growth'));

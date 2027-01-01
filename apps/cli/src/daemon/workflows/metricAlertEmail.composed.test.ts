@@ -708,8 +708,9 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         }) : async () => ({ ok: true, workspace: { machineId, directory: '/repo', checkoutRootPath: '/repo' } }),
         executeStep: async ({ authorization: admitted, input, step, beforeInputAdmission }) => {
           if (experiment) {
-            expect(step.id).toBe('build');
             expect(admitted).toEqual(snapshot.authorization);
+            if (step.id === 'check-candidate') return { kind: 'completed', resultEncoding: 'typed', result: { outcome: 'reviewed' } };
+            expect(step.id).toBe('build');
             await beforeInputAdmission();
             candidates++;
             experiments.push(runId);
@@ -727,6 +728,11 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           if (followUp === 'prompt') expect(input.text).toContain('Read the saved orders prompt');
           expect(admitted).toEqual(snapshot.authorization);
           expect(input.text).toContain('orders-view');
+          if (investigation) {
+            expect(input.text).toMatch(/For period .* the number was/);
+            expect(input.text).toContain('You wanted to know');
+            expect(input.text.split('\n\n').find(part => part.startsWith('For '))).not.toContain('{');
+          }
           starts.push({ runId, input: input.values });
           return { kind: 'completed', result: 'Investigated' };
         },
@@ -884,7 +890,10 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       const message = await look('mine-after-pause', 4, () => {});
       expect(message).toEqual(expect.stringContaining('Also 40'));
       expect(starts).toEqual([{ runId: 'mine-after-pause', input: [45, 35,
-        { from: jump + 2 * unit, to: jump + 3 * unit }, link] }]);
+                { from: jump + 2 * unit, to: jump + 3 * unit },
+        { ...link, chart: expect.objectContaining({ points: expect.arrayContaining([
+          { periodStart: jump + 2 * unit, periodEnd: jump + 3 * unit, value: 45 },
+        ]) }) }] }]);
       const notices = home.noticeWrites();
       expect(notices).toBeGreaterThan(0);
       await look('mine-same-crossing', 4);
@@ -898,7 +907,9 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       await look('mine-baseline', 0);
       expect(starts).toHaveLength(0);
       await look('mine-crossing', 1);
-      const reading = { observed: 40, chart: link, when: { from: jump, to: jump + unit }, allowed: expect.any(Number) };
+      const reading = { observed: 40, chart: { ...link, chart: expect.objectContaining({
+        points: expect.arrayContaining([{ periodStart: jump, periodEnd: jump + unit, value: 40 }]),
+      }) }, when: { from: jump, to: jump + unit }, allowed: expect.any(Number) };
       expect(starts).toEqual([
         followUp === 'prompt' ? { runId: 'mine-crossing', input: expect.arrayContaining([reading]) }
           : followUp === 'script' ? { input: reading }

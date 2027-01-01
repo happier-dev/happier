@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 
 import {
     AccountEncryptionMigrateAutomationsInventoryResponseSchema,
@@ -154,7 +154,17 @@ it.each([
                 state: "running", startedAt: scheduledAt, claimedByWorkerId: workerId, attempt: 1,
                 leaseExpiresAt: new Date(Date.now() + 60_000),
             } });
-            expect(await settleCloudAutomationRun({ runId: id, workerId, attempt: 1, investigationPeriod: at,
+            const plain = { at: at, evidence: { t: 'plain' as const, v: { period: { from: at - 1000, to: at }, value: 4, limit: 5, chart: { points: [{ periodStart: at - 1000, periodEnd: at, value: 4 }], pointIndex: 0 } } } };
+            const current = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { encryptionMode: true } });
+            const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+            const scope = { ...homeViewCheck, at, reached: true };
+            const investigation = current.encryptionMode === 'plain' ? plain : { at, evidence: {
+                t: 'encrypted' as const, key: { kind: 'account' as const },
+                c: sealAccountScopedBlobCiphertext({ kind: 'automation_trigger_evidence', material,
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    payload: { scope, crossing: plain.evidence.v }, randomBytes }),
+            } };
+            expect(await settleCloudAutomationRun({ runId: id, workerId, attempt: 1, investigation,
                 outcome: { kind: "succeeded", alertObservation: { conditionFingerprint: "alert-condition",
                     signal: "active", lastDeliveredAt: null, lastObservedPeriodTo: at } },
             })).toBe(true);
@@ -189,7 +199,7 @@ it.each([
             tx, accountId, runId: run.id, previousState: "claimed", where: {},
             settleWorkflowCustody: true, errorCode: "fixture_run_failed", now: new Date(),
         }))).resolves.toMatchObject({ changed: true });
-        const finished = { id: run.id, state: "failed", triggerEvidenceEnvelope: run.triggerEvidenceEnvelope };
+        let finished = { id: run.id, state: "failed", triggerEvidenceEnvelope: run.triggerEvidenceEnvelope };
 
         await db.machine.update({ where: machineWhere, data: { active: false } });
         const machineDataKey = tweetnacl.randomBytes(32);
@@ -240,12 +250,29 @@ it.each([
                     contentPublicKeyFingerprint: toMode === "plain" ? null : machineKey.recipientContentPublicKeyFingerprint,
                 }] },
             } satisfies AccountEncryptionMigrateUnsignedRequest;
+            if (toMode === "plain") {
+                const modified = structuredClone(unsigned);
+                const row = modified.automations.runs.find(item => item.runId === run.id);
+                if (!row?.triggerEvidenceEnvelope) throw new Error("Missing converted crossing");
+                const envelope = JSON.parse(row.triggerEvidenceEnvelope);
+                envelope.v.payload.viewRevision += 1;
+                row.triggerEvidenceEnvelope = JSON.stringify(envelope);
+                const rejected = await app.inject({ method: "POST", url: "/v1/account/encryption/migrate", headers, payload: modified });
+                expect(rejected.statusCode, rejected.body).toBe(400);
+                expect(rejected.json()).toMatchObject({ error: "invalid-params" });
+            }
             const payload = toMode === "e2ee" ? await signAccountPqModeConversion(unsigned, owner) : unsigned;
             const migrated = await app.inject({ method: "POST", url: "/v1/account/encryption/migrate", headers, payload });
             expect(migrated.statusCode, `Switch to ${toMode}: ${migrated.body}`).toBe(200);
             await expect(db.account.findUniqueOrThrow({ where: { id: accountId } })).resolves.toMatchObject({ encryptionMode: toMode });
             await expect(db.automationTrigger.findUniqueOrThrow({ where: companionWhere })).resolves.toMatchObject({ definitionEnvelope: locator });
 
+            const convertedRun = (await readLinkedRuns())[0]!;
+            const evidence = JSON.parse(convertedRun.triggerEvidenceEnvelope!);
+            expect(evidence.v.homeViewCheck.evidence.t).toBe(toMode === 'e2ee' ? 'encrypted' : 'plain');
+            if (toMode === 'plain') expect(evidence.v.homeViewCheck.evidence.v).toMatchObject({ value: 4, limit: 5 });
+            expect(convertedRun).toEqual({ ...finished, triggerEvidenceEnvelope: convertedRun.triggerEvidenceEnvelope });
+            finished = convertedRun;
             await db.machine.update({ where: machineWhere, data: { active: true } });
             await deliverCrossing(ordinal);
             expect(await readLinkedRuns()).toEqual([finished]);

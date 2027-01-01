@@ -3,7 +3,7 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { advanceConsecutiveFailures } from '../observations/advanceConsecutiveFailures.js';
 import type { WorkflowAlertConditionStateV1 } from './workflowProgressV1.js';
-import type { WorkflowMetricGranularityV1, WorkflowMetricSeriesV1 } from './workflowMetricSeriesV1.js';
+import { WorkflowMetricPeriodV1Schema, type WorkflowMetricGranularityV1, type WorkflowMetricSeriesV1 } from './workflowMetricSeriesV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
 /** Complete, ordered UTC periods supplied by the Data View series Action. */
@@ -32,6 +32,27 @@ export function buildWorkflowMetricNoticeCurveV1(
   const points = periods.slice(Math.max(0, end - METRIC_NOTICE_CURVE_POINTS), end)
     .map(({ value, period }) => ({ value, periodStart: period.from, periodEnd: period.to }));
   return { points, pointIndex: points.length - 1, ...(limit === undefined ? {} : { limit }) };
+}
+
+/** The observation and bounded Chart points carried into an alert response. */
+export const WorkflowMetricCrossingV1Schema = lazyZodSchema(() => z.strictObject({
+  period: WorkflowMetricPeriodV1Schema,
+  value: z.number(),
+  limit: z.nullable(z.number()),
+  chart: WorkflowMetricNoticeCurveV1Schema,
+}).check(z.refine(({ period, value, chart }) => {
+  const point = chart.points[chart.pointIndex];
+  return point?.periodStart === period.from && point.periodEnd === period.to && point.value === value;
+})));
+export type WorkflowMetricCrossingV1 = z.infer<typeof WorkflowMetricCrossingV1Schema>;
+
+export function retainWorkflowMetricCrossingV1(
+  crossing: Readonly<Pick<WorkflowMetricCrossingV1, 'period' | 'value' | 'limit'>>,
+  periods: readonly CompleteMetricPeriod[],
+  limit?: WorkflowMetricNoticeCurveV1['limit'],
+): WorkflowMetricCrossingV1 | undefined {
+  const chart = buildWorkflowMetricNoticeCurveV1(periods, crossing.period.to, limit);
+  return chart && { period: crossing.period, value: crossing.value, limit: crossing.limit, chart };
 }
 
 const workflowMetricAlertPolicyShape = {
@@ -766,11 +787,15 @@ export function formatWorkflowRecoveryNoticeTitle(name?: string): string {
   return `${name || 'Your alert'} is back to normal`;
 }
 
+export function formatWorkflowThresholdNoticeLimit({ side, limit }: WorkflowThresholdNoticeLimit): string {
+  return `You wanted to know ${side} ${limit}.`;
+}
+
 export function formatWorkflowThresholdNoticeBody(
   { value, side, limit, when }: WorkflowThresholdNoticeLimit & { value: string; when?: string },
 ): string {
   const opening = when ? `${value} ${when}` : `It's ${value}`;
-  return `${opening}. You wanted to know ${side} ${limit}.`;
+  return `${opening}. ${formatWorkflowThresholdNoticeLimit({ side, limit })}`;
 }
 
 const WorkflowNoticeReadingV1Schema = lazyZodSchema(() => z.strictObject({

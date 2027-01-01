@@ -7,6 +7,7 @@ import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema  } from '../lazyZodSchema.js';
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
 export { WorkflowApprovedOperationV1Schema, type WorkflowApprovedOperationV1 } from '../actions/approvedOperationV1.js';
+import { WorkflowMetricCrossingV1Schema } from './workflowMetricAnomalyV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { AdmittedPresetSecretBindingsV1Schema } from '../profiles/secretReferenceOverlayV1.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
@@ -395,8 +396,8 @@ export const WorkflowAcceptedAutomationSourceV1Schema = lazyZodSchema(() => z.st
 }));
 
 const WorkflowAcceptedSnapshotAutomationV1Schema = lazyZodSchema(() => z.strictObject({
-  /** The pinned View read admitted by the Computer and reused when the Run resumes. */
-  homeViewCheckCurrentValue: z.optional(z.number()),
+  /** The original observation, carried into the accepted Run and reused on resume. */
+  homeViewCheckCrossing: z.optional(WorkflowMetricCrossingV1Schema),
   morningDigestSpan: z.optional(WorkflowMorningDigestSpanV1Schema),
   checkNow: z.optional(WorkflowSeriesConditionV1Schema),
   subject: z.optional(asProtocolZod(TriageEntryRefV1Schema)),

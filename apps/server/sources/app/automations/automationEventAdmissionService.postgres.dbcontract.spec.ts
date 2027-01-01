@@ -280,7 +280,7 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")(
             const settle = (runId: string, periodEnd: number) => {
                 const settlement = { runId, workerId, attempt, outcome: { kind: "succeeded", alertObservation: { conditionFingerprint: "alert-condition",
                         signal: "active", lastDeliveredAt: null, lastObservedPeriodTo: periodEnd } } as const,
-                    investigationPeriod: periodEnd };
+                    investigation: { at: periodEnd, evidence: { t: 'plain' as const, v: { period: { from: periodEnd - 1000, to: periodEnd }, value: 4, limit: 5, chart: { points: [{ periodStart: periodEnd - 1000, periodEnd: periodEnd, value: 4 }], pointIndex: 0 } } } } };
                 return settleCloudAutomationRun(settlement);
             };
             const first = await seedAttempt(1);

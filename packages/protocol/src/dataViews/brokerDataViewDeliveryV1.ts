@@ -14,6 +14,7 @@ import { WorkflowAlertConditionStateV1Schema } from '../workflows/workflowProgre
 import { WorkflowCheckReadingV1Schema, type WorkflowCheckReadingV1, type WorkflowPublicCheckReadingV1 } from '../workflows/workflowReadingV1.js';
 import { WorkflowSeriesConditionV1Schema } from '../workflows/workflowReferenceV1.js';
 import { z } from '../zodRuntimePolicy.js';
+import { BrokerHomeViewCheckInvestigationV1Schema } from './homeViewCheckV1.js';
 import { BrokerDataViewSealedReadingV1Schema } from './brokerDataViewDeliveryReadingV1.js';
 
 export const BrokerAnalyticsViewDefinitionV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
@@ -128,7 +129,7 @@ export const BrokerDataViewPrivateAlertResultV1Schema = lazyZodSchema(() => z.st
     decision: z.enum(['deliver', 'deliverRecovery', 'recovery', 'cooldown', 'recordAvailability', 'skip']),
     missingUpdatesSince: z.optional(z.number().check(z.int(), z.nonnegative())),
     crossings: z.optional(z.array(z.number().check(z.int(), z.nonnegative())).check(z.minLength(1))),
-    investigationPeriod: z.optional(z.number().check(z.int(), z.nonnegative())),
+    investigation: z.optional(BrokerHomeViewCheckInvestigationV1Schema),
     reading: z.optional(WorkflowCheckReadingV1Schema),
     sealedReading: z.optional(BrokerDataViewSealedReadingV1Schema),
     runProjection: z.optional(BrokerDataViewRunResultPayloadV1Schema),

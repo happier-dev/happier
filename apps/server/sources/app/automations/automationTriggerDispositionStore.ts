@@ -28,6 +28,7 @@ export type AutomationTriggerDispositionWrite = Readonly<{
     reasonCode?: string;
     filterRuleIndex?: number;
     id?: string;
+    /** Protected webhook evidence or a Home crossing retained by a placement refusal. */
     missedIssueEvidenceEnvelope?: string;
     runId?: string;
 }> | Readonly<{ runId: string }>);

@@ -1,3 +1,4 @@
+import { EncryptedHostedDataViewBrokerReviewV1Schema, type HomeViewCheckInvestigationV1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import type { BrokerScheduledJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BROKER_DATA_VIEW_READING_QUERY_PARAM_V1, BrokerDataViewDeliveryResultV1Schema, projectBrokerDataViewReadingV1,
@@ -12,7 +13,7 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { retainSealedHostedDataViewRunProjection, sealHostedDataViewRunProjection } from './hostedDataViewRunProjection';
 
 type Delivery = Extract<Awaited<ReturnType<typeof readHostedDataViewDeliveryForClaim>>, { kind: 'broker' }>;
-type Settlement = Pick<Parameters<typeof settleCloudAutomationRun>[0], 'outcome' | 'projection' | 'reading' | 'sealedReading'> & {
+type Settlement = Pick<Parameters<typeof settleCloudAutomationRun>[0], 'outcome' | 'projection' | 'reading' | 'sealedReading' | 'investigation'> & {
     cleanupCode?: string;
     privateAlertDecision?: BrokerDataViewPrivateAlertResultV1['decision'];
     privateAlertFacts?: BrokerDataViewPrivateAlertResultV1['facts'];
@@ -20,8 +21,25 @@ type Settlement = Pick<Parameters<typeof settleCloudAutomationRun>[0], 'outcome'
     privateAlertChannelDelivered?: boolean;
     privateAlertMissingUpdatesSince?: number;
     privateAlertCrossings?: readonly number[];
-    investigationPeriod?: number;
 };
+
+function retainCrossing(
+    mode: 'plain' | 'e2ee', answer: BrokerDataViewPrivateAlertResultV1['investigation'], delivery: Delivery,
+): HomeViewCheckInvestigationV1 | undefined {
+    if (!answer) return;
+    if (answer.evidence.t === 'plain') {
+        if (mode === 'plain') return { at: answer.at, evidence: answer.evidence };
+        return;
+    }
+    if (mode !== 'e2ee' || !delivery.brokerDeliveryReview) return;
+    let review: unknown;
+    try { review = JSON.parse(delivery.brokerDeliveryReview); } catch { return; }
+    const envelope = EncryptedHostedDataViewBrokerReviewV1Schema.safeParse(review);
+    if (!envelope.success) return;
+    return { at: answer.at, evidence: { ...answer.evidence, key: {
+        kind: 'broker_review', permissionId: delivery.pin.permission.permissionId, reviewCiphertext: envelope.data.c,
+    } } };
+}
 
 function refused(errorCode: string, cleanupCode?: string): Settlement {
     return { outcome: { kind: errorCode === 'broker_operation_outcome_uncertain' ? 'outcome_uncertain' : 'failed', errorCode },
@@ -79,17 +97,19 @@ export async function runBrokerHostedDataViewDelivery(
         }
     };
     if ('decision' in result.data) {
-        const { decision, observation, facts, metricCurve, channel, cleanupCode, runProjection, reading, sealedReading, missingUpdatesSince, crossings, investigationPeriod } = result.data;
+        const { decision, observation, facts, metricCurve, channel, cleanupCode, runProjection, reading, sealedReading, missingUpdatesSince, crossings, investigation } = result.data;
         const privateAlertChannelDelivered = channel && channel.kind === 'delivered';
         const plain = mode === 'plain';
         const outcome: Settlement['outcome'] = channel?.kind === 'failed'
             ? { ...refused(channel.code).outcome, alertObservation: observation }
             : { kind: 'succeeded', alertObservation: observation, errorCode: cleanupCode,
                 deliveryOutcome: privateAlertChannelDelivered ? 'delivered' : decision === 'cooldown' ? 'cooldown' : undefined };
+        const retainedCrossing = retainCrossing(mode, investigation, delivery);
         const settlement = {
             outcome, cleanupCode, privateAlertDecision: decision, privateAlertChannelDelivered,
             privateAlertMissingUpdatesSince: missingUpdatesSince,
-            privateAlertCrossings: crossings, investigationPeriod,
+            privateAlertCrossings: crossings,
+            ...(retainedCrossing === undefined ? {} : { investigation: retainedCrossing }),
             ...(reading === undefined ? {} : { reading: projectBrokerDataViewReadingV1(reading, mode) }),
             ...(sealedReading === undefined ? {} : { sealedReading }),
             ...(facts && plain ? { privateAlertFacts: facts } : {}),

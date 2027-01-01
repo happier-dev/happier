@@ -88,7 +88,7 @@ import { readAutomationEventSubjectKindsV1 } from '@happier-dev/protocol/automat
 import { projectAutomationSubjectStructuralV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationOccurrenceEvidenceEqualityTagV1Schema, AutomationOccurrenceEvidenceV1ReadSchema, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { AutomationStoredRunOccurrenceEvidenceV1Schema, readPublicHomeMonitorOccurrenceEvidenceV1, automationRunExecutionTargetTypeV1, parseAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationStoredDefinitionExecutionRecipeV1, parseAutomationRunExecutionRecipeV1, validateAutomationStoredDefinitionExecutionRecipeOuterV1, type AutomationStoredActionDefinitionRecipeV1, type AutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { AutomationStoredRunOccurrenceEvidenceV1Schema, readHomeViewCheckRunEvidenceV1, readPublicHomeMonitorOccurrenceEvidenceV1, automationRunExecutionTargetTypeV1, parseAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationStoredDefinitionExecutionRecipeV1, parseAutomationRunExecutionRecipeV1, validateAutomationStoredDefinitionExecutionRecipeOuterV1, type AutomationStoredActionDefinitionRecipeV1, type AutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { AutomationTemplatePayloadV1Schema } from '@happier-dev/protocol/automations/automationTemplatePayloadV1';
 import { AutomationObservationOnlyDefinitionV1Schema, AutomationStoredWorkflowDefinitionV2ReadSchema, parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2, serializeAutomationStoredWorkflowDefinitionRecipeV2, type AutomationManagedTargetV1, type AutomationObservationOnlyDefinitionV1, type AutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
@@ -2742,7 +2742,23 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
                 mode: "plain",
             });
             if (retained.kind === "available" && readPublicHomeMonitorOccurrenceEvidenceV1(retained.envelope)) {
-                if (params.content.triggerEvidenceEnvelope !== params.row.triggerEvidenceEnvelope) {
+                const check = readHomeViewCheckRunEvidenceV1(retained.envelope);
+                if (check?.homeViewCheck) {
+                    const converted = validateAutomationStoredContentEnvelopeOuterForMode({
+                        raw: params.content.triggerEvidenceEnvelope, mode: "plain",
+                    });
+                    const evidence = converted.kind === "available" ? readHomeViewCheckRunEvidenceV1(converted.envelope) : null;
+                    const tag = params.mode === "plain" ? "plain" : "encrypted";
+                    if (evidence?.homeViewCheck?.evidence.t !== tag) {
+                        throw new AutomationValidationError("Retained Home check evidence must match the Account mode");
+                    }
+                    if (check.homeViewCheck.at !== evidence.homeViewCheck.at || !pluginJsonValuesEqual(
+                        readPublicHomeMonitorOccurrenceEvidenceV1(retained.envelope),
+                        readPublicHomeMonitorOccurrenceEvidenceV1({ t: "plain", v: evidence }),
+                    )) {
+                        throw new AutomationValidationError("Public Home monitor evidence must retain its stored identity");
+                    }
+                } else if (params.content.triggerEvidenceEnvelope !== params.row.triggerEvidenceEnvelope) {
                     throw new AutomationValidationError("Public Home monitor evidence must retain its stored bytes");
                 }
                 evidenceMode = "plain";

@@ -5,7 +5,7 @@ import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/proto
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { isWorkflowSeriesCondition, readWorkflowValuePathV1, WorkflowArtifactImageInputV1Schema, type WorkflowArtifactImageInputV1, type WorkflowAuthoredResultReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
-import type { WORKFLOW_TEST_EVENT_VALUE_MISSING } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowMetricInvestigationEvidenceV1, WORKFLOW_TEST_EVENT_VALUE_MISSING } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readWorkflowTriggerEventValueV1, type WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
 import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema, type WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
@@ -29,7 +29,7 @@ import { listWorkflowActionTextInputIndexesV1, renderWorkflowActionTextV1, type 
 import { describePreparedReviewForPrompt } from './preparedReviewPrompt';
 import { compactWorkflowPromptContext, projectWorkflowPromptContext, renderWorkflowPromptContext, type WorkflowPromptContext, type WorkflowPromptResultSource } from './workflowPromptContext';
 import { isWorkflowJsonObject, type WorkflowJsonValue } from './workflowValues';
-import { deriveLatestCompleteMetricPeriod, deriveMetricSeriesRange, evaluateWorkflowMetricSeries, formatWorkflowMetricAlertPeriodLabel } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { type WorkflowMetricCrossingV1, deriveLatestCompleteMetricPeriod, deriveMetricSeriesRange, evaluateWorkflowMetricSeries, formatWorkflowMetricAlertPeriodLabel, formatWorkflowThresholdNoticeLimit } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 
 export { isWorkflowJsonObject } from './workflowValues';
 export type { WorkflowJsonValue } from './workflowValues';
@@ -599,11 +599,28 @@ export type MaterializedWorkflowStepInput = Readonly<{
   discussionReplyTo?: import('@happier-dev/protocol/workflows/workflowDestinationsV1').WorkflowDiscussionOriginV1;
 }>;
 
-export type WorkflowHomeViewCheckContext = Readonly<{
-  periodFrom?: number;
-  periodTo: number;
-  value: number;
-}>;
+export type WorkflowHomeViewCheckContext = WorkflowMetricCrossingV1;
+
+function describeWorkflowMetricCrossing(crossing: WorkflowMetricCrossingV1 | WorkflowMetricInvestigationEvidenceV1): string {
+  const reading = (value: number, from: number, to: number) =>
+    `For ${formatWorkflowMetricAlertPeriodLabel(to, from)} the number was ${value}.`;
+  const lines = [reading(crossing.value, crossing.period.from, crossing.period.to)];
+  if (crossing.limit !== null) {
+    const side = crossing.chart?.limit?.side ?? (crossing.value >= crossing.limit ? 'above' : 'below');
+    lines.push(formatWorkflowThresholdNoticeLimit({ side, limit: String(crossing.limit) }));
+  }
+  if (crossing.chart) {
+    for (const point of crossing.chart.points.slice(0, crossing.chart.pointIndex)) {
+      lines.push(reading(point.value, point.periodStart, point.periodEnd));
+    }
+  } else if ('readings' in crossing) {
+    for (const point of crossing.readings) {
+      if (point.period.to < crossing.period.to) lines.push(reading(point.value, point.period.from, point.period.to));
+    }
+  }
+  if ('link' in crossing) lines.push(`Chart: ${crossing.link.artifactId}.`);
+  return lines.join('\n');
+}
 
 export async function materializeWorkflowStepInput(params: Readonly<{
   document: WorkflowStepComposerDocument;
@@ -616,6 +633,7 @@ export async function materializeWorkflowStepInput(params: Readonly<{
   /** Immutable Automation origin, carried only for prompt presentation. */
   automationCause?: AutomationRunCause;
   homeViewCheck?: WorkflowHomeViewCheckContext;
+  metricReactionCrossing?: WorkflowMetricInvestigationEvidenceV1;
 }>): Promise<MaterializedWorkflowStepInput> {
   const retained = params.retainedInput;
   if (retained?.renderedText !== undefined) {
@@ -673,14 +691,15 @@ export async function materializeWorkflowStepInput(params: Readonly<{
       throw error;
     }
   }
+  if (params.metricReactionCrossing) values.push(params.metricReactionCrossing);
   const promptContext = (await Promise.all(resolvedInputs.map(async entry => projectWorkflowPromptContext({ ...entry,
     ...(entry.reference.kind === 'result' && runtime.resolveResultSource
       ? { resultSource: await runtime.resolveResultSource(entry.reference.producer, entry.reference.path) } : {}) })))).flat();
-  const homeViewCheck = params.homeViewCheck;
-  const authoredText = homeViewCheck === undefined ? params.document.text
-    : `${params.document.text}\n\nFor ${formatWorkflowMetricAlertPeriodLabel(homeViewCheck.periodTo, homeViewCheck.periodFrom)} the number was ${homeViewCheck.value}.`;
+  const crossing = params.metricReactionCrossing ?? params.homeViewCheck;
+  const authoredText = crossing === undefined ? params.document.text
+    : `${params.document.text}\n\n${describeWorkflowMetricCrossing(crossing)}`;
   const render = (projection = promptContext) => {
-    const authored = values.length === 0 ? authoredText
+    const authored = resolvedInputs.length === 0 ? authoredText
       : `${authoredText}\n\n${renderWorkflowPromptContext(projection)}`;
     if (params.reviewContext?.publicationOnly) {
       const target = JSON.stringify({ runId: params.reviewContext.runId, invocation: { recordId: params.reviewContext.invocationRecordId } });

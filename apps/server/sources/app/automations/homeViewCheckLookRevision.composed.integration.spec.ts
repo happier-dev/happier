@@ -177,7 +177,8 @@ it.each(['Look', 'experiment', 'chosen Workflow'] as const)('keeps another trigg
                 occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: scheduledAt.getTime() } }),
                 state: 'running', startedAt: scheduledAt, claimedByWorkerId: workerId, attempt: 1, leaseExpiresAt: new Date(Date.now() + 60_000),
             } });
-            expect(await settleCloudAutomationRun({ runId: id, workerId, attempt: 1, investigationPeriod: occurredAt,
+            const retained = (at: number, value: number, limit: number) => ({ at: at, evidence: { t: 'plain' as const, v: { period: { from: at - 1000, to: at }, value: value, limit: limit, chart: { points: [{ periodStart: at - 1000, periodEnd: at, value: value }], pointIndex: 0 } } } });
+            expect(await settleCloudAutomationRun({ runId: id, workerId, attempt: 1, investigation: retained(occurredAt, 4, 5),
                 outcome: { kind: 'succeeded', alertObservation: { conditionFingerprint: 'alert-condition',
                     signal: 'active', lastDeliveredAt: null, lastObservedPeriodTo: occurredAt } },
             })).toBe(true);
@@ -197,7 +198,7 @@ it.each(['Look', 'experiment', 'chosen Workflow'] as const)('keeps another trigg
                     occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: secondScheduledAt.getTime() } }),
                     state: 'running', startedAt: secondScheduledAt, claimedByWorkerId: workerId, attempt: 1, leaseExpiresAt: new Date(Date.now() + 60_000),
                 } });
-                expect(await settleCloudAutomationRun({ runId: secondRun, workerId, attempt: 1, investigationPeriod: nextAt,
+                expect(await settleCloudAutomationRun({ runId: secondRun, workerId, attempt: 1, investigation: retained(nextAt, 3, 5),
                     outcome: { kind: 'succeeded', alertObservation: { conditionFingerprint: 'alert-condition',
                         signal: 'active', lastDeliveredAt: null, lastObservedPeriodTo: nextAt } },
                 })).toBe(true);
@@ -243,6 +244,10 @@ it.each(['Look', 'experiment', 'chosen Workflow'] as const)('keeps another trigg
                 if (startedBody.kind !== 'run') throw new Error(JSON.stringify(startedBody));
                 expect(startedBody).toMatchObject({ kind: 'run', runId: expect.any(String) });
                 expect(startedBody.runId).not.toBe(first.id);
+                const delayed = await db.automationRun.findUniqueOrThrow({ where: { id: startedBody.runId } });
+                expect(JSON.parse(delayed.triggerEvidenceEnvelope!)).toMatchObject({
+                    t: 'plain', v: { homeViewCheck: retained(nextAt, 3, 5) },
+                });
                 await expect(readCrossing(nextAt)).resolves.toMatchObject({ runs: [{ id: startedBody.runId }] });
                 await db.automationRun.update({ where: { id: startedBody.runId }, data: { state: 'outcome_uncertain' } });
                 expect((await startResponse(nextAt)).json()).toEqual(startedBody);

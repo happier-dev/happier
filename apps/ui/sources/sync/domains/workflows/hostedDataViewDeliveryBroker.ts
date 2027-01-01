@@ -2,17 +2,21 @@ import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { openBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { deriveBrokerScheduledJobOperationIdV1 } from '@happier-dev/protocol/broker/brokerScheduledJobOperationIdV1';
 import { BROKER_DATA_VIEW_RUN_ANSWER_KIND_V1, BrokerDataViewRunResultPayloadV1Schema } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
+import {
+    EncryptedHostedDataViewBrokerReviewV1Schema, HOSTED_DATA_VIEW_BROKER_REVIEW_CONTENT_KIND as reviewContentKind,
+    HostedDataViewBrokerReviewAddressV1Schema, HostedDataViewBrokerReviewReadingGrantsV1Schema as readingGrantsSchema,
+    HostedDataViewBrokerReviewReadingGrantV1Schema,
+} from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import type { HostedDataViewReadResultV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
-import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { AutomationScheduleSchema } from '@happier-dev/protocol/automations/automationSchedule';
 import {
     BrokerDataViewDeliveryOperandV1Schema, createBrokerDataViewDeliveryOperandContextV1,
 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { BrokerDataViewDeliveryInputV1Schema, type BrokerDataViewDeliveryPinV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryPinV1';
-import { DeploymentIdentifierV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import {
     ConversationNotificationDestinationV1Schema, HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1,
@@ -73,16 +77,8 @@ const deliverySchema = z.union([
 ]);
 export type HostedDataViewAutomationDelivery = z.output<typeof deliverySchema>;
 
-const readingGrantSchema = z.strictObject({
-    answerKey: z.string().check(z.refine(value => decodeCanonicalBase64UrlFixedLength(value, 32) !== null)),
-    brokerId: DeploymentIdentifierV1Schema,
-    homeId: DeploymentIdentifierV1Schema,
-    triggerRevision: AutomationTriggerRevisionSchema,
-});
-type ReadingGrant = z.output<typeof readingGrantSchema>;
-
-const reviewAddressFields = { automationId: z.string(), triggerId: z.string(), artifactId: z.string() };
-const readingGrantsSchema = z.record(z.uuid(), readingGrantSchema);
+type ReadingGrant = z.output<typeof HostedDataViewBrokerReviewReadingGrantV1Schema>;
+const reviewAddressFields = HostedDataViewBrokerReviewAddressV1Schema.shape;
 const reviewSchema = z.strictObject({
     ...installedBrokerScheduleStopFields,
     ...reviewAddressFields,
@@ -101,7 +97,7 @@ const reviewPayloadSchema = z.union([reviewSchema, historyReviewSchema]);
 const reviewEnvelopeSchema = z.union([
     z.strictObject({ t: z.literal('plain'), v: reviewSchema, signature: z.string() }),
     z.strictObject({ t: z.literal('plain'), v: historyReviewSchema }),
-    z.strictObject({ t: z.literal('encrypted'), c: z.string() }),
+    EncryptedHostedDataViewBrokerReviewV1Schema,
 ]);
 /**
  * What a saved schedule sends and where, as its list row already carries it: for display only, nothing here is
@@ -119,7 +115,6 @@ export function readListedHostedDataViewDelivery(review: string | undefined): Ho
 function reviewSigningInput(payload: z.input<typeof reviewSchema>) {
     return new TextEncoder().encode(createCanonicalJsonSigningInput({ domain: 'happier.data-view-delivery.review.v1', payload }));
 }
-const reviewContentKind = 'plugin_collection_private_payload';
 type ReviewPayload = z.output<typeof reviewPayloadSchema>;
 type ReviewWriteStorage = { mode: 'plain' } | Pick<Extract<AccountScopedStorageContext, { mode: 'e2ee' }>, 'mode' | 'material' | 'writePolicy'>;
 type PlainReviewAuthority = () => Promise<InstalledBrokerJobAuthority>;
@@ -200,8 +195,9 @@ export async function prepareHostedDataViewBrokerDelivery(broker: BoundBroker, r
     const permissionId = randomUUID();
     const privateAnalyticsAddress = source.kind === 'analytics_view'
         ? { projectId: source.projectId, environmentId: source.environmentId } : undefined;
-    const answerKey = delivery.kind !== 'digest' && storage.mode === 'e2ee'
-        ? encodeBase64(getRandomBytes(32), 'base64url') : undefined;
+    const answerBytes = delivery.kind === 'digest' || storage.mode === 'plain' ? undefined : getRandomBytes(32);
+    const answerKey = answerBytes && encodeBase64(answerBytes, 'base64url');
+    answerBytes?.fill(0);
     const operand = BrokerDataViewDeliveryOperandV1Schema.safeParse({
         view: { id: address.target.dataViewId, revision: address.target.revision }, source,
         ...(telegram ? { telegram } : {}),

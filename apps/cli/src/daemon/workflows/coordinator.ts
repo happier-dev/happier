@@ -80,10 +80,10 @@ import { readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workfl
 import { workflowBlockOrdinalV1, workflowBlockReferenceLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
-import { buildWorkflowMetricNoticeCurveV1, decideWorkflowMetricAlertObservation, evaluateMetricAnomaly, evaluateWorkflowMetricSeries,
+import { buildWorkflowMetricNoticeCurveV1, decideWorkflowMetricAlertObservation, evaluateWorkflowMetricSeries,
   foldWorkflowMetricAlertObservations, formatWorkflowMetricMissingUpdatesNotice, formatWorkflowMetricNotice,
   observeWorkflowMetricAvailability, readWorkflowMetricAlertSeries, usesOrderedWorkflowMetricAlert,
-  type CompleteMetricPeriod, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+  retainWorkflowMetricCrossingV1, type CompleteMetricPeriod, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { compareWorkflowListReadingsV1, WorkflowAddressedListReadingV1Schema, WorkflowReadingV1Schema, type WorkflowAddressedListReadingV1, type WorkflowCheckReadingV1, type WorkflowCheckToldNoticeV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { findWorkflowResultPathProducer, resolveWorkflowResultPathTarget, workflowSequenceKeyV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { isWorkflowSeriesCondition, selectWorkflowLoopTrailingScope, type WorkflowAuthoredResultReference, type WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
@@ -4107,15 +4107,17 @@ async function executeBlockBody(
             // Settling a notice across a gap does not establish a comparable crossing.
             const investigationComparison = prior?.reaction?.comparable === false && prior.reaction.untold
               ? undefined : folded?.investigation;
-            const crossing = investigationComparison?.crossing;
+            const limit = condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } as const : undefined;
+            const measured = investigationComparison?.crossing;
+            const crossing = measured && retainWorkflowMetricCrossingV1(measured, series.periods, limit);
             const comparison = saved ?? {
               comparable: investigationComparison?.comparable ?? false,
-              ...(crossing ? { evidence: {
-                period: crossing.period, value: crossing.value, limit: crossing.limit, name: investigation.name, link,
-                readings: series.periods.filter(point => point.period.to >= crossing.from).map(({ period, value }) => ({ period, value })),
+              ...(crossing && measured ? { evidence: {
+                ...crossing, name: investigation.name, link,
+                readings: series.periods.filter(point => point.period.to >= measured.from && point.period.to <= crossing.period.to)
+                  .map(({ period, value }) => ({ period, value })),
               } satisfies WorkflowMetricInvestigationEvidenceV1 } : {}),
             };
-            const limit = condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } : undefined;
             const curve = deliversCrossing && pointPeriodEnd !== undefined
               ? buildWorkflowMetricNoticeCurveV1(series.periods, pointPeriodEnd, limit)
               : undefined;
@@ -4265,11 +4267,11 @@ async function executeBlockBody(
       if ('homeThreshold' in metricReaction) {
         const admitted = context.sourceKey === '$root' ? context.deps.homeViewCheck : undefined;
         const viewRef = context.authoredDefinition.homeViewCheck?.viewRef;
-        if (admitted?.periodFrom !== undefined && viewRef) {
-          const reading = { period: { from: admitted.periodFrom, to: admitted.periodTo }, value: admitted.value };
-          const evaluated = evaluateMetricAnomaly([reading], { kind: 'threshold', seasonality: 'none', ...metricReaction.homeThreshold },
-            undefined, true);
-          crossing = { ...reading, name: metricReaction.name, limit: evaluated.crossedLimit ?? null, readings: [reading],
+        if (admitted && viewRef) {
+          crossing = { ...admitted, name: metricReaction.name,
+            readings: admitted.chart.points.map(({ periodStart, periodEnd, value }) => ({
+              period: { from: periodStart, to: periodEnd }, value,
+            })),
             link: { kind: 'data_view', artifactId: viewRef.artifactId, revision: viewRef.revision.bodyVersion } };
         }
       } else {
@@ -4283,8 +4285,9 @@ async function executeBlockBody(
         await skipWorkflowBlock(block, scope, context, parentKey, memberOrdinal, 'condition_false');
         return;
       }
-      if (block.kind === 'step') supplementalInputValues = [...supplementalInputValues,
-        metricReaction.crossingInputs ? bindCheckCrossing(crossing, metricReaction.crossingInputs) : crossing];
+      if (block.kind === 'step' && metricReaction.crossingInputs) {
+        supplementalInputValues = [...supplementalInputValues, bindCheckCrossing(crossing, metricReaction.crossingInputs)];
+      }
     }
     let queued = current;
     const execute = async () => {
@@ -4868,8 +4871,10 @@ async function executePublishedLeaf(
       retry = recovery || (selectedBlock.kind !== 'step' && selectedBlock.kind !== 'code' && selectedBlock.kind !== 'action')
         ? undefined : selectedBlock.retry;
       try {
-        if (selectedBlock.kind === 'step') await executeStepBlock(selectedBlock, scope, frame, selectedContext, parentKey, memberOrdinal, supplementalInputValues);
-        else if (selectedBlock.kind === 'code') await executeCodeBlock(selectedBlock, scope, frame, selectedContext, parentKey, memberOrdinal);
+        if (selectedBlock.kind === 'step') {
+          await executeStepBlock(selectedBlock, scope, frame, selectedContext, parentKey, memberOrdinal, supplementalInputValues,
+            selectedBlock.metricReaction?.crossingInputs ? undefined : crossing);
+        } else if (selectedBlock.kind === 'code') await executeCodeBlock(selectedBlock, scope, frame, selectedContext, parentKey, memberOrdinal);
         else if (selectedBlock.kind === 'action') await executeActionBlock(selectedBlock, scope, frame, selectedContext,
           parentKey, memberOrdinal, recovery, alertNotice, settings?.kind === 'action' ? settings.literalInputs : undefined, crossing);
         else throw new Error('workflow_step_kind_mismatch');
@@ -6730,7 +6735,7 @@ function bindCheckCrossing(
   bindings: WorkflowMetricCrossingInputsV1,
 ): Record<string, WorkflowJsonValue> {
   return Object.fromEntries(Object.entries(bindings).map(([name, source]) =>
-    [name, source === 'view' ? crossing.link : crossing[source]]));
+    [name, source === 'view' ? { ...crossing.link, ...(crossing.chart ? { chart: crossing.chart } : {}) } : crossing[source]]));
 }
 
 async function executeWorkflowBlock(
@@ -6873,6 +6878,7 @@ async function executeStepBlock(
   parentKey?: string,
   memberOrdinal = '0',
   supplementalInputValues: readonly WorkflowJsonValue[] = [],
+  metricReactionCrossing?: WorkflowMetricInvestigationEvidenceV1,
 ): Promise<WorkflowJsonValue> {
   // The step's visible number in this frame's definition (a nested workflow numbers its own), the one
   // the editor heading and the Run map show; titles read it, never the persisted sibling slot.
@@ -6887,7 +6893,8 @@ async function executeStepBlock(
       assertWorkflowAbortSignal(context);
       if (!resolved.review?.decision) throw new WorkflowLeafFailure('interrupted', 'continuation_unavailable');
       const originalMaterialized = resolved.input ? undefined : await materializeWorkflowStepInput({ document: step.document,
-        automationCause: context.automationCause,
+        automationCause: context.automationCause, metricReactionCrossing,
+        ...(context.sourceKey === '$root' ? { homeViewCheck: context.deps.homeViewCheck } : {}),
         references: [...step.input, ...supplementalInputValues.map((value) => ({ kind: 'literal' as const, value }))],
         runtime: createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext,
           undefined, context.deps.serverId) });
@@ -6899,7 +6906,7 @@ async function executeStepBlock(
         recordId: deriveWorkflowReplacementId(['workflow.review.generate', context.runId, resolved.recordId,
           resolved.review.decision.requestedFromContentRevision]) });
     }
-    return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
+    return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues, metricReactionCrossing);
   }
   if (step.pauseForReview && existing?.lifecycle === 'completed') {
     // A result the person asked to generate completes its replacement attempt without a second review.
@@ -7038,6 +7045,7 @@ async function executeStepBlock(
     input = step.inputMode === 'none' ? { text: '', references: [], attachments: [], values: [] } : await materializeWorkflowStepInput({
       automationCause: context.automationCause,
       ...(context.sourceKey === '$root' ? { homeViewCheck: context.deps.homeViewCheck } : {}),
+      ...(persistedInput || recoveryInput?.kind === 'replacement' ? {} : { metricReactionCrossing }),
       document,
       ...(persistedInput ? { retainedInput: persistedInput } : {}),
       imageReferences: step.imageInputs,
@@ -7246,7 +7254,7 @@ async function executeStepBlock(
             releaseAdmission();
           });
           await awaitReviewedInvocation(row, context);
-          return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
+          return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues, metricReactionCrossing);
         }
         const failed = await context.deps.store.commitFact({
           key,
@@ -7625,7 +7633,7 @@ async function executeStepBlock(
               releaseAdmission();
             });
             await awaitReviewedInvocation(row, context);
-            return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
+            return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues, metricReactionCrossing);
           }
           const failedInvocation = await context.deps.store.commitFact({
             key,
@@ -7666,7 +7674,7 @@ async function executeStepBlock(
           releaseAdmission();
         });
         await awaitReviewedInvocation(row, context);
-        return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
+        return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues, metricReactionCrossing);
       }
       const reviewerFailure = durableExecution?.kind === 'session'
         ? readWorkflowSessionReviewFailure(executionInput, readWorkflowStepResult(step, result).value) : null;
@@ -7696,7 +7704,7 @@ async function executeStepBlock(
       await context.deps.store.commitFact({ key, lifecycle: 'pending' });
       nativeTerminalCommitted = true;
       releaseAdmission();
-      return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
+      return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues, metricReactionCrossing);
     }
     const generationContinuationRefused = execution.kind === 'needs_attention' && !rejoining && !durableExecution
       && (execution.code === 'continuation_unavailable' || execution.code === 'workflow_conversation_unavailable');
@@ -7715,7 +7723,7 @@ async function executeStepBlock(
         releaseAdmission();
       });
       await awaitReviewedInvocation(row, context);
-      return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
+      return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues, metricReactionCrossing);
     }
     if (personStopped) {
       execution = { ...execution, ...workflowPersonStoppedStepOutcome(step,

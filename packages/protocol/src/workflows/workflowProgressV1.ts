@@ -814,6 +814,7 @@ export const WorkflowMetricInvestigationEvidenceV1Schema = lazyZodSchema(() => z
   link: NotificationsDataViewOpenV1Schema,
   limit: z.nullable(z.number()),
   readings: z.array(WorkflowMetricInvestigationReadingV1Schema),
+  chart: z.optional(WorkflowMetricNoticeCurveV1Schema),
 }));
 export type WorkflowMetricInvestigationEvidenceV1 = z.infer<typeof WorkflowMetricInvestigationEvidenceV1Schema>;
 

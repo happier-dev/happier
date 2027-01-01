@@ -920,7 +920,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         const targetRecipient = recipientProof ? {
             targetAccountRecipient: projectVerifiedOtherResourceRecipientV1(recipientProof.targetAccountRecipient.binding),
             targetRecipientHomeId: recipientProof.targetAccountRecipient.binding.homeId,
-        } : {};
+        } : { targetRecipientHomeId: homeAudience?.serverIdentityId };
         const pluginDataDirectives = await buildAccountEncryptionPluginDataDirectives({
             ...pluginDataInventory,
             source: sourceStorage,
