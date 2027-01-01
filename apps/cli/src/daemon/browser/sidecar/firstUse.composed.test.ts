@@ -239,6 +239,7 @@ async function setupInstalledRequester(requesterAccountId = 'bob', replayRoute: 
         if (/^\/v1\/artifacts\/[^/]+$/.test(path)) return { status: 404, data: { error: 'Artifact not found' } };
         // The product lists the requester's Sessions before an approved open; this Account has none.
         if (path === '/v2/sessions' || path === '/v2/sessions/archived') return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
+        if (/^\/v2\/sessions\/[^/]+$/.test(path)) return { status: 404, data: { error: 'Session not found' } };
         throw new Error(`Unexpected Home read: ${path}`);
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {

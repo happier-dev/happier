@@ -232,8 +232,7 @@ describe('browser automation daemon service', () => {
       else if (boundary === 'handBack') await service.handBack({ ...view, authority: 'present_user' });
       else if (boundary === 'close') service.closeView(view);
       else service.dispose();
-      await Promise.resolve();
-      expect(pointerHeld).toBe(false);
+      await vi.waitFor(() => expect(pointerHeld).toBe(false));
     } finally { service.dispose(); }
   });
 
