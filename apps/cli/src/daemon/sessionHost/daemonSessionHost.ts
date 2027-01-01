@@ -1,6 +1,8 @@
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { publishLocalSessionHostHomeFeatures } from '@/session/transport/rpc/localSessionRpcChannel';
 import type { ChildProcess } from 'node:child_process';
+import { readFile, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 import { isPidPresent } from '@happier-dev/cli-common/process';
@@ -109,7 +111,7 @@ export type DaemonSessionHost = Readonly<{
    * Resolves when `signal` aborts or the host is gone.
    */
   prestart(signal: AbortSignal, options?: Readonly<{ preloadRunner: false }>): Promise<void>;
-  /** After daemon readiness, keep one unused host with its runner modules loaded. */
+  /** After daemon readiness, keep one unused host warm for this service. */
   setIdleWarmth(enabled: boolean, canAllocate?: () => boolean): Promise<void>;
   /** Read the current host through its own admission owner for automatic memory reclaim. */
   readIdleHost(signal: AbortSignal): Promise<Readonly<{ pid: number; stop(signal: AbortSignal): Promise<boolean> }> | undefined>;
@@ -411,6 +413,26 @@ export function createDaemonSessionHost(params: Readonly<{
   let releaseWarmHold: (() => void) | null = null;
   let descriptorReconciliation = Promise.resolve();
 
+  // This Home's daemon ownership directory survives daemon stop and replacement.
+  const terminalStartMarker = join(dirname(configuration.daemonStateFile), 'terminal-started');
+  let typedInTerminal = false;
+  const terminalStartRead = readFile(terminalStartMarker).then(
+    () => {
+      typedInTerminal = true;
+      return true;
+    },
+    () => false,
+  );
+  const rememberTypedStart = () => {
+    if (typedInTerminal) return;
+    typedInTerminal = true;
+    // Learning terminal use is immediate. The marker is best effort, even if the
+    // initial read is still pending when the first terminal command arrives.
+    void terminalStartRead.then(async recorded => {
+      if (!recorded) await writeFile(terminalStartMarker, '', { flag: 'wx', mode: 0o600 });
+    }).catch(() => undefined);
+  };
+
   const launchHost = async (shutdown: AbortSignal): Promise<HostLaunchResult> => {
     const launched = await launchDetachedHappierProcess({
       args: ['session-host'],
@@ -512,7 +534,7 @@ export function createDaemonSessionHost(params: Readonly<{
   };
 
   const reconcileIdleWarmth = async (): Promise<void> => {
-    await descriptorReconciliation;
+    await Promise.all([descriptorReconciliation, terminalStartRead]);
     const existing = await currentHost?.outcome;
     if (existing && !('type' in existing) && existing.isRunning()) {
       if (existing === standby) {
@@ -550,8 +572,6 @@ export function createDaemonSessionHost(params: Readonly<{
     }
   };
 
-  // A person starts Agents in terminals here: the next waiting process loads all of a Session's start ahead.
-  let typedInTerminal = false;
   let typedStarts = 0;
   const requestWarmth = (): Promise<void> => {
     warmthWork = warmthWork.then(reconcileIdleWarmth).catch((error: unknown) => {
@@ -752,7 +772,7 @@ export function createDaemonSessionHost(params: Readonly<{
       if (wasStandby) standby = null;
       const lent = await lendIdleLocalSessionHost({ hostPid: host.pid, socketPath });
       if (lent) {
-        typedInTerminal = true;
+        rememberTypedStart();
         // Without an Agent in it (a question answered with no), its end is when the next one may start.
         void host.exited?.then(() => { if (warmEnabled) void requestWarmth(); });
         return true;
@@ -767,7 +787,7 @@ export function createDaemonSessionHost(params: Readonly<{
     },
     warmAfterLoan: () => { if (warmEnabled) void requestWarmth(); },
     followTypedStart: (ended) => {
-      typedInTerminal = true;
+      rememberTypedStart();
       typedStarts += 1;
       void ended.finally(() => {
         typedStarts -= 1;

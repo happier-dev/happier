@@ -9815,10 +9815,11 @@ Machine Guard’s **Keep a session host ready** setting uses the existing
 choices. Automatic reserves about 224 MiB of RSS only when the Machine’s
 available RAM after that reservation stays above the existing Guard scarcity
 line. A Machine without a current memory reading defaults to Off. The daemon
-uses its normal host launch owner after readiness and requests the
-credential-free runner code preload. Only New Session intent also loads the
-session runtime. The daemon releases the hold
-immediately after the host acknowledges it and the standby remains idle.
+uses its normal host launch owner after readiness and preloads the
+credential-free runner. New Session intent also loads the Session runtime.
+Once someone starts an Agent from a terminal on this Home's service, its
+standby also preloads the Session runtime and typed command code in order.
+The daemon releases the hold as soon as the host acknowledges it.
 The daemon’s usual peer-checked Add is the first point that binds a Session and
 resolves its Account credentials. While Sessions run, they share that host. When
 a used standby is empty, the daemon retires it and can warm a fresh process.
@@ -9843,9 +9844,12 @@ from any shell command. A host that has a Session or a hold is never lent, and a
 lent process never hosts another Session. The command runs in its own process
 when no idle host exists, the daemon runs another version, the shell sets a
 `HAPPIER_*`, `HAPPY_*`, `NODE_*` or `DEBUG` value the host read differently, or the
-standard streams are not one terminal. Windows consoles also use their own process.
-After the first loan the daemon loads the runtime ahead in each next waiting host,
-once the Agent runs.
+standard streams are not a terminal. Windows consoles relay terminal I/O.
+The daemon remembers terminal use in an empty local marker beside its state
+file. It reads the marker once on startup, and creating it on first use
+never delays a terminal launch. The marker survives service stop, restart
+and update. If the read fails, the service warms just the runner until a
+terminal start in the current lifetime.
 
 When Memory Guard is enabled, its existing sustained-scarcity planner can reclaim
 a measured idle host before acting on user resources. The daemon observes

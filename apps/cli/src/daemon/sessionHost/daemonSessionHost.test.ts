@@ -4,7 +4,7 @@ import { captureProcessBirthWitness, readProcessIdentityByPid } from '@/daemon/p
 import { EventEmitter, getEventListeners, once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type ServerResponse } from 'node:http';
-import { join, resolve as resolvePath } from 'node:path';
+import { dirname, join, resolve as resolvePath } from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -49,7 +49,7 @@ const hostSockets = vi.hoisted(() => new Set<import('node:net').Socket>());
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   // An ordinary computer's daemon runs outside the test host's jobs slice.
-  return { ...actual, readFile: (...args: Parameters<typeof actual.readFile>) => args[0] === '/proc/self/cgroup'
+  return { ...actual, writeFile: vi.fn(actual.writeFile), readFile: (...args: Parameters<typeof actual.readFile>) => args[0] === '/proc/self/cgroup'
     ? Promise.resolve('0::/\n') : actual.readFile(...args) };
 });
 vi.mock('node:net', async (importOriginal) => {
@@ -509,12 +509,19 @@ function captureHeartbeat(
 
 const HOST_COMMAND = '/runtime/bin/happier session-host';
 
+const terminalStartMarker = () => join(dirname(configuration.daemonStateFile), 'terminal-started');
+const markerWrites = () => vi.mocked(writeFile).mock.calls
+  .flatMap(([path], index) => path === terminalStartMarker() ? [vi.mocked(writeFile).mock.results[index]!.value] : []);
+
 afterEach(async () => {
   census.useHostSupervisor = false;
   for (const inProcess of [...liveInProcessHosts]) {
     inProcess.process.emit('SIGTERM');
     await inProcess.host.whenEnded;
   }
+  await Promise.allSettled(markerWrites());
+  await rm(terminalStartMarker(), { force: true, recursive: true });
+  vi.mocked(writeFile).mockClear();
 });
 afterAll(async () => {
   await rm(testHome, { recursive: true, force: true });
@@ -1287,6 +1294,41 @@ describe.skipIf(process.platform === 'win32')('a warm host for a command typed i
       harness.releaseAll();
       // A daemon that still wants a warm host would start one into the next test.
       await harness.sessionHost.setIdleWarmth(false);
+    }
+  });
+
+  it('remembers a lent terminal start across daemon restart and makes no second marker write', { timeout: 120_000 }, async () => {
+    const original = await createHarness();
+    const firstOffer = await offerCommand(shell());
+    try {
+      await original.sessionHost.setIdleWarmth(true);
+      const warm = original.hosts[0]!;
+      expect(await original.sessionHost.lendIdleHost(firstOffer.path)).toBe(true);
+      await warm.host.whenLent;
+      liveInProcessHosts.delete(warm);
+      await vi.waitFor(() => expect(markerWrites()).toHaveLength(1));
+      await expect(markerWrites()[0]).resolves.toBeUndefined();
+      await expect(readFile(terminalStartMarker(), 'utf8')).resolves.toBe('');
+    } finally {
+      firstOffer.close();
+      await original.sessionHost.setIdleWarmth(false);
+    }
+
+    const { runnerPreloads, runtimePreloads, typedCommandPreloads } = census;
+    const restarted = await createHarness();
+    const secondOffer = await offerCommand(shell());
+    try {
+      await restarted.sessionHost.setIdleWarmth(true);
+      await vi.waitFor(() => expect(census.typedCommandPreloads - typedCommandPreloads).toBe(1));
+      expect(census.runtimePreloads - runtimePreloads).toBe(1);
+      expect(census.runnerPreloads - runnerPreloads).toBe(1);
+      expect(await restarted.sessionHost.lendIdleHost(secondOffer.path)).toBe(true);
+      await restarted.hosts[0]!.host.whenLent;
+      liveInProcessHosts.delete(restarted.hosts[0]!);
+      expect(markerWrites()).toHaveLength(1);
+    } finally {
+      secondOffer.close();
+      await restarted.sessionHost.setIdleWarmth(false);
     }
   });
 
@@ -3741,22 +3783,29 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     expect(harness.hosts).toHaveLength(2);
   });
 
-  it('loads what a Session starts with only once a person is about to start one, not in a host at rest', { timeout: 120_000 }, async () => {
+  it.each(['missing', 'unreadable'])('warms only the runner with a %s terminal start marker', async state => {
+    if (state === 'unreadable') await mkdir(terminalStartMarker(), { recursive: true });
     const harness = await createHarness();
-    const { runnerPreloads, runtimePreloads } = census;
-    await harness.sessionHost.setIdleWarmth(true);
-    await vi.waitFor(() => expect(census.runnerPreloads - runnerPreloads).toBe(1));
-    expect(census.runtimePreloads - runtimePreloads).toBe(0);
+    const { runnerPreloads, runtimePreloads, typedCommandPreloads } = census;
+    try {
+      await harness.sessionHost.setIdleWarmth(true);
+      await vi.waitFor(() => expect(census.runnerPreloads - runnerPreloads).toBe(1));
+      expect(census.runtimePreloads - runtimePreloads).toBe(0);
+      expect(census.typedCommandPreloads - typedCommandPreloads).toBe(0);
 
-    const intent = new AbortController();
-    const held = harness.sessionHost.prestart(intent.signal);
-    await vi.waitFor(() => expect(census.runtimePreloads - runtimePreloads).toBe(1));
-    expect(harness.hosts).toHaveLength(1);
-    expect(census.runnerPreloads - runnerPreloads).toBe(1);
-    intent.abort();
-    await held;
-    await harness.sessionHost.setIdleWarmth(false);
-  });
+      const intent = new AbortController();
+      const held = harness.sessionHost.prestart(intent.signal);
+      try {
+        await vi.waitFor(() => expect(census.runtimePreloads - runtimePreloads).toBe(1));
+        expect(census.typedCommandPreloads - typedCommandPreloads).toBe(0);
+      } finally {
+        intent.abort();
+        await held;
+      }
+    } finally {
+      await harness.sessionHost.setIdleWarmth(false);
+    }
+  }, 120_000);
 
   it('rechecks Guard retirement against an active New Session hold and a newly admitted Session', { timeout: 120_000 }, async () => {
     const harness = await createHarness();
