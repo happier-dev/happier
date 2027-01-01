@@ -24,7 +24,7 @@ describe('files a worker lists in its report', () => {
   let fromRunStep: boolean;
   let committed: { report: SessionUpdatePostInputV1; eventId?: string }[];
   const file = (path: string, title?: string) => ({ kind: 'workspace_file' as const, sessionId, path, ...(title ? { title } : {}) });
-  const post = async (deliverables: SessionUpdatePostInputV1['deliverables'], request: ActionExecutorContext = { actionRequestId: 'return-1' }, throughExecutor = false, feature?: unknown) => {
+  const post = async (deliverables: SessionUpdatePostInputV1['deliverables'], request: ActionExecutorContext = { actionRequestId: 'return-1' }, throughExecutor = false, feature?: SessionUpdatePostInputV1['appFeature']) => {
     const metadata = JSON.stringify({ machineId: 'local-machine', path: folder });
     const params = { token: home.credentials.token, credentials: home.credentials, sessionId, mode: 'plain' as const, ctx: null,
       rawSession: { machineId: 'local-machine', path: folder, metadata },

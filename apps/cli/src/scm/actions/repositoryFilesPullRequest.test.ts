@@ -211,11 +211,12 @@ it.each(['deployment', 'action'] as const)('retains a typed HTTPS push refusal a
     expect(result).toMatchObject({ kind: 'partial', stage: 'pullRequest', errorCode: 'REMOTE_AUTH_REQUIRED',
       headCommit: expect.stringMatching(/^[a-f0-9]{40,64}$/) });
     if (mode === 'action' && result.kind === 'partial') {
-      const worktreePath = ScmRepositoryFilesPullRequestPartialV1Schema.parse(result).worktree!.path;
+      const partial = ScmRepositoryFilesPullRequestPartialV1Schema.parse(result);
+      const worktreePath = partial.worktree!.path;
       expect(runScmExecutable(worktreePath, 'git', ['rev-parse', `${result.headCommit}:cover.png`]))
         .toBe(runScmExecutable(worktreePath, 'git', ['hash-object', 'cover.png']));
       expect(await readFile(join(worktreePath, 'cover.png'))).toEqual(Buffer.from(coverPng, 'base64'));
-      expect(runScmExecutable(worktreePath, 'git', ['ls-tree', '--name-only', result.headCommit!, 'old-cover.png'])).toBe('');
+      expect(runScmExecutable(worktreePath, 'git', ['ls-tree', '--name-only', partial.headCommit!, 'old-cover.png'])).toBe('');
       const resumed = await runAction({ ...actionRequest, continuation: result });
       expect(resumed).toMatchObject({ kind: 'partial', stage: 'pullRequest', errorCode: 'REMOTE_AUTH_REQUIRED',
         headCommit: result.headCommit, worktree: result.worktree });

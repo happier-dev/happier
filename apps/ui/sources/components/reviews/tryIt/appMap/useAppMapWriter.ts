@@ -3,7 +3,7 @@ import { mergeAbortSignals, throwIfAborted } from '@happier-dev/protocol/abortSi
 import { SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { supportsManagedWorkspaceScmRpcMethod } from '@happier-dev/protocol/actions/scmGitActionSpecs';
-import { SCM_OPERATION_ERROR_CODES, ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm';
+import { SCM_OPERATION_ERROR_CODES, ScmHostingProviderRefSchema, ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm';
 import {
     ScmRepositoryFilesActionFailureV1Schema,
     ScmRepositoryFilesCurrentBranchResultV1Schema,
@@ -85,8 +85,7 @@ async function openWriter(lifetime: ServerAccountScopeLifetime, scope: Workspace
     if (commit) ways.push('commit');
     if (!ways.length) return null;
 
-    const { hostingProvider } = snapshot;
-    const hostedName = hostingProvider && 'nameWithOwner' in hostingProvider && typeof hostingProvider.nameWithOwner === 'string' ? hostingProvider.nameWithOwner : '';
+    const hostedName = ScmHostingProviderRefSchema.safeParse(snapshot.hostingProvider).data?.nameWithOwner;
     const target = workspaceFileSystemTargetFromScope(scope);
     const pending: Partial<Record<AppMapWriteWay, Pending>> = {};
     return {
