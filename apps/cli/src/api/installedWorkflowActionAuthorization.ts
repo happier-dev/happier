@@ -93,7 +93,8 @@ async function prepareInstalledWorkflowAction(input: InstalledWorkflowActionInpu
 }
 
 /** The existing installed-source issuer binds admitted Run facts to the exact child envelope. */
-export async function prepareInstalledWorkflowActionAuthorizationResult(input: InstalledWorkflowActionInput) {
+export async function prepareInstalledWorkflowActionAuthorizationResult(input: InstalledWorkflowActionInput):
+  Promise<Awaited<ReturnType<typeof prepareExternalActionRequesterAccountAuthorizationResult>> | null> {
   const prepared = await prepareInstalledWorkflowAction(input);
   if (!prepared || 'ok' in prepared) return prepared;
   return { authorization: prepared.authorization, envelope: prepared.envelope };
