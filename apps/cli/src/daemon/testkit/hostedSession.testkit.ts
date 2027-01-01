@@ -10,6 +10,7 @@ export function hostedSessionFixture({
 }: Partial<Pick<Hosted, 'end' | 'observed' | 'hasReportedCommandEnd'>> = {}): Hosted {
   return {
     end, observed, hasReportedCommandEnd,
+    observesCommandEnd: () => !hasReportedCommandEnd(),
     waitForCommandEnd: async () => { await observed; return hasReportedCommandEnd(); },
     reportHostMissing: () => {},
     readReportedExit: () => undefined,

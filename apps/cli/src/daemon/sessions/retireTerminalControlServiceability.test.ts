@@ -65,7 +65,7 @@ describe('retireExactTerminalControlServiceability', () => {
                     runnerProcessIdentity: { pid, processStartTimeMs: 200, processCommandHash: 'a'.repeat(64) } }
                     : { pid, processStartTimeMs: 200, hostedSession: {
                         end: async () => ({ status: 'termination_requested' }), reportHostMissing: () => {},
-                        waitForCommandEnd: async () => true, hasReportedCommandEnd: () => topology === 'keyed host exit',
+                        waitForCommandEnd: async () => true, observesCommandEnd: () => false, hasReportedCommandEnd: () => topology === 'keyed host exit',
                         observed: Promise.resolve(), readReportedExit: () => undefined,
                     } }),
             };

@@ -316,7 +316,7 @@ export interface TrackedSession {
    * Set when this Session runs in the daemon's session host (`pid` is the host's): the host ends
    * it, never a signal to `pid`, which would end every Session of the host.
    */
-  hostedSession?: Pick<HostedSessionHandle, 'end' | 'hasReportedCommandEnd' | 'waitForCommandEnd' | 'reportHostMissing'> & Readonly<{
+  hostedSession?: Pick<HostedSessionHandle, 'end' | 'hasReportedCommandEnd' | 'waitForCommandEnd' | 'observesCommandEnd' | 'reportHostMissing'> & Readonly<{
     /** Original keyed evidence remains available if exit cleanup needs another attempt. */
     readReportedExit(): ChildExit | undefined;
     /** Settles after the first observation, even if cleanup retains the tracked Session. */

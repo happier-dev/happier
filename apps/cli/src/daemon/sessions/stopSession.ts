@@ -368,6 +368,7 @@ export function createStopSession(params: Readonly<{
       return session.startedBy === 'daemon' && cancel ? [{ pid, session, cancel }] : [];
     });
     if (startupLaunches.length > 0 && startupLaunches.length === pidsToStop.length) {
+      let endPending = false;
       for (const { pid, session, cancel } of startupLaunches) {
         if (hasSettledHostedEnd(pid)) continue;
         if (!await claimSignalAuthority(pid)) {
@@ -381,6 +382,10 @@ export function createStopSession(params: Readonly<{
             return await cancel('requested_stop');
           });
           if (cancellation.status !== 'stopped' && !hasSettledHostedEnd(pid)) {
+            if (cancellation.reason === 'termination_requested') {
+              endPending = true;
+              continue;
+            }
             logWarning('[DAEMON RUN] Startup Stop incomplete', { sessionId: normalizedSessionId, reason: cancellation.reason });
             return incompleteStopSession('runner_signal_incomplete');
           }
@@ -391,7 +396,7 @@ export function createStopSession(params: Readonly<{
           });
         }
       }
-      return await retireAbsentRunnerServiceability();
+      return endPending ? { status: 'requested' } : await retireAbsentRunnerServiceability();
     }
 
     const readHostAttachmentInfo = params.readHostAttachmentInfo ?? readTerminalHostAttachmentInfo;
@@ -945,7 +950,8 @@ export function createStopSession(params: Readonly<{
     for (const [pid, signal] of hostedStopSignals) {
       const hosted = hostedSessionForPid(pid)?.hosted;
       if (hosted && !await hosted.waitForCommandEnd(signal)) {
-        return incompleteStopSession('runner_exit_observer_unavailable');
+        // The live host has the request: its Session is ending, and the exit observer reports when it has.
+        return hosted.observesCommandEnd() ? { status: 'requested' } : incompleteStopSession('runner_exit_observer_unavailable');
       }
     }
     let runnersExited = await waitForStoppedRunnersExit();

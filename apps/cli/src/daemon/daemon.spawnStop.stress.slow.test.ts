@@ -167,7 +167,8 @@ describe.skipIf(!daemonSpawnStopStressEnabled)('daemon spawn/stop stress (slow l
     const stopResults = await Promise.all(
       sessionIds.map((sessionId) => stopDaemonSession(sessionId, { timeoutMs: null })),
     );
-    expect(stopResults).toEqual(sessionIds.map(() => ({ status: 'stopped' })));
+    // One host serves all 20: a Stop may answer before its Session has ended, but every Session ends.
+    for (const result of stopResults) expect(['stopped', 'requested'], JSON.stringify(result)).toContain(result.status);
     await waitForSessionCount(0, {
       ...SESSION_CONSISTENCY_WAIT,
       label: 'all stress sessions stopped',

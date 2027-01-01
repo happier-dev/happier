@@ -63,8 +63,10 @@ export type HostedSessionHandle = Readonly<{
    * ends each of its Sessions with its exit code or signal (`hostLost`).
    */
   ended: Promise<HostedSessionEnd>;
-  /** False if Stop lost its observer. The Session itself may still be running. */
+  /** False if the wait ran out or Stop lost its observer. The Session itself may still be running. */
   waitForCommandEnd(signal?: AbortSignal): Promise<boolean>;
+  /** The host still holds this Session's Watch, so its end will be reported. */
+  observesCommandEnd(): boolean;
   /** The host confirmed the exact command ended or was absent, or its Stop ended an unreachable host. */
   hasReportedCommandEnd(): boolean;
   /** Physical host absence observed by the daemon's process census. */
@@ -309,6 +311,7 @@ function createHostedSessionHandle(host: RunningHost, trackingKey: string, sessi
   return {
     hostPid: host.pid,
     hasReportedCommandEnd: () => reportedCommandEnd,
+    observesCommandEnd: () => active !== undefined,
     ended: end.promise,
     reportHostMissing: host.reportMissing,
     waitForCommandEnd: async signal => {
@@ -335,11 +338,15 @@ function createHostedSessionHandle(host: RunningHost, trackingKey: string, sessi
         if (refusal.admissionFailure?.code === LOCAL_SESSION_PEER_REFUSED) return { status: 'peer_refused' };
         return { status: refusal.notHosted ? 'not_hosted' : 'termination_unavailable' };
       }
-      const result = await endLocalSessionHostSession({ hostPid: host.pid, trackingKey, signal, ...stop });
-      if (result.status !== 'termination_requested') {
-        logger.warn('[DAEMON STOP] Hosted Session end refused', { hostPid: host.pid, trackingKey, status: result.status });
-      }
-      return result;
+      const ending = endLocalSessionHostSession({ hostPid: host.pid, trackingKey, ...stop }).then(result => {
+        if (result.status !== 'termination_requested') {
+          logger.warn('[DAEMON STOP] Hosted Session end refused', { hostPid: host.pid, trackingKey, status: result.status });
+        }
+        return result;
+      });
+      // A busy host answers late but still has the request, so the request outlives this wait.
+      return await waitForStop(ending, signal)
+        ?? { status: hostExit === undefined && host.isRunning() ? 'termination_requested' : 'host_unavailable' };
     },
   } satisfies HostedSessionHandle;
 }
@@ -821,7 +828,7 @@ export function createDaemonSessionHost(params: Readonly<{
         const observed = new Promise<void>((resolve) => { resolveObserved = resolve; });
         let observedExit: ChildExit | undefined;
         tracked.hostedSession = { end: handle.end, hasReportedCommandEnd: handle.hasReportedCommandEnd,
-          waitForCommandEnd: handle.waitForCommandEnd, observed,
+          waitForCommandEnd: handle.waitForCommandEnd, observesCommandEnd: handle.observesCommandEnd, observed,
           readReportedExit: () => observedExit, reportHostMissing: handle.reportHostMissing };
         adopted += 1;
         const sessionId = tracked.happySessionId;

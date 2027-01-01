@@ -63,6 +63,7 @@ it.each([
             response.end(JSON.stringify({ status: 'session_cleanup_incomplete', sessionResults: [
               { sessionId: 'ended-session', result: { status: 'stopped' } },
               { sessionId: 'remaining-session', result: { status: 'incomplete', reason: 'runner_exit_timeout' } },
+              { sessionId: 'ending-session', result: { status: 'requested' } },
             ] }));
             return;
           }
@@ -133,8 +134,9 @@ it.each([
             code: 'daemon_stop_incomplete',
             reason: 'session_cleanup_incomplete',
             pid,
-            incompleteSessions: [{ sessionId: 'remaining-session', result: { status: 'incomplete', reason: 'runner_exit_timeout' } }],
-            message: expect.stringContaining('remaining-session'),
+            incompleteSessions: [{ sessionId: 'remaining-session', result: { status: 'incomplete', reason: 'runner_exit_timeout' } },
+              { sessionId: 'ending-session', result: { status: 'requested' } }],
+            message: expect.stringMatching(/remaining-session.*ending-session \(still stopping\)/),
           });
           expect(process.kill(pid, 0)).toBe(true);
         } else {

@@ -1887,13 +1887,12 @@ export function holdLocalSessionHost(input: Readonly<{ hostPid: number; kind?: '
 
 /** Ask the session host to end one Session, retaining its refusal or transport outcome. */
 export async function endLocalSessionHostSession(
-  { hostPid, trackingKey, signal, ...stop }: SessionHostStopOptions & Readonly<{
+  { hostPid, trackingKey, ...stop }: SessionHostStopOptions & Readonly<{
     hostPid: number;
     trackingKey: string;
-    signal?: AbortSignal;
   }>,
 ): Promise<LocalSessionHostEndResult> {
-  const result = await callLocalSessionHost(hostPid, HOST_END_PATH, { trackingKey, ...stop }, signal);
+  const result = await callLocalSessionHost(hostPid, HOST_END_PATH, { trackingKey, ...stop });
   if (result?.errorCode === LOCAL_SESSION_PEER_REFUSED) return { status: 'peer_refused' };
   const status = result?.status;
   if (status === 'termination_requested' || status === 'not_hosted' || status === 'termination_unavailable') return { status };

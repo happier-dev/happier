@@ -256,7 +256,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
     ...(started.childProcess ? { childProcess: started.childProcess } : {}),
     ...(hosted ? {
       hostedSession: { end: hosted.end, hasReportedCommandEnd: hosted.hasReportedCommandEnd,
-        waitForCommandEnd: hosted.waitForCommandEnd, observed: hostedEndObserved,
+        waitForCommandEnd: hosted.waitForCommandEnd, observesCommandEnd: hosted.observesCommandEnd, observed: hostedEndObserved,
         readReportedExit: () => terminalObservation?.exit, reportHostMissing: hosted.reportHostMissing },
       sessionRunnerStartingMode: readSessionRunnerStartingModeFromProcessCommand(params.args.join(' ')),
     } : {}),
@@ -311,7 +311,8 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
             if (!hosted.hasReportedCommandEnd()) return { status: 'incomplete', reason: 'process_still_running' };
           } else if (!await hosted.waitForCommandEnd(issuedRequest?.signal)) {
             releaseRequest();
-            return { status: 'incomplete', reason: 'exit_cleanup_incomplete' };
+            return { status: 'incomplete',
+              reason: hosted.observesCommandEnd() ? 'termination_requested' : 'exit_cleanup_incomplete' };
           }
         } catch (error) {
           releaseRequest();
