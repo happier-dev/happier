@@ -1150,6 +1150,27 @@ describe('ComputerScreenViewer', () => {
     expect(onRefresh).not.toHaveBeenCalled();
   });
 
+  it('keeps a way back when the Machine also says its driver is down and nothing can be installed', async () => {
+    const onRetry = vi.fn();
+    const onRefresh = vi.fn();
+    const driverDown = { failure: 'driver_unavailable', onRefresh,
+      actionFailure: { ok: false, errorCode: 'driver_unavailable', error: 'driver_unavailable' } } as const;
+    const stopped = await renderScreen(<ComputerScreenViewer {...props({ ...driverDown, stream: { machineName: 'mac-vm-1', onRetry,
+      playerState: { phase: 'error', selectedCodec: null, activeRenderer: null, avccChunks: [new Uint8Array([0])],
+        lastFrameUrl: 'blob:last-frame', lastFrameAtMs: Date.UTC(2026, 9, 10, 14, 2), decodedFrames: 1, droppedFrames: 0,
+        bufferedBytes: 0, diagnostic: { reasonCode: 'driver_unavailable' } } } })} />);
+    // Opening the picture starts the driver, and the Machine is asked again, so its old answer goes too.
+    await stopped.pressByTestIdAsync('v-recovery-action');
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    await stopped.unmount();
+    // Before a window is known there is no picture to open: the Machine is asked again.
+    const unshared = await renderScreen(<ComputerScreenViewer {...props({ ...driverDown, shared: false })} />);
+    await unshared.pressByTestIdAsync('v-recovery-action');
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onRefresh).toHaveBeenCalledTimes(2);
+  });
+
   it('never says a Machine that answers isn\u2019t answering when its screen read fails before anything is shared', async () => {
     // The Machine is reachable (presence says so) but the Computer read failed: the cause is its
     // screen, not the Machine. "isn't answering" stays for a Machine that is actually unreachable.
