@@ -24499,6 +24499,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedBot` (json): Expected Bot marker — Use &#123;kind:"bot"&#125; for Pause or Resume so a demoted Session stays a regular Session.
 - `pausedAt` (json): Pause time — Unix timestamp in milliseconds to pause new work, null to resume, or omit when only editing the Bot marker.
 - `settings` (json): Settings
+- `expectedMetadataRevision` (integer): Expected metadata revision
 
 ## `session.capabilities.get`
 
@@ -33699,6 +33700,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `source.pluginVersion` (json): Plugin version
 - `source.locatorRepairDigests` (json): Locator repair digests
 - `metadata` (json): Metadata
+- `settings` (json): Settings
 - `newSessionPlacement` (json): New session placement
 - `roleOverrides` (json): Role overrides
 - `origin` (json): Origin

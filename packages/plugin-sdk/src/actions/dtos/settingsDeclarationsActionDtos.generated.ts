@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_05bc170385783006, ActionDtoShape_065ca50b5f82c8f4, ActionDtoShape_09289db93288d708, ActionDtoShape_0a1726e6677c8fc7, ActionDtoShape_0c3acf709dba173c, ActionDtoShape_1125cfa4f523cfcf, ActionDtoShape_116f609f7fea53cb, ActionDtoShape_144054498f51a3a3, ActionDtoShape_1c0f14ae924c8733, ActionDtoShape_205d255f71fec4e0, ActionDtoShape_20e2fcfef772cf38, ActionDtoShape_2ec526825ff1d5aa, ActionDtoShape_30685db4971ca1eb, ActionDtoShape_426c6e36b655cd3f, ActionDtoShape_44fa0757b2a71a1a, ActionDtoShape_44fca046da911d88, ActionDtoShape_486d1830eb4a64f4, ActionDtoShape_4aca10a60374cec6, ActionDtoShape_5079ee49636b2cb7, ActionDtoShape_53d2b19e1b90534c, ActionDtoShape_578c1105af4b3a2c, ActionDtoShape_58a12b5988b5b063, ActionDtoShape_5ccca32f1dea2d46, ActionDtoShape_6451a390514e51aa, ActionDtoShape_678787248c194562, ActionDtoShape_68d6494d798ab013, ActionDtoShape_69c993cdd06964c5, ActionDtoShape_70540fd649e45bec, ActionDtoShape_7329bd0273040256, ActionDtoShape_81a0377890a973ff, ActionDtoShape_86de7338c5695583, ActionDtoShape_968a7793d24a089b, ActionDtoShape_ab65e2059d765d1a, ActionDtoShape_b50c6f80daba47cb, ActionDtoShape_b783485f8f2010f3, ActionDtoShape_c5f96cf0a8278563, ActionDtoShape_db1113cf9f687014, ActionDtoShape_e1f335a6ed747447, ActionDtoShape_fb2c38b9154d2468 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_05bc170385783006, ActionDtoShape_065ca50b5f82c8f4, ActionDtoShape_09289db93288d708, ActionDtoShape_0a1726e6677c8fc7, ActionDtoShape_0c3acf709dba173c, ActionDtoShape_0f7157a42a7d9857, ActionDtoShape_1125cfa4f523cfcf, ActionDtoShape_116f609f7fea53cb, ActionDtoShape_144054498f51a3a3, ActionDtoShape_1c0f14ae924c8733, ActionDtoShape_1e219e2ecc372370, ActionDtoShape_205d255f71fec4e0, ActionDtoShape_20e2fcfef772cf38, ActionDtoShape_24fa33cffe9a9277, ActionDtoShape_426c6e36b655cd3f, ActionDtoShape_44fca046da911d88, ActionDtoShape_486d1830eb4a64f4, ActionDtoShape_4aca10a60374cec6, ActionDtoShape_5079ee49636b2cb7, ActionDtoShape_53d2b19e1b90534c, ActionDtoShape_58a12b5988b5b063, ActionDtoShape_6451a390514e51aa, ActionDtoShape_68d6494d798ab013, ActionDtoShape_69c993cdd06964c5, ActionDtoShape_70540fd649e45bec, ActionDtoShape_7329bd0273040256, ActionDtoShape_81a0377890a973ff, ActionDtoShape_86de7338c5695583, ActionDtoShape_8f9df16bc595f96d, ActionDtoShape_968a7793d24a089b, ActionDtoShape_a4e34c74b85c9f94, ActionDtoShape_ab65e2059d765d1a, ActionDtoShape_b50c6f80daba47cb, ActionDtoShape_b783485f8f2010f3, ActionDtoShape_c5f96cf0a8278563, ActionDtoShape_d991cd1374a1e3eb, ActionDtoShape_db1113cf9f687014, ActionDtoShape_e1f335a6ed747447, ActionDtoShape_fb2c38b9154d2468 } from './pluginActionDtoShapes.generated.js';
 
 export type SettingsDeclarationsActionInputById = {
     readonly "settings.list": {
@@ -14,7 +14,7 @@ export type SettingsDeclarationsActionInputById = {
     readonly "settings.get": {
         anchor: string;
         key?: string | undefined;
-        target?: ActionDtoShape_44fa0757b2a71a1a;
+        target?: ActionDtoShape_0f7157a42a7d9857;
         includeVersion?: true | undefined;
     } & {
         clientId?: string | undefined;
@@ -23,7 +23,7 @@ export type SettingsDeclarationsActionInputById = {
         anchor: string;
         value: unknown;
         key?: string | undefined;
-        target?: ActionDtoShape_44fa0757b2a71a1a;
+        target?: ActionDtoShape_0f7157a42a7d9857;
         expectedSettingsVersion?: number | undefined;
         expectedRevision?: 'absent' | number | undefined;
         reversal?: undefined | {
@@ -48,7 +48,7 @@ export type SettingsDeclarationsActionInputById = {
     readonly "settings.reset": {
         anchor: string;
         key?: string | undefined;
-        target?: ActionDtoShape_44fa0757b2a71a1a;
+        target?: ActionDtoShape_0f7157a42a7d9857;
         expected?: undefined | {
             changes: {
                 key: string;
@@ -98,7 +98,7 @@ export type SettingsDeclarationsActionInputById = {
                 space: {
                     id: string;
                     name: string;
-                    icon: ActionDtoShape_578c1105af4b3a2c;
+                    icon: ActionDtoShape_1e219e2ecc372370;
                     filter: ActionDtoShape_426c6e36b655cd3f;
                     includeNeedsYouEverywhere: boolean;
                     entityKind: 'deploymentEnvironment';
@@ -108,7 +108,7 @@ export type SettingsDeclarationsActionInputById = {
                 spaceId: string;
                 changes: {
                     name?: string | undefined;
-                    icon?: ActionDtoShape_678787248c194562;
+                    icon?: ActionDtoShape_24fa33cffe9a9277;
                     filter?: undefined | ActionDtoShape_426c6e36b655cd3f;
                     includeNeedsYouEverywhere?: boolean | undefined;
                 };
@@ -123,7 +123,7 @@ export type SettingsDeclarationsActionInputById = {
                 space: {
                     id: string;
                     name: string;
-                    icon: ActionDtoShape_578c1105af4b3a2c;
+                    icon: ActionDtoShape_1e219e2ecc372370;
                     filter: ActionDtoShape_fb2c38b9154d2468;
                     includeNeedsYouEverywhere: boolean;
                     entityKind: 'discussion';
@@ -133,7 +133,7 @@ export type SettingsDeclarationsActionInputById = {
                 spaceId: string;
                 changes: {
                     name?: string | undefined;
-                    icon?: ActionDtoShape_678787248c194562;
+                    icon?: ActionDtoShape_24fa33cffe9a9277;
                     filter?: undefined | ActionDtoShape_fb2c38b9154d2468;
                     includeNeedsYouEverywhere?: boolean | undefined;
                 };
@@ -148,7 +148,7 @@ export type SettingsDeclarationsActionInputById = {
                 space: {
                     id: string;
                     name: string;
-                    icon: ActionDtoShape_578c1105af4b3a2c;
+                    icon: ActionDtoShape_1e219e2ecc372370;
                     filter: ActionDtoShape_69c993cdd06964c5;
                     includeNeedsYouEverywhere: boolean;
                     entityKind: 'review';
@@ -160,7 +160,7 @@ export type SettingsDeclarationsActionInputById = {
                 changes: {
                     membership?: ActionDtoShape_53d2b19e1b90534c;
                     name?: string | undefined;
-                    icon?: ActionDtoShape_678787248c194562;
+                    icon?: ActionDtoShape_24fa33cffe9a9277;
                     filter?: undefined | ActionDtoShape_69c993cdd06964c5;
                     includeNeedsYouEverywhere?: boolean | undefined;
                 };
@@ -175,7 +175,7 @@ export type SettingsDeclarationsActionInputById = {
                 space: {
                     id: string;
                     name: string;
-                    icon: ActionDtoShape_578c1105af4b3a2c;
+                    icon: ActionDtoShape_1e219e2ecc372370;
                     filter: Readonly<ActionDtoShape_205d255f71fec4e0>;
                     includeNeedsYouEverywhere: boolean;
                     entityKind: 'sessionWork';
@@ -194,7 +194,7 @@ export type SettingsDeclarationsActionInputById = {
                 changes: {
                     membership?: ActionDtoShape_53d2b19e1b90534c;
                     name?: string | undefined;
-                    icon?: ActionDtoShape_678787248c194562;
+                    icon?: ActionDtoShape_24fa33cffe9a9277;
                     filter?: Readonly<ActionDtoShape_205d255f71fec4e0> | undefined;
                     includeNeedsYouEverywhere?: boolean | undefined;
                 };
@@ -209,7 +209,7 @@ export type SettingsDeclarationsActionInputById = {
                 space: {
                     id: string;
                     name: string;
-                    icon: ActionDtoShape_578c1105af4b3a2c;
+                    icon: ActionDtoShape_1e219e2ecc372370;
                     filter: ActionDtoShape_5079ee49636b2cb7;
                     includeNeedsYouEverywhere: boolean;
                     entityKind: 'workflow';
@@ -219,7 +219,7 @@ export type SettingsDeclarationsActionInputById = {
                 spaceId: string;
                 changes: {
                     name?: string | undefined;
-                    icon?: ActionDtoShape_678787248c194562;
+                    icon?: ActionDtoShape_24fa33cffe9a9277;
                     filter?: undefined | ActionDtoShape_5079ee49636b2cb7;
                     includeNeedsYouEverywhere?: boolean | undefined;
                 };
@@ -234,7 +234,7 @@ export type SettingsDeclarationsActionInputById = {
                 space: {
                     id: string;
                     name: string;
-                    icon: ActionDtoShape_578c1105af4b3a2c;
+                    icon: ActionDtoShape_1e219e2ecc372370;
                     filter: ActionDtoShape_81a0377890a973ff;
                     includeNeedsYouEverywhere: boolean;
                     entityKind: 'workflowRun';
@@ -244,7 +244,7 @@ export type SettingsDeclarationsActionInputById = {
                 spaceId: string;
                 changes: {
                     name?: string | undefined;
-                    icon?: ActionDtoShape_678787248c194562;
+                    icon?: ActionDtoShape_24fa33cffe9a9277;
                     filter?: ActionDtoShape_1c0f14ae924c8733;
                     includeNeedsYouEverywhere?: boolean | undefined;
                 };
@@ -309,7 +309,7 @@ export type SettingsDeclarationsActionInputById = {
             machineId?: null | string | undefined;
             expectedRecipientContractDigest?: string | undefined;
         };
-        target?: ActionDtoShape_44fa0757b2a71a1a;
+        target?: ActionDtoShape_0f7157a42a7d9857;
     } & {
         clientId?: string | undefined;
     };
@@ -378,7 +378,7 @@ export type SettingsDeclarationsActionResultById = {
             sensitive: boolean;
             description?: string | undefined;
             storageScope?: 'account' | 'local' | undefined;
-            targetKinds?: ('group' | 'home' | 'project' | 'public_profile_draft' | 'team' | 'team_identity_connection')[] | undefined;
+            targetKinds?: ('bot' | 'group' | 'home' | 'project' | 'public_profile_draft' | 'team' | 'team_identity_connection')[] | undefined;
             targetRequired?: boolean | undefined;
             allowedValues?: (boolean | null | number | string)[] | undefined;
             operation?: undefined | {
@@ -391,7 +391,7 @@ export type SettingsDeclarationsActionResultById = {
         total?: number | undefined;
         nextCursor?: number | undefined;
     };
-    readonly "settings.get": ActionDtoShape_2ec526825ff1d5aa | ActionDtoShape_30685db4971ca1eb | ActionDtoShape_5ccca32f1dea2d46 | {
+    readonly "settings.get": ActionDtoShape_a4e34c74b85c9f94 | ActionDtoShape_d991cd1374a1e3eb | ActionDtoShape_8f9df16bc595f96d | {
         anchor: string;
         unset: true;
         settingsVersion?: number | undefined;
@@ -400,7 +400,7 @@ export type SettingsDeclarationsActionResultById = {
         value: JsonValue;
         settingsVersion?: number | undefined;
     };
-    readonly "settings.set": ActionDtoShape_2ec526825ff1d5aa | ActionDtoShape_30685db4971ca1eb | ActionDtoShape_5ccca32f1dea2d46 | {
+    readonly "settings.set": ActionDtoShape_a4e34c74b85c9f94 | ActionDtoShape_d991cd1374a1e3eb | ActionDtoShape_8f9df16bc595f96d | {
         anchor: string;
         unset: true;
         settingsVersion?: number | undefined;
@@ -413,7 +413,7 @@ export type SettingsDeclarationsActionResultById = {
         reversal?: ActionDtoShape_b50c6f80daba47cb;
         reversalUnavailableReason?: 'no_change' | undefined;
     };
-    readonly "settings.reset": ActionDtoShape_2ec526825ff1d5aa | ActionDtoShape_30685db4971ca1eb | ActionDtoShape_5ccca32f1dea2d46 | {
+    readonly "settings.reset": ActionDtoShape_a4e34c74b85c9f94 | ActionDtoShape_d991cd1374a1e3eb | ActionDtoShape_8f9df16bc595f96d | {
         anchor: string;
         unset: true;
     } | {
