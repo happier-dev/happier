@@ -197,7 +197,7 @@ export const databaseRequestDataActions = {
     [SAVED_DATABASE_QUERY_CONNECTION_PLACEMENT_ACTION_V1.localId]: {
         title: { key: 'plugins.database.actions.queries.connection-placement', fallback: 'Read saved query connection placement' },
         dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
-        scopes: ['global'], surfaces: ['ui', 'agent', 'plugin'],
+        scopes: ['global'], surfaces: ['ui', 'agent', 'mcp', 'plugin'],
         hostAccess: [DATABASE_ACCOUNT_STORAGE_ACCESS_ID],
         execution: { target: 'account', account: { artifactId: 'database-account-runtime', exportName: 'activate' }, invokingUi: true },
         inputSchema: SavedDatabaseQueryRefV1Schema,
