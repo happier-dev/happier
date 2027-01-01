@@ -357,6 +357,13 @@ it('starts each size on a phone at its first difference', async () => {
     expect([...page.container.querySelectorAll('.dce-builtleft .num')].map((item) => item.textContent)).toEqual(['1', '2']);
 });
 
+it('keeps the number of a wide thing in the closer look on a phone', async () => {
+    const header: DesignBuiltObservation = { id: 'header', viewId: 'desk', text: 'The header is too high', place: { x: 0.12, y: 0.1, width: 0.5, height: 0.22 }, state: 'open' };
+    const page = await open({ open: async () => ({ pairs, observations: [header] }) }, { initialBuilt: 3, chrome: 'touch' });
+    expect(page.button('See all of it')).toBeDefined();
+    expect(page.button('1: The header is too high')).toBeDefined();
+});
+
 it('closes the list of versions on a phone at a press beside it, and opens the one chosen in it', async () => {
     const page = await open({}, { initialBuilt: 3, chrome: 'touch' });
     const list = () => page.container.querySelector('[role=dialog]');

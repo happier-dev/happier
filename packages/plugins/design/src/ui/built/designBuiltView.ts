@@ -168,7 +168,8 @@ export function designBuiltMark({ at, place }: SeenThing): Readonly<{ x: number;
 /** The part of both pictures around one thing, for a frame of this shape (width over height). */
 export function designBuiltLook({ look, place }: SeenThing, pair: DesignBuiltPair, shape: number): DesignBuiltLook | undefined {
     if (look || !place || !pair.built) return look;
-    const width = pair.screen.width < NARROW_SCREEN ? 1 : WIDE_LOOK;
+    // Its number stands at its end, so a wider thing is looked at from further away.
+    const width = pair.screen.width < NARROW_SCREEN ? 1 : Math.min(1, Math.max(WIDE_LOOK, place.width * 1.6));
     const { width: picture, height, top } = pair.built;
     return { x: inside(place.x + place.width / 2 - width / 2, 1 - width), y: Math.max(0, (top + (place.y + place.height / 2) * height) / picture - width / shape / 2), width };
 }
