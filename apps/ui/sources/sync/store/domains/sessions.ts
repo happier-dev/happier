@@ -1443,8 +1443,6 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     }
                 }
 
-                if (hasTerminalPrimaryTurnProjection) optimisticThinkingTimeouts.cancel(session.id);
-
                 const activityAdvanced =
                     (session.latestTurnStatusObservedAt ?? 0) > (previousSession?.latestTurnStatusObservedAt ?? 0)
                     || (session.meaningfulActivityAt ?? 0) > (previousSession?.meaningfulActivityAt ?? 0)
@@ -1454,10 +1452,20 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     && existingOptimisticThinkingAt !== null
                     && runtimePresence.thinking !== true
                     && !activityAdvanced;
-                const mergedOptimisticThinkingAt = runtimePresence.thinking
-                    || (hasTerminalPrimaryTurnProjection && !preserveOptimisticWakeAcrossPassiveReconnect)
-                    ? null
-                    : existingOptimisticThinkingAt;
+                // Compare Home turn facts. The local send timestamp is only for the expiry.
+                const terminalTurnAdvanced = hasTerminalPrimaryTurnProjection && (
+                    !hasTerminalPrimaryTurnStatus(previousSession?.latestTurnStatus)
+                    || (session.latestTurnId != null && previousSession?.latestTurnId != null
+                        ? session.latestTurnId !== previousSession.latestTurnId
+                        : (session.latestTurnStatusObservedAt ?? 0) > (previousSession?.latestTurnStatusObservedAt ?? 0))
+                );
+                const clearOptimisticThinking = runtimePresence.thinking || (existingResumingAt !== null
+                    ? hasTerminalPrimaryTurnProjection && !preserveOptimisticWakeAcrossPassiveReconnect
+                    : terminalTurnAdvanced);
+                if (clearOptimisticThinking && existingOptimisticThinkingAt !== null) {
+                    optimisticThinkingTimeouts.cancel(session.id);
+                }
+                const mergedOptimisticThinkingAt = clearOptimisticThinking ? null : existingOptimisticThinkingAt;
                 let mergedResumingAt = existingResumingAt;
                 if (existingResumingAt !== null) {
                     const isLiveOwner = presence === 'online' && session.active === true;

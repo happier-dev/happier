@@ -254,14 +254,13 @@ export function projectSessionAwarenessRuntimeV1(
     && live
     && isFreshAwarenessTimestampV1(runtime.thinkingAtMs, nowMs, SESSION_AWARENESS_RUNTIME_STALE_SIGNAL_MS)
     && !hasTerminalPrimaryTurnProjection && !waitingForAction;
-  const freshOptimisticPendingInput = queuedInput
-    && live
+  const freshOptimisticPendingInput = live
+    && !waitingForAction
     && isFreshAwarenessTimestampV1(
       runtime.optimisticThinkingAtMs,
       nowMs,
       SESSION_AWARENESS_OPTIMISTIC_PENDING_INPUT_MS,
-    )
-    && !hasTerminalPrimaryTurnProjection && !waitingForAction;
+    );
 
   // A resume request is in flight whenever the Session carries the marker. It only counts as
   // work-in-progress while no terminal turn projection contradicts it — resuming a completed
