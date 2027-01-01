@@ -4214,11 +4214,9 @@ jobs:
       - name: Install exact-compatibility Playwright browser
         uses: ./.github/actions/install-ci-chromium
 
-      - name: Run exact server-v0.2.1 compatibility gate
+      - name: Verify released 0.2.1 client data readers
         if: matrix.part == 1
-        env:
-          HAPPIER_E2E_RELEASED_SERVER_V0_2_1_DIR: ${{ runner.temp }}/happier-server-v0.2.1
-        run: pnpm --filter @happier-dev/tests run test:compat:released-server-v0.2.1
+        run: pnpm --filter @happier-dev/tests run test:core suites/contracts/releasedV021.clientReaders.test.ts
 
       - name: Run core e2e suite (slow)
         if: ${{ !cancelled() }}
