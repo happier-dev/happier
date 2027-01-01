@@ -4785,6 +4785,7 @@
 | `./settings` | `SettingsScopeRef` | type | daemon |
 | `./settings` | `SettingsService` | type | daemon |
 | `./settings` | `SettingsSnapshot` | type | daemon |
+| `./settings` | `buildPluginSettingsFieldQualifiedId` | value | any |
 | `./settings` | `resolveClaudeUnifiedTerminalResponseLocations` | value | daemon |
 | `./storage` | `AccountKvEntry` | type | any |
 | `./storage` | `AccountKvListItem` | type | any |
