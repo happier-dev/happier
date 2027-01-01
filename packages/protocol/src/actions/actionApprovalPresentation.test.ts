@@ -1436,6 +1436,16 @@ describe('approval field presentation', () => {
     expect(fragment.entries?.find(entry => entry.value === 'my-visible-id')).not.toHaveProperty('technical');
   });
 
+  it('asks about a new library widget by its name', () => {
+    const account = { serverId: 'home', accountId: 'account' };
+    const summary = (actionId: 'widgets.definition.create' | 'widgets.definition.duplicate' | 'widgets.definition.delete', input: unknown) =>
+      getActionSpec(actionId).approvalPresentation?.summary(input);
+    expect(summary('widgets.definition.create', { account, artifactId: 'd', definition: { name: 'Checks' } })).toBe('Save “Checks” to Your widgets.');
+    expect(summary('widgets.definition.duplicate', { account, artifactId: 'd', newArtifactId: 'e', name: 'Checks copy' })).toBe('Save “Checks copy” to Your widgets.');
+    expect(summary('widgets.definition.duplicate', { account, artifactId: 'd', newArtifactId: 'e' })).toBeNull();
+    expect(summary('widgets.definition.delete', { account, artifactId: 'd' })).toBeNull();
+  });
+
   it('gives a structured JSON value readable labelled entries beside its exact literal', () => {
     const intent = { kind: 'create', board: { title: 'Launch plan', boardId: null, tags: ['ui', 'qa'], items: [{ title: 'Ship' }] } };
     const presentation = describeApprovalActionFields({ actionId: 'boards.apply', actionArgs: { intent } });

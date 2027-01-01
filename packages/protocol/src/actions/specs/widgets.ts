@@ -458,6 +458,13 @@ export const WIDGET_DEFINITION_ACTION_SPECS_V1: readonly (PreNormalizedActionSpe
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: WidgetDefinitionActionInputSchemasV1[id], outputSchema: WidgetDefinitionActionOutputSchemasV1[id],
+    approvalPresentation: { summary: (input, context) => {
+      // A new library widget is asked about by its name; the other edits name an id only and keep the Action's title.
+      const value = readRecord(input);
+      const name = authoredName(id === 'widgets.definition.create' ? readRecord(value.definition).name
+        : id === 'widgets.definition.duplicate' || id === 'widgets.definition.saveFromSession' ? value.name : undefined);
+      return name ? phrase(context, 'Save {group} to Your widgets.', { group: phrase(context, '“{groupName}”', { groupName: name }) }) : null;
+    } },
     inputHints: { description: WIDGET_DEFINITION_ACTION_COPY[id][1], fields: WIDGET_DEFINITION_ACTION_FIELDS[id] },
     examples: { voice: { argsExample: WIDGET_DEFINITION_VOICE_EXAMPLES[id] } },
     cli: { acceptsServerId: true, commands: [{ path: id === 'widgets.definition.saveFromSession'
