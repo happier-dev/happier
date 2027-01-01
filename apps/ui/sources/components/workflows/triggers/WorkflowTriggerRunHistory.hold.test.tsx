@@ -1339,6 +1339,16 @@ it('says on the step that a late answer was skipped because its question was no 
   expect(screen.getTextContent()).not.toContain(recorded);
 });
 
+it('says that a step failed in a Run that found nothing to do', async () => {
+  const run = createWorkflowRunSummaryFixture({ id: 'run-failed-step', ownerAccountId: 'account-a', state: 'skipped',
+    skippedReason: 'no_work', hasFailedSteps: true, origin: { kind: 'automation', automationId: 'hourly' } });
+  answerDispositions([{ v: 1, id: 'failed-step', triggerId, automationId: 'hourly', disposition: 'no_matching_event',
+    observedAt: 10_000, runId: run.id, contentLocked: true, reasonCode: 'no_work' }], [run]);
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('workflows.runState.completed_with_failures')));
+  expect(screen.getTextContent()).not.toContain(t('workflows.triggers.row.skippedNothingToDo'));
+});
+
 it('presents quiet Run dispositions even when private event content is locked', async () => {
   const reasons = ['unchanged', 'stale', 'abstain'] as const;
   answerDispositions(reasons.map(reason => ({

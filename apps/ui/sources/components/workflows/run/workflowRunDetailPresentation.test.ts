@@ -76,6 +76,11 @@ it.each([
     expect(readQuietWorkflowRunRowSubtitle({ ...summary, state: 'running' })).toBeNull();
 });
 
+it.each(['skipped', 'succeeded'] as const)('leaves a Run row to its status when a Run that ended %s had a failed step', state => {
+    expect(readQuietWorkflowRunRowSubtitle(createWorkflowRunSummaryFixture({
+        state, skippedReason: state === 'skipped' ? 'no_work' : undefined, hasFailedSteps: true }))).toBeNull();
+});
+
 it('says in a Run row that its Bot was paused', () => {
     const summary = createWorkflowRunSummaryFixture({ state: 'skipped', errorCode: 'bot_paused' });
     expect(readQuietWorkflowRunRowSubtitle(summary)).toBe(t('workflows.problem.botPaused'));

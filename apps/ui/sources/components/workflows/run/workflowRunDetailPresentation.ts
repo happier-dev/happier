@@ -1267,7 +1267,8 @@ export function readQuietWorkflowRunRowSubtitle(
     summary: (QuietSkippedRunFacts & Pick<WorkflowRunSummaryV1, 'state' | 'answerUndelivered' | 'skippedReason' | 'errorCode' | 'where' | 'hasFailedSteps'>) | null | undefined,
     machineLabel?: string | null,
 ): string | null {
-    if (summary?.state === 'succeeded' && summary.hasFailedSteps) return null;
+    // The status already says that steps failed; a quiet reason would hide it.
+    if (summary?.hasFailedSteps && workflowRunEndShowsFailedSteps(summary.state)) return null;
     if (summary?.answerUndelivered) return t('workflows.list.answerUndelivered');
     const skippedReason = summary?.skippedReason ?? summary?.errorCode;
     return summary?.state === 'skipped' && skippedReason != null

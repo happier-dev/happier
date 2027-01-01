@@ -45,7 +45,8 @@ import { createWorkflowFailedStepEditRoute, createWorkflowRunAgainRoute, createW
 import { presentScheduleHold, type ScheduleHold } from './scheduleHoldPresentation';
 import { describeKnownWorkflowRunFailure, describeWorkflowSavedContentAuthorshipProblem, describeWorkflowStepEnding, formatWorkflowRunMissedCause, resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { WorkflowSkippedReasonV1Schema, type WorkflowInvocationDetailV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { formatQuietSkippedRunRowSubtitle } from '../run/workflowRunDetailPresentation';
+import { formatQuietSkippedRunRowSubtitle, formatWorkflowRunStateLabel } from '../run/workflowRunDetailPresentation';
+import { workflowRunEndShowsFailedSteps } from '@/components/work/status/workflowWorkStatusFacts';
 import { useWorkflowInlineRunInvocations } from '../run/useWorkflowInlineRunControls';
 import { canStartWorkflowRunAgain, describeWorkflowInvocationLifecycle } from '../presentation/workflowLifecyclePresentation';
 import { useOpenedWorkflowRunDetail } from '../run/useOpenedWorkflowRunDetail';
@@ -81,6 +82,7 @@ function formatQuietDisposition(entry: AutomationTriggerDispositionEntryV1, run:
     if (entry.disposition !== 'no_matching_event') return undefined;
     // A paused Bot's event matched; its reason belongs to the Run, not to a Workflow's own skip outcomes.
     if (entry.reasonCode === 'bot_paused') return formatQuietSkippedRunRowSubtitle({ skippedReason: entry.reasonCode });
+    if (run?.hasFailedSteps && workflowRunEndShowsFailedSteps(run.state)) return formatWorkflowRunStateLabel(run);
     const reason = WorkflowSkippedReasonV1Schema.safeParse(entry.reasonCode);
     // An event that met an open Run starts none, so it has no Run to name.
     if (reason.success && (entry.runId || reason.data === 'overlap_coalesced')) return formatQuietSkippedRunRowSubtitle({ skippedReason: reason.data,
