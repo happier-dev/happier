@@ -289,6 +289,13 @@ describe('rate-limit read recovery', () => {
     expect(await fixture.queryByText('GitHub didn’t answer. Nothing on GitHub was changed.')).toBeUndefined();
   });
 
+  it('does not blame GitHub when the answer was lost between the computer and the App', async () => {
+    const fixture = await mount(<ForgeCiStateNotice presentation="surface" about={{ forgeName: 'GitHub', subject: 'runs' }}
+      state={{ kind: 'failure', failure: { class: 'transient', code: 'plugin_ui_action_read_failed' }, stale: false, recovery: 'none' }} />);
+    await fixture.getByText('The connection was lost before the answer arrived. Nothing on GitHub was changed.');
+    expect(await fixture.queryByText('GitHub didn’t answer. Nothing on GitHub was changed.')).toBeUndefined();
+  });
+
   it('says a workflow is not on the chosen branch instead of a GitHub error', async () => {
     const fixture = await mount(<ForgeCiStateNotice presentation="banner" about={{ forgeName: 'GitHub', subject: 'this workflow' }}
       state={{ kind: 'failure', failure: { class: 'unknown', code: 'ci_workflow_not_at_ref' }, stale: false, recovery: 'none' }} />);

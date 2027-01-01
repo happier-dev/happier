@@ -122,6 +122,12 @@ function failureCopy(
     title: t('forgeCi.state.executionUnavailable.title', '{forge} Actions unavailable', { forge: about.forgeName }),
     body: t('forgeCi.state.executionUnavailable.body', 'This project’s Machine can’t run {forge} Actions right now. Nothing on {forge} was changed.', { forge: about.forgeName }),
   };
+  // The App lost the computer's or the Home's answer; the forge itself may well have answered.
+  if (failure.code === 'plugin_ui_action_read_failed') return {
+    kind: 'unavailable' as const,
+    title: t('forgeCi.state.error.title', 'Couldn’t load {subject}', { subject: about.subject }),
+    body: t('forgeCi.state.answerLost.body', 'The connection was lost before the answer arrived. Nothing on {forge} was changed.', { forge: about.forgeName }),
+  };
   if (failure.code === 'target_unavailable' && failure.detail) return {
     kind: 'unavailable' as const,
     title: t('forgeCi.state.error.title', 'Couldn’t load {subject}', { subject: about.subject }),
