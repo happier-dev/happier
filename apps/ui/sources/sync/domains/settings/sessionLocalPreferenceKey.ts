@@ -6,7 +6,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 
 /**
  * The one owner of realm-qualified device-local preference keys for a concrete
- * Session or Project.
+ * Session, folder or Project.
  *
  * This used to live inside `mobileSurfacePersistence.ts`, which was fine while
  * the last mobile surface was the only such preference. Session Companion needs
@@ -17,7 +17,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
  * `mobileSurfacePersistence.ts` remains the mobile-surface API and delegates
  * here; its stored key bytes are unchanged.
  */
-export type SessionLocalPreferenceOwnerKind = 'session' | 'project';
+export type SessionLocalPreferenceOwnerKind = 'session' | 'project' | 'folder';
 
 export function normalizeSessionLocalPreferenceIdentityPart(value: unknown): string | null {
     if (typeof value !== 'string') return null;

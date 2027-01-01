@@ -6,6 +6,7 @@ import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/w
 import { buildTriageEntryRouteSegmentV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import { retainDeep, retainKeyedRows, retainShallow } from '@/sync/domains/state/structuralSharing';
+import { isWorkStatusNeedsYou } from '@/components/work/status/resolveWorkStatusTone';
 import { pieceColumn } from '@/components/work/status/workStatusBuckets';
 import { readWorkPieceWait, type WorkFailureCause } from './workFailureCause';
 import { isFinishedPiece, readWorkFlowReach } from './workFlow';
@@ -16,6 +17,8 @@ import type { WorkViewKind } from './workViewPreference';
 export type WorkPieceRef =
     | (TaskResourceAddressV1 & Readonly<{ kind: 'task' }>)
     | Readonly<{ kind: 'source'; entryRef: TriageEntryRefV1 }>
+    /** A Session of a folder nobody leads: it is its own piece of work. */
+    | Readonly<{ kind: 'session'; sessionId: string }>
     | Readonly<{ kind: 'workflow_item'; runId: string; path: WorkflowInvocationPathV1 }>
     | (Readonly<{ kind: 'assignment'; name: string }> & (Readonly<{ sessionId: string }> | Readonly<{ runId: string }>));
 
@@ -45,6 +48,8 @@ export type WorkPieceSource = Readonly<{
     savedFrom?: Exclude<WorkPieceRef, { kind: 'task' }>;
     /** The part of the job it belongs to: the Task above it. */
     phase?: WorkPiecePhase;
+    /** Said where who may be chosen doesn't follow from the group. */
+    canChoose?: boolean;
     /** A saved phase is a Flow node without a Work card. */
     flowGroup?: true;
     picture?: WorkPiecePicture;
@@ -58,6 +63,7 @@ export type WorkPiece = Readonly<{
     ref: WorkPieceRef;
     title: string;
     group: PieceGroup;
+    canChoose?: boolean;
     href?: string;
     sourceUnavailable?: WorkPieceUnavailableSource;
     workerKeys: readonly string[];
@@ -98,10 +104,15 @@ export const EMPTY_WORK_PIECE_PROJECTION: WorkPieceProjection = Object.freeze({
 /** A worker's pieces read like its way through them: done, begun, not begun. */
 const readPieceStep = (group: PieceGroup): number => group === 'done' ? 0 : group === 'waiting' || group === 'can_start' ? 2 : 1;
 
+/** The one row key of a Session, wherever Work names it. */
+export const SESSION_WORK_KEY_PREFIX = 'session:';
+export const readWorkSessionKey = (sessionId: string): string => `${SESSION_WORK_KEY_PREFIX}${sessionId}`;
+
 export function readWorkPieceKey(ref: WorkPieceRef): string {
     switch (ref.kind) {
         case 'task': return `task:${buildTaskAddressKeyV1(ref)}`;
         case 'source': return `source:${buildTriageEntryRouteSegmentV1(ref.entryRef)}`;
+        case 'session': return readWorkSessionKey(ref.sessionId);
         case 'workflow_item': return `workflow_item:${JSON.stringify([ref.runId, ref.path.blockId, ref.path.scope])}`;
         case 'assignment': return 'sessionId' in ref
             ? `assignment:session:${JSON.stringify([ref.sessionId, ref.name])}`
@@ -127,6 +138,16 @@ function readWorkersCause(group: PieceGroup, workers: readonly WorkItem[], isSte
     const cause = concerned[0]?.cause;
     return cause && (cause.waits === true) === (group !== 'failed') && concerned.every(worker => worker.cause?.key === cause.key) ? cause : undefined;
 }
+
+/** In a folder each Session stands for its own work: what came back is ready to be looked at, and done once it was. */
+export function projectFolderPieces(sessions: readonly WorkItem[]): readonly WorkPieceSource[] {
+    return sessions.flatMap((item): WorkPieceSource[] => item.open.kind !== 'session' || !item.folderSession ? [] : [{
+        ref: { kind: 'session', sessionId: item.open.sessionId }, title: item.title, workerKeys: [item.key], canChoose: item.folderSession.canSend,
+        classification: UNREAD_STATES.has(item.status.state) && !isWorkStatusNeedsYou(item.status) ? { state: 'ready_for_review' } : readWorkItemGroupInput(item),
+    }]);
+}
+
+const UNREAD_STATES: ReadonlySet<string> = new Set(['unread', 'finished_unseen']);
 
 const isHeldWorker = (worker: WorkItem) => worker.stalled === true || worker.cause?.waits === true;
 
@@ -208,6 +229,7 @@ export function projectWorkPieces(
             ...(cause ? { cause } : {}),
             ...(source.assignedKey !== undefined && !assigned.has(source.assignedKey) && workerByKey.has(source.assignedKey)
                 ? { assignedKey: source.assignedKey } : {}),
+            ...(source.canChoose === undefined ? {} : { canChoose: source.canChoose }),
             ...(source.href === undefined ? {} : { href: source.href }),
             ...(sourceUnavailable === undefined ? {} : { sourceUnavailable }),
             phase: source.phase ?? origin?.phase ?? null, picture: source.picture ?? origin?.picture ?? null,

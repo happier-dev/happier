@@ -22,7 +22,9 @@ export function indexWorkItems(projection: WorkProjection): ReadonlyMap<string, 
 export const hasWorkOverview = ({ pieces }: WorkProjection, agents: readonly WorkBoardEntry[]) => (pieces.length > 0 ? pieces : agents).length >= WORK_OVERVIEW_MIN;
 
 /** What is over isn't chosen; a piece that needs you is answered. */
-export function canChooseWork(entry: Readonly<{ group: PieceGroup; item?: WorkItem }>): boolean {
+export function canChooseWork(entry: Readonly<{ group: PieceGroup; item?: WorkItem; canChoose?: boolean; piece?: WorkPiece }>): boolean {
+    const own = entry.canChoose ?? entry.piece?.canChoose;
+    if (own !== undefined) return own;
     const column = pieceColumn(entry.group);
     return column === 'working' || column === 'waiting' || column === 'ready_for_review' || (entry.item !== undefined && column === 'needs_you');
 }

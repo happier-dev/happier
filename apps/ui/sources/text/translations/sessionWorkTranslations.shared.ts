@@ -4,6 +4,23 @@ import { cameBackTranslations } from './cameBackTranslations';
 
 
 export const en = {
+    folder: {
+        open: "Open folder work",
+        workingUnled: ({ count }: { count: number }) => `${count} ${count === 1 ? 'Session' : 'Sessions'} working,\nnobody leads them`,
+        workingLed: ({ count, lead }: { count: number; lead: string }) => `${count} ${count === 1 ? 'agent' : 'agents'} working,\nled by ${lead}`,
+        noLead: ({ count }: { count: number }) => `${count} ${count === 1 ? 'Session' : 'Sessions'}, nobody leads them`,
+        summaryUnconfirmed: ({ count }: { count: number }) => `Unconfirmed: ${count}`,
+        retrySend: 'Try again',
+        whoGets: 'Who should get it?',
+        all: ({ count }: { count: number }) => `All ${count}`,
+        working: ({ count }: { count: number }) => count === 1 ? 'The one working' : `The ${count} working`,
+        ready: ({ count }: { count: number }) => count === 1 ? 'The one ready for review' : `The ${count} ready for review`,
+        choose: 'Write a message, then say who should get it',
+        recipients: ({ count }: { count: number }) => `Write to these ${count}…`,
+        stopped: ({ name }: { name: string }) => `Stopped ${name}`,
+        awaitingStop: ({ name }: { name: string }) => `Waiting for ${name} to stop`,
+        moveOut: "Move out of folder",
+    },
     workflowCapacity: {
         pendingLift: ({ confirmed }: { confirmed: number }) => `Limit removal pending · this Workflow still allows ${confirmed}`,
         raiseRefused: 'The number of a running Workflow can only be lowered or lifted.',
@@ -196,6 +213,7 @@ export const en = {
     overview: {
         ofAgents: ({ total }: { total: string }) => `of ${total} agents\nare done`,
         ofTasks: ({ total }: { total: string }) => `of ${total} Tasks\nare done`,
+        ofSessions: ({ total }: { total: string }) => `of ${total} Sessions\nare done`,
         ofIssues: ({ total }: { total: string }) => `of ${total} issues\nare done`,
         ofPieces: ({ total }: { total: string }) => `of ${total} pieces\nare done`,
         agentsWorking: ({ count }: { count: number }) => count === 1 ? '1 agent working' : `${count} agents working`,

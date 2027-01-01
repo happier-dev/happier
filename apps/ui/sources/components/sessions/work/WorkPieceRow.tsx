@@ -23,6 +23,8 @@ import { groupPiecesByCause, type WorkPiece } from './workPieces';
 import type { WorkItem, WorkProjection } from './workProjection';
 import { WorkSection } from './WorkSection';
 import { WorkRowChoice } from './WorkRowChoice';
+import { useFolderLeadNote, WorkRowEnd } from './WorkRowEnd';
+import { WorkSessionQuestion } from './WorkSessionQuestion';
 import { useOptionalWorkSelection } from './workSelection';
 import { countWaitingPieces } from './workFlow';
 import { describeNoWord, NoWordFor, renderWorkTime } from './workTime';
@@ -142,8 +144,10 @@ export const WorkPieceRow = React.memo(function WorkPieceRow(props: Readonly<{
     const label = describePieceForReaders(piece, workers);
     const quietSinceMs = readPieceQuietSince(piece, workers);
     const sourceAccess = describeOutsideAccess(piece);
-    const doing = quietSinceMs === null ? describePieceWork(piece, workers) : (
-        <>{sourceAccess === null ? null : `${sourceAccess} · `}<NoWordFor sinceMs={quietSinceMs} waiting={props.waiting} /></>
+    const alone = workers.find(({ folderSession }) => folderSession !== undefined);
+    const leadNote = useFolderLeadNote(alone);
+    const doing = quietSinceMs === null ? joinHappierFacts(describePieceWork(piece, workers), leadNote) || null : (
+        <>{sourceAccess === null ? null : `${sourceAccess} · `}<NoWordFor sinceMs={quietSinceMs} waiting={props.waiting} />{leadNote === null ? null : ` · ${leadNote}`}</>
     );
     const column = pieceColumn(piece.group);
     const working = column === 'working';
@@ -156,8 +160,9 @@ export const WorkPieceRow = React.memo(function WorkPieceRow(props: Readonly<{
     const selection = useOptionalWorkSelection();
     return (
         <WorkRowChoice itemKey={piece.key} name={piece.title} canChoose={canChooseWork(piece)} inset={HAPPIER_WORK_PANE_METRICS.rowInsetPx}>{row => (
-        <View style={[selection === null ? null : styles.besideCheck, row.chosen || row.hovered ? [styles.chosen, { backgroundColor: row.chosen ? theme.colors.selected : theme.colors.hover }] : null]}>
+        <View style={[alone === undefined ? null : styles.withEnd, selection === null ? null : styles.besideCheck, row.chosen || row.hovered ? [styles.chosen, { backgroundColor: row.chosen ? theme.colors.selected : theme.colors.hover }] : null]}>
         {props.ruled && !row.chosen && !row.hovered ? <View style={styles.rule} pointerEvents="none" /> : null}
+        <View style={alone === undefined ? null : styles.rowBesideEnd}>
         <WorkRowShell testID={`session-work-piece:${piece.key}`} accessibilityLabel={label} oneRow
             onPress={row.choose ?? (() => onOpen(piece, workers))}
             trailingAccessory={time === null && !working ? undefined : (
@@ -167,10 +172,12 @@ export const WorkPieceRow = React.memo(function WorkPieceRow(props: Readonly<{
                 </View>
             )}>
             <HappierWorkSummary title={piece.title} phase={piece.group === 'needs_you' ? 'attention' : 'finished'} attentionMark={false}
-                quiet={column === 'waiting'} facts={NO_FACTS} accessibilityLabel={label} theme={theme} host={WORK_HOST}
+                quiet={column === 'waiting' || (alone !== undefined && column === 'done')} facts={NO_FACTS} accessibilityLabel={label} theme={theme} host={WORK_HOST}
                 mark={<View style={byline === null ? null : styles.betweenLines}><PieceMark state={piece.group} size={16} theme={theme} /></View>}
                 byline={byline} />
         </WorkRowShell>
+        </View>
+        {alone === undefined ? null : <WorkRowEnd item={alone} onOpen={() => onOpen(piece, workers)} />}
         </View>
         )}</WorkRowChoice>
     );
@@ -184,6 +191,8 @@ export const WorkPieceSection = React.memo(function WorkPieceSection(props: Read
     projection: WorkProjection; onOpenItem: (item: WorkItem) => void;
     agents?: ReadonlyMap<PieceGroup, readonly WorkItem[]>;
     renderAgents?: (column: PieceGroup, agents: readonly WorkItem[]) => React.ReactNode;
+    /** The Home of a folder's Sessions, whose questions are answered here. */
+    serverId?: string | null;
     /** One operation on everybody at work, beside that heading. */
     workingAction?: React.ReactNode;
 }>) {
@@ -198,7 +207,7 @@ export const WorkPieceSection = React.memo(function WorkPieceSection(props: Read
     const repair = useRepairWorkCause(projection, props.onOpenItem);
     const causesOf = (column: PieceGroup) => causes.filter(group => group.column === column);
     return <>{PIECE_COLUMNS.map(column => <WorkPieceGroup key={column} projection={projection} before={causesOf(column).length > 0 ? <WorkFailureCards projection={projection} groups={causesOf(column)} onRepair={repair} /> : null} column={column} pieces={pieces} itemByKey={itemByKey} onOpen={open}
-        agentCount={agents?.get(column)?.length ?? 0} action={column === 'working' ? props.workingAction : undefined}>
+        agentCount={agents?.get(column)?.length ?? 0} action={column === 'working' ? props.workingAction : undefined} serverId={props.serverId ?? null} onOpenItem={props.onOpenItem}>
         {agents?.has(column) ? renderAgents?.(column, agents.get(column)!) : null}
     </WorkPieceGroup>)}</>;
 });
@@ -206,6 +215,7 @@ export const WorkPieceSection = React.memo(function WorkPieceSection(props: Read
 function WorkPieceGroup(props: Readonly<{
     projection: WorkProjection; column: PieceGroup; pieces: readonly WorkPiece[]; itemByKey: ReadonlyMap<string, WorkItem>;
     onOpen: (piece: WorkPiece, workers: readonly WorkItem[]) => void;
+    serverId: string | null; onOpenItem: (item: WorkItem) => void;
     agentCount: number; before: React.ReactNode; action?: React.ReactNode; children?: React.ReactNode;
 }>) {
     const { agentCount, column, itemByKey } = props;
@@ -214,6 +224,12 @@ function WorkPieceGroup(props: Readonly<{
     const [shown, setShown] = React.useState(FIRST_ROWS);
     const pieces = props.pieces.filter(({ group }) => pieceColumn(group) === column);
     if (pieces.length + agentCount === 0) return null;
+    const questions = column === 'needs_you' ? pieces.flatMap(piece => piece.ref.kind === 'session' ? readPieceWorkers(piece, itemByKey).slice(0, 1) : []) : [];
+    if (questions.length > 0) return (
+        <WorkSection testID={`session-work-piece-section:${column}`} title={describePieceGroup(column)} countMode="none" count={questions.length} headingTone="quiet">
+            <View style={styles.questions}>{questions.map(item => <WorkSessionQuestion key={item.key} item={item} serverId={props.serverId} onOpenItem={props.onOpenItem} />)}</View>
+        </WorkSection>
+    );
     const rest = pieces.length - shown;
     const chosen = selection?.selecting === true ? pieces.filter(({ key }) => selection.keys.has(key)).length : 0;
     const agents = t('sessionWork.board.agents', { count: agentCount });
@@ -249,10 +265,13 @@ const FIRST_ROWS = 6;
 const MORE_ROWS = 40;
 
 const styles = StyleSheet.create((theme) => ({
+    questions: { gap: 10, paddingHorizontal: HAPPIER_WORK_PANE_METRICS.rowInsetPx, paddingBottom: 8 },
     before: { paddingHorizontal: HAPPIER_WORK_PANE_METRICS.rowInsetPx },
     /** The row and its time as one chosen thing. */
     chosen: { borderRadius: 10 },
     rule: { position: 'absolute', top: 0, left: HAPPIER_WORK_PANE_METRICS.rowInsetPx, right: HAPPIER_WORK_PANE_METRICS.rowInsetPx, height: 1, backgroundColor: theme.colors.border.subtle },
+    rowBesideEnd: { flex: 1, minWidth: 0 },
+    withEnd: { flexDirection: 'row', alignItems: 'center', paddingRight: 6 },
     /** Where pieces can be chosen, the check has a column of its own before the mark. */
     besideCheck: { paddingLeft: 26 },
     standsBack: { opacity: 0.45 },

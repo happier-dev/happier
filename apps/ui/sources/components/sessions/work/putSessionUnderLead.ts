@@ -28,6 +28,7 @@ export async function putSessionUnderLead(input: Readonly<{
     signal?: AbortSignal;
     accountId?: string;
     isStillSelected?: () => boolean;
+    unmanagedOnly?: true;
     onRefusal?: (refusal: PutSessionUnderLeadRefusal) => void;
 }>): Promise<PutSessionUnderLeadResult> {
     const readPair = () => {
@@ -56,6 +57,10 @@ export async function putSessionUnderLead(input: Readonly<{
     if (!eligibility.allowed) {
         facts?.dispose();
         input.onRefusal?.({ kind: 'eligibility', reason: eligibility.reason });
+        return 'not-eligible';
+    }
+    if (input.unmanagedOnly && eligibility.expectedManagerSessionId !== null) {
+        facts?.dispose();
         return 'not-eligible';
     }
     let errorCode: string | undefined;

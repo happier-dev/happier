@@ -414,7 +414,10 @@ function PictureCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnat
 const pictureCardStyle: HappierPortableStyle = { paddingHorizontal: PICTURE.inset, minWidth: 0, pointerEvents: HAPPIER_ROW_CONTENT_POINTER_EVENTS };
 const pictureEdgeStyle: HappierPortableStyle = { position: 'absolute', left: 0, right: 0, top: 0, borderWidth: 1, borderRadius: RADIUS - 1 };
 
-/** A dense Board's card: its title with the time at the end, and one quiet line of what is going on beneath. */
+/**
+ * A dense Board's card: its title with the time at the end, and one quiet line of what is going on beneath.
+ * A card with a control of its own has that at the title's end, and its time at the end of the line beneath.
+ */
 function DenseBoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatomy<Item>; selected: boolean; minHeight?: number }>): ReactElement {
   const { item, anatomy } = props;
   const { palette, theme } = useCardColors();
@@ -424,6 +427,8 @@ function DenseBoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionA
   const mark = anatomy.glyph(item);
   const actionsAtRest = useCardActionsAlwaysDrawn() && actionsCorner !== null;
   const age = (anatomy.card?.age ?? anatomy.age)?.(item);
+  const headerRight = anatomy.card?.headerRight?.(item);
+  const ownControl = present(headerRight);
   const facts = anatomy.card?.facts?.(item) ?? anatomy.description?.(item);
   const footer = anatomy.card?.footer?.render(item);
   const testID = anatomy.testID?.(item);
@@ -438,18 +443,21 @@ function DenseBoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionA
   const card = <View ref={cardRef} {...(testID === undefined ? {} : { testID: `${testID}:chrome` })}
     style={[denseCardStyle, { backgroundColor: chosen ? palette.navigationSelected : hovered ? palette.navigationHover : palette.sheet, borderColor: palette.sheetBorder },
       props.minHeight === undefined ? null : { minHeight: props.minHeight }]}>
-    <View style={[denseTitleStyle, actionsAtRest ? { paddingEnd: actionsCorner?.height } : checkAtRest ? { paddingEnd: 28 } : null]}>
+    <View style={[denseTitleStyle, actionsAtRest ? { paddingEnd: actionsCorner?.height } : checkAtRest && !ownControl ? { paddingEnd: 28 } : null]}>
       {present(mark) ? <View style={[boardMarkStyle, { height: text.description }]}>{mark}</View> : null}
       <HappierText variant="body" emphasis="medium" tone={titleTone(anatomy, item)} numberOfLines={2} accessibilityRole="header" style={denseNameStyle}>{anatomy.title(item)}</HappierText>
-      {!present(age) ? null : <View style={[boardMarkStyle, { height: text.description }, choice !== null && !checkAtRest && (chosen || hovered) ? { opacity: 0 } : null]}>
+      {ownControl && choice !== null && (checkAtRest || chosen || hovered) ? <View style={checkAtRest ? denseCheckRoomAtRestStyle : denseCheckRoomStyle} /> : null}
+      {!present(age) || ownControl ? null : <View style={[boardMarkStyle, { height: text.description }, choice !== null && !checkAtRest && (chosen || hovered) ? { opacity: 0 } : null]}>
         {actionsCorner === null ? <Slot value={age} /> : <ListItemTrailingValue><Slot value={age} /></ListItemTrailingValue>}
       </View>}
+      {ownControl ? <View pointerEvents="box-none" style={[boardMarkStyle, { height: text.description, marginEnd: -6 }]}>{headerRight}</View> : null}
     </View>
-    {!present(facts) ? null : <View style={denseFactsStyle}>
+    {!present(facts) && !(ownControl && present(age)) ? null : <View style={denseFactsStyle}>
       {typeof facts === 'string' ? <HappierText variant="meta" tone="secondary" numberOfLines={2} style={shrinkStyle}>{facts}</HappierText> : facts}
+      {ownControl && present(age) ? <View style={titleLineEndStyle}><Slot value={age} /></View> : null}
     </View>}
     {!present(footer) ? null : <View style={denseFooterStyle}>{footer}</View>}
-    {choice === null ? null : <View style={denseCheckStyle}><ListItemOverlayActions held={chosen || checkAtRest} precisePointer>{choice.check}</ListItemOverlayActions></View>}
+    {choice === null ? null : <View style={ownControl ? [denseCheckStyle, { right: checkAtRest ? 42 : 32 }] : denseCheckStyle}><ListItemOverlayActions held={chosen || checkAtRest} precisePointer>{choice.check}</ListItemOverlayActions></View>}
     {help === undefined ? null : renderHelp?.({ anchorRef: cardRef, label: help, activationKey: 'hovered', hovered })}
     {props.selected || chosen ? <View pointerEvents="none" style={[ringStyle, { borderRadius: DENSE.cardRadius + 1, borderColor: theme.colors.text, borderWidth: 1.5 }]} /> : null}
   </View>;
@@ -471,6 +479,9 @@ const emptyColumnNameWidth = (title: string) => 84 + 7 * title.length;
 /** A name wraps between its words; one word too long for the card ends in "…". */
 const denseNameStyle: HappierPortableStyle = { flex: 1, minWidth: 0, ...(Platform.OS === 'web' ? { overflowWrap: 'normal', textOverflow: 'ellipsis' } as object : {}) };
 const denseCheckStyle: HappierPortableStyle = { position: 'absolute', top: 7, right: 7 };
+/** The name makes room for the check that stands before a card's own control. */
+const denseCheckRoomStyle: HappierPortableStyle = { width: 18 };
+const denseCheckRoomAtRestStyle: HappierPortableStyle = { width: 26 };
 const denseItemStyle: HappierPortableStyle = { paddingHorizontal: DENSE.columnInsetX, paddingBottom: DENSE.cardGap };
 const densePagedStyle: HappierPortableStyle = { flex: 1, minHeight: 0, marginHorizontal: -DENSE.columnInsetX };
 const denseAboveStyle: HappierPortableStyle = { paddingHorizontal: DENSE.columnInsetX };

@@ -31,7 +31,7 @@ import { readWorkItemGroupInput } from './workBoardProjection';
 import { readSessionWorkflowStepRunId } from './readSessionWorkflowStepRunId';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { readWorkExecutionRunFailure, readWorkSessionFailure, readWorkSessionWait, readWorkWorkflowRunFailure, readWorkWorkflowRunWait, type WorkFailureCause } from './workFailureCause';
-import { projectWorkPieces, type WorkPieceProjection, type WorkPieceSource } from './workPieces';
+import { projectFolderPieces, projectWorkPieces, readWorkSessionKey, SESSION_WORK_KEY_PREFIX, type WorkPieceProjection, type WorkPieceSource } from './workPieces';
 import type { WorkStopAddress, WorkStopResource, WorkStopScope } from './selectedWorkStop';
 import type { WorkChangeAddress } from './selectedWorkChanges';
 import type { readAgentSessionStopScope } from '@/agents/backendCatalog/currentAgentCapabilities';
@@ -226,6 +226,8 @@ export type WorkItem = Readonly<{
     timelineEndedAtMs?: number | null;
     /** Session reporting edge before archived intermediates are elided for display. */
     managerSessionId?: string;
+    /** An independent folder member can act only on its own Session. */
+    folderSession?: Readonly<{ canSend: boolean; canStop: boolean; canArchive: boolean }>;
     /** A Session started by a Run moves with that Run. */
     startedByRun?: true;
     /** When the work last moved, for the quiet time a settled Recent row ends with; absent when no source dates it. */
@@ -328,9 +330,7 @@ export type WorkProjection = WorkPieceProjection & Readonly<{
 }>;
 
 /** A Session in the store, reduced to what the projection reads. */
-/** The one row key of a Session, wherever Work names it. */
-const SESSION_WORK_KEY_PREFIX = 'session:';
-export const readWorkSessionKey = (sessionId: string): string => `${SESSION_WORK_KEY_PREFIX}${sessionId}`;
+export { readWorkSessionKey };
 export const readWorkSessionId = (key: string): string | undefined =>
     key.startsWith(SESSION_WORK_KEY_PREFIX) ? key.slice(SESSION_WORK_KEY_PREFIX.length) : undefined;
 
@@ -367,6 +367,8 @@ export type WorkReportSessionSource = Readonly<{
     stalled: boolean;
     archived: boolean;
     canStop?: boolean;
+    canSend?: boolean;
+    canArchive?: boolean;
     stopEffects?: NonNullable<ReturnType<typeof readAgentSessionStopScope>>;
 }>;
 
@@ -387,7 +389,8 @@ export type WorkManagedRunSource = Readonly<{
 }>;
 
 export type WorkProjectionInput = Readonly<{
-    sessionId: string;
+    /** A folder supplies its admitted members directly and has no lead Session. */
+    sessionId: string | null;
     /** The Task, Workflow and lead sources already authorized for this Session. */
     pieceSources?: readonly WorkPieceSource[];
     /** The Session is known to have a saved job whose Task read is pending or failed. */
@@ -470,7 +473,7 @@ function isOutstandingSession(bucket: WorkBucket, stalled: boolean): boolean {
  * (R-10): this projection counts that subtree and hands the count to the Session facts owner.
  */
 function createWorkStopAddress(input: WorkProjectionInput, key: string, resource: WorkStopResource): WorkStopAddress | undefined {
-    if (!input.serverId || !input.accountId) return undefined;
+    if (!input.sessionId || !input.serverId || !input.accountId) return undefined;
     return {
         leadSessionId: input.sessionId,
         target: { key, serverId: input.serverId, expectedAccountId: input.accountId, ...resource },
@@ -478,7 +481,7 @@ function createWorkStopAddress(input: WorkProjectionInput, key: string, resource
 }
 
 function createWorkChangeAddress(input: WorkProjectionInput, sessionId: string, runId?: string): WorkChangeAddress | undefined {
-    if (!input.serverId || !input.accountId) return undefined;
+    if (!input.sessionId || !input.serverId || !input.accountId) return undefined;
     return {
         leadSessionId: input.sessionId,
         expectedAccountId: input.accountId,
@@ -544,18 +547,18 @@ function projectReportSessions(
 ): Readonly<{
     items: readonly WorkItem[]; archived: readonly WorkItem[]; stalledKeys: ReadonlySet<string>;
 }> {
-    const childrenByLead = new Map<string, WorkReportSessionSource[]>();
+    const childrenByLead = new Map<string | null, WorkReportSessionSource[]>();
     const archived: WorkItem[] = [];
     for (const source of input.reportSessions) {
-        const lead = normalizeId(source.managerSessionId);
-        if (!lead || source.sessionId === input.sessionId) continue;
+        const lead = input.sessionId === null ? null : normalizeId(source.managerSessionId);
+        if (input.sessionId !== null && (!lead || source.sessionId === input.sessionId)) continue;
         const siblings = childrenByLead.get(lead);
         if (siblings) siblings.push(source);
         else childrenByLead.set(lead, [source]);
     }
     const items: WorkItem[] = [];
     const stalledKeys = new Set<string>();
-    const visited = new Set<string>([input.sessionId]);
+    const visited = new Set<string>(input.sessionId === null ? [] : [input.sessionId]);
     const titleBySessionId = new Map(input.reportSessions.map((source) => [source.sessionId, source.title]));
     // Rows state what the report is doing; the lead's own reports need no "reports to" (every row here does).
     const readFacts = (source: WorkReportSessionSource, parentSessionId: string | null): readonly string[] => {
@@ -567,16 +570,17 @@ function projectReportSessions(
         ];
     };
     /** Places the reports of `managerSessionId` and returns the visible subtree counts. */
-    const walk = (managerSessionId: string, parentKey: string | null, level: number): Readonly<{
+    const walk = (managerSessionId: string | null, parentKey: string | null, level: number): Readonly<{
         outstanding: number; sessions: number; runs: number;
     }> => {
         let outstanding = 0;
         let sessions = 0;
-        let runs = runsByStarterSession.get(managerSessionId) ?? 0;
+        let runs = managerSessionId === null ? 0 : runsByStarterSession.get(managerSessionId) ?? 0;
         for (const source of childrenByLead.get(managerSessionId) ?? []) {
             if (visited.has(source.sessionId)) continue;
             visited.add(source.sessionId);
             if (source.archived) {
+                if (managerSessionId === null) continue;
                 if (managerSessionId === input.sessionId) archived.push(archivedWorkItem(source));
                 // Archived presentation does not sever manager ancestry. Live descendants keep
                 // their nearest visible lead and contribute to that lead's outstanding work.
@@ -587,6 +591,7 @@ function projectReportSessions(
                 continue;
             }
             const key = readWorkSessionKey(source.sessionId);
+            const currentLead = managerSessionId ?? normalizeId(source.managerSessionId);
             const stopAddress = source.canStop ? createWorkStopAddress(input, key, {
                 kind: 'session', sessionId: source.sessionId,
             }) : undefined;
@@ -603,7 +608,8 @@ function projectReportSessions(
             // The report goes before its own reports, which the walk above already placed.
             items.splice(slot, 0, {
                 ...item,
-                managerSessionId,
+                ...(currentLead ? { managerSessionId: currentLead } : {}),
+                ...(managerSessionId === null ? { folderSession: { canSend: source.canSend === true, canStop: source.canStop === true, canArchive: source.canArchive === true } } : {}),
                 ...(changeAddress ? { changeAddress } : {}),
                 ...(stopAddress ? { stopAddress, stopScope: {
                     smallHelpers: { effect: source.stopEffects?.smallHelpers ?? 'unknown' },
@@ -726,6 +732,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
     const backgroundRuns: WorkItem[] = [];
     const agents: WorkItem[] = [];
     for (const entry of input.agentEntries) {
+        if (input.sessionId === null) break;
         const runId = normalizeId(entry.runId);
         if (runId && input.ownTriggerRunIds.has(runId)) continue;
         // Native members remain the Workflow's own detail and do not become top-level rows.
@@ -877,7 +884,8 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         ? archivedWorkItem(source)
         : projectSessionWorkItem(input, source, source.statusFacts,
             [...(source.activity ? [source.activity] : []), ...source.facts], null, 0)) ?? EMPTY_ITEMS;
-    const projectedPieces = projectWorkPieces(input.pieceSources, input.pieceSources?.length
+    const pieceSources = input.sessionId === null ? projectFolderPieces(sessions) : input.pieceSources;
+    const projectedPieces = projectWorkPieces(pieceSources, pieceSources?.length
         ? [...sessions, ...workflows, ...backgroundRuns, ...agents, ...projectCommands, ...pieceWorkers] : undefined, previous);
     const retainedPieces = input.savedTaskPiecesRead && projectedPieces.pieces.length === 0
         && previous?.pieces.some(piece => piece.ref.kind === 'task') ? previous : null;
@@ -941,6 +949,7 @@ function retainWorkItems(next: readonly WorkItem[], previous: readonly WorkItem[
             && item.machineId === old.machineId && shallow(item.resultHandover, old.resultHandover)
             && item.parentKey === old.parentKey && item.level === old.level && item.operation === old.operation
             && item.managerSessionId === old.managerSessionId && item.startedByRun === old.startedByRun
+            && shallow(item.folderSession, old.folderSession)
             && item.timelineStarterKey === old.timelineStarterKey
             && item.timelineStartedAtMs === old.timelineStartedAtMs && item.timelineEndedAtMs === old.timelineEndedAtMs
             && (item.atMs ?? null) === (old.atMs ?? null)

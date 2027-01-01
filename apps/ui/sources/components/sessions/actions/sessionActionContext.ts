@@ -60,6 +60,11 @@ export function readSessionCanStop(
     return session.access?.capabilities.stopSession === true && readSessionExplicitStopRefusal(ownerMetadata) === null;
 }
 
+export function readSessionCanArchive(session: SessionActionSession): boolean {
+    return session.access?.capabilities.archiveSession === true && session.archivedAt == null
+        && (session.active !== true || session.access.capabilities.stopSession === true);
+}
+
 export function createSessionActionTarget(params: Readonly<{
     session: SessionActionSession;
     /** Exact same-Home Session whose owner metadata is not carried by a lightweight row. */
@@ -102,7 +107,7 @@ export function createSessionActionTarget(params: Readonly<{
     const hasSettledUnavailableEncryptedContent = readBlockedSessionContentAvailability(contentAvailability) !== null;
     const canRetireRunner = session.access?.capabilities.stopSession === true;
     const canStop = readSessionCanStop(session, deleteOwnerMetadata);
-    const canArchive = session.access?.capabilities.archiveSession === true && !isArchived && (!isActive || canRetireRunner);
+    const canArchive = readSessionCanArchive(session);
     const canResume = !isActive
         && canStartSession(session)
         && (

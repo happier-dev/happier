@@ -20046,6 +20046,23 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const ru: typeof en = {
+    folder: {
+        open: "Открыть работу в папке",
+        workingUnled: ({ count }: { count: number }) => `Работает сессий: ${count},\nими никто не руководит`,
+        workingLed: ({ count, lead }: { count: number; lead: string }) => `Работает агентов: ${count},\nими руководит ${lead}`,
+        noLead: ({ count }: { count: number }) => `Сессий: ${count}, ими никто не руководит`,
+        summaryUnconfirmed: ({ count }: { count: number }) => `Не подтверждено: ${count}`,
+        retrySend: 'Повторить попытку',
+        whoGets: 'Кому отправить?',
+        all: ({ count }: { count: number }) => `Всем (${count})`,
+        working: ({ count }: { count: number }) => `Работающим (${count})`,
+        ready: ({ count }: { count: number }) => `Готовым к проверке (${count})`,
+        choose: 'Напишите сообщение и укажите, кому его отправить',
+        recipients: ({ count }: { count: number }) => `Написать выбранным (${count})…`,
+        stopped: ({ name }: { name: string }) => `Завершена остановка «${name}»`,
+        awaitingStop: ({ name }: { name: string }) => `Ожидается остановка «${name}»`,
+        moveOut: "Убрать из папки",
+    },
     workflowCapacity: {
         pendingLift: ({ confirmed }: { confirmed: number }) => `Снятие лимита ожидается · в этом рабочем процессе пока доступно ${confirmed}`,
         raiseRefused: 'Лимит выполняющегося рабочего процесса можно только снизить или снять.',
@@ -20253,6 +20270,7 @@ const ru: typeof en = {
     overview: {
         ofAgents: ({ total }: { total: string }) => `из ${total} агентов\nзавершили работу`,
         ofTasks: ({ total }: { total: string }) => `из ${total} задач\nготово`,
+        ofSessions: ({ total }: { total: string }) => `из ${total} сессий\nготово`,
         ofIssues: ({ total }: { total: string }) => `из ${total} обращений\nготово`,
         ofPieces: ({ total }: { total: string }) => `из ${total} частей\nготово`,
         agentsWorking: ({ count }: { count: number }) => `Работает агентов: ${count}`,

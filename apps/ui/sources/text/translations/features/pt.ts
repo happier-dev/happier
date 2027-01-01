@@ -19998,6 +19998,23 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const pt: typeof en = {
+    folder: {
+        open: "Abrir o trabalho da pasta",
+        workingUnled: ({ count }: { count: number }) => `${count} ${count === 1 ? 'sessão a trabalhar' : 'sessões a trabalhar'},\nninguém as lidera`,
+        workingLed: ({ count, lead }: { count: number; lead: string }) => `${count} ${count === 1 ? 'agente a trabalhar' : 'agentes a trabalhar'},\ncom ${lead} na liderança`,
+        noLead: ({ count }: { count: number }) => `${count} ${count === 1 ? 'sessão' : 'sessões'}, ninguém as lidera`,
+        summaryUnconfirmed: ({ count }: { count: number }) => `Sem confirmação: ${count}`,
+        retrySend: 'Tentar novamente',
+        whoGets: 'Quem deve receber?',
+        all: ({ count }: { count: number }) => `Todas as ${count}`,
+        working: ({ count }: { count: number }) => count === 1 ? 'A que está trabalhando' : `As ${count} trabalhando`,
+        ready: ({ count }: { count: number }) => count === 1 ? 'A pronta para revisão' : `As ${count} prontas para revisão`,
+        choose: 'Escreva uma mensagem e diga quem deve receber',
+        recipients: ({ count }: { count: number }) => `Escreva para estas ${count}…`,
+        stopped: ({ name }: { name: string }) => `${name} foi parado`,
+        awaitingStop: ({ name }: { name: string }) => `A aguardar que ${name} pare`,
+        moveOut: "Retirar da pasta",
+    },
     workflowCapacity: {
         pendingLift: ({ confirmed }: { confirmed: number }) => `Remoção do limite pendente · este fluxo de trabalho ainda permite ${confirmed}`,
         raiseRefused: 'O limite de um fluxo de trabalho em execução só pode ser reduzido ou removido.',
@@ -20205,6 +20222,7 @@ const pt: typeof en = {
     overview: {
         ofAgents: ({ total }: { total: string }) => `de ${total} agentes\nterminaram`,
         ofTasks: ({ total }: { total: string }) => `de ${total} tarefas\nestão concluídas`,
+        ofSessions: ({ total }: { total: string }) => `de ${total} sessões\nestão concluídas`,
         ofIssues: ({ total }: { total: string }) => `de ${total} issues\nestão concluídas`,
         ofPieces: ({ total }: { total: string }) => `de ${total} partes\nestão concluídas`,
         agentsWorking: ({ count }: { count: number }) => `Agentes a trabalhar: ${count}`,

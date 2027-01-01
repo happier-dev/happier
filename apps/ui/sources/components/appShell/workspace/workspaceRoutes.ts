@@ -56,6 +56,7 @@ export const workspaceRouteFiles: Readonly<Record<string, string>> = {
     ...Object.fromEntries(Object.entries(registeredWorkspaceRoutes).map(([routeKey, route]) => [routeKey, route.moduleKey])),
     "external/browse": "./(app)/external/browse.tsx",
     "sessions": "./(app)/sessions.tsx",
+    "session-folder/[folderId]": "./(app)/session-folder/[folderId].tsx",
     "discussions": "./(app)/discussions/index.tsx",
     "discussions/new": "./(app)/discussions/new.tsx",
     "discussions/storage": "./(app)/discussions/storage.tsx",

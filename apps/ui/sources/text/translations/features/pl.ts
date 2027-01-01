@@ -20036,6 +20036,23 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const pl: typeof en = {
+    folder: {
+        open: "Otwórz pracę w folderze",
+        workingUnled: ({ count }: { count: number }) => `Pracujące sesje: ${count},\nnikt nimi nie kieruje`,
+        workingLed: ({ count, lead }: { count: number; lead: string }) => `Pracujący agenci: ${count},\nkieruje nimi ${lead}`,
+        noLead: ({ count }: { count: number }) => `Sesje: ${count}, nikt nimi nie kieruje`,
+        summaryUnconfirmed: ({ count }: { count: number }) => `Niepotwierdzone: ${count}`,
+        retrySend: 'Spróbuj ponownie',
+        whoGets: 'Kto ma to dostać?',
+        all: ({ count }: { count: number }) => `Wszystkie (${count})`,
+        working: ({ count }: { count: number }) => `Pracujące (${count})`,
+        ready: ({ count }: { count: number }) => `Gotowe do sprawdzenia (${count})`,
+        choose: 'Napisz wiadomość, a potem wskaż, kto ma ją dostać',
+        recipients: ({ count }: { count: number }) => `Napisz do wybranych (${count})…`,
+        stopped: ({ name }: { name: string }) => `Zatrzymano ${name}`,
+        awaitingStop: ({ name }: { name: string }) => `Oczekiwanie na zatrzymanie ${name}`,
+        moveOut: "Usuń z folderu",
+    },
     workflowCapacity: {
         pendingLift: ({ confirmed }: { confirmed: number }) => `Oczekuje na zniesienie limitu · w tym przepływie nadal obowiązuje limit ${confirmed}`,
         raiseRefused: 'Limit uruchomionego przepływu pracy można tylko obniżyć lub znieść.',
@@ -20243,6 +20260,7 @@ const pl: typeof en = {
     overview: {
         ofAgents: ({ total }: { total: string }) => `z ${total} agentów\nskończyło`,
         ofTasks: ({ total }: { total: string }) => `z ${total} zadań\ngotowe`,
+        ofSessions: ({ total }: { total: string }) => `z ${total} sesji\ngotowe`,
         ofIssues: ({ total }: { total: string }) => `z ${total} zgłoszeń\ngotowe`,
         ofPieces: ({ total }: { total: string }) => `z ${total} części\ngotowe`,
         agentsWorking: ({ count }: { count: number }) => `Pracujący agenci: ${count}`,

@@ -19910,6 +19910,23 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const zhHant: typeof en = {
+    folder: {
+        open: "開啟資料夾工作檢視",
+        workingUnled: ({ count }: { count: number }) => `${count} 個工作階段正在工作，\n沒有人帶領`,
+        workingLed: ({ count, lead }: { count: number; lead: string }) => `${count} 個代理正在工作，\n由 ${lead} 帶領`,
+        noLead: ({ count }: { count: number }) => `${count} 個工作階段，沒有人帶領`,
+        summaryUnconfirmed: ({ count }: { count: number }) => `${count} 則未確認`,
+        retrySend: '再試一次',
+        whoGets: '傳給誰？',
+        all: ({ count }: { count: number }) => `全部 ${count} 個`,
+        working: ({ count }: { count: number }) => `正在工作的 ${count} 個`,
+        ready: ({ count }: { count: number }) => `待審核的 ${count} 個`,
+        choose: '寫一則訊息，然後選擇傳給誰',
+        recipients: ({ count }: { count: number }) => `寫給這 ${count} 個…`,
+        stopped: ({ name }: { name: string }) => `已停止 ${name}`,
+        awaitingStop: ({ name }: { name: string }) => `正在等待 ${name} 停止`,
+        moveOut: "移出資料夾",
+    },
     workflowCapacity: {
         pendingLift: ({ confirmed }: { confirmed: number }) => `正在等待取消限制 · 此工作流程仍允許同時執行 ${confirmed} 項`,
         raiseRefused: '執行中的工作流程只能降低或取消上限。',
@@ -20117,6 +20134,7 @@ const zhHant: typeof en = {
     overview: {
         ofAgents: ({ total }: { total: string }) => `/ ${total} 個代理\n已完成`,
         ofTasks: ({ total }: { total: string }) => `/ ${total} 個任務\n已完成`,
+        ofSessions: ({ total }: { total: string }) => `/ ${total} 個工作階段\n已完成`,
         ofIssues: ({ total }: { total: string }) => `/ ${total} 個議題\n已完成`,
         ofPieces: ({ total }: { total: string }) => `/ ${total} 個部分\n已完成`,
         agentsWorking: ({ count }: { count: number }) => `正在工作的代理：${count}`,

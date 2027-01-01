@@ -1,22 +1,20 @@
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { joinHappierFacts, PieceMark } from '@happier-dev/plugin-ui/presentation';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { BulkSessionComposer } from '@/components/sessions/bulkCompose/BulkSessionComposeScreen';
-import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
-import { useWorkTheme } from '@/components/work/workTheme';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
-import { shadowLevelStyle } from '@/shadowElevation';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import type { WorkStateGroups } from './workProjection';
 import { projectSelectedWorkChanges } from './selectedWorkChanges';
 import { describePieceVerb, useWorkPieceVerbs, type WorkPieceOutcome, type WorkPieceVerbs } from './useWorkPieceVerbs';
+import { WorkChosenHead, WorkFootBar } from './WorkFootBar';
 import { WorkGiveVerb } from './WorkGiveVerb';
 import { WorkPieceOutcomeTray } from './WorkPieceOutcomeTray';
 import type { WorkPiece } from './workPieces';
@@ -44,8 +42,6 @@ function OpenWorkSelectionBar(props: WorkSelectionProps & Readonly<{
     onOutcome: (outcome: WorkPieceOutcome | null) => void;
 }>) {
     const selection = useWorkSelection();
-    const workTheme = useWorkTheme();
-    const [wide, setWide] = React.useState(false);
     const items = [...props.groups.needsYou, ...props.groups.working, ...props.groups.recent];
     const workers = items.flatMap(item => [item, ...(item.projectCommands ?? [])]);
     const verbs = useWorkPieceVerbs({ pieces: props.pieces, selection: selection.keys, workers, onOutcome: outcome => {
@@ -72,19 +68,8 @@ function OpenWorkSelectionBar(props: WorkSelectionProps & Readonly<{
     }
     const chosenPieces = props.pieces.filter(({ key }) => selection.keys.has(key));
     return (
-        <View testID="work-selection-bar" style={styles.bar} onLayout={event => setWide(event.nativeEvent.layout.width >= MARKS_MIN_WIDTH)}>
-            <View style={styles.head}>
-                {wide && chosenPieces.length > 0 ? (
-                    <View style={styles.marks} accessible={false} importantForAccessibility="no-hide-descendants">
-                        {chosenPieces.slice(0, MARKS_MAX).map(({ key, group }, index) => (
-                            <View key={key} style={[styles.mark, index > 0 ? styles.overlap : null]}><PieceMark state={group} size={20} theme={workTheme} /></View>
-                        ))}
-                    </View>
-                ) : null}
-                <View style={styles.words}>
-                    <Text variant="label" emphasis="semiBold" style={styles.title}>{t('stepIn.chosen', { count: selection.keys.size })}</Text>
-                    {working > 0 ? <Text variant="meta" style={styles.others}>{t('stepIn.othersWork', { count: working })}</Text> : null}
-                </View>
+        <WorkFootBar testID="work-selection-bar">
+            <WorkChosenHead marks={chosenPieces.map(({ key, group }) => ({ key, state: group }))} count={selection.keys.size} othersWorking={working} onEnd={selection.end}>
                 {controls && controls.stopTargets.length > 0 ? (
                     <RoundButton testID="work-selection-stop" size="small" display="secondary"
                         title={t('stepIn.stopCount', { count: controls.stopTargets.length })} onPress={() => {
@@ -93,8 +78,7 @@ function OpenWorkSelectionBar(props: WorkSelectionProps & Readonly<{
                             selection.end();
                         }} />
                 ) : null}
-                <IconButton testID="work-selection-end" iconName="x" variant="plain" accessibilityLabel={t('stepIn.endSelecting')} onPress={selection.end} />
-            </View>
+            </WorkChosenHead>
             <PieceVerbs verbs={verbs} total={chosenPieces.length} lead={lead} />
             {lead && controls && (controls.sessionTargets.length > 0 || controls.runMessageTargets.length > 0) ? (
                 <BulkSessionComposer seed={{ targets: controls.sessionTargets }} bar={{
@@ -110,12 +94,10 @@ function OpenWorkSelectionBar(props: WorkSelectionProps & Readonly<{
                         selection: controls.workSelection, runMessageTargets: controls.runMessageTargets },
                 }} />
             ) : null}
-        </View>
+        </WorkFootBar>
     );
 }
 
-const MARKS_MAX = 10;
-const MARKS_MIN_WIDTH = 480;
 const VERB_ICONS = { again: 'arrows-clockwise', next: 'arrow-up', accept: 'check-circle', leave: 'minus' } as const;
 
 /** What fits the chosen pieces; a number stands on it only where it doesn't fit all of them. */
@@ -160,32 +142,8 @@ function WorkChangeCoverage(props: Readonly<{ counts: WorkChangeCounts }>) {
 }
 
 const styles = StyleSheet.create((theme) => ({
-    bar: {
-        marginHorizontal: { xs: theme.space.s8, md: theme.space.s12 },
-        marginBottom: theme.space.s12,
-        paddingBottom: theme.space.s8,
-        borderRadius: 18,
-        borderWidth: StyleSheet.hairlineWidth,
-        borderColor: theme.colors.border.default,
-        backgroundColor: theme.colors.edge.floatingFill,
-        ...shadowLevelStyle(theme.colors.shadowLevels[6]),
-    },
     overField: { position: 'absolute', left: 0, right: 0, zIndex: 13 },
-    marks: { flexDirection: 'row', flexShrink: 0 },
-    // The marks are see-through: each one covers the edge of the one before it.
-    mark: { borderRadius: 6, backgroundColor: theme.colors.edge.floatingFill },
-    overlap: { marginLeft: -5 },
     verbs: { flexGrow: 0, marginTop: theme.space.s10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
     verbRow: { gap: 6, paddingHorizontal: theme.space.s12, paddingTop: theme.space.s8, paddingBottom: theme.space.s4 },
-    head: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space.s8,
-        paddingLeft: theme.space.s16,
-        paddingRight: theme.space.s8,
-        paddingTop: theme.space.s10,
-    },
-    words: { flex: 1, minWidth: 0 },
-    title: { color: theme.colors.text.primary },
     others: { color: theme.colors.text.secondary },
 }));

@@ -46,6 +46,7 @@ import { SessionListQueryHomeIdentityRefusal } from '../shell/SessionListQueryHo
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Icon } from '@/components/ui/icons/Icon';
+import { FolderWorkView, type FolderWorkViewProps } from './FolderWorkView';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
@@ -241,7 +242,7 @@ const selectSessionWorkDetailsStructure = (scope: PaneScopeState | null) => {
     };
 };
 
-export const SessionWorkView = React.memo((props: Readonly<{
+const LeadSessionWorkView = React.memo((props: Readonly<{
     sessionId: string;
     scopeId: string;
     /** The Session pane's exact Home; never infer it from a same-id live cache entry. */
@@ -1171,3 +1172,9 @@ const EMPTY_ROWS: ReturnType<typeof readSessionAgentActivityRows> = Object.freez
 const EMPTY_STRING_MAP: ReadonlyMap<string, string> = new Map();
 const NOOP_SUBAGENT = () => {};
 const NO_SUBAGENT_FULL_PRESS = () => null;
+
+export const SessionWorkView = React.memo(function SessionWorkView(
+    props: React.ComponentProps<typeof LeadSessionWorkView> | Readonly<{ folder: FolderWorkViewProps }>,
+) {
+    return 'folder' in props ? <FolderWorkView {...props.folder} /> : <LeadSessionWorkView {...props} />;
+});

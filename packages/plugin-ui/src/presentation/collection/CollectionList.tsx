@@ -19,7 +19,7 @@ import { HappierPressable } from '../interaction/Pressable.js';
 import { useHappierPrecisePointer } from '../interaction/precisePointer.js';
 import { HappierDisclosureChevron } from './DisclosureChevron.js';
 import { CollectionTitleNaturalWidthContext, resolveHappierCollectionTitleAccessoryFits } from './collectionTitleRoom.js';
-import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '../../environment/interactiveTarget.js';
+import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, useHappierTouchTargetSize } from '../../environment/interactiveTarget.js';
 import { HAPPIER_RADIUS_V1 } from '../../environment/radius.js';
 import type { HappierPageTextStep } from '../layout/pageText.js';
 import { resolveHappierTypeScale, type HappierTypeEmphasis, type HappierTypeRole } from '../text/typeScale.js';
@@ -807,7 +807,8 @@ const groupLabelActionsStyle: ViewStyle = { flexDirection: 'row', alignItems: 'c
 const groupLabelActionsHiddenStyle: ViewStyle = { opacity: 0 };
 // A count or chevron waiting for the label's hover or focus keeps its place, so revealing it moves nothing.
 const groupLabelRevealHiddenStyle: ViewStyle = { opacity: 0 };
-const groupLabelChevronStyle: HappierPortableStyle = { width: 16, height: 16, alignItems: 'center', justifyContent: 'center' };
+const GROUP_LABEL_CHEVRON_PX = 16;
+const groupLabelChevronStyle: HappierPortableStyle = { width: GROUP_LABEL_CHEVRON_PX, height: GROUP_LABEL_CHEVRON_PX, alignItems: 'center', justifyContent: 'center' };
 const markStyle: ViewStyle = {
   width: HAPPIER_COLLECTION_LIST_METRICS.markSize,
   height: HAPPIER_COLLECTION_LIST_METRICS.markSize,
@@ -1145,6 +1146,8 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
      * group's own fold control beside it, a separate target with its own name.
      */
     onOpen?: () => void;
+    /** How far the first trailing action reaches into the space beside the fold control. */
+    trailingActionHitReach?: number;
     openAccessibilityLabel?: string;
     toggleAccessibilityLabel?: string;
     reducedMotion?: boolean;
@@ -1193,6 +1196,7 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
   // Beside a fold glyph that always shows, a hidden count would leave a hole. It speaks for the rows the group hides, as a
   // disclosed row's count does: shown while folded, absent while its rows are listed.
   const folder = props.disclosure?.alwaysShowChevron === true;
+  const touchTarget = useHappierTouchTargetSize();
   const count = props.count !== undefined && !(folder && props.disclosure?.expanded) ? (
     <View style={folder ? null : revealStyle}>
       <Text role="groupCount" {...(props.countTestID === undefined ? {} : { testID: props.countTestID })}>{props.count}</Text>
@@ -1226,6 +1230,11 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
       </View>
     );
     const opens = disclosure.onOpen !== undefined;
+    const touchFold = folder && opens && touchTarget !== undefined;
+    const foldRightReach = touchFold ? touchTarget - GROUP_LABEL_CHEVRON_PX : GROUP_LABEL_SPACER_MIN_PX;
+    const spacerStyle = touchFold
+      ? [groupLabelSpacerStyle, { minWidth: foldRightReach + (disclosure.trailingActionHitReach ?? 0) }]
+      : groupLabelSpacerStyle;
     const toggleLabel = disclosure.toggleAccessibilityLabel
       ?? (section && props.count !== undefined ? `${props.title}, ${props.count}` : props.title);
     // Under a precise pointer the actions come with it; on touch nothing hovers, so they stay.
@@ -1280,16 +1289,15 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
             expanded={disclosure.expanded}
             onPress={disclosure.onToggle}
             hitTarget={HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE}
-            // It abuts the lead (no gap between the two targets): its hit area never reaches back into the lead,
-            // and takes the share it cannot use there from the spacer after it (8 + the 16 drawn = the 24 floor).
-            hitReach={{ left: 0, right: GROUP_LABEL_SPACER_MIN_PX }}
+            // It abuts the lead, so extend only into the free space on the right.
+            hitReach={{ left: 0, right: foldRightReach }}
             style={groupLabelChevronStyle}
             {...(props.testID === undefined ? {} : { testID: `${props.testID}:fold` })}
           >
             {chevron}
           </HappierPressable>
         ) : null}
-        <View style={groupLabelSpacerStyle} />
+        <View style={spacerStyle} />
         {disclosure.expanded ? null : props.rollup ?? null}
         {props.actions ? <View style={[groupLabelActionsStyle, actionsShown ? null : groupLabelActionsHiddenStyle]}>{props.actions}</View> : null}
         {props.trailing != null ? <View style={groupLabelEndCountStyle}>{props.trailing}</View> : null}

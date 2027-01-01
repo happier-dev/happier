@@ -143,6 +143,8 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
     describeCount?: (count: number, aside: boolean) => string;
     /** Entries that are shown together at the head of their column. Beside other columns they have no cards of their own. */
     gathered?: readonly Readonly<{ column: PieceGroup; keys: ReadonlySet<string>; content: React.ReactNode; /** What they are in the column's number, where that isn't each of them. */ count?: number }>[];
+    /** Nothing here waits for anything else, so "Waiting" has a column only while there is something in it. */
+    hidesEmptyWaiting?: boolean;
     /** Choosing several to act on them together. */
     choosing?: PieceGroupBoardChoosing<Entry>;
     accessibilityLabel?: string;
@@ -155,7 +157,7 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
     const hovers = useHoverCapablePrimaryPointer();
     const windowHeight = useWindowDimensions().height;
     const occupied = PIECE_COLUMNS.filter((group) => entries.some((entry) => columnOf(entry) === group));
-    const lasting = PIECE_COLUMNS.filter((group) => LASTING_GROUPS.has(group) || occupied.includes(group));
+    const lasting = PIECE_COLUMNS.filter((group) => (LASTING_GROUPS.has(group) && !(props.hidesEmptyWaiting && group === 'waiting')) || occupied.includes(group));
     const keepsEmpty = layout === 'columns';
     const [chosenTab, setTab] = React.useState<PieceGroup | null>(null);
     const tab = layout !== 'tabs' ? null : chosenTab !== null && occupied.includes(chosenTab) ? chosenTab : occupied[0] ?? null;
@@ -214,12 +216,14 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
     const boardAnatomy = React.useMemo((): CollectionAnatomy<Row<Entry>> => {
         const ageOf = anatomy.card?.age ?? anatomy.age;
         const factsOf = anatomy.card?.facts ?? anatomy.description;
+        const quiet = anatomy.titleQuiet;
         const countOf = (stack: Stack<Entry>) => stack.aside || round ? describeCount?.(stack.count, stack.aside) ?? String(stack.count)
             : stack.count === stack.of ? t('sessionWork.board.all', { count: String(stack.count) })
                 : t('workStatus.items.tally', { done: String(stack.count), total: String(stack.of) });
         return {
             glyph: row => row.stack === undefined ? anatomy.glyph(row.entry) : row.stack.part?.mark ?? null,
             title: row => row.stack === undefined ? anatomy.title(row.entry) : row.stack.part?.title ?? countOf(row.stack),
+            ...(typeof quiet === 'function' ? { titleQuiet: (row: Row<Entry>) => row.stack === undefined && quiet(row.entry) } : {}),
             accessibilityLabel: row => row.stack === undefined ? anatomy.accessibilityLabel(row.entry)
                 : [row.stack.part?.title, countOf(row.stack), describePieceGroup(row.group)].filter(Boolean).join(', '),
             testID: row => row.stack === undefined ? anatomy.testID?.(row.entry) ?? `${props.testID}-card:${row.key}` : `${props.testID}-${row.key}`,
@@ -237,6 +241,9 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
                             onPress={() => choosing.toggle(row.key)} />,
                         onHovered: () => pointedPart.setState(row.part, true),
                     },
+                }),
+                ...(anatomy.card?.headerRight === undefined ? {} : {
+                    headerRight: (row: Row<Entry>) => row.stack === undefined ? anatomy.card?.headerRight?.(row.entry) : null,
                 }),
                 help: row => row.stack === undefined ? anatomy.card?.help?.(row.entry) : undefined,
                 facts: row => row.stack === undefined ? factsOf?.(row.entry) ?? null : (

@@ -17,7 +17,7 @@ vi.mock('@/text', async () => {
 });
 
 import { readAgentSessionStopScope } from '@/agents/backendCatalog/currentAgentCapabilities';
-import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { readSessionWorkStalled, readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { describeWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
@@ -150,6 +150,28 @@ function input(overrides: Partial<WorkProjectionInput>): WorkProjectionInput {
 }
 
 describe('projectWork', () => {
+    it('projects twelve independent folder members, with no inherited reports or archived rows', () => {
+        const members = Array.from({ length: 12 }, (_, i) => report({
+            sessionId: `member-${i}`, managerSessionId: i % 2 ? 'member-0' : null,
+        }));
+        const read = (reportSessions: readonly WorkReportSessionSource[]) => projectWork(input({
+            sessionId: null, reportSessions,
+        }));
+        const first = read(members);
+        expect(first.sessions.map(row => row.open)).toEqual(members.map(({ sessionId }) => ({ kind: 'session', sessionId })));
+        // What came back waits for a look; looked at, it is done. Only who takes a message can be chosen.
+        const unread = readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({ active: true, activeAt: fixtureNow, latestTurnStatus: 'completed', latestTurnStatusObservedAt: fixtureNow,
+            viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['unread'], primary: 'unread', presentation: 'full' } }) }), fixtureNow);
+        expect(read([report({ sessionId: 'back', statusFacts: unread, canSend: true }), report({ sessionId: 'read', statusFacts: settledFacts }), report({ sessionId: 'busy', statusFacts: workingFacts, canSend: true })])
+            .pieces.map(({ key, group, canChoose }) => [key, group, canChoose])).toEqual([
+            ['session:back', 'ready_for_review', true], ['session:read', 'done', false], ['session:busy', 'working', true],
+        ]);
+        expect(first.sessions.every(row => row.parentKey === null && row.changeAddress === undefined)).toBe(true);
+        const remaining = read(members.slice(1).map((member, i) => i === 0 ? { ...member, archived: true } : member));
+        expect(remaining.sessions.map(row => row.key)).toEqual(members.slice(2).map(member => `session:${member.sessionId}`));
+        expect(remaining.archivedSessions).toHaveLength(0);
+    });
+
     it('selects one message destination for several pieces at the same worker', () => {
         const lead = { sessionId: 'lead', serverId: 'home', expectedAccountId: 'writer' };
         const runId = 'running';

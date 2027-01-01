@@ -53,6 +53,10 @@ const ROW_LINES = 3;
 export const PIECE_PICTURE_ROW_LABEL_PX = 112;
 export const PIECE_PICTURE_ROW_PADDING_PX = 7;
 export const PIECE_PICTURE_ROW_MIN_PX = 54;
+/** Each by itself (a folder's Sessions): large while they fill a line or two, and beyond that as large as any other piece. */
+const EACH_WIDE = { size: 38, gap: 13 } as const;
+const EACH_NARROW = { size: 23, gap: 8 } as const;
+const EACH_LINES = 2;
 const OPEN_COLUMNS = 10;
 const OPEN_GAP = 5;
 /** Beside a group's name. */
@@ -223,9 +227,17 @@ export function layoutPiecePictureNarrow(group: Group, width: number): PiecePict
   return layOutLines(group, width, size, gap, Math.max(1, Math.floor((width + gap) / (size + gap))));
 }
 
-function layOutLines(group: Group, width: number, size: number, gap: number, columns: number): PiecePictureLayout {
+/** Marks that are no parts of one job: beside each other in the order they are given, so each keeps its place while it moves on. */
+export function layoutPiecePictureEach(group: Group, width: number, narrow: boolean): PiecePictureLayout {
+  const columnsOf = ({ size, gap }: Readonly<{ size: number; gap: number }>) => Math.max(1, Math.floor((width + gap) / (size + gap)));
+  const large = narrow ? EACH_NARROW : EACH_WIDE;
+  const { size, gap } = group.marks.length <= columnsOf(large) * EACH_LINES ? large : narrow ? PIECE_NARROW : { size: MARK_MAX, gap: GAP };
+  return layOutLines(group, width, size, gap, columnsOf({ size, gap }), group.marks);
+}
+
+function layOutLines(group: Group, width: number, size: number, gap: number, columns: number, marks: readonly PiecePictureMark[] = sortPieceSteps(group.marks).flat()): PiecePictureLayout {
   const pitch = size + gap;
-  const boxes = sortPieceSteps(group.marks).flat().map((mark, index) => ({
+  const boxes = marks.map((mark, index) => ({
     key: mark.key, mark, size, x: (index % columns) * pitch, y: Math.floor(index / columns) * pitch,
   }));
   const height = Math.max(1, Math.ceil(boxes.length / columns)) * pitch - gap;

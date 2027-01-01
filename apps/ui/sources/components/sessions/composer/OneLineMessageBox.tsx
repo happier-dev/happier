@@ -18,9 +18,11 @@ export const OneLineMessageBox = React.forwardRef<MultiTextInputHandle, Readonly
     value: string;
     onChangeText: (text: string) => void;
     placeholder: string;
-    agentId: string | null;
+    /** Left out where the words go to several. */
+    agentId?: string | null;
     onSend: () => void;
     sending?: boolean;
+    sendDisabled?: boolean;
     style?: StyleProp<ViewStyle>;
     testID: string;
 }>>(function OneLineMessageBox(props, ref) {
@@ -29,7 +31,7 @@ export const OneLineMessageBox = React.forwardRef<MultiTextInputHandle, Readonly
     const panel = React.useMemo(() => resolveAgentInputPanelStyle(theme), [theme]);
     const enterToSendWeb = useSetting('agentInputEnterToSend');
     const enterToSendNative = useSetting('agentInputEnterToSendNative');
-    const ready = props.value.trim() !== '' && props.sending !== true;
+    const ready = props.value.trim() !== '' && props.sending !== true && props.sendDisabled !== true;
     const onKeyPress: OnKeyPressCallback = (event) => {
         if (event.key !== 'Enter' || event.shiftKey || (Platform.OS === 'web' ? enterToSendWeb : enterToSendNative) !== true) return false;
         if (ready) props.onSend();
@@ -37,7 +39,7 @@ export const OneLineMessageBox = React.forwardRef<MultiTextInputHandle, Readonly
     };
     return (
         <View testID={testID} style={[panel, styles.box, props.style]}>
-            <View style={styles.mark}><AgentMarkGlyph agentId={props.agentId} size={ICON_SIZE.sm} /></View>
+            {props.agentId === undefined ? null : <View style={styles.mark}><AgentMarkGlyph agentId={props.agentId} size={ICON_SIZE.sm} /></View>}
             <View style={styles.words}>
                 <MultiTextInput ref={ref} testID={`${testID}.input`} value={props.value} onChangeText={props.onChangeText} onKeyPress={onKeyPress} editable={props.sending !== true} maxHeight={MAX_HEIGHT_PX}
                     paddingTop={theme.space.s6} paddingBottom={theme.space.s6} paddingLeft={0} paddingRight={0} textStyle={styles.input as never} placeholder={props.placeholder} accessibilityLabel={props.placeholder} />

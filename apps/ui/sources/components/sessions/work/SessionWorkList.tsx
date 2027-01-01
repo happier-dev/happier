@@ -26,7 +26,7 @@ export const SessionWorkList = React.memo(function SessionWorkList(props: Readon
     }), [onOpenItem, serverId, sessionId]);
     return (
         <View testID="session-work-wide-list" style={styles.column}>
-            {show === 'agents' ? null : <WorkPieceSection projection={projection} onOpenItem={onOpenItem} agents={agentsByColumn ?? undefined}
+            {show === 'agents' ? null : <WorkPieceSection projection={projection} serverId={serverId} onOpenItem={onOpenItem} agents={agentsByColumn ?? undefined}
                 renderAgents={(column, items) => <WorkStateRows items={items} titleTailStartByKey={titleTailStartByKey} roster={roster}
                     collapsedRows={COLUMN_AGENT_ROWS} expanded={opened.has(column)} agentsAside testID={`session-work-wide-agents-${column}`}
                     onShowAll={() => setOpened(current => new Set([...current, column]))} />} />}

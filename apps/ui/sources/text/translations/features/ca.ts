@@ -20004,6 +20004,23 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const ca: typeof en = {
+    folder: {
+        open: "Obre el treball de la carpeta",
+        workingUnled: ({ count }: { count: number }) => `${count} ${count === 1 ? 'sessió treballant' : 'sessions treballant'},\nningú no les lidera`,
+        workingLed: ({ count, lead }: { count: number; lead: string }) => `${count} ${count === 1 ? 'agent treballant' : 'agents treballant'},\namb ${lead} al capdavant`,
+        noLead: ({ count }: { count: number }) => `${count} ${count === 1 ? 'sessió' : 'sessions'}, ningú no les lidera`,
+        summaryUnconfirmed: ({ count }: { count: number }) => `Sense confirmar: ${count}`,
+        retrySend: 'Torna-ho a provar',
+        whoGets: 'Qui l’ha de rebre?',
+        all: ({ count }: { count: number }) => `Totes ${count}`,
+        working: ({ count }: { count: number }) => count === 1 ? 'La que treballa' : `Les ${count} que treballen`,
+        ready: ({ count }: { count: number }) => count === 1 ? 'La que està a punt per revisar' : `Les ${count} a punt per revisar`,
+        choose: 'Escriu un missatge i digues qui l’ha de rebre',
+        recipients: ({ count }: { count: number }) => `Escriu a aquestes ${count}…`,
+        stopped: ({ name }: { name: string }) => `S’ha aturat ${name}`,
+        awaitingStop: ({ name }: { name: string }) => `S’està esperant que ${name} s’aturi`,
+        moveOut: "Treu de la carpeta",
+    },
     workflowCapacity: {
         pendingLift: ({ confirmed }: { confirmed: number }) => `Retirada del límit pendent · aquest flux de treball encara en permet ${confirmed}`,
         raiseRefused: 'El límit d’un flux de treball en curs només es pot reduir o eliminar.',
@@ -20211,6 +20228,7 @@ const ca: typeof en = {
     overview: {
         ofAgents: ({ total }: { total: string }) => `de ${total} agents\nhan acabat`,
         ofTasks: ({ total }: { total: string }) => `de ${total} tasques\nestan fetes`,
+        ofSessions: ({ total }: { total: string }) => `de ${total} sessions\nestan fetes`,
         ofIssues: ({ total }: { total: string }) => `de ${total} incidències\nestan fetes`,
         ofPieces: ({ total }: { total: string }) => `de ${total} parts\nestan fetes`,
         agentsWorking: ({ count }: { count: number }) => `Agents treballant: ${count}`,

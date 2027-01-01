@@ -5,8 +5,7 @@ import {
   layoutPiecePictureOpen,
   layoutPiecePictureRows,
   type PiecePictureLayout,
-  type PiecePictureMark,
-} from './piecePictureLayout.js';
+  type PiecePictureMark, layoutPiecePictureEach } from './piecePictureLayout.js';
 
 function expectPlaced(layout: PiecePictureLayout, marks: readonly PiecePictureMark[]) {
   expect(layout.boxes.map(box => box.key).sort()).toEqual(marks.map(mark => mark.key).sort());
@@ -159,4 +158,13 @@ it('stands in the height of its row, however many pieces its longest column has'
     expect(Math.min(...boxes.map(box => box.y))).toBeGreaterThanOrEqual(0);
     expect(Math.max(...boxes.map(box => box.y + box.size))).toBeCloseTo(26);
   }
+});
+
+it('keeps marks that stand for themselves in the order given, and makes them smaller only where they fill more than two lines', () => {
+  const marks = (count: number) => Array.from({ length: count }, (_, index) => ({ key: String(index), state: index % 2 ? 'done' as const : 'needs_you' as const, step: 0 }));
+  const few = layoutPiecePictureEach({ key: 'folder', marks: marks(12) }, 640, false);
+  expect(few.boxes.map(({ key }) => key)).toEqual(marks(12).map(({ key }) => key));
+  const many = layoutPiecePictureEach({ key: 'folder', marks: marks(60) }, 640, false);
+  expect(many.boxes[0]!.size).toBeLessThan(few.boxes[0]!.size);
+  for (const { boxes } of [few, many]) expect(Math.max(...boxes.map(({ x, size }) => x + size))).toBeLessThanOrEqual(640);
 });

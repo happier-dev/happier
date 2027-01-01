@@ -9,6 +9,8 @@ import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS } from '@happier-
 import { SESSION_LIST_COLUMN_METRICS, SESSION_LIST_HEADER_CONTROL } from './sessionListColumnMetrics';
 export { SESSION_LIST_COLUMN_METRICS } from './sessionListColumnMetrics';
 
+export const GROUP_HEADER_ACTION_WIDTH_PX = 18;
+
 /**
  * The Sessions column's header and section rhythm, measured from the approved lab
  * (`.happier/design-lab/app-surfaces/sidebar-lab.css`, `.z-S1` inside `xrail-R1`): the title row
@@ -137,7 +139,7 @@ export const sessionListStyles = StyleSheet.create((theme) => ({
         color: theme.colors.text.tertiary,
     },
     groupHeaderActionButton: {
-        width: 18,
+        width: GROUP_HEADER_ACTION_WIDTH_PX,
         height: 14,
         alignItems: 'center' as const,
         justifyContent: 'center' as const,

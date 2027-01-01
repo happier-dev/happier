@@ -147,6 +147,8 @@ export type HomeAccountChangeEvent = Readonly<{
     changeKinds?: readonly ChangeEntry['kind'][];
     /** Complete server-visible encoded Artifact kinds; omission keeps readers conservative. */
     artifactKinds?: readonly string[];
+    /** Exact Session assignments or a folder structure change admitted by the change planner. */
+    sessionFolderChanges?: readonly string[] | 'all';
     /** Folder structure and exact Workflow assignments admitted by the change planner. */
     workflowSectionChanges?: WorkflowSectionChanges;
     /** Exact personal collection spaces changed by the organization owner. */
@@ -1156,6 +1158,12 @@ export function publishHomeAccountChangeForRouting(
             ? accountWakePlan.connectedAccountProfileAffects === true
             : rawKinds?.includes('account') !== false)));
     const sessionFollowSourceIds = details?.sessionFollowSourceIds ?? (routingPlan ? plannedSessionFollowSourceIds(routingPlan) : undefined);
+    const sessionFolderChanges = accountWakePlan?.workflowSectionChanges === 'all'
+        ? 'all' as const
+        : accountWakePlan?.invalidate.sessionFolderAssignments
+            ? (accountWakePlan.sessionFolderAssignmentSessionIds.length > 0
+                ? Object.freeze([...accountWakePlan.sessionFolderAssignmentSessionIds]) : 'all' as const)
+            : undefined;
     const event = Object.freeze({
         serverId,
         publicProfileAffects,
@@ -1183,6 +1191,7 @@ export function publishHomeAccountChangeForRouting(
             ? { changedWorkflowDefinitionIds: Object.freeze([...new Set(admittedIds)]
                 .filter(id => readDeploymentAccountChangeV1({ kind: 'account', entityId: id }) === null
                     && WorkflowDefinitionIdV1Schema.safeParse(id).success)) } : {}),
+        ...(sessionFolderChanges ? { sessionFolderChanges } : {}),
         workflowSectionChanges: details?.workflowSectionChanges ?? accountWakePlan?.workflowSectionChanges,
         ...(details?.feedPageConsumed ? { feedPageConsumed: true as const } : {}),
         ...(details?.sourceChanges ? { sourceChanges: details.sourceChanges } : {}),

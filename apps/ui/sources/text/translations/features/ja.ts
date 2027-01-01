@@ -19949,6 +19949,23 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const ja: typeof en = {
+    folder: {
+        open: "フォルダーの作業を開く",
+        workingUnled: ({ count }: { count: number }) => `${count} 件のセッションが作業中、\nまとめ役なし`,
+        workingLed: ({ count, lead }: { count: number; lead: string }) => `${count} 件のエージェントが作業中、\nまとめ役は ${lead}`,
+        noLead: ({ count }: { count: number }) => `${count} 件のセッション、まとめ役なし`,
+        summaryUnconfirmed: ({ count }: { count: number }) => `未確認：${count} 件`,
+        retrySend: '再試行',
+        whoGets: '誰に送りますか？',
+        all: ({ count }: { count: number }) => `全員 (${count})`,
+        working: ({ count }: { count: number }) => `作業中の ${count} 件`,
+        ready: ({ count }: { count: number }) => `確認待ちの ${count} 件`,
+        choose: 'メッセージを書いて、送る相手を選んでください',
+        recipients: ({ count }: { count: number }) => `この ${count} 件に書く…`,
+        stopped: ({ name }: { name: string }) => `${name} を停止しました`,
+        awaitingStop: ({ name }: { name: string }) => `${name} の停止を待っています`,
+        moveOut: "フォルダーから移動",
+    },
     workflowCapacity: {
         pendingLift: ({ confirmed }: { confirmed: number }) => `上限の解除待ち · このワークフローでは引き続き ${confirmed} 件まで実行できます`,
         raiseRefused: '実行中のワークフローの上限は、引き下げるか解除することだけができます。',
@@ -20156,6 +20173,7 @@ const ja: typeof en = {
     overview: {
         ofAgents: ({ total }: { total: string }) => `/ ${total} エージェント\nが完了`,
         ofTasks: ({ total }: { total: string }) => `/ ${total} 件のタスク\nが完了`,
+        ofSessions: ({ total }: { total: string }) => `/ ${total} 件のセッション\nが完了`,
         ofIssues: ({ total }: { total: string }) => `/ ${total} 件の Issue \nが完了`,
         ofPieces: ({ total }: { total: string }) => `/ ${total} 件の項目\nが完了`,
         agentsWorking: ({ count }: { count: number }) => `作業中のエージェント: ${count}`,

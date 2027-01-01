@@ -116,9 +116,11 @@ export async function executeBulkSessionChanges(input: Readonly<{
         });
         if (!targets.length) continue;
         const completed = new Set<string>();
-        const accept = (target: BulkChangeTarget, result: ActionExecuteResult) => {
-            const key = bulkChangeTargetKey(target);
-            if (completed.has(key)) return;
+        const targetsByKey = new Map(targets.map(target => [bulkChangeTargetKey(target), target]));
+        const accept = (address: BulkChangeTarget, result: ActionExecuteResult) => {
+            const key = bulkChangeTargetKey(address);
+            const target = targetsByKey.get(key);
+            if (!target || completed.has(key)) return;
             completed.add(key);
             const projected = projectRow(target, stage.actionId, result);
             const prior = rows.get(key);
@@ -148,11 +150,12 @@ export async function executeBulkSessionChanges(input: Readonly<{
             let result: ActionExecuteResult;
             try {
                 result = await input.executeConfirmed(stage.actionId, { ...stage.input,
-                    sessionId: runTarget ? runTarget.sessionId : { selector: 'sessions', addresses: homeTargets } }, { ...input.context, serverId,
+                    sessionId: runTarget ? runTarget.sessionId : { selector: 'sessions', addresses: homeTargets.map(({ serverId, sessionId }) => ({ serverId, sessionId })) } }, { ...input.context, serverId,
                     onSessionTargetStart: event => {
                         input.context?.onSessionTargetStart?.(event);
                         if (event.actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 || !event.accountId || !input.onSendStarted) return;
-                        const target = runTarget ?? event.target;
+                        const target = runTarget ?? targetsByKey.get(bulkChangeTargetKey(event.target));
+                        if (!target) return;
                         const prior = rows.get(bulkChangeTargetKey(target));
                         input.onSendStarted({ target, actionId: event.actionId, state: 'applying',
                             sendRequest: { requestId: event.requestId, accountId: event.accountId },

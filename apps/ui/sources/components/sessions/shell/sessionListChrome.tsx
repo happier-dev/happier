@@ -27,7 +27,7 @@ import type { SessionListLayoutChoice } from '@/sync/domains/session/listing/ses
 import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { cancelSessionListLayoutFlight, captureSessionListLayoutFlight } from './sessionListLayoutFlight';
 
-import { SESSION_LIST_COLUMN_METRICS, sessionListStyles } from './sessionListStyles';
+import { GROUP_HEADER_ACTION_WIDTH_PX, SESSION_LIST_COLUMN_METRICS, sessionListStyles } from './sessionListStyles';
 import { SESSION_LIST_HEADER_CONTROL } from './sessionListColumnMetrics';
 import { resolveProjectGroupHeaderMenuItems } from './resolveProjectGroupHeaderMenuItems';
 import { useCustomSessionAppearanceColors } from '@/hooks/session/useSessionAppearance';
@@ -44,6 +44,7 @@ import {
     resolveSessionListViewOptionsPresentation,
     type SessionListViewOptionDescriptor,
 } from './sessionListViewOptionsPresentation';
+import { buildSessionFolderWorkHref } from '@/components/sessions/work/sessionFolderWorkRoute';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import type { RegisterSessionFolderDropTarget } from './useSessionListViewState';
@@ -61,7 +62,7 @@ import { resolveSessionSectionIcon } from '@/components/sessions/organization/se
 import { useSessionSectionMenu } from '@/components/sessions/organization/useSessionSectionMenu';
 import { useSessionSectionDraftController } from '@/components/sessions/organization/useSessionSectionDraft';
 import { resolveSessionSectionDisplayTitle } from '@/sync/domains/session/organization/sections';
-import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
+import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, resolveHappierHitInsets, useHappierTouchPrimaryPointer, useHappierTouchTargetSize } from '@happier-dev/plugin-ui/environment';
 import { HAPPIER_COLLECTION_LIST_METRICS, HappierPressable, resolveHappierCollectionTreeChildIndentPx } from '@happier-dev/plugin-ui/presentation';
 import { resolveSessionListTreeLevel } from './sessionListTreeLevel';
 import type { SessionListProjectHeaderMachineDetail } from './sessionListProjectHeaderViewModels';
@@ -694,10 +695,17 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
         ? resolveSessionSectionDisplayTitle(props.item.displayState) : props.title;
     const actionsDisabled = props.disabled || displayLocked;
     const actionReach = groupActionHitReach(theme.space.s4);
+    const touchTarget = useHappierTouchTargetSize();
+    const menuLeftInset = resolveHappierHitInsets({ width: GROUP_HEADER_ACTION_WIDTH_PX, target: touchTarget, reach: actionReach.menu })?.left ?? 0;
     // A Project's folder stands one tree step in per level; a person's section stays on the column's text edge.
     const treeLevel = resolveSessionListTreeLevel(props.item);
     // A folder is any level below the Section edge: it draws the folder glyph and takes the folder's menu (lab fFolders).
     const isFolder = treeLevel > 0;
+    const router = useRouter();
+    const folderServerId = props.item.serverId ?? props.item.workspace?.serverId;
+    const folderId = props.item.folderId;
+    const openWork = isFolder && folderServerId && folderId && !actionsDisabled
+        ? () => router.push(buildSessionFolderWorkHref(folderServerId, folderId)) : undefined;
     const sectionIcon = resolveSessionSectionIcon(props.icon, { folder: isFolder });
     const dropTarget = React.useMemo(() => {
         if (!props.item.workspace || !props.item.folderId) return null;
@@ -717,6 +725,7 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
     });
     const { items: menuItems, onSelect: handleMenuSelect } = useSessionSectionMenu({
         kind: isFolder ? 'folder' : 'section',
+        onOpenWork: openWork,
         icon: props.icon, displayLocked, disabled: props.disabled, memberCount: props.memberCount,
         onRename: props.onRename, onChangeIcon: props.onChangeIcon, onRemove: props.onRemove,
         onNewSession: props.onNewSession, onNewFolder: props.onNewFolder, onArchiveAll: props.onArchiveAll,
@@ -768,6 +777,9 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
                     expanded: !props.collapsed,
                     onToggle: props.onToggleCollapse,
                     alwaysShowChevron: isFolder,
+                    onOpen: openWork,
+                    trailingActionHitReach: Math.max(0, menuLeftInset - theme.space.s4),
+                    toggleAccessibilityLabel: openWork ? t(props.collapsed ? 'common.expand' : 'common.collapse') : undefined,
                     accessibilityActions: sectionAccessibilityActions,
                     onAccessibilityAction: sectionAccessibilityActions.length > 0 ? handleSectionAccessibilityAction : undefined,
                     disabled: actionsDisabled,

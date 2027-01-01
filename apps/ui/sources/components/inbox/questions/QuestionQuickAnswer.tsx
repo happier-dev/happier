@@ -10,6 +10,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { QuickQuestionAnswerPhase } from '@/hooks/inbox/useQuickQuestionAnswer';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 /** Whether the asker stands still or goes on, and with what. Null when the question's source doesn't say. A helper is named. */
 export function describeQuestionState(state: QuestionSummary['state'], helperName?: string | null): string | null {
@@ -39,6 +40,8 @@ export function QuestionQuickAnswer(props: Readonly<{
     /** Its process was lost: a kept answer waits for a resume, not for the computer. */
     waitsForResume?: boolean;
     disabled?: boolean;
+    /** On a card of Work: the question and its answers as the card's buttons. What a choice leads to stays its spoken name. */
+    inWork?: boolean;
     /** Who asks and for how long, where the place around it doesn't say so (Home). */
     byline?: React.ReactNode;
     /** The question's own words open it (Home); in an Inbox row the row above does. */
@@ -49,7 +52,8 @@ export function QuestionQuickAnswer(props: Readonly<{
     onRetry: () => void;
     onCheck: () => void;
 }>) {
-    const { summary, phase } = props;
+    const { inWork = false, summary, phase } = props;
+    const phone = useDeviceType() === 'phone';
     const [chosen, setChosen] = React.useState<number | null>(null);
     const state = describeQuestionState(summary.state, props.helperName);
     const answering = phase === 'sending' || phase === 'sent' || phase === 'waiting_for_computer';
@@ -76,9 +80,13 @@ export function QuestionQuickAnswer(props: Readonly<{
             {props.byline}
         </>
     );
+    const choose = (optionIndex: number) => { setChosen(optionIndex); props.onAnswer(optionIndex); };
+    const nameOf = (choice: NonNullable<QuestionSummary['quickChoices']>[number]) => [t('inbox.work.question.answerWith', { label: choice.label }),
+        choice.recommended ? t('tools.askUserQuestion.suggested') : '', choice.effect].filter(Boolean).join(', ');
+    const strong = summary.recommendation?.kind === 'choice' ? summary.recommendation.optionIndex : 0;
     return (
         <View testID={props.testID} style={styles.container}>
-            <View style={styles.head}>
+            {inWork ? <Text variant="body" style={styles.inWorkPrompt}>{summary.prompt}</Text> : <View style={styles.head}>
                 {props.onOpen ? (
                     <HappierPressable testID={`${props.testID}.open`} accessibilityRole="button" hitReach={{ top: 0, bottom: 0 }}
                         accessibilityLabel={[state, summary.prompt].filter(Boolean).join(', ')} onPress={props.onOpen} style={styles.words}>
@@ -86,19 +94,24 @@ export function QuestionQuickAnswer(props: Readonly<{
                     </HappierPressable>
                 ) : <View style={styles.words}>{words}</View>}
                 {props.action}
-            </View>
-            {summary.quickChoices ? (
+            </View>}
+            {summary.quickChoices && inWork ? (
+                <View role="group" accessibilityLabel={summary.prompt} style={styles.inWorkChoices}>
+                    {summary.quickChoices.map(choice => <RoundButton key={choice.optionIndex} testID={`${props.testID}.choice:${choice.optionIndex}`} size={phone ? 'sheet' : 'small'}
+                        display={choice.optionIndex === strong ? 'default' : 'ghost'} title={choice.label} accessibilityLabel={nameOf(choice)} disabled={closed || props.disabled}
+                        loading={phase === 'sending' && chosen === choice.optionIndex} onPress={() => choose(choice.optionIndex)} />)}
+                </View>
+            ) : summary.quickChoices ? (
                 <View role="group" accessibilityLabel={summary.prompt} style={styles.choices}>
                     {summary.quickChoices.map(choice => (
                         <HappierPressable
                             key={choice.optionIndex}
                             testID={`${props.testID}.choice:${choice.optionIndex}`}
                             accessibilityRole="button"
-                            accessibilityLabel={[t('inbox.work.question.answerWith', { label: choice.label }),
-                                choice.recommended ? t('tools.askUserQuestion.suggested') : '', choice.effect].filter(Boolean).join(', ')}
+                            accessibilityLabel={nameOf(choice)}
                             disabled={closed || props.disabled}
                             hitReach={{ top: 0, bottom: 0 }}
-                            onPress={() => { setChosen(choice.optionIndex); props.onAnswer(choice.optionIndex); }}
+                            onPress={() => choose(choice.optionIndex)}
                             style={({ pressed, hovered }) => [
                                 styles.choice,
                                 hovered && !closed && styles.choiceHovered,
@@ -134,6 +147,8 @@ export function QuestionQuickAnswer(props: Readonly<{
 
 const styles = StyleSheet.create((theme) => ({
     container: { gap: theme.space.s12 },
+    inWorkPrompt: { color: theme.colors.text.primary },
+    inWorkChoices: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s6 },
     head: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s12 },
     words: { flex: 1, minWidth: 0, gap: theme.space.s4 },
     state: { ...Typography.variant('meta', 'semiBold'), color: theme.colors.text.secondary },

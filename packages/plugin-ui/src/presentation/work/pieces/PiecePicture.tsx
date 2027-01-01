@@ -12,7 +12,7 @@ import type { HappierLayoutChangeEvent } from '../../portableTypes.js';
 import { HappierText } from '../../text/Text.js';
 import { useHappierWorkTheme, type HappierWorkTheme } from '../workTheme.js';
 import {
-  findPiecePictureBox, layoutPiecePictureBlock, layoutPiecePictureNarrow, layoutPiecePicture, layoutPiecePictureMini, layoutPiecePictureOpen, layoutPiecePictureRows, movePiecePictureFocus,
+  findPiecePictureBox, layoutPiecePictureBlock, layoutPiecePictureEach, layoutPiecePictureNarrow, layoutPiecePicture, layoutPiecePictureMini, layoutPiecePictureOpen, layoutPiecePictureRows, movePiecePictureFocus,
   PIECE_PICTURE_ROW_LABEL_PX,
   type PiecePictureBox, type PiecePictureLayout, type PiecePictureMark,
 } from './piecePictureLayout.js';
@@ -50,6 +50,8 @@ export type PiecePictureProps = Readonly<{
   chosenKeys?: ReadonlySet<string>;
   /** How named groups of pieces stand where it is narrow: a row each, pressed as a whole, or beside each other with their marks. */
   narrowGroups?: 'rows' | 'blocks';
+  /** The marks are no parts of one job (a folder's Sessions): larger, and in the order given. */
+  each?: boolean;
   emptyLabel: string;
   theme?: HappierWorkTheme;
   testID?: string;
@@ -235,10 +237,12 @@ export function PiecePicture(props: PiecePictureProps): ReactElement {
   const single = narrow ? opened ?? (untitled ? props.groups[0] : undefined) : undefined;
   const agents = props.groups.every(group => group.marks.every(mark => mark.agent === true)) && props.groups.some(group => group.marks.length > 0);
   const rows = narrow && single === undefined;
+  const each = props.each === true && untitled;
   const layout = useMemo(() => width === null || width <= 0 ? null
+    : each ? layoutPiecePictureEach(props.groups[0]!, width, narrow)
     : single !== undefined ? opened === undefined ? layoutPiecePictureNarrow(single, width) : layoutPiecePictureOpen(single, width)
       : rows ? layoutPiecePictureRows(props.groups, width) : layoutPiecePicture(props.groups, width, opened?.key),
-  [opened, props.groups, rows, single, width]);
+  [each, narrow, opened, props.groups, rows, single, width]);
   const blocks = (agents || props.narrowGroups === 'blocks') && rows && width !== null && width > 0;
   const blockWidth = width === null ? 0 : Math.floor((width - BLOCK_GAP * (BLOCKS_PER_LINE - 1)) / BLOCKS_PER_LINE);
   // One or two groups leave room beside them: their names use it, the marks keep their size.

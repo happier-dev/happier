@@ -32,11 +32,13 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
     size: 'pane' | 'page';
     /** New work of the whole job is held: said where it otherwise says how many work. */
     pauseLabel?: string;
+    /** A folder's Sessions: how many work and who leads them, in the page's own words. */
+    workingLabel?: string;
     /** On a phone: what needs the person, before the picture. */
     asking?: React.ReactNode;
     onOpenItem: (item: WorkItem) => void;
 }>) {
-    const { onOpenItem, pauseLabel, projection } = props;
+    const { onOpenItem, pauseLabel, projection, workingLabel } = props;
     const theme = useWorkTheme();
     const page = props.size === 'page';
     const agents = React.useMemo(() => groupWorkForBoard(projection, 'agents'), [projection]);
@@ -94,14 +96,16 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
         else if (mark && 'item' in mark && mark.item) onOpenItem(mark.item);
     }, [markByKey, onOpenItem, openPiece, projection, several, toggle]);
     const working = agents.filter(({ group }) => group === 'working').length;
-    const said = pauseLabel ?? (working > 0 ? t('sessionWork.overview.agentsWorking', { count: working }) : '');
+    const said = pauseLabel ?? workingLabel ?? (working > 0 ? t('sessionWork.overview.agentsWorking', { count: working }) : '');
     if (!hasWorkOverview(projection, agents)) return pauseLabel ? <Text variant="body" style={styles.quiet}>{said}</Text> : null;
     const done = String(marks.filter(({ group }) => group === 'done').length);
     const total = String(marks.length);
     const sentence = pieces.length === 0 ? t('sessionWork.overview.ofAgents', { total })
         : t(OF_PIECES[readWorkPieceNoun(pieces)], { total });
     const workers = said === '' ? null : <Text variant="body" style={[styles.quiet, page ? null : styles.beside]}>{said}</Text>;
-    const computers = <SessionWorkComputersLine projection={projection} size={props.size} />;
+    // A folder's Sessions have no common job: no line about the computers it takes, and no piece it all waits for.
+    const folder = workingLabel !== undefined;
+    const computers = folder ? null : <SessionWorkComputersLine projection={projection} size={props.size} />;
     return (<>
         <View testID="session-work-overview" style={page ? styles.page : styles.pane}>
             <View style={page ? styles.pageNumbers : styles.numbers}>
@@ -113,12 +117,12 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
                     {page ? null : workers}
                 </View>
                 {page ? workers : null}
-                <LongestPiece projection={projection} onOpen={open} />
+                {folder ? null : <LongestPiece projection={projection} onOpen={open} />}
             </View>
             {page ? null : computers}
             {props.asking}
-            <View style={page ? styles.pagePicture : null}>
-                <PiecePicture accessibilityLabel={t('sessionWork.overview.label')} groups={groups} describe={describe} chosenKeys={chosenKeys} onOpen={open} narrowGroups="blocks"
+            <View style={page ? [styles.pagePicture, folder ? styles.eachPicture : null] : null}>
+                <PiecePicture accessibilityLabel={t('sessionWork.overview.label')} groups={groups} describe={describe} chosenKeys={chosenKeys} onOpen={open} narrowGroups="blocks" each={folder}
                     emptyLabel="" theme={theme} testID="session-work-overview-picture" />
             </View>
         </View>
@@ -153,7 +157,7 @@ function LongestPieceLine(props: Readonly<{ piece: WorkPiece; startedAtMs: numbe
     );
 }
 
-const OF_PIECES = { tasks: 'sessionWork.overview.ofTasks', issues: 'sessionWork.overview.ofIssues', pieces: 'sessionWork.overview.ofPieces' } as const;
+const OF_PIECES = { sessions: 'sessionWork.overview.ofSessions', tasks: 'sessionWork.overview.ofTasks', issues: 'sessionWork.overview.ofIssues', pieces: 'sessionWork.overview.ofPieces' } as const;
 
 const styles = StyleSheet.create((theme) => ({
     pane: { gap: theme.space.s16, paddingHorizontal: theme.space.s16 },
@@ -168,4 +172,5 @@ const styles = StyleSheet.create((theme) => ({
     beside: { flex: 1, textAlign: 'right' },
     longest: { alignSelf: 'flex-start', maxWidth: '100%' },
     pagePicture: { flex: 1, minWidth: 0 },
+    eachPicture: { alignSelf: 'center' },
 }));
