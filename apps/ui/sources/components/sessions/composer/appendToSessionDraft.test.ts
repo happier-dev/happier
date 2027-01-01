@@ -674,6 +674,20 @@ describe('appendToSessionDraft', () => {
         expect(readSessionAttachmentDrafts(attachmentScope)).toHaveLength(0);
     });
 
+    it('numbers a picture from the resulting document after removing an inline picture', async () => {
+        onTestFinished(retainAttachmentDraftsForKey(sessionAttachmentDraftKey(attachmentScope)));
+        expect(await appendToSessionDraft({ sessionTarget, items: [image('removed.png')] }))
+            .toMatchObject({ status: 'applied', imageNumbers: [1] });
+        const owner = createExistingSessionComposerDocumentOwner({ scope, ref });
+        owner.replaceDocument({ ...owner.read().document, text: 'Existing words', structuredInputMentions: [] });
+        expect(readComposerPresentationSnapshot(ref)?.references).toEqual([]);
+
+        expect(await appendToSessionDraft({ sessionTarget, items: [image('capture.png')] }))
+            .toMatchObject({ status: 'applied', imageNumbers: [1] });
+        expect(readSessionAttachmentDrafts(attachmentScope).map(draft => resolveAttachmentSourceName(draft.source)))
+            .toEqual(['removed.png', 'capture.png']);
+    });
+
     it('continues image numbering after a picked web picture loses its mounted preview', async () => {
         const picker = await renderHook(() => useAttachmentDraftManager({ enabled: true, maxFileBytes: 1024,
             memoryKey: sessionAttachmentDraftKey(attachmentScope) }));
