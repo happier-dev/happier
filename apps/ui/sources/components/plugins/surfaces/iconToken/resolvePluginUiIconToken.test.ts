@@ -95,6 +95,7 @@ const EXPECTED_PRIVATE_ICON_NAMES: Readonly<Record<string, IconName>> = Object.f
     people: 'users',
     done: 'check-circle',
     key: 'key',
+    checklist: 'list-checks',
 });
 
 describe('resolvePluginUiIconToken', () => {
