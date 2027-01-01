@@ -307,7 +307,7 @@ function PlacedDetail(props: Readonly<{
   }, [onPlacement, pushed]);
   return (
     <PagePostImages value={props.images}>
-      <Stack grow gap="small" style={{ minHeight: 0 }}>
+      <Stack grow gap={pushed && props.messages !== null ? "small" : "none"} style={{ minHeight: 0 }}>
         {pushed ? props.messages : null}
         {props.children}
       </Stack>
@@ -1213,7 +1213,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
   }
   const needsYou = countSocialNeedsYou(props.queue);
   const unanswered = countUnansweredReplies(props.replyPublications ?? props.published);
-  const messages = <>{props.feedback}{props.composerFailure}</>;
+  const messages = props.feedback || props.composerFailure ? <>{props.feedback}{props.composerFailure}</> : null;
   const shared = {
     ...props,
     // Taking a post back is moving on: "Scheduled 1 post." never stays above a queue without it.
