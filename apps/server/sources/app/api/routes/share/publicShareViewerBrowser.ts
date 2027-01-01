@@ -50,7 +50,7 @@ if (root) {
         control.append(button, status);
         return control;
     };
-    const showConsent = (resume?: PublicShareReviewResume) => {
+    const showConsent = (resume?: Promise<PublicShareReviewResume>) => {
         renderPublicShareViewer(root, { status: "consent_required" }, () => {
             consent = true;
             void load(undefined, resume);
@@ -64,7 +64,7 @@ if (root) {
             review: renderOptions.review && { ...renderOptions.review, resume, onConsentRequired: showConsent },
         });
     };
-    const load = async (beforeSeq?: number, resume?: PublicShareReviewResume): Promise<void> => {
+    const load = async (beforeSeq?: number, resume?: Promise<PublicShareReviewResume>): Promise<void> => {
         if (beforeSeq !== undefined) {
             if (paging) return;
             paging = true;
@@ -75,6 +75,8 @@ if (root) {
         paging = false;
         const canRetry = result.status === "network_error" || result.status === "rate_limited";
         if (result.status === "ready") {
+            const settled = resume && await resume;
+            if (location.hash !== fragment) return;
             token = result.messagesAccessToken ?? token;
             if (result.messages) {
                 const byId = new Map((beforeSeq === undefined ? [] : messages).map(message => [message.id, message]));
@@ -93,7 +95,7 @@ if (root) {
                 text = beforeSeq === undefined ? result.text : [result.text, text].filter(Boolean).join("\n\n");
                 current = { ...result, text };
             }
-            paint(current, resume);
+            paint(current, settled);
         } else if (canRetry && current && beforeSeq !== undefined) {
             paint(current);
             const notice = root.ownerDocument.createElement("p");

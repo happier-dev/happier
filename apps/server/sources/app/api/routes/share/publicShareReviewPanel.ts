@@ -63,7 +63,7 @@ export type PublicShareReviewDraft = Readonly<{
 export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<{
     client: PublicShareReviewClient; review: PublicShareReviewOpenV1; encrypted: boolean; storage: Storage_ | null; signal: AbortSignal;
     draft?: PublicShareReviewDraft;
-    onConsentRequired?: (draft: PublicShareReviewDraft) => void;
+    onConsentRequired?: (draft: Promise<PublicShareReviewDraft>) => void;
     /** What a set of photos was sent with. */
     asked?: Readonly<{ reviewQuestion?: string; sharerName?: string }>;
 }>): ArtifactReviewLayerV1 {
@@ -249,10 +249,15 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     }
     function fail(failure: PublicShareReviewFailure, read?: 'newest' | 'earlier') {
         if (failure === 'consent_required') {
-            input.onConsentRequired?.({
+            if (signal.aborted) return;
+            const snapshot = (): PublicShareReviewDraft => ({
                 text: text.value, name: nameInput.value, email: emailInput.value, picked,
                 editing, editDrafts: new Map(editDrafts), replying, replyDrafts: new Map(replyDrafts), nextBeforeSeq,
             });
+            // Paging can challenge an already admitted write. Show consent now and transfer the
+            // draft after that write has reconciled it. A write's own challenge must not await itself.
+            const pendingWrite = read === 'earlier' ? writing : null;
+            input.onConsentRequired?.(pendingWrite ? pendingWrite.then(snapshot, snapshot) : Promise.resolve(snapshot()));
             return;
         }
         const reviewEnded = failure === 'comments_disabled' || failure === 'unavailable';
@@ -291,6 +296,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             const replyRecovered = keepWithdrawnReply(draftTarget);
             draftRecovered = editRecovered || replyRecovered;
         }
+        if (signal.aborted) return;
         // The write refusal also covers view-only review and individual missing comments. Its read supersedes any pending refresh.
         const lastReview = review;
         refreshing = null;

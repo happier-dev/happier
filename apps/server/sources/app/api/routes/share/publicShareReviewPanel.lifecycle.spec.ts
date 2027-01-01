@@ -885,6 +885,121 @@ function clickButton(parent: ParentNode, label: string): void {
   button?.click();
 }
 
+async function mountServedReview(fetchComments: typeof globalThis.fetch) {
+  const origin = "https://viewer.example.test";
+  const root = document.body.appendChild(document.createElement("main"));
+  root.id = "public-share-viewer";
+  root.setAttribute("data-public-share-delivery", "isolated-origin");
+  const location = { origin, pathname: "/s/lookup", hash: `#k=${"A".repeat(43)}` };
+  const handlers = new Map<string, () => void>();
+  const NodeUint8Array = new TextEncoder().encode("").constructor;
+  vi.stubGlobal("Uint8Array", NodeUint8Array);
+  onTestFinished(() => {
+    location.hash = "";
+    handlers.get("hashchange")?.();
+    root.remove();
+    vi.unstubAllGlobals();
+  });
+  const fetch: typeof globalThis.fetch = async (target, options) => {
+    if (!String(target).includes("/content")) return fetchComments(target, options);
+    return Response.json({
+      subject: { kind: "artifact", id: "artifact" }, encryptionMode: "plain", encryptedDataKey: null,
+      keyDerivation: "fragment_v1", isConsentRequired: false, networkOff: false, messagesAccessToken: null,
+      review: openReview,
+      content: { kind: "artifact", headerVersion: 1, bodyVersion: 1,
+        header: encodePlainArtifactStoredContent({ title: "Shared page" }),
+        body: encodePlainArtifactStoredContent({ body: "Shared text" }),
+      },
+    });
+  };
+  const { bundlePublicShareViewerForVm } = await import("./publicShareViewerVmFixture");
+  runInNewContext(await bundlePublicShareViewerForVm(), {
+    document, location, fetch,
+    URL, URLSearchParams, TextEncoder, TextDecoder, Uint8Array: NodeUint8Array, crypto: webcrypto,
+    atob, btoa, AbortController, Event, addEventListener: handlers.set.bind(handlers),
+  }, { contextCodeGeneration: { strings: false, wasm: false } });
+  return root;
+}
+
+function typeIn(parent: ParentNode, selector: string, value: string) {
+  const field = parent.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector)!;
+  field.value = value;
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+const replyEditor = 'textarea[data-comment-draft="reply"]';
+const sendReply = `${replyEditor} + div button[data-primary]`;
+const consentRequired = () => Response.json({ error: "consent_required", requiresConsent: true }, { status: 403 });
+
+it.each(["read first", "write first", "newer draft", "write refused"] as const)(
+  "settles an overlapping reply across paging and Continue (%s)", async order => {
+    const parent = plainComment("parent", "Reply target", 2);
+    const previous = plainComment("previous", "Older comment", 1);
+    const posted = { ...plainComment("posted", "Sent reply", 3), replyTo: parent.id };
+    const earlier = createDeferred<Response>();
+    const pending = createDeferred<Response>();
+    const followup = createDeferred<Response>();
+    onTestFinished(() => followup.resolve(consentRequired()));
+    const sent: string[] = [];
+    let acknowledged = false;
+    const fetch: typeof globalThis.fetch = async (target, options) => {
+      const url = new URL(String(target));
+      const consent = url.searchParams.get("consent") === "true";
+      if (options?.method === "POST") {
+        sent.push(String(options.body));
+        if (!consent) return pending.promise;
+        return Response.json({ comment: posted });
+      }
+      if (!consent && url.searchParams.has("beforeSeq")) return earlier.promise;
+      if (!consent && acknowledged) return followup.promise;
+      return Response.json({ ...openReview, nextBeforeSeq: consent ? null : 2,
+        comments: consent ? [...(acknowledged ? [posted] : []), parent, previous] : [parent],
+      });
+    };
+    const root = await mountServedReview(fetch);
+    await vi.waitFor(() => expect(root.textContent).toContain("Reply target"));
+    typeIn(root, 'input[autocomplete="name"]', "Guest");
+    clickButton(threadFor(root, "Reply target"), "Reply");
+    typeIn(root, replyEditor, "Sent reply");
+    // The paging request is already in flight when the guest sends.
+    clickButton(root, "Load earlier comments");
+    root.querySelector<HTMLButtonElement>(sendReply)!.click();
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    if (order === "newer draft") typeIn(root, replyEditor, "A newer draft");
+
+    const finishWrite = () => {
+      acknowledged = order !== "write refused";
+      pending.resolve(acknowledged ? Response.json({ comment: posted }) : consentRequired());
+    };
+    if (order === "write first") {
+      finishWrite();
+      await vi.waitFor(() => expect(root.textContent).toContain("Sent reply"));
+    }
+    earlier.resolve(consentRequired());
+    await vi.waitFor(() => expect(root.textContent).toContain("Continue"));
+    expect(root.querySelector("textarea")).toBeNull();
+    clickButton(root, "Continue");
+    if (order !== "write first") finishWrite();
+
+    await vi.waitFor(() => expect(root.textContent).toContain("Older comment"));
+    const draft = root.querySelector<HTMLTextAreaElement>(replyEditor);
+    if (acknowledged) expect(root.querySelector("[data-comment-reply]")?.textContent).toContain("Sent reply");
+    expect(sent).toHaveLength(1);
+    if (order === "write refused") {
+      expect(draft?.value).toBe("Sent reply");
+      root.querySelector<HTMLButtonElement>(sendReply)!.click();
+      await vi.waitFor(() => expect(sent).toHaveLength(2));
+      expect(sent[1]).toBe(sent[0]);
+    } else if (order === "newer draft") {
+      expect(draft?.value).toBe("A newer draft");
+    } else {
+      expect(draft).toBeNull();
+      clickButton(threadFor(root, "Reply target"), "Reply");
+      expect(root.querySelector<HTMLTextAreaElement>(replyEditor)?.value).toBe("");
+    }
+  },
+);
+
 it.each(["refresh", "send"] as const)("keeps guest drafts when the open page requires consent on %s", async trigger => {
   const origin = "https://viewer.example.test";
   const root = document.body.appendChild(document.createElement("main"));

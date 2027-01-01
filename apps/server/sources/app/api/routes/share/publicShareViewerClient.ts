@@ -676,7 +676,7 @@ export interface PublicShareViewerRenderOptions {
         storage: Pick<Storage, 'getItem' | 'setItem'> | null;
         randomBytes: (length: number) => Uint8Array;
         resume?: PublicShareReviewResume;
-        onConsentRequired?: (resume: PublicShareReviewResume) => void }>;
+        onConsentRequired?: (resume: Promise<PublicShareReviewResume>) => void }>;
 }
 
 /** Opened text in the reading column. */
@@ -777,7 +777,7 @@ function mountReviewPanel(
         client,
         review: reviewed.open,
         draft: resume?.draft,
-        onConsentRequired: draft => onConsentRequired?.({ draft, afterConsent: client.afterConsent }),
+        onConsentRequired: draft => onConsentRequired?.(draft.then(settled => ({ draft: settled, afterConsent: client.afterConsent }))),
         encrypted,
         storage: reviewOptions.storage,
         signal: controller.signal,
