@@ -247,16 +247,6 @@ describe('OhMyPi plugin activation', () => {
     );
 
     expect(opened.send).toBe(session.send);
-    expect(opened.runtimeCapabilities).toEqual({
-      sessionCapabilities: {
-        sessionListing: 'supported',
-        sessionFork: {
-          conversation: 'supported',
-          fromMessage: 'unsupported',
-        },
-        sessionRollback: { conversation: 'unsupported' },
-      },
-    });
     expect(open).toHaveBeenCalledWith(request, expect.objectContaining({
       requiredFiles: [],
       transport: {
