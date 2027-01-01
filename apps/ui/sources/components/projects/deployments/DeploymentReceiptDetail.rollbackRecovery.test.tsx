@@ -197,8 +197,9 @@ it('rejoins the signed rollback from a succeeded Receipt after the controller re
     expect(mounted.findByTestId(refusal)).toBeNull();
     expect(lost).toMatchObject({ execution: { ok: false, errorCode: 'action_interactive_review_required', details: { review: expect.any(Object) } } });
     const [first] = homes.requestsFor(path);
-    const issued = ExternalActionExecutionAuthorizationRequestV1Schema.parse(first?.input);
-    expect(issued.envelope).toMatchObject({ requestId: lost?.requestId, input: {
+    const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(first?.input);
+    if (envelope.v !== 1) throw new Error('Expected a plain rollback authorization envelope');
+    expect(envelope).toMatchObject({ requestId: lost?.requestId, input: {
       serverId: homeId, environmentId: environment.id, deploymentId: retained.deployment.id, requestKey: lost?.requestId,
     } });
     expect(homes.requestsFor(path)).toHaveLength(1);
@@ -206,7 +207,7 @@ it('rejoins the signed rollback from a succeeded Receipt after the controller re
     expect(runOperation).not.toHaveBeenCalled();
     expect(effect).not.toHaveBeenCalled();
     expect(mounted.findByTestId(approve)).toBeNull();
-    const operationRequestId = readDeploymentActionOperationRequestIdV1(actionId, issued.envelope.input);
+    const operationRequestId = readDeploymentActionOperationRequestIdV1(actionId, envelope.input);
     expect(operationRequestId).toBeDefined();
     expect(observedRequestIds).toContain(operationRequestId);
     reconnected = true;

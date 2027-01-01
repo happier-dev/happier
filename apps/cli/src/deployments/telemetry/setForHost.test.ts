@@ -9,9 +9,6 @@ import { applyEnvironmentSecretBindingsPatchV1, DeploymentBindingsPatchV1Schema 
 import { randomUUID } from 'node:crypto';
 import { requireLiveDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
 import { createEnvironmentTelemetrySetForHost } from './setForHost';
-import { accountSettingsParse } from '@happier-dev/protocol';
-import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createSavedSecretsCliHttpFixture } from '@/cli/actions/adapters/savedSecretsCliHttpFixture';
 import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import type { MachinePublishedMetadataV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -230,13 +227,8 @@ describe('Vercel collector exporter', () => {
         phase: 'runtime', name: 'OTEL_EXPORTER_OTLP_ENDPOINT',
         source: { kind: 'value', value: 'https://collector.example.test/' },
       }), managedBy: 'telemetry' as const };
-      const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({
-        credentials, serverHttpBaseUrl: fixture.origin, isCurrent: async () => true,
-        snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 7, loadedAtMs: 1,
-          scopeKey: fixture.inHome(() => resolveAccountSettingsScopeKey(credentials)), settingsSecretsReadKeys: [] },
-      });
       const { result, invoked, domainReads } = fixture.inHome(() => run({ encryptionMode: 'plain' }, [endpoint], {
-        rotateOn: { credentials, serverHttpBaseUrl: fixture.origin, savedSecretOperationContext },
+        rotateOn: { credentials, serverHttpBaseUrl: fixture.origin, savedSecretOperationContext: fixture.operation },
       }));
       const outcome = await result;
       expect('errorCode' in outcome ? outcome.errorCode : outcome.ok).toBe(true);
@@ -261,13 +253,8 @@ describe('Vercel collector exporter', () => {
         phase: 'runtime', name: 'OTEL_EXPORTER_OTLP_ENDPOINT',
         source: { kind: 'value', value: 'https://collector.example.test/' },
       }), managedBy: 'telemetry' as const };
-      const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({
-        credentials, serverHttpBaseUrl: fixture.origin, isCurrent: async () => true,
-        snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 7, loadedAtMs: 1,
-          scopeKey: fixture.inHome(() => resolveAccountSettingsScopeKey(credentials)), settingsSecretsReadKeys: [] },
-      });
       const first = fixture.inHome(() => run({ encryptionMode: 'plain' }, [endpoint], {
-        rotateOn: { credentials, serverHttpBaseUrl: fixture.origin, savedSecretOperationContext },
+        rotateOn: { credentials, serverHttpBaseUrl: fixture.origin, savedSecretOperationContext: fixture.operation },
         childInvoke: async () => ({ ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' }),
       }));
       await expect(first.result).resolves.toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
@@ -282,7 +269,7 @@ describe('Vercel collector exporter', () => {
       });
 
       const retry = fixture.inHome(() => run({ encryptionMode: 'plain' }, [endpoint], {
-        rotateOn: { credentials, serverHttpBaseUrl: fixture.origin, savedSecretOperationContext },
+        rotateOn: { credentials, serverHttpBaseUrl: fixture.origin, savedSecretOperationContext: fixture.operation },
       }));
       const retryOutcome = await retry.result;
       expect('errorCode' in retryOutcome ? retryOutcome.errorCode : retryOutcome.ok).toBe(true);
@@ -306,13 +293,8 @@ describe('Vercel collector exporter', () => {
         phase: 'runtime', name: 'OTEL_EXPORTER_OTLP_ENDPOINT',
         source: { kind: 'value', value: 'https://collector.example.test/' },
       }), managedBy: 'telemetry' as const };
-      const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({
-        credentials, serverHttpBaseUrl: fixture.origin, isCurrent: async () => true,
-        snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 7, loadedAtMs: 1,
-          scopeKey: fixture.inHome(() => resolveAccountSettingsScopeKey(credentials)), settingsSecretsReadKeys: [] },
-      });
       const failed = fixture.inHome(() => run({ encryptionMode: 'plain' }, [endpoint], {
-        rotateOn: { credentials, serverHttpBaseUrl: fixture.origin, savedSecretOperationContext },
+        rotateOn: { credentials, serverHttpBaseUrl: fixture.origin, savedSecretOperationContext: fixture.operation },
         childInvoke: async () => {
           await fixture.close();
           return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
@@ -341,14 +323,9 @@ describe('Vercel collector exporter', () => {
         phase: 'runtime', name: 'OTEL_EXPORTER_OTLP_ENDPOINT',
         source: { kind: 'value', value: 'https://collector.example.test/' },
       }), managedBy: 'telemetry' as const };
-      const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({
-        credentials, serverHttpBaseUrl: fixture.origin, isCurrent: async () => true,
-        snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 7, loadedAtMs: 1,
-          scopeKey: fixture.inHome(() => resolveAccountSettingsScopeKey(credentials)), settingsSecretsReadKeys: [] },
-      });
       const secondManager = fixture.inHome(() => run({ encryptionMode: 'plain' }, [endpoint], {
         incumbentSecretRef: 'happier:shared-secret:v1:first-manager-private-secret',
-        rotateOn: { credentials, serverHttpBaseUrl: fixture.origin, savedSecretOperationContext },
+        rotateOn: { credentials, serverHttpBaseUrl: fixture.origin, savedSecretOperationContext: fixture.operation },
       }));
       const outcome = await secondManager.result;
       expect('errorCode' in outcome ? outcome.errorCode : outcome.ok).toBe(true);

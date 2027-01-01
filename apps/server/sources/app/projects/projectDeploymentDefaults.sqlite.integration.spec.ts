@@ -91,7 +91,10 @@ describe('shared Project deployment defaults real storage', () => {
                 const memberHeaders = headers(member.id, methodId);
                 const allowed = share === 'account' || methodId === 'key_challenge';
                 const sourceRead = await app.inject({ method: 'GET', url: `/v1/projects/sources/${source.id}?serverId=${serverId}`, headers: memberHeaders });
-                expect(sourceRead.statusCode, sourceRead.body).toBe(allowed ? 200 : 404);
+                expect(sourceRead.statusCode, sourceRead.body).toBe(allowed ? 200 : 403);
+                if (!allowed) {
+                    expect(sourceRead.json()).toMatchObject({ ok: false, error: 'team_authentication_required', signInTeamId: team.id });
+                }
                 const defaults = await app.inject({ method: 'GET', url: `${defaultsUrl}?serverId=${serverId}`, headers: memberHeaders });
                 const artifactRead = await app.inject({ method: 'GET', url: `/v1/artifacts/${content.contentArtifactId}`, headers: memberHeaders });
                 expect({ defaults: [defaults.statusCode, defaults.json()], artifact: [artifactRead.statusCode, artifactRead.json()] })

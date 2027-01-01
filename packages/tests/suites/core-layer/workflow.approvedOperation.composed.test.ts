@@ -1787,7 +1787,10 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
         });
         server.setReceiver(machine.id, async (request, signal, transport) => {
             if (!installed && !handler) throw new Error('receiving_front_door_not_registered');
-            if (machine.id !== host.id && (!deploymentWalk || request.executionAuthorization?.binding.workflowActionOrigin)) {
+            const setupReviewPlan = request.actionId === 'machines.setup.plan'
+                && !request.executionAuthorization?.binding.workflowActionOrigin;
+            const workflowTargetDelivery = machine.id !== host.id && !setupReviewPlan;
+            if (workflowTargetDelivery && (!deploymentWalk || request.executionAuthorization?.binding.workflowActionOrigin)) {
                 expect(request.executionAuthorization?.binding).toMatchObject({ machineId: machine.id,
                     installationId: machine.installationId, workflowActionOrigin: { runId: coordinatingRunId } });
             }
@@ -1818,7 +1821,7 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
                 }
                 receivingDiagnostics.push(observed);
             }
-            if (machine.id !== host.id) delivered.push({ publisher: host.id, receiver: machine.id, runId: coordinatingRunId });
+            if (workflowTargetDelivery) delivered.push({ publisher: host.id, receiver: machine.id, runId: coordinatingRunId });
             // Installed credential/key reads belong to this receiving daemon,
             // then return to the publisher's files when its socket call ends.
             const previous = { credentials: nativeBoundary.credentials,

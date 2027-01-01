@@ -217,8 +217,13 @@ async function fixture(setupRefused = false, statusJourney = false, projectNameU
             },
             async create(request) {
                 const selected = request.triggers[0];
-                if (!selected || selected.trigger.kind !== 'pluginEvent' || 'triggerDefinitionEnvelope' in selected.trigger) {
-                    throw new Error('Expected a plain Account receipt Event');
+                if (
+                    !selected
+                    || selected.trigger.kind !== 'pluginEvent'
+                    || 'triggerDefinitionEnvelope' in selected.trigger
+                    || 'homeViewCheck' in selected.trigger
+                ) {
+                    throw new Error('Expected a plain Account receipt Event from a Machine');
                 }
                 const trigger = selected.trigger;
                 const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse('00000000-0000-4000-8000-000000000001');
