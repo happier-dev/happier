@@ -7,7 +7,7 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -64,6 +64,28 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
         account?.dispose();
         account = null;
         await homes.reset();
+    });
+
+    it.each([false, true])('reports old controller custody accurately when active is %s', async active => {
+        const row = { ...createPlainMachineRowFixture({ id: hostMachineId, accountId: guestAccountId,
+            machine: createMachineFixture({ id: hostMachineId, presenceProtocolVersion: 1, active, activeAt: active ? Date.now() : 1 }) }),
+            installationId: null,
+        };
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === hostMachineId ? row : null).json(),
+        }) });
+
+        const result = await executeOriginalAccountMachineAction({
+            account: account!, actionId: DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, requestId: 'legacy-controller',
+            machineId: hostMachineId, input: { serverId: serverIdentityId, environmentId: 'env-1', expectedRevision: 1, patch: { name: 'Updated' } },
+            authority: 'present_user', invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
+        });
+
+        expect(result).toMatchObject(active
+            ? { ok: false, errorCode: 'content_unavailable' }
+            : { ok: false, errorCode: 'target_unavailable', effectAttempted: false,
+                details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
+        expect(homes.requestsFor(`/v1/actions/${DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1}`)).toHaveLength(0);
     });
 
     function makeDatabaseStatementInput() {

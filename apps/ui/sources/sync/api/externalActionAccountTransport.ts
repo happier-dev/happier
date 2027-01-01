@@ -4840,7 +4840,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const missingInstallationKey = !restrictedSpawn && !restrictedWorkflow && !restrictedRunOrReview
         && (foreignCustody || params.invocation) && !custody?.installationMlDsa65PublicKey;
     if (!telemetryRead && !deploymentCarrierDispatch && (missingInstallation || missingInstallationKey)) {
-        const offline = runtimeDemand && custody?.managed === false ? readOfflineActionMachineFailure(homeRead?.machine) : null;
+        const offline = custody?.managed === false ? readOfflineActionMachineFailure(homeRead?.machine) : null;
         return offline ?? failure('content_unavailable');
     }
     const foreignInput = foreignCustody && params.foreignCustodyInput ? await params.foreignCustodyInput(params.signal, custody.custodian.accountId) : null;
