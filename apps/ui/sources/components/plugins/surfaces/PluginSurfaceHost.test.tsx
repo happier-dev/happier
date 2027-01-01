@@ -14662,7 +14662,7 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
                 id: 'acme.browser', occurrenceId, displayName: 'Browser Inspector', version: '3.2.1',
                 enabled: true, source: { kind: 'bundled', locator: 'acme.browser' },
                 immutableGenerationId: 'browser-file-page-composer-watch-artifact',
-                sourceCustody: developmentSourceCustody('browser-file-page-composer-watch-root'),
+                sourceCustody: developmentSourceCustody('browser-file-page-composer-watch-test-root'),
                 declaresContributionPoints: false, brand: { state: 'missing' },
             },
         } });

@@ -275,7 +275,7 @@ describe('Session plugin File responsive presentation', () => {
             // As a Home sends it: where the Session works stands in its owner's part only.
             const owner = readSessionOwnerMetadataView(session)!;
             storage.getState().applySessions([{ ...session, active: true, activeAt: Date.now(), metadataLayoutVersion: 1,
-                metadata: projectSessionSharedMetadataV1({ metadata: owner }), ownerMetadataView: owner }]);
+                metadata: projectSessionSharedMetadataV1({ metadata: owner }) as unknown as typeof session.metadata, ownerMetadataView: owner }]);
         }
         viewport.width = 1280;
         viewport.measure = true;

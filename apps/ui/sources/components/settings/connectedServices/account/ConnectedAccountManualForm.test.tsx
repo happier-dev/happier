@@ -160,7 +160,7 @@ describe('ConnectedAccountManualForm', () => {
     });
 
     it('asks for no name where the guide sets up a server and there is no key to name', async () => {
-        const screen = await renderScreen(<ConnectedAccountManualForm
+        const screen = await renderScreen(<ConnectedAccountManualForm title="Your server"
             fields={[]} guided={{ consoleUrl: 'https://provider.example/guide', steps: ['Set up your server.'],
                 copyValue: { label: 'Run this', value: 'serve --unchanged' } }}
             submitting={false} onSubmit={vi.fn()} />);

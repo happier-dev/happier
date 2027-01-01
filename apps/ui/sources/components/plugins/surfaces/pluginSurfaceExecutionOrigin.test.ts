@@ -680,7 +680,7 @@ describe('plugin surface execution requirement', () => {
                 expect(await pressOn(null)).toBe(false);
                 expect(await pressOn({ ...pageless, occurrenceId: 'occurrence-b' })).toBe(false);
                 expect(await pressOn({ ...pageless, executionOrigin: PluginMachineExecutionOriginV1Schema.parse({ ...executionOrigin,
-                    sourceRef: { ...executionOrigin.sourceRef, machineId: 'machine-other-source' } }) })).toBe(false);
+                    sourceRef: { machineId: 'machine-other-source', pluginId, sourceCustody } }) })).toBe(false);
                 expect(await pressOn(pageless)).toBe(true);
                 await act(async () => storage.setState({ settingsScope: { ...scope, accountId: 'other-account' } }));
                 expect(isCurrent({ recordUse: false })).toBe(false);
