@@ -2295,6 +2295,10 @@ describe('a Broker-made computer\'s first start', () => {
                         if (isActionExecuteFailure(result)) throw new Error(JSON.stringify(result));
                         return WorkflowTriggerWriteResultV1Schema.parse(result);
                     };
+                    const filterThreshold = Date.now();
+                    vi.useFakeTimers({ toFake: ['Date'] });
+                    vi.setSystemTime(filterThreshold - 1_000);
+                    restoreFirstClock = () => vi.useRealTimers();
                     const maximumObservationAgeMs = 60 * 60_000;
                     const eventDefinition = {
                         kind: 'pluginEvent', eventRef, sourceInstanceId: buildSep3415EventSourceInstanceIdV1(source),
@@ -2307,7 +2311,10 @@ describe('a Broker-made computer\'s first start', () => {
                         trigger: { ...eventDefinition, enabled: true,
                             observationTransport: { kind: 'checkpointedPull',
                                 watcherMaterializationRef: { machineId: ownMachineId, pluginId: manifest.id, materializationId } },
-                            filter: { v: 1, all: [{ field: '/data/issueId', op: 'eq', value: 'ENG-777' }] } },
+                            filter: { v: 1, all: [
+                                { field: '/data/issueId', op: 'eq', value: 'ENG-777' },
+                                { field: '/receivedAtMs', op: 'gte', value: filterThreshold },
+                            ] } },
                     });
                     expect(saved).not.toHaveProperty('postWriteFailure');
                     expect(JSON.stringify(saved)).not.toContain('brokerEventRental');
@@ -2319,16 +2326,17 @@ describe('a Broker-made computer\'s first start', () => {
 
                     // A source repeats the same event, so every delivery of one id carries the same time.
                     const timestamp = new Date().toISOString();
-                    const deliver = async (eventId: string, secret: string | null = signingSecret, issueId = 'ENG-777', eventTime = timestamp) => {
+                    const makeDelivery = (eventId: string, secret: string | null = signingSecret, issueId = 'ENG-777', eventTime = timestamp) => {
                         const rawBody = Buffer.from(JSON.stringify({ eventId, name: source.eventName, timestamp: eventTime,
                             data: { issueId } }));
                         const webhookId = randomUUID();
                         const webhookTimestamp = String(Math.ceil(Date.now() / 1_000));
-                        return app.inject({ method: 'POST', url: new URL(callbackUrl).pathname, payload: rawBody, headers: {
+                        return { method: 'POST' as const, url: new URL(callbackUrl).pathname, payload: rawBody, headers: {
                             'content-type': 'application/json', 'webhook-id': webhookId, 'webhook-timestamp': webhookTimestamp,
                             ...(secret === null ? {} : { 'webhook-signature': signStandardWebhook({ webhookId, webhookTimestamp, rawBody,
-                                keyBytes: Buffer.from(secret.slice('whsec_'.length), 'base64') }) }) } });
+                                keyBytes: Buffer.from(secret.slice('whsec_'.length), 'base64') }) }) } };
                     };
+                    const deliver = (...args: Parameters<typeof makeDelivery>) => app.inject(makeDelivery(...args));
                     const readRuns = () => db.automationRun.findMany({ where: { accountId, automationId: savedAutomationId } });
                     const workerErrors: unknown[] = [];
                     const sweep = () => runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
@@ -2349,6 +2357,8 @@ describe('a Broker-made computer\'s first start', () => {
                     const readBrokerOperations = async () => (await store.database.query(
                         'SELECT operation_id FROM broker_operation ORDER BY operation_id')).rows;
                     const brokerOperations = await readBrokerOperations();
+                    const readWallet = () => inReadSnapshot(tx => readSandboxWalletInTx(tx, { accountId, teamId: null }, { kind: 'disabled' }));
+                    const walletBeforeDelivery = await readWallet();
                     const oldTime = new Date(Date.parse(timestamp) - maximumObservationAgeMs - 1).toISOString();
                     const oldDelivery = await deliver('evt_old', signingSecret, 'OTHER-123', oldTime);
                     expect(oldDelivery.statusCode, oldDelivery.body).toBe(202);
@@ -2367,8 +2377,9 @@ describe('a Broker-made computer\'s first start', () => {
                         ok: true, occurrenceId: expect.any(String), signedAt: expect.any(Number),
                         workflowTriggers: [], filterRejectedTriggers: rejection,
                     });
+                    const signedDelivery = makeDelivery('evt_filtered');
                     for (const delivery of [1, 2]) {
-                        const accepted = await deliver('evt_filtered', signingSecret, 'OTHER-123');
+                        const accepted = await app.inject(signedDelivery);
                         expect(accepted.statusCode, `${delivery}: ${accepted.body}`).toBe(202);
                         expectRejectedAnswer();
                     }
@@ -2402,6 +2413,22 @@ describe('a Broker-made computer\'s first start', () => {
                             where: { id: eventTriggerId }, data: { ...liveTrigger, deletedAt: null },
                         });
                     }
+
+                    // The same event now passes the receipt-time filter and the Broker issues a rental proof.
+                    restoreFirstClock();
+                    restoreFirstClock = () => {};
+                    const replay = await app.inject(signedDelivery);
+                    expect(replay.statusCode, replay.body).toBe(202);
+                    expect(webhookAnswers.at(-1)).toMatchObject({
+                        workflowTriggers: [], rentalEvents: [{ occurrence: { trigger: rejection[0] } }],
+                    });
+                    expect((await readRuns()).map(run => run.state)).toEqual([]);
+                    await sweep();
+                    expect([await readRuns(), attemptedProviders, readProviderCreations?.(), await db.hostedSandboxLease.count()])
+                        .toEqual([[], [], 0, 0]);
+                    expect(await readWallet()).toEqual(walletBeforeDelivery);
+                    expect(await readBrokerOperations()).toEqual(brokerOperations);
+                    expect(await readHistory()).toEqual(history);
 
                     for (const delivery of [1, 2]) {
                         const accepted = await deliver('evt_rental');

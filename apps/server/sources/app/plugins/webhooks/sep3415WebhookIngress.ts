@@ -150,10 +150,10 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
     if (rentalEvents?.length || rejectedTriggers?.length) {
         const result = await admitBrokerRentalWebhookEvents({
             accountId: params.endpoint.accountId, endpointId: params.endpoint.endpointId, events: rentalEvents ?? [], now,
+            ordinaryOccurrenceId: buildSep3415EventDedupeKeyV1(sourceIdentity, parsedEvent.eventId),
             ...(rejectedTriggers?.length ? { rejection: {
                 triggers: rejectedTriggers, ordinaryTriggers: params.brokerTriggers ?? [],
                 occurrenceId: deriveBrokerRentalEventId(params.endpoint.endpointId, parsedEvent.eventId),
-                ordinaryOccurrenceId: buildSep3415EventDedupeKeyV1(sourceIdentity, parsedEvent.eventId),
                 occurredAt: parseEventOccurredAtMs(parsedEvent.timestamp, now),
             } } : {}),
         });
