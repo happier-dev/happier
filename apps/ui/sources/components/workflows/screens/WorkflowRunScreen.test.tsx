@@ -2016,6 +2016,33 @@ describe('WorkflowRunScreen', () => {
         expect(wrongAttempt.findByTestId('workflow-review-use')).toBeNull();
     });
 
+    it.each([
+        { width: 1440, canEdit: false }, { width: 390, canEdit: false },
+        { width: 1440, canEdit: true }, { width: 390, canEdit: true },
+    ])('presents a shared Run hold to a viewer with canEdit=$canEdit at $width px', async ({ width, canEdit }) => {
+        Object.assign(platformViewport, { width, height: 900 });
+        const run = createWorkflowRunSummaryFixture({
+            state: 'waiting_for_review', attentionRequired: true, visibleTeamId: 'team-qa',
+        });
+        const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', sequence: '0' });
+        const held = createWorkflowInvocationIndexFixture({ id: '55555555-5555-4555-8555-555555555555',
+            parentRecordId: root.id, sequence: '1', lifecycle: 'waiting_for_review' });
+        const definition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'approve', name: 'Approve setup',
+            document: { text: 'Continue or stop this Run.', references: [], attachments: [] } }] });
+        const heldDetail = { index: held, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: '0', logicalInvocationRecordId: held.id,
+            invocationPath: { blockId: 'approve', scope: [] },
+        }) };
+        const screen = await renderRunScreen({ run, canEdit, definition, invocations: [root, held], invocationDetails: [heldDetail] });
+        await vi.waitFor(() => {
+            const headline = screen.findByTestId('workflow-run-outcome');
+            expect(headline).not.toBeNull();
+            expect(screen.getTextContent(headline!)).toBe(t(canEdit ? 'workflows.review.waitTitle' : 'workStatus.words.waiting'));
+        });
+        const review = screen.findByTestId(width === 390 ? 'workflow-run-needs-you-dock-review' : `workflow-run-needs-you-${held.id}`);
+        expect(review !== null).toBe(canEdit);
+    });
+
     it('pairs a held Wait-for-you with stopping the run, the decision its prompt offers (U8 R4 A2)', async () => {
         const run = createWorkflowRunSummaryFixture({ state: 'waiting_for_review', origin: { kind: 'direct' } });
         const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', sequence: '0' });

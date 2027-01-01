@@ -3230,6 +3230,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     && !isTerminalWorkflowRunState(summary.state) ? <RunWorkNotifications
                         source={{ kind: 'workflow_run', runId: summary.id }}
                         serverId={activeAccountScope.serverId} /> : undefined}
+                viewerCanAct={callerAccess ? canStop : undefined}
                 run={summary}
                 failureCause={contentBelongsToActiveScope ? detail?.failureCause : undefined}
                 replay={visibleReplay}

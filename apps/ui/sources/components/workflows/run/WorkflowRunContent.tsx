@@ -232,6 +232,7 @@ export type WorkflowRunOperationKind =
     | 'delete';
 
 export type WorkflowRunContentProps = Readonly<{
+    viewerCanAct?: boolean;
     /** What happens to the cloud computer being made for this waiting Run (`useWorkflowRunComputerStart`). */
     computerStart?: string | null;
     /** The hours that a computer made for only this Run uses while it is on (`readWorkflowRunOwnComputerHours`). */
@@ -736,6 +737,7 @@ function WorkflowRunPagingAction(props: Readonly<{
 const ITEMS_WIDTH_STYLE = { maxWidth: HAPPIER_PAGE_METRICS.columnMaxWidthPx.dashboard } as const;
 
 export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactElement {
+    const viewerCanAct = props.viewerCanAct !== false;
     const testIDPrefix = props.testIDPrefix ?? 'workflow-run';
     const { theme } = useUnistyles();
     const presentEngine = useRoleEnginePresentation(props.serverId, { recorded: true });
@@ -1238,7 +1240,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // One primary per view: while a hold is open beside the Run, its own card carries the primary,
     // so the index's Review stays bordered; with nothing open, the first hold is the page's next step.
     // A phone page keeps what needs you in a dock in thumb reach instead of a section above the Map (phone-P1).
-    const phoneDock = phone && props.embedded !== true && (attentionIndexRows.length > 0
+    const phoneDock = viewerCanAct && phone && props.embedded !== true && (attentionIndexRows.length > 0
         || permissionHold !== null && props.onOpenSession !== undefined);
     const [dockHeightPx, setDockHeightPx] = React.useState(0);
     // The page ends above the phone's floating bottom chrome instead of under it.
@@ -1366,6 +1368,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         historyComplete: props.invocationHistoryComplete,
         inAttentionWindow: props.run.attentionRequired === true || attentionRows.length > 0,
         dateWait,
+        viewerCanAct,
         waitingOnlyForYou: attentionRows.length > 0 ? attentionRows.every(attentionWaitsForYou) : undefined,
         waitsForAnswer: attentionRows.length > 0 && attentionRows.every(asksQuestion),
     });
@@ -1392,6 +1395,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         machineReachable: props.machineReachable,
         machineName: props.machineName ?? props.run.machineId,
         machineStatus: props.machineStatus,
+        viewerCanAct,
         approvalOnly: props.run.state === 'running' && coverage.approvalOnly,
         // A live Run whose own outcome is not a hold keeps its calm mark even when a separate item asks for attention.
         inAttentionWindow: isTerminalWorkflowRunState(props.run.state) ? props.run.attentionRequired : outcomeIsAttention,
@@ -1425,9 +1429,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         && attentionWaitsForYou(firstAttention);
     // An assigned Machine wait is already a complete status sentence.
     const machineWaitIsWhole = outcomeWord === machineWait;
+    const readerSeesHold = !viewerCanAct && outcomeIsAttention;
     const outcomeLine = formatWorkflowRunOutcomeLine({
         word: outcomeWord,
-        sentence: holdNamedBelow || machineWaitIsWhole || skippedDate ? outcomeWord : machineEndedReason ?? formatWorkflowRunOutcomeSentence({
+        sentence: readerSeesHold || holdNamedBelow || machineWaitIsWhole || skippedDate ? outcomeWord : machineEndedReason ?? formatWorkflowRunOutcomeSentence({
             loopOutcome: props.loopOutcome,
             catalogRef: props.catalogRef,
             dateWait,
@@ -1440,7 +1445,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             failure: failedStepLabel === null ? null : { step: failedStepLabel, lifecycle: failedStepFacts?.lifecycle },
             setup: runSetupOutcome,
             runningStep: runningStepLabel,
-            attention: firstAttention === undefined || firstAttentionLabel === null ? null : {
+            attention: !viewerCanAct || firstAttention === undefined || firstAttentionLabel === null ? null : {
                 step: firstAttentionOccurrence === null ? firstAttentionLabel : `${firstAttentionLabel} · ${firstAttentionOccurrence}`,
                 waitForYou: attentionWaitsForYou(firstAttention) || asksQuestion(firstAttention),
                 waitsForApproval: firstAttention.lifecycle === 'waiting_for_approval' && !asksQuestion(firstAttention),
@@ -2205,7 +2210,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 {props.errorIsFailureReason ? null : problemLine}
             </View>
 
-            {attentionCount === 0 || (phoneDock && !hasKinds) ? null : (
+            {!viewerCanAct || attentionCount === 0 || (phoneDock && !hasKinds) ? null : (
                 <View
                     testID={`${testIDPrefix}-needs-you`}
                     style={[styles.section, pageSectionStyle, titleEdge]}
@@ -2427,7 +2432,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             block?.kind === 'wait' || attempt === undefined ? undefined : describeWorkflowInvocationAttempt(attempt).label,
             // A held result's card says its state on its own line; the header doesn't say it again.
             recorded?.detail ?? recorded?.label ?? (lifecycle === undefined || (lifecycle === 'waiting_for_review' && block?.kind !== 'wait' && props.renderReviewCard !== undefined) ? undefined
-                : selectedInvocation !== null && attentionWaitsForYou(selectedInvocation) ? t('workflows.review.waitTitle')
+                : selectedInvocation !== null && attentionWaitsForYou(selectedInvocation)
+                    ? t(viewerCanAct ? 'workflows.review.waitTitle' : 'workStatus.words.waiting')
                     : describeWorkflowInvocationLifecycle(lifecycle, { blockKind: props.selectedInvocationProgress?.blockKind ?? block?.kind }).label),
             formatWorkflowInvocationElapsedLabel(props.selectedInvocationProgress?.timing) ?? undefined];
         return {
@@ -2441,7 +2447,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             checkLook: sourceKey === '$root' && block?.kind === 'step'
                 && (block.metricReaction !== undefined || (definition?.homeViewCheck !== undefined && block.id === CHECK_LOOK_STEP_ID)),
         };
-    }, [attentionWaitsForYou, derivedStructure, formatOccurrence, presentEngine, props.definition, props.frozenChildren, setupMachine,
+    }, [attentionWaitsForYou, derivedStructure, formatOccurrence, presentEngine, props.definition, props.frozenChildren, setupMachine, viewerCanAct,
         props.materializedLeaves, props.selectedInvocationId, props.selectedInvocationProgress?.attempt,
         props.selectedInvocationProgress?.blockKind, props.selectedInvocationProgress?.timing, selectedInvocation, recordedStatuses]);
     const selectedDetailSubtitle = selectedDetail.subtitle;
@@ -2888,7 +2894,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const showWorkflowLabel = t('panes.mainColumn.showWorkflow');
     const runName = props.title ?? t('workflows.contentUnavailable');
     const runMarkColor = theme.colors.text.secondary;
-    const runPaneState = props.run.attentionRequired === true || attentionRows.length > 0 ? 'attention'
+    const runPaneState = viewerCanAct && (props.run.attentionRequired === true || attentionRows.length > 0) ? 'attention'
         : props.run.state === 'running' ? 'working' : undefined;
     // Publish only changes to the displayed pane facts, not local-control or inventory churn.
     const runMainColumn = React.useMemo<PaneMainColumnDescriptor>(() => ({

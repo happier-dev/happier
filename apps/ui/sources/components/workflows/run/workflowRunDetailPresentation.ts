@@ -1207,6 +1207,7 @@ export function formatWorkflowRunOutcomeLabel(params: Readonly<{
     machineNamePending?: boolean;
     computerStart?: string | null;
     machineStatus?: WorkStatusPresentation | null;
+    viewerCanAct?: boolean;
     /** Membership in the canonical attention window, independent of its step kinds. */
     inAttentionWindow?: boolean;
     /**
@@ -1229,8 +1230,8 @@ export function formatWorkflowRunOutcomeLabel(params: Readonly<{
     const loopEnd = params.state === 'succeeded' ? formatWorkflowLoopEnd(params.loopOutcome, params.catalogRef) : null;
     if (loopEnd !== null) return loopEnd;
     if (params.state === 'running' && params.coverage.approvalOnly === true) {
-        if (params.waitsForAnswer) return t('tools.askUserQuestion.trayWaits');
-        return describeWorkflowRunState(params.state, { approvalOnly: true }).label;
+        if (params.viewerCanAct !== false && params.waitsForAnswer) return t('tools.askUserQuestion.trayWaits');
+        return describeWorkflowRunState(params.state, { approvalOnly: true, viewerCanAct: params.viewerCanAct }).label;
     }
     if (workflowRunOutcomeIsAttention(params)) {
         return describeWorkflowRunState(params.state, {
@@ -1239,6 +1240,7 @@ export function formatWorkflowRunOutcomeLabel(params: Readonly<{
             word: params.waitingOnlyForYou !== false || params.inAttentionWindow !== true
                 ? t('workflows.review.waitTitle')
                 : t('workflows.runState.waiting_for_review'),
+            viewerCanAct: params.viewerCanAct,
             inAttentionWindow: params.inAttentionWindow,
         }).label;
     }
