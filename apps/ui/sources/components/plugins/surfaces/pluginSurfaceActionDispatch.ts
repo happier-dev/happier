@@ -1484,22 +1484,18 @@ async function settleDaemonActionPresentUserIntent(
         ? pluginActionConfirmationDependsOnInput(projectedAction, invocationSurface, declarationAuthority)
         : projectedAction.confirmationWhen !== undefined)
         || projectedAction.confirmation?.inputFields?.length || projectedAction.confirmation?.variant !== undefined;
-    const readsSchema = !preparedInput && readsInput && !input.admissionOnly;
-    const binding = addressed?.binding ?? input.contributedAction;
-    if (readsSchema && !binding) return contributedActionUnavailableFailure('binding_missing');
-    // A listed row can precede its Machine's occurrence. The schema read and the person's question
-    // both name that occurrence, so the addressed Machine's own declaration supplies it here.
-    if (binding && (readsSchema && selectedAccountScope
-        || projectedAction.occurrenceId === undefined && (readsInput || projectedAction.dangerLevel !== 'safe'))) {
-        const acquired = await acquirePluginSurfaceMachineAction(input, identity, binding);
-        if (acquired && 'ok' in acquired) return acquired;
-        const selectedAction = acquired && resolveProjectedContributedAction(acquired, identity);
-        if (selectedAction?.execution.target !== 'daemon') {
-            return preInvocationFailure('unavailable', 'plugin_surface_action_projection_unavailable');
+    if (!preparedInput && readsInput && !input.admissionOnly) {
+        const binding = addressed?.binding ?? input.contributedAction;
+        if (!binding) return contributedActionUnavailableFailure('binding_missing');
+        if (selectedAccountScope) {
+            const acquired = await acquirePluginSurfaceMachineAction(input, identity, binding);
+            if (acquired && 'ok' in acquired) return acquired;
+            const selectedAction = acquired && resolveProjectedContributedAction(acquired, identity);
+            if (selectedAction?.execution.target !== 'daemon') {
+                return preInvocationFailure('unavailable', 'plugin_surface_action_projection_unavailable');
+            }
+            projectedAction = selectedAction;
         }
-        projectedAction = selectedAction;
-    }
-    if (readsSchema && binding) {
         const projectionScope = { machineId: binding.machineId, serverId: binding.accountLifetime?.scope.serverId ?? binding.serverId ?? null };
         const projectionRevision = getMachineContributionRegistryProjectionRevision(projectionScope);
         const schemas = await machinePluginActionSchemasRead(binding.machineId, {
@@ -3487,6 +3483,21 @@ async function executeContributedAction(
         }
         input.onPreInvocationUnavailable?.();
         return preInvocationFailure('unavailable', 'plugin_surface_action_projection_unavailable');
+    }
+    // A listed row can precede its Machine's occurrence. The schema read, the person's question and
+    // the execution all name that occurrence, so the Machine's own declaration supplies it once, here.
+    if (input.contributedAction && projectedAction.execution.target === 'daemon' && projectedAction.occurrenceId === undefined
+        && projectedAction.dangerLevel !== 'safe' && projectedAction.approvalScope !== 'environment') {
+        const acquired = await acquirePluginSurfaceMachineAction(input, identity, input.contributedAction);
+        const stopped = preflightFailure(input);
+        if (stopped) return stopped;
+        if (acquired && 'ok' in acquired) return acquired;
+        const declared = acquired && resolveProjectedContributedAction(acquired, identity);
+        if (!acquired || declared?.execution.target !== 'daemon') {
+            return preInvocationFailure('unavailable', 'plugin_surface_action_projection_unavailable');
+        }
+        input = acquired;
+        projectedAction = declared;
     }
     if (input.requiredDangerLevel === 'safe' && projectedAction.dangerLevel !== 'safe') {
         return failure('denied', 'plugin_action_read_requires_safe', { actionHandlerInvocation: 'notStarted' });

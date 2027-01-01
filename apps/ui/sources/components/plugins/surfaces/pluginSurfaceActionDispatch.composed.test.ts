@@ -1460,7 +1460,7 @@ it.each(['own active mount', 'foreign mount', 'inactive mount'] as const)(
         expect(outcome).toEqual({ ok: true, result: { saved: mount !== 'inactive mount' } });
     });
 
-it.each(['its computer answers', 'its computer is away'] as const)(
+it.each(['its computer answers', 'its computer is away', 'the issue changed meanwhile'] as const)(
     'asks and runs a write whose listed row has no occurrence yet with the one its computer declares (%s)', async state => {
         const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
@@ -1488,16 +1488,19 @@ it.each(['its computer answers', 'its computer is away'] as const)(
             throw new Error('Unexpected Machine RPC ' + request.method);
         });
         const asked: unknown[] = [];
-        const outcome = await dispatchPluginSurfaceAction({ action: identity, input: { issue: 41 }, actionRequestId: 'close-41',
+        // What the person saw and pressed goes out as it was; only the plugin's own occurrence is read fresh.
+        const pressed = { issue: 41, expectedVersion: 3 };
+        const answer = state === 'the issue changed meanwhile' ? { kind: 'refused', reason: 'state_changed' } : { closed: true };
+        const outcome = await dispatchPluginSurfaceAction({ action: identity, input: pressed, actionRequestId: 'close-41',
             actionAccountLifetime: lifetime, contributedAction: { machineId, serverId: home.id, accountLifetime: lifetime,
-                execute: async (_machineId, request) => { writes.push(request.input); return { supported: true, result: { ok: true, result: { closed: true } } }; } },
+                execute: async (_machineId, request) => { writes.push([request.expectedContributorOccurrenceId, request.input]); return { supported: true, result: { ok: true, result: answer } }; } },
             resolveContributedAction: () => listed,
             requestCurrentIntent: async ({ action, fingerprint }) => { asked.push(action.occurrenceId); return { status: 'approved', fingerprint }; },
         });
-        if (state === 'its computer answers') {
-            expect(outcome).toEqual({ ok: true, result: { closed: true } });
+        if (state !== 'its computer is away') {
+            expect(outcome).toEqual({ ok: true, result: answer });
             expect(asked).toEqual([declaration.occurrenceId]);
-            expect(writes).toEqual([{ issue: 41 }]);
+            expect(writes).toEqual([[declaration.occurrenceId, pressed]]);
         } else {
             expect(outcome).toMatchObject({ ok: false, reason: 'plugin_surface_action_projection_unavailable', actionHandlerInvocation: 'notStarted' });
             expect({ asked, writes }).toEqual({ asked: [], writes: [] });
