@@ -2019,6 +2019,17 @@ it('reopens one assignment Automation with both sources and the editor’s saved
 
     const retained = await loadAssignmentSource(saved.set.automationId, tracker.triggerId, editorOptions);
     expect(retained?.definition).toMatchObject({ sourceInstanceId: tracker.trigger.sourceInstanceId });
+
+    // Both triggers were deleted in Workflows; the set itself stays enabled.
+    automation.rows.set(saved.set.automationId, { ...automation.rows.get(saved.set.automationId)!, triggers: [] });
+    expect((await loadAssignmentAutomation(workflow, editorOptions)).set).toMatchObject({ enabled: true, triggers: [] });
+    const withoutTriggers = await open();
+    await waitForHomeGovernance(() => expect(withoutTriggers.getCurrent()).toMatchObject({
+        state: { status: 'ready' }, atOnce: 4, responderId,
+        sources: [{ id: 'github', on: false }, { id: 'tracker', on: false }],
+    }));
+    expect(withoutTriggers.getCurrent().on, 'on with every trigger deleted').toBe(false);
+    await withoutTriggers.unmount();
 });
 
 

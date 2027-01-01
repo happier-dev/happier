@@ -219,7 +219,10 @@ export function useAssignmentStart({
 
     return {
         state, problem, workflowRoute: workflow?.workflowRoute ?? null,
-        on: automation.set?.enabled ?? false, atOnce: automation.set ? automation.set.maxActiveRuns ?? null : defaultAtOnce,
+        // The set stays enabled when its triggers are deleted in Workflows. Nothing starts by itself then.
+        on: automation.set?.enabled === true
+            && automation.set.triggers.some(trigger => trigger.kind === 'pluginEvent' && trigger.enabled),
+        atOnce: automation.set ? automation.set.maxActiveRuns ?? null : defaultAtOnce,
         responderId: readResponderId(automation.set?.context?.roleOverrides ?? []),
         project: selectedProject, computer: selectedComputer, responders,
         sources: sources?.map(source => {
