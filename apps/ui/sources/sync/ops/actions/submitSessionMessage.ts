@@ -11,7 +11,7 @@ import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/dom
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readRetainedAccountSettingsRaw } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { markManagedSessionDefaultsUnavailable, readManagedSessionDefaultsContext, readSessionManagedDefaultsTeamSelection } from '@/sync/ops/teams/managedSessionDefaults';
-import { readSessionAcceptedWorkspaceRef } from '@/sync/domains/session/sessionAcceptedWorkspace';
+import { readSessionAcceptedWorkspaceRef, readSessionCheckoutLookup } from '@/sync/domains/session/sessionAcceptedWorkspace';
 import { withActionAccountRequestSignal } from './actionAccountContext';
 import { readProjectSessionDefaultsForSend, selectProjectSessionDefaults } from './projectSessionDefaultsObservation';
 import { createFrontDoorActionExecute, requireActionSuccess } from './frontDoorRuntimeActionExecutor';
@@ -30,6 +30,7 @@ import { projectServerScopedSessionSendMessageResult, SESSION_INPUT_PENDING_CODE
 import { projectHomeSessionInputReceipt, submitSessionUserMessage } from '@/sync/domains/session/input/submitSessionUserMessage';
 import { SESSION_INPUT_ACCOUNT_SCOPE_RETIRED_ERROR_CODE, type DirectMessageSubmitResult, type HomeResumeIntent, type SessionSubmitPort, type SubmitSessionUserMessageOptions, type SubmitSessionUserMessageResult } from '@/sync/domains/session/input/types';
 import { storage } from '@/sync/domains/state/storage';
+import { subscribeRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { projectSessionMessageTarget, readSessionMessageStartDecision, type SessionMessageDelivery } from './sessionMessageDelivery';
 import { recordHelperWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
@@ -143,21 +144,71 @@ export async function submitUiSessionMessage(port: SessionSubmitPort, options: S
     return result;
 }
 
+type WorkStartCheckoutState = ReturnType<typeof storage.getState>;
+
+function waitForWorkStartCheckoutRows(snapshot: (state: WorkStartCheckoutState) => ReturnType<typeof readSessionCheckoutLookup>,
+    signal?: AbortSignal): Promise<Readonly<{ state: WorkStartCheckoutState; unavailable: boolean }>> {
+    return new Promise((resolve, reject) => {
+        signal?.throwIfAborted();
+        const cleanup = () => {
+            unsubscribe();
+            signal?.removeEventListener('abort', abort);
+        };
+        const abort = () => {
+            cleanup();
+            reject(signal?.reason);
+        };
+        const observe = (state: WorkStartCheckoutState) => {
+            const lookup = snapshot(state);
+            if (lookup === 'reading') return;
+            cleanup();
+            resolve({ state, unavailable: lookup === 'failed' });
+        };
+        const unsubscribe = subscribeRegisteredStorageState(observe, { projectAccountRows: true, profileScope: true });
+        signal?.addEventListener('abort', abort, { once: true });
+        observe(storage.getState());
+    });
+}
+
 /** The admission consumes the settings for the captured Session Account and Home. */
 async function readAuthoredWorkStartPreferences(
     options: SubmitSessionUserMessageOptions,
     scope: ServerAccountScope,
-    rawSettings?: Readonly<Record<string, unknown>>,
-    signal?: AbortSignal,
-    onProjectRead?: () => void,
+    { rawSettings, signal, onProjectRead, heldOnly }: Readonly<{
+        rawSettings?: Readonly<Record<string, unknown>>;
+        signal?: AbortSignal;
+        onProjectRead?: () => void;
+        heldOnly?: true;
+    }>,
 ) {
+    signal?.throwIfAborted();
     const { session } = options;
-    const workspace = readSessionAcceptedWorkspaceRef(session, scope, storage.getState());
+    const metadata = readSessionOwnerMetadataView(session);
+    // Without a published Project or checkout, an ordinary Session has no census to wait for.
+    const linked = metadata && (session.projectKey || metadata.workspaceId || metadata.projectId);
+    const lookup = (state: WorkStartCheckoutState) => {
+        if (!linked) return 'read';
+        const current = areServerAccountScopesEqual(scope, state.profileScope);
+        const status = readSessionCheckoutLookup(session, scope, current ? state : { projectAccountRows: null });
+        // An away Home can finish an already-open read, but cannot start its bootstrap for a device-kept Send.
+        if (status === 'reading' && (!current || heldOnly && state.projectAccountRows?.status !== 'loading')) return 'failed';
+        return status;
+    };
+    const state = storage.getState();
+    const checkout = lookup(state);
+    if (checkout === 'reading') onProjectRead?.();
+    const checkoutRows = checkout === 'reading'
+        ? await waitForWorkStartCheckoutRows(lookup, signal)
+        : { state, unavailable: checkout === 'failed' };
+    signal?.throwIfAborted();
+    const workspace = readSessionAcceptedWorkspaceRef(session, scope, checkoutRows.state);
     const projectRef = workspace ? projectWorkspaceRefV1(workspace) : { serverId: scope.serverId, projectKey: session.projectKey };
-    const selection = selectProjectSessionDefaults(projectRef?.serverId, projectRef?.projectKey, workspace?.source?.sourceId);
-    if (selection) onProjectRead?.();
+    const selection = checkoutRows.unavailable ? undefined
+        : selectProjectSessionDefaults(projectRef?.serverId, projectRef?.projectKey, workspace?.source?.sourceId);
+    if (selection && checkout !== 'reading') onProjectRead?.();
     const { teamId, primaryTeamId, sharedTeamIds } = readSessionManagedDefaultsTeamSelection(session.access);
-    const project = selection && await readProjectSessionDefaultsForSend(scope, { ...selection, primaryTeamId, sharedTeamIds }, signal);
+    const project = selection && await readProjectSessionDefaultsForSend(scope, { ...selection, primaryTeamId, sharedTeamIds },
+        heldOnly ? undefined : signal);
     const projectContext = project?.data?.context;
     const raw = rawSettings ?? readRetainedAccountSettingsRaw(scope);
     const read = readManagedSessionDefaultsContext({
@@ -166,10 +217,10 @@ async function readAuthoredWorkStartPreferences(
         ...(projectContext ? { context: projectContext } : {}),
     });
     if (read.status === 'unavailable' && read.reason === 'invalid_scope') return undefined;
-    const context = selection && !projectContext
-        ? markManagedSessionDefaultsUnavailable(read.context, selection.sourceRef ? 'project' : 'personal-project')
+    const unavailable = checkoutRows.unavailable || selection?.sourceRef ? 'project' : 'personal-project';
+    const context = (checkoutRows.unavailable || selection) && !projectContext
+        ? markManagedSessionDefaultsUnavailable(read.context, unavailable)
         : read.context;
-    const metadata = readSessionOwnerMetadataView(options.session);
     // Start is already the person's go-ahead for Big work.
     const includeBigWork = options.callerSurface !== 'plan_output_start';
     const own = WORK_START_SETTING_IDS.flatMap(id => includeBigWork || id !== 'coordinationBigWork'
@@ -184,6 +235,7 @@ async function keepComposerSendOnDevice(
     port: SessionSubmitPort,
     options: SubmitSessionUserMessageOptions,
     metaOverrides: Record<string, unknown> | undefined,
+    onProjectRead?: () => void,
 ): Promise<SubmitSessionUserMessageResult | undefined> {
     const { accountLifetime, session, localId, actionContext } = options;
     if (!accountLifetime?.isCurrent() || !localId || options.callerSurface !== 'session_composer'
@@ -219,7 +271,8 @@ async function keepComposerSendOnDevice(
         context: { ...context, bypassApprovals: undefined } });
     if (approval.required || approval.uiConfirmationRequired) return;
 
-    const workStartPreferences = await readAuthoredWorkStartPreferences(options, scope);
+    const workStartPreferences = await withActionAccountRequestSignal(options, context.signal, signal =>
+        readAuthoredWorkStartPreferences(options, scope, { signal, onProjectRead, heldOnly: true }));
     const pendingStartIntent = (sessionId: string, requestedAction: Parameters<SessionMessageDelivery>[0]['requestedAction'],
         homeResume?: HomeResumeIntent) => {
         const target = projectSessionMessageTarget({ session, target: readMachineControlTargetForSession({ ...scope, sessionId }) });
@@ -341,8 +394,9 @@ async function sendUiSessionMessage(
             const accountSettings = settings ?? options.resumeCapabilityOptions.accountSettings;
             const workStartPreferences = !embedded && !options.recipient && !options.hostAdmissionOrigin && admission
                 ? await withActionAccountRequestSignal(options, signal, readSignal =>
-                    readAuthoredWorkStartPreferences(options, admission.scope, admission.rawSettings, readSignal, () => {
-                        localId = showProjectSend?.(admission.scope) ?? localId;
+                    readAuthoredWorkStartPreferences(options, admission.scope, {
+                        rawSettings: admission.rawSettings, signal: readSignal,
+                        onProjectRead: () => { localId = showProjectSend?.(admission.scope) ?? localId; },
                     })) : undefined;
             const record = buildOutgoingUserTextRecord({ text: options.text, displayText: options.displayText,
                 session: options.session, permissionMode: options.session.permissionMode ?? 'default',
@@ -419,7 +473,9 @@ async function sendUiSessionMessage(
         ? submitted.persistence === 'none' && submitted.errorCode === 'server_unreachable'
         : !execution.ok && execution.errorCode === 'server_unreachable';
     if (!embedded && failedBeforeHandoff) {
-        const kept = await keepComposerSendOnDevice(port, { ...options, localId }, metaOverrides);
+        const kept = await keepComposerSendOnDevice(port, { ...options, localId }, metaOverrides, () => {
+            if (options.accountLifetime) showProjectSend?.(options.accountLifetime.scope);
+        });
         if (kept) return kept;
     }
     // An admitted local effect retains the submit owner's failure/custody result.

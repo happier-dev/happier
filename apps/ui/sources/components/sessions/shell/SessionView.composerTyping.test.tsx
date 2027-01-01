@@ -10,7 +10,7 @@ import { renderScreen as renderCanonicalScreen } from '@/dev/testkit/render/rend
 import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
-import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createMachineFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -53,6 +53,7 @@ import { SessionDraftReadRequestV2Schema, SessionDraftMutateRequestV2Schema, Ses
 import { SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, SessionHumanPresenceVisibleReplaceV1Schema, SessionHumanPresenceVisibleReplaceResultV1Schema } from '@happier-dev/protocol/sessions';
 import { BUNDLED_CANONICAL_AGENT_DECLARATIONS, BUNDLED_MACHINE_PROVISIONER_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
+import { readSessionCheckoutLookup } from '@/sync/domains/session/sessionAcceptedWorkspace';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { SessionComposerModel, SessionComposerRenderer } from '@/components/sessions/composer/sessionComposerModel';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
@@ -172,6 +173,10 @@ let sentMessageAtHome = false;
 let pendingReadRefused = false;
 let sideChatBindingCase = false;
 let publishCase = false;
+let heldCheckoutRows: {
+  requested: ReturnType<typeof createDeferred<void>>;
+  answer: ReturnType<typeof createDeferred<void>>;
+} | null = null;
 let heldPlanModeWrite: {
   issued: (string | null)[];
   started: ReturnType<typeof createDeferred<void>>;
@@ -247,6 +252,11 @@ const runtime = installSessionPaneRuntimeTestHarness({
   },
   request: async (url, init) => {
     const path = new URL(String(url)).pathname;
+    if (heldCheckoutRows && path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
+      heldCheckoutRows.requested.resolve();
+      await heldCheckoutRows.answer.promise;
+      return Response.json({ error: 'forbidden' }, { status: 403 });
+    }
     if (publishCase && path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
       const checkout = { serverId: 'srv_session_pane', rootPath: '/work/reviewed-project', label: 'Reviewed Project',
         createdAtMs: 1, lastOpenedAtMs: null };
@@ -255,7 +265,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
         { ...checkout, id: 'session-checkout', machineId: 'm1' },
       ] }));
     }
-    if (heldPlanModeWrite && path === '/v2/sessions/s1' && (init?.method ?? 'GET') === 'GET') {
+    if ((heldPlanModeWrite || heldCheckoutRows) && path === '/v2/sessions/s1' && (init?.method ?? 'GET') === 'GET') {
       const response = createPlainSessionByIdResponseFixture(storage.getState().sessions.s1!);
       return Response.json({ session: { ...response.session, runtimePlacement: { kind: 'home' } } });
     }
@@ -1254,6 +1264,67 @@ describe('SessionView composer typing', () => {
     } finally {
       await screen.unmount();
       storage.getState().applyPendingMessages('s1', []);
+    }
+  });
+
+  it('keeps two composer Sends in order while the checkout rows are loading', async () => {
+    const scope = runtime.accountScope;
+    if (!scope) throw new Error('Expected the fixture Account');
+    const currentRows = storage.getState().projectAccountRows;
+    const read = { requested: createDeferred<void>(), answer: createDeferred<void>() };
+    heldCheckoutRows = read;
+    const first = 'Start the work';
+    const second = 'Add a regression test';
+    const sends: string[] = [];
+    sendActionReply = body => {
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+      const input = SessionSendUserTextInputSchema.parse(envelope.input);
+      sends.push(input.message);
+      return Response.json({ v: 1, requestId: envelope.requestId, actionId: 'session.message.send',
+        execution: { ok: true, result: { status: 'accepted', localId: input.localId } } });
+    };
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    let rows: Promise<unknown> | undefined;
+    try {
+      screen = await renderScreen();
+      const mounted = screen;
+      const session = storage.getState().sessions.s1!;
+      const ownerSession = { ...session, ownerAccountId: scope.accountId, access: createSessionAccessFixture('owner'),
+        projectKey: 'checkout-project', runtimePlacement: { kind: 'home' } as const, encryptionMode: 'plain' as const };
+      await renderer.act(async () => {
+        storage.getState().applySessions([ownerSession]);
+        publishSessionOwnerMetadata(metadata => ({ ...metadata, workspaceId: 'session-checkout' }));
+        rows = sync.refreshProjectAccountRows(undefined, { fresh: true }).catch((error: unknown) => error);
+        await read.requested.promise;
+        // Loading retains an already-open census. Start this case with an unopened census.
+        storage.getState().clearProjectAccountRowsScope();
+        applyProjectAccountRowsFixture(storage, { status: 'loading', coverage: 'unknown' });
+      });
+      const state = storage.getState();
+      expect(state.sessions.s1).toMatchObject({ projectKey: 'checkout-project' });
+      expect(readSessionCheckoutLookup(state.sessions.s1!, scope, state)).toBe('reading');
+      await typeCharacters(mounted, '', first);
+      await renderer.act(async () => { findAgentInput(mounted).props.onSend(); });
+      await vi.waitFor(() => expect(composerText(findAgentInput(mounted))).toBe(''));
+      await typeCharacters(mounted, '', second);
+      await renderer.act(async () => { findAgentInput(mounted).props.onSend(); });
+      await vi.waitFor(() => {
+        expect(composerText(findAgentInput(mounted))).toBe('');
+        expect(storage.getState().sessionPending.s1?.messages.map(row => row.displayText ?? row.text)).toEqual([first, second]);
+      });
+      expect(sends).toEqual([]);
+
+      await renderer.act(async () => { read.answer.resolve(); await rows; });
+      await vi.waitFor(() => expect(sends).toEqual([first, second]));
+      await Promise.all(submitComposerSnapshotSpy.mock.results.map(result => result.value));
+    } finally {
+      read.answer.resolve();
+      await rows;
+      heldCheckoutRows = null;
+      if (currentRows) storage.getState().applyProjectAccountRowsForScope(currentRows.scope, currentRows);
+      else storage.getState().clearProjectAccountRowsScope();
+      sendActionReply = null;
+      await screen?.unmount();
     }
   });
 

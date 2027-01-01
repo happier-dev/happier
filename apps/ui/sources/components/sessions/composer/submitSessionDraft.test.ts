@@ -12,6 +12,8 @@ import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/ac
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { PROJECT_SOURCES_READ_BATCH_PATH_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -305,6 +307,127 @@ describe('submitSessionDraft', () => {
             expect(homes.requestsFor(homeReadPath)).toHaveLength(homeReadsBeforeSend);
         }
         expect(homes.requestsFor('/v2/account/settings')).toHaveLength(settingsReadsBeforeSend);
+    });
+
+    it.each(['late', 'refused', 'standalone', 'warm', 'cancelled'] as const)('uses the checkout rows for Send when they are %s', async checkout => {
+        const scope = { serverId, accountId: 'alice' };
+        const checkoutId = 'checkout-id';
+        const projectKey = 'checkout-project';
+        const sourceId = 'shared-source';
+        const features = createRootLayoutFeaturesResponse({ capabilities: {
+            serverIdentity: { serverIdentityId: 'srv_capture_home' },
+        } });
+        features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        homes.answer(serverId, 'POST /v1/home/governance/get', { body: { homeDefaults: null } });
+        applyHomeSessionDefaultsProjection(scope, { homeDefaults: null }, true);
+        onTestFinished(() => retireHomeSessionDefaultsSnapshot(scope));
+        const session = installSessionActionFixture({ homes, storage, serverId, session: {
+            id: sessionId, active: false, pendingVersion: 2, ownerAccountId: 'alice',
+            ...(checkout !== 'standalone' ? { projectKey } : {}),
+            metadata: { path: '/repo', host: 'devbox', machineId: 'machine_1',
+                ...(checkout !== 'standalone' ? { workspaceId: checkoutId } : {}),
+                flavor: 'claude', claudeSessionId: 'retained-session' },
+        } });
+        const rowListPath = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`;
+        const workspaceRefs = [{
+            id: checkoutId, projectKey, serverId, machineId: 'machine_1', rootPath: '/repo', createdAtMs: 1,
+            source: { sourceId, revision: 1 },
+        }];
+        const rowsAnswer = createDeferred<void>();
+        const rowsRequested = createDeferred<void>();
+        onTestFinished(() => rowsAnswer.resolve());
+        const { sync } = await import('@/sync/sync');
+        applyProjectAccountRowsFixture(storage, { status: 'loading', coverage: 'unknown' });
+        homes.answer(serverId, `POST ${rowListPath}`, { select: () => {
+            rowsRequested.resolve();
+            return checkout === 'refused'
+                ? { status: 403, body: { error: 'forbidden' }, respondAfter: rowsAnswer.promise }
+                : { body: createPlainProjectAccountRowListFixture({ workspaceRefs: checkout === 'standalone' ? [] : workspaceRefs }),
+                    respondAfter: rowsAnswer.promise };
+        } });
+        const rows = sync.refreshProjectAccountRows(undefined, { fresh: true }).catch((error: unknown) => error);
+        await rowsRequested.promise;
+        if (checkout === 'warm') {
+            rowsAnswer.resolve();
+            await rows;
+        }
+        const censusRequests = homes.requestsFor(rowListPath).length;
+        const sharedDefaults = {
+            ok: true, canManage: false,
+            source: { id: sourceId, revision: 1, name: 'Shared Project', owner: { kind: 'account', accountId: 'bob' },
+                audience: [], createdByAccountId: 'bob' },
+            sessionDefaults: { revision: 1, defaults: { settings: {
+                coordinationBigWork: 'show_plan_first', coordinationSaveAsTasks: 'always',
+            } } },
+        };
+        homes.answer(serverId, `/v1/projects/sources/${sourceId}`, { body: sharedDefaults });
+        homes.answer(serverId, `POST ${PROJECT_SOURCES_READ_BATCH_PATH_V1}`, { body: {
+            results: [{ sourceId, result: sharedDefaults }],
+        } });
+        const personalReadPath = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`;
+        homes.answer(serverId, `POST ${personalReadPath}`, { body: { status: 'absent' } });
+        const pending = createSessionPendingHttpBoundary(sessionId);
+        homes.answer(serverId, `POST /v2/sessions/${sessionId}/pending`, { select: async (_body, request) => {
+            const response = pending.handle(request.url, request.init);
+            if (!response) throw new Error('Expected the Send to enqueue in Account Pending');
+            return { status: response.status, body: await response.json() };
+        } });
+        const { submitAppSessionComposerMessage } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
+        const { createSyncBackedSubmitPort } = await import('@/sync/domains/session/input/syncBackedSubmitPort');
+        const localId = 'cold-checkout-send';
+        const stop = new AbortController();
+        const sending = submitAppSessionComposerMessage(createSyncBackedSubmitPort(), {
+            session, sessionId, serverId, text: 'Start on this shared Project', localId, configuredMode: 'agent_queue',
+            sessionInactiveResumePolicy: 'manual', requestedAction: { v: 1, kind: 'enqueue' },
+            resumeCapabilityOptions: {}, actionContext: { surface: 'ui', signal: stop.signal },
+        });
+        void sending.catch(() => {});
+        const preferences = 'content.v.meta.workStartPreferencesV1';
+        if (checkout !== 'standalone' && checkout !== 'warm') {
+            await vi.waitFor(() => {
+                const row = storage.getState().sessionPending[sessionId]?.messages.find(row => row.localId === localId);
+                expect(row?.source).toBe('local_outbound');
+                if (row) expect(getPendingMessageVisualState(row)).toMatchObject({ kind: 'saving', showSpinner: true });
+            });
+            expect(pending.enqueued.has(localId)).toBe(false);
+            expect(homes.requestsFor(personalReadPath)).toHaveLength(0);
+            if (checkout === 'cancelled') {
+                stop.abort();
+                const result = await sending.catch((error: unknown) => error);
+                expect(result).not.toMatchObject({ type: 'success' });
+                expect(pending.enqueued.has(localId)).toBe(false);
+                expect(storage.getState().sessionPending[sessionId]?.messages ?? []).toHaveLength(0);
+                rowsAnswer.resolve();
+                await rows;
+                return;
+            }
+            rowsAnswer.resolve();
+            await rows;
+        }
+        const result = await sending;
+        expect(result, JSON.stringify(result)).toMatchObject({ type: 'success', persistence: 'pending', localId });
+        const sent = pending.enqueued.get(localId);
+        if (checkout === 'standalone') {
+            expect(sent).not.toHaveProperty(preferences);
+            expect(homes.requestsFor(personalReadPath)).toHaveLength(0);
+            rowsAnswer.resolve();
+            await rows;
+        } else if (checkout === 'refused') {
+            expect(sent).toHaveProperty(preferences, { v: 1, notices: [
+                { id: 'coordinationBigWork', status: 'unavailable', source: 'project' },
+                { id: 'coordinationSaveAsTasks', status: 'unavailable', source: 'project' },
+            ] });
+            expect(homes.requestsFor(personalReadPath)).toHaveLength(0);
+        } else {
+            expect(sent).toHaveProperty(preferences, {
+                v: 1, bigWork: 'show_plan_first', bigWorkSource: 'project', saveAsTasks: 'always', saveAsTasksSource: 'project',
+            });
+        }
+        expect(homes.requestsFor(rowListPath)).toHaveLength(censusRequests);
     });
 
     it.each(['stop', 'connection lost', 'Account retired'] as const)('settles Send after %s while the Project never answered', async cause => {
