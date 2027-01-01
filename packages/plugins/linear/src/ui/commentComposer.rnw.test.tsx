@@ -119,7 +119,7 @@ it.each(LINEAR_DETAIL_SECTIONS)('opens only Linear %s and leaves no work after c
   const provider = host(({ operationName, variables }) => {
     expect(operationName).toBe('LinearDetail');
     expect(variables.id).toBe(localRef.entryId);
-    return { issue: {
+    return { viewer: { id: 'viewer-1' }, issue: {
       ...issue, description: 'Issue description', labels: empty, children: empty,
       relations: empty, inverseRelations: empty, comments: empty, team: { ...issue.team, states: empty },
     } };
@@ -280,8 +280,8 @@ describe('the Linear Activity', () => {
     const provider = host(({ operationName, variables }) => {
       expect(operationName).toBe('LinearDetail');
       if (firstReadFails || variables.after === 'next') throw new Error('Provider unavailable');
-      return { issue: { ...issue, comments: connectionPage([
-        { id: 'comment-1', body: 'Earlier note', createdAt: '2026-10-02T09:30:00.000Z', user: { name: 'Mara' } },
+      return { viewer: { id: 'viewer-1' }, issue: { ...issue, comments: connectionPage([
+        { id: 'comment-1', body: 'Earlier note', createdAt: '2026-10-02T09:30:00.000Z', user: { id: 'mara-id', name: 'Mara' } },
       ], true, 'next') } };
     });
     const backend = await createPluginTestkit({ manifest: LINEAR_PLUGIN.manifest,
@@ -424,8 +424,8 @@ describe('the Linear comment composer', () => {
       }
       if (operationName === 'LinearDetail') {
         if (detailFails) throw new Error('Comments unavailable');
-        return { issue: { ...issue, comments: connectionPage([
-          { id: 'comment-1', body: delayedReadBody, createdAt: '2026-10-02T09:30:00.000Z', user: { name: 'Mara' } },
+        return { viewer: { id: 'viewer-1' }, issue: { ...issue, comments: connectionPage([
+          { id: 'comment-1', body: delayedReadBody, createdAt: '2026-10-02T09:30:00.000Z', user: { id: 'mara-id', name: 'Mara' } },
         ]) } };
       }
       return { issue };

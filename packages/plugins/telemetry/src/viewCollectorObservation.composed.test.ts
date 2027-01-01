@@ -135,6 +135,7 @@ async function collectorViewFixture(query: (typeof queries)[number]) {
     }
 
     async function dispose() {
+        restoreInvocationClock.mockRestore();
         lifetime.abort();
         await view.dispose();
         await capture.dispose();
@@ -142,6 +143,9 @@ async function collectorViewFixture(query: (typeof queries)[number]) {
         sqlite.close();
     }
 
+    // Saved chart windows end at the Action invocation time. Keep that clock
+    // aligned with the simulated Collector's events while the resource is open.
+    const restoreInvocationClock = vi.spyOn(Date, 'now').mockReturnValue(period.until);
     try {
         for (const migration of localCaptureBackground.analyticsDatabaseDefinition.migrations) await migration.up(sqlite.db);
         await store.ingest(partition, [{ id: 'existing', at: 1, name: 'visit', device: 'mobile' }]);

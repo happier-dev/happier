@@ -31,7 +31,7 @@ import { EMAIL_CHANNEL_ACTION_IDS } from '../../constants';
 import { ConversationPollResultV1Schema, CONVERSATION_MANAGEMENT_ACTION_IDS_V1, type ConversationPollResultV1 } from '@happier-dev/channels-protocol/v1';
 import { EmailTransportFetchRawResultV1Schema, EmailTransportSubmitRawInputV1Schema, type EmailTransportSubmitRawInputV1 } from '../../transports';
 import { channelsOperationOnlyTargetedContributionsFixture } from '../../../../channels/src/testkit/operationOnlyTargetedContributionsFixture';
-import { createChannelsJourneyFixture } from '../../../../channels/src/testkit/channelsJourney';
+import { boundSessionIngressFixture, createChannelsJourneyFixture } from '../../../../channels/src/testkit/channelsJourney';
 import { createCurrentConversationConnectionFixture } from '../../../../channels/src/testkit/currentConnectionFixture';
 import { isChannelStateJsonRecord } from '../../../../channels/src/accountLocalBindingPolicy';
 import { createConversationSessionProjectionFrontierRow } from '../../../../channels/src/sessionProjection';
@@ -249,11 +249,12 @@ describe('IMAP/SMTP transport against real TLS protocol servers', () => {
       if (action === 'session.permission.remote.pending.list') return spec.outputSchema.parse({ requests: [], truncated: false });
       if (action !== 'session.transcript.get') throw new Error(`Unexpected host Action ${action}`);
       const request = input as { cursor?: string | null; limit?: number };
-      const cursor = Number(request.cursor ?? 0);
+      const cursor = request.cursor === 'tail' ? transcript.length : Number(request.cursor ?? 0);
       const items = request.limit === 0 ? [] : transcript.filter(item => item.seq > cursor);
       return spec.outputSchema.parse({ ok: true, projection: 'externalShareableV1', sessionId,
         scannedThroughSeq: transcript.length, nextCursor: String(transcript.length), hasMore: false, items });
     } } as unknown as PluginServices['actions'];
+    sessions.forChannelIngress = boundSessionIngressFixture(sessions.get);
     journey = await createChannelsJourneyFixture({ provider: registeredPlugin, connection, binding, sessions, actions, logger,
       resolveCurrentProviderExecutionOrigin: () => ({ serverIdentityId: 'srv_plugin_testkit', materializationRef: providerMaterialization }) });
     try {
@@ -646,8 +647,29 @@ describe('IMAP/SMTP transport against real TLS protocol servers', () => {
       const page = input as { cursor?: string | null; limit?: number };
       return spec.outputSchema.parse({ ok: true, projection: 'externalShareableV1', sessionId,
         scannedThroughSeq: transcript.length, nextCursor: String(transcript.length), hasMore: false,
-        items: page.limit === 0 ? [] : transcript.filter(item => item.seq > Number(page.cursor ?? 0)) });
+        items: page.limit === 0 || page.cursor === 'tail' ? [] : transcript.filter(item => item.seq > Number(page.cursor ?? 0)) });
     } } as unknown as PluginServices['actions'];
+    const bindSession = boundSessionIngressFixture(sessions.get);
+    sessions.forChannelIngress = async (row, boundId) => {
+      const bound = await bindSession(row, boundId);
+      let spawnedId: string | undefined;
+      return {
+        ...bound,
+        get: (options, target) => target === 'spawned' && spawnedId !== undefined
+          ? sessions.get(spawnedId, options) : bound.get(options, target),
+        async spawn(input, options) {
+          expect(boundId).toBeUndefined();
+          expect(row.rowId).toBe(binding.id);
+          const result = await actions.execute('session.spawn_new', input, options);
+          if ('type' in result && result.type === 'success') spawnedId = result.sessionId;
+          return result;
+        },
+        readSpawnedTranscript(input, options) {
+          if (spawnedId === undefined) throw new Error('Expected to read a spawned email Session');
+          return actions.execute('session.transcript.get', { ...input, sessionId: spawnedId }, options);
+        },
+      };
+    };
     journey = await createChannelsJourneyFixture({ provider: registeredPlugin, connection, binding, sessions, actions,
       resolveCurrentProviderExecutionOrigin: () => ({ serverIdentityId: 'srv_plugin_testkit', materializationRef: materialization }) });
     const mime = (id: string, answer: string, reply = false) => Buffer.from([
