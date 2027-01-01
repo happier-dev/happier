@@ -267,8 +267,8 @@ export const en = {
     teamsVisibility: 'Who sees Teams',
     teamsVisibleToMembers: 'Show Teams to members',
     teamsVisibleToMembersDescription: 'When off, only members of a Team and administrators see Teams.',
-    teamJit: 'Automatic Team membership from sign-in',
-    teamJitDescription: 'Signing in through a Team’s connected identity provider joins that Team automatically, without an invitation or approval.',
+    teamJit: 'Join Teams at first sign-in',
+    teamJitDescription: 'Lets a Team choose “First sign-in” for new members: people who sign in with its connection join without an invitation or approval.',
     githubEnterpriseOrigins: 'Approved GitHub Enterprise hosts',
     githubEnterpriseOriginsDescription: 'One canonical HTTPS origin per line. Teams can connect GitHub Apps only to these hosts.',
     githubEnterpriseOriginsInvalid: 'Use unique HTTPS origins without paths, queries, credentials, or fragments.',
@@ -670,6 +670,7 @@ export const en = {
         privateEndpointsOffHere: 'Off for this Home',
         teamRules: 'Team sign-in rules',
         teamRulesDescription: 'What Teams may add on top of the Home’s providers.',
+        teamRulesTeams: 'Each Team chooses who can join and how members sign in on its Authentication page.',
         activity: {
             addedProvider: ({ name }: { name: string }) => `added the identity provider ${name}`,
             changedProvider: ({ name }: { name: string }) => `changed the identity provider ${name}`,

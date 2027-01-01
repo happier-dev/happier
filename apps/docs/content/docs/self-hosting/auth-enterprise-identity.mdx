@@ -47,8 +47,8 @@ token, no Team cookie, no second password database and no parallel Account.
 
 ## Home-owned providers
 
-A Home administrator adds sign-in connections in the app rather than in env, under
-**Identity providers** → **Home sign-in connections**. These are stored in your database, so
+A Home owner adds sign-in connections in the app rather than in env, under
+**Sign-in providers → Company sign-in**. These are stored in your database, so
 they can be added, tested and removed without a redeploy.
 
 The in-app editor covers **OIDC**. WorkOS and GitHub App identity are created through their
@@ -173,21 +173,21 @@ restart prompt rather than a partially applied sign-in.
 > have focused server and UI tests. Package and loaded-runtime validation remains open; this is
 > not available in a released Happier version.
 
-A Home owner adds a company connection in **Sign-in providers → Identity providers**.
+A Home owner adds a company connection in **Sign-in providers → Company sign-in**.
 Finish setup in the Admin Portal and select the exact connection. On a standalone
 Home, run **Test sign-in** and turn it on. These steps share the Team setup flow
 described below. The test creates no
 Account or linked identity and grants no role or membership. Members see the company's
 name, rather than WorkOS branding, on the sign-in surface.
 
-Company signup follows **Policies**: it requires explicit **Self-service** admission,
+Company signup follows **Policies**: it requires **New accounts** set to **Anyone**,
 permission to use that provider and an allowed Account type, within deployment controls.
-Enabling SSO does not widen **Closed** or **Invitation only** admission. Company signup
+Enabling SSO does not widen **Nobody** or **Invitation only**. Company signup
 with an encryption key is independent of anonymous key-only signup; Plain signup still
 requires the Home's keyless OAuth configuration to permit it.
 
 `AUTH_SIGNUP_PROVIDERS` is the signup allowlist for deployment-contributed providers.
-Home-managed company providers use the console's **Self-service** admission policy,
+Home-managed company providers use the console's **New accounts** setting,
 provider permissions and Account-type controls. The Home's allowed Team provider
 kinds govern Team connections; Home company connections follow Home sign-in settings.
 
@@ -347,10 +347,10 @@ mentioned, and gets the same notifications and badge as in any Team. Opening wha
 asks for the Team's sign-in first. A suspended or removed member gets
 neither, and nor does somebody the required company sign-in no longer lets in.
 
-Authentication policy and membership admission are separate settings. **Invitation only** needs
-the exact current invitation. **Directory provisioned** needs an exact unbound directory identity
-from a complete observation. **Just in time** needs current evidence from the configured provider
-or Team connection. A successful OAuth callback is evidence for the selected mode, not a generic
+Authentication policy and membership admission are separate settings. Under **New members**, **Invitation** needs
+the exact current invitation. **Directory** needs an exact unbound directory identity
+from a complete observation. **First sign-in** needs current evidence from the configured provider
+or Team connection, and the Home's **Join Teams at first sign-in** turned on. A successful OAuth callback is evidence for the selected mode, not a generic
 membership grant; stale or mismatched continuation state restarts or denies without partial
 Account or membership changes.
 
@@ -358,7 +358,7 @@ Account or membership changes.
 
 Take the person out at your provider, and remove them from the Team. With a sign-in connection
 alone, Happier hears from your provider only when somebody signs in: taking them out there stops
-the next sign-in, removing them from the Team ends their access at once. With **Just in time**,
+the next sign-in, removing them from the Team ends their access at once. With **First sign-in**,
 a person you only remove from the Team can join again as long as your provider lets them sign in.
 Suspending keeps them out: a suspended member can't leave the Team or disconnect the company
 sign-in from their Account. With directory sync, change the directory to revoke access at the

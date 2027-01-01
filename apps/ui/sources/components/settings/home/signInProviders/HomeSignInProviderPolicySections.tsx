@@ -24,7 +24,8 @@ import { setHomeAuthenticationPolicies } from '@/sync/ops/home/homeGovernanceOpe
 import { t } from '@/text';
 
 import type { HomeAdministrationContext } from '../governance/homeAdministrationContext';
-import { homeAdministrationServerSettingsPath } from '../governance/homeAdministrationRoutes';
+import { homeAdministrationServerSettingsPath, homeAdministrationTeamsPath } from '../governance/homeAdministrationRoutes';
+import { isHomeConsoleDestinationAvailable, NO_HOME_CONSOLE_FEATURES } from '../governance/homeConsoleDestinations';
 import { HomeDeploymentFixedNote } from '../governance/HomeDeploymentFixedNote';
 import { HOME_IDENTITY_NETWORK_MODE_LABEL_KEYS, homeGovernanceFailureNotice } from '../governance/homeGovernanceLabels';
 import { HOME_SIGN_IN_PROVIDERS_SETTINGS } from './homeSignInProvidersSettings';
@@ -301,6 +302,7 @@ export const HomeTeamSignInRulesSection = React.memo(function HomeTeamSignInRule
     props: Readonly<{ context: HomeAdministrationContext }>,
 ) {
     const { context } = props;
+    const router = useRouter();
     const providerRead = context.projection.policy.teamProviders;
     const [draft, setDraft] = React.useState<Readonly<{
         allowedTeamProviderKinds?: readonly ManagedIdentityProviderKindV1[];
@@ -621,6 +623,16 @@ export const HomeTeamSignInRulesSection = React.memo(function HomeTeamSignInRule
                         testID="home-policy-team-provider-approval-pending"
                         title={t('connect.waitingForApproval')}
                         showChevron={false}
+                    />
+                ) : null}
+                {/* These rules only permit; each Team then sets its own up. */}
+                {isHomeConsoleDestinationAvailable('teams', context.projection, NO_HOME_CONSOLE_FEATURES) ? (
+                    <Item
+                        testID="home-policy-team-providers-teams"
+                        title={t('homeGovernance.teams')}
+                        subtitle={t('homeGovernance.signInProviders.teamRulesTeams')}
+                        subtitleLines={0}
+                        onPress={() => router.push(homeAdministrationTeamsPath(context.scope.serverId))}
                     />
                 ) : null}
             </ItemGroup></SettingAnchor>

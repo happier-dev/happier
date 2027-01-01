@@ -22,7 +22,13 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
+import { homeAdministrationSignInProvidersPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
+import { isHomeConsoleDestinationAvailable, NO_HOME_CONSOLE_FEATURES } from '@/components/settings/home/governance/homeConsoleDestinations';
+import { HOME_SIGN_IN_PROVIDERS_SETTINGS } from '@/components/settings/home/signInProviders/homeSignInProvidersSettings';
 import { SettingAnchor, SettingSection } from '@/components/settings/shell/SettingRow';
+import { useHomeAdministration } from '@/hooks/home/useHomeAdministration';
 import { setTeamPolicy } from '@/sync/ops/teams/teamOperations';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { t } from '@/text';
@@ -83,6 +89,31 @@ function admissionModeUnavailableLabel(availability: UnavailableAdmissionMode): 
         case 'team_connection_unavailable':
             return t('teams.authentication.policy.admissionUnavailableReason.teamConnectionUnavailable');
     }
+}
+
+function blockedByHomeRules(availability: TeamAdmissionModeApplicabilityV1['modes'][TeamAdmissionModeV1] | undefined): boolean {
+    return availability?.status === 'unavailable'
+        && (availability.reason === 'home_policy_unavailable' || availability.reason === 'home_policy_prohibited');
+}
+
+/** The Home's rules that keep a way to join closed, for a viewer whose Home administration has that page. */
+function HomeTeamRulesRow(props: Readonly<{ context: TeamSectionContext }>) {
+    const router = useRouter();
+    const { serverId } = props.context.address;
+    const home = useHomeAdministration(serverId);
+    const projection = home.kind === 'bound' && home.state.kind === 'ready' ? home.state.projection : null;
+    if (!isHomeConsoleDestinationAvailable('sign-in-providers', projection, NO_HOME_CONSOLE_FEATURES)) return null;
+    return (
+        <Item
+            testID="team-admission-home-rules"
+            title={t('homeGovernance.signInProviders.teamRules')}
+            subtitle={`${props.context.homeName} · ${t('homeGovernance.signInProviders.title')}`}
+            onPress={() => router.push(buildSettingHref(
+                homeAdministrationSignInProvidersPath(serverId),
+                HOME_SIGN_IN_PROVIDERS_SETTINGS.settings.allowedTeamProviderKinds,
+            ))}
+        />
+    );
 }
 
 /** `unset`: the stored restriction cannot be read, so neither choice is the current one. */
@@ -447,6 +478,8 @@ export const TeamAuthenticationPolicySections = React.memo(function TeamAuthenti
                         testIDPrefix="team-admission-mode"
                     />
                 </SettingAnchor>
+                {ADMISSION_MODES.some((mode) => blockedByHomeRules(admissionModeApplicability?.modes[mode]))
+                    ? <HomeTeamRulesRow context={context} /> : null}
                 {admissionNotice ? (
                     <SurfaceStateCard
                         testID="team-admission-notice"

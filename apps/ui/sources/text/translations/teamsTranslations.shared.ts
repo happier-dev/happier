@@ -594,7 +594,7 @@ export const english = {
                 admissionJitDescription: "People become members when they first sign in with this Team’s connection.",
                 admissionUnavailable: 'This Home cannot enforce that admission mode yet, so nothing changed.',
                 admissionUnavailableReason: {
-                    homePolicyUnavailable: "Ask a Home administrator to turn it on.",
+                    homePolicyUnavailable: "Only a Home owner can turn it on.",
                     homePolicyProhibited: "This Home doesn’t allow it.",
                     directorySourceRequired: "Add a directory below.",
                     directoryProjectionRequired: "Available after the first directory sync.",

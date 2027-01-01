@@ -346,6 +346,22 @@ describe('Sign-in providers page', () => {
         expect(screen.findByTestId('home-policy-identity-network-save')).toBeNull();
     });
 
+    it.each([true, false])('leads from the Team sign-in rules to the Home’s Teams only for a viewer who has that page (%s)', async (manageAllTeams) => {
+        const serverId = await harness.addHome({ name: 'Acme Home', serverUrl: `https://acme-home-teams-${manageAllTeams}.example`, accountId: 'admin-1' });
+        const projection = homeGovernanceProjectionFixture();
+        projection.capabilities = { ...projection.capabilities, manageAuthentication: false, manageAllTeams };
+        projection.identityServices = { workos: 'configured', privateIdentityNetworkAllowed: false, teamProviderKinds: ['oidc'], deploymentOidcProviders: [] };
+        harness.answer(serverId, '/v1/home/governance/get', { body: projection });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture() });
+
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-policy-team-jit')).not.toBeNull());
+        if (!manageAllTeams) { expect(screen.findByTestId('home-policy-team-providers-teams')).toBeNull(); return; }
+        await screen.pressByTestIdAsync('home-policy-team-providers-teams');
+        expect(routerPush).toHaveBeenCalledWith(`/settings/home/${serverId}/teams`);
+    });
+
     it('edits WorkOS in place: nothing is written until Save, then one write carries the field and the secret', async () => {
         const serverId = await harness.addHome({ name: 'Acme Home', serverUrl: 'https://acme-home-workos.example', accountId: 'owner-1' });
         // The executor consumes the real active Account and applied-runtime owners. With no

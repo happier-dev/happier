@@ -603,6 +603,35 @@ describe('TeamAuthenticationSettingsScreen', () => {
             .toBe('teams.authentication.policy.admissionNeeds.connection');
         expect(stateLine(screen, 'team-authentication-directory')?.reason)
             .toBe('teams.authentication.policy.admissionNeeds.directory');
+        // Nothing here waits on the Home's rules, so an owner isn't sent there.
+        expect(screen.findByTestId('team-admission-home-rules')).toBeNull();
+    });
+
+    it.each([
+        ['a Home owner', 'owner', true],
+        ['a Team manager without Home administration', 'member', false],
+    ] as const)('leads %s from a way to join the Home keeps closed to the rules that open it', async (_viewer, homeRole, shown) => {
+        const { homeGovernanceProjectionFixture } = await import('@/dev/testkit/fixtures/homeGovernanceFixtures');
+        const governance = homeGovernanceProjectionFixture({ viewer: { accountId: 'account-1', homeRole, status: 'active' } });
+        harness.answer(serverId, '/v1/home/governance/get', { body: homeRole === 'owner' ? governance
+            : { ...governance, capabilities: Object.fromEntries(Object.keys(governance.capabilities).map((name) => [name, false])) } });
+        const applicability = identityFixture.current.admissionModeApplicability;
+        identityFixture.current.admissionModeApplicability = { ...applicability, modes: {
+            ...applicability.modes, jit: { status: 'unavailable', reason: 'home_policy_unavailable' as never },
+        } };
+        try {
+            const screen = await renderAuthentication();
+            await waitForHomeGovernance(() => expect(screen.findByTestId('team-admission-mode:jit')?.props.accessibilityLabel)
+                .toContain('teams.authentication.policy.admissionUnavailableReason.homePolicyUnavailable'));
+            await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/home/governance/get').length).toBeGreaterThan(0));
+            if (!shown) { expect(screen.findByTestId('team-admission-home-rules')).toBeNull(); return; }
+            await waitForHomeGovernance(() => expect(screen.findByTestId('team-admission-home-rules')).not.toBeNull());
+            await screen.pressByTestIdAsync('team-admission-home-rules');
+            expect(routerPushMock).toHaveBeenCalledWith(
+                `/settings/home/${serverId}/sign-in-providers?setting=homeAdministration.signInProviders.allowedTeamProviderKinds`);
+        } finally {
+            identityFixture.current.admissionModeApplicability = applicability;
+        }
     });
 });
 
