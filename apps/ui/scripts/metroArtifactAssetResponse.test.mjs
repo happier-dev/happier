@@ -62,6 +62,18 @@ test('compresses exact packaged source assets once and preserves decoded bytes',
     });
 });
 
+test('lets the browser keep a packaged asset that is stored under its own checksum', async () => {
+    const stored = `/assets/?unstable_path=./../plugin-ui/artifacts/hosted-ui-files/${'0123456789abcdef'.repeat(4)}`;
+    await serve(async origin => {
+        const kept = await request(origin, `${stored}/asset.bundle`);
+        assert.equal(kept.status, 200);
+        assert.equal(kept.headers['cache-control'], 'public, max-age=31536000, immutable');
+        const missing = await request(origin, `${stored}/missing.bundle`);
+        assert.equal(missing.status, 404);
+        assert.equal(missing.headers['cache-control'], 'no-store');
+    });
+});
+
 test('serves web dev bundles directly and preserves other Metro responses', async () => {
     await serve(async origin => {
         const bundle = await request(origin, '/index.bundle?platform=web&dev=true&hot=false');

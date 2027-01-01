@@ -27,6 +27,8 @@ exports.createArtifactAssetResponse = (middleware, artifactExtensions) => (req, 
         if (name.toLowerCase() === 'content-type' && (value === false || value === 'false')) {
             value = assetPath.endsWith('.map') || assetPath.endsWith('.json.bundle')
                 ? 'application/json' : 'application/javascript';
+            // Another content is another address. Without this a page downloads its viewer again for every file it opens.
+            if (/\/[\da-f]{64}\/[^/]+$/.test(assetPath)) setHeader.call(this, 'Cache-Control', 'public, max-age=31536000, immutable');
         }
         return setHeader.call(this, name, value);
     };
