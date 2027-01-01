@@ -519,7 +519,7 @@ const settingsState = {
     lastUsedAgent: 'codex',
     lastUsedPermissionMode: 'default',
     useEnhancedSessionWizard: false,
-    sessionDefaultPermissionModeByTargetKey: {} as Record<string, string>,
+    sessionDefaultPermissionModeByTargetKey: {} as typeof settingsDefaults.sessionDefaultPermissionModeByTargetKey,
     actionsSettingsV1: settingsDefaults.actionsSettingsV1,
     experiments: false,
     featureToggles: {},
@@ -4172,7 +4172,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             expect(model.wizardProps.agent.permissionMode).toBe(saved);
             expect(model.wizardProps.agent.approvalInvolvement).toMatchObject({ value, refusal: null });
             // Nobody chose a level, so none goes along with the start.
-            expect(useCreateNewSessionArgsRef.current?.authoringDraft?.startSettings).toBeUndefined();
+            expect((useCreateNewSessionArgsRef.current?.authoringDraft as { startSettings?: unknown } | undefined)?.startSettings).toBeUndefined();
         } finally { await hook.unmount(); }
     });
 

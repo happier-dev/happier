@@ -3560,7 +3560,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     } : null, [hasAgentPickerOptions, modelSourceBrowseRequest, openSelectionOverlay]);
 
     const instrumentStripPermission = React.useMemo<SessionInstrumentStripPermission | null>(() => {
-        if (!shouldRenderPermissionChip(permissionChipLabel)) return null;
+        if (permissionChipLabel === null || !shouldRenderPermissionChip(permissionChipLabel)) return null;
         const mode = permissionModeSelection;
         const color = mode === 'acceptEdits' ? theme.colors.permission.acceptEdits
             : mode === 'bypassPermissions' ? theme.colors.permission.bypass

@@ -54,7 +54,7 @@ export function useNewSessionApprovalInvolvement(params: Readonly<{
         const mode = APPROVAL_INVOLVEMENT_PERMISSION_MODES_V1[level];
         if (params.permissionModeExplicit && mode !== permissionMode) params.changePermissionMode(mode);
     };
-    const onChange = useEventCallback<ApprovalInvolvementControl['onChange']>((level) => {
+    const onChange = useEventCallback((level: ApprovalInvolvementV1) => {
         params.setStartSettings({ ...startSettings, approvalInvolvement: level });
         // Ask me brings its own approval profile; the others use none. A Team's stays and still counts.
         const inherited = resolveManagedSessionDefaults({ ...defaultsContext, agentTargetKey }).approvalProfileId;

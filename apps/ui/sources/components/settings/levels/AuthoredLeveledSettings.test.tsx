@@ -160,7 +160,7 @@ it('adds what the Preset’s Agent declares under its name, and keeps what stand
     const menu = menuOf(screen, 'more-add').props;
     const offered = (menu.items as readonly DropdownMenuItem[]).find(item => item.id === summaries!.id)!;
     expect(offered).toMatchObject({ title: 'Summaries', subtitle: 'What to share in a review' });
-    expect(menu.categoryTitles[offered.category!]).toBe(t('leveledSettings.owner.agent', { name: 'Reviewer' }));
+    expect(menu.categoryTitles?.[offered.category!]).toBe(t('leveledSettings.owner.agent', { name: 'Reviewer' }));
     await chooseDropdownMenuItem(screen, 'more-add', summaries!.id);
     await chooseDropdownMenuItem(screen, `more-${summaries!.id}`, '"hide"');
     expect(saved.current).toEqual({ [other]: 'hide', [summaries!.id]: 'hide' });

@@ -5,7 +5,7 @@ import type { ProviderSettingsMigrationStateV1 } from '@happier-dev/protocol/pro
 import { projectAiLaunchProfileForLegacyUi } from './aiLaunchProfileCollection';
 
 type VisibleBuiltInLaunchProfile = AIBackendProfile
-    & Pick<LaunchProfileV2, 'preferredAgentTargetKey' | 'startsAs' | 'toolCalls'>;
+    & Pick<LaunchProfileV2, 'preferredAgentTargetKey' | 'startsAs' | 'settings' | 'toolCalls'>;
 
 /** UI adapter over the protocol-owned post-demotion evidence policy. */
 export function resolveVisibleBuiltInLaunchProfiles(input: Readonly<{

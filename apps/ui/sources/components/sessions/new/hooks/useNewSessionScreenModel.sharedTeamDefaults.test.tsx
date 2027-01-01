@@ -56,7 +56,7 @@ describe('shared Team defaults through New Session', () => {
         const machineProfile = { id: 'machine-profile', name: 'Machine profile' };
         // Somebody who never chose what counts for a start has nothing stored for it.
         const stored: Partial<typeof settingsDefaults> = { ...settingsDefaults };
-        for (const id of LEVELED_SETTING_IDS_V1) delete stored[id];
+        for (const id of LEVELED_SETTING_IDS_V1) delete (stored as Record<string, unknown>)[id];
         const settings = { ...stored, useEnhancedSessionWizard: false, sessionMessageCollect: { afterMinutes: 10 },
             actionsSettingsV1: { ...settingsDefaults.actionsSettingsV1, machineApprovalProfiles: { 'machine-1': machineProfile.id } } };
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => scope.accountId, encryptionMode: 'plain' });

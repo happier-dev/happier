@@ -28,7 +28,7 @@ import { t } from '@/text';
 import { resolveProfileBackendTargetKeyForEntry } from './edit/profileBackendEntryStorage';
 import { buildProfilesListGroups, getDefaultProfileListStrings, getProfileFacts, getProfileStartTargetTitle, getProfileSubtitle } from './profileListModel';
 
-type PresentedProfile = AIBackendProfile & Pick<LaunchProfileV2, 'preferredAgentTargetKey' | 'startsAs' | 'toolCalls'>;
+export type PresentedProfile = AIBackendProfile & Pick<LaunchProfileV2, 'preferredAgentTargetKey' | 'startsAs' | 'settings' | 'toolCalls'>;
 
 /** What tells a Preset apart after who does the work: "no folder · new worktree · tool calls hidden" (lab presetEditor:a). */
 function presetPlaceFacts(profile: PresentedProfile): string | undefined {

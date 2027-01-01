@@ -6,7 +6,7 @@ import { getProfileDefaultBackendTarget } from '@happier-dev/protocol/profiles/p
 import { PresetMark } from '@/components/profiles/PresetMark';
 import { approvalInvolvementTitle } from '@/components/settings/levels/approvalInvolvementWords';
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
-import { useProfilesListModel } from '@/components/profiles/useProfilesListModel';
+import { type PresentedProfile, useProfilesListModel } from '@/components/profiles/useProfilesListModel';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import type { ProfileEnabledById } from '@/sync/domains/profiles/profileEnablement';
 import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
@@ -65,7 +65,7 @@ export function useStartAsPresetSource(
   const { hasCompleteData = true, status, retry } = params.catalog ?? {};
   return React.useMemo((): StartAsPresetSource => {
     const profileById = new Map<string, AIBackendProfile>();
-    const profiles = [
+    const profiles: PresentedProfile[] = [
       ...groups.builtInProfiles,
       ...groups.favoriteProfiles,
       ...groups.customProfiles,
