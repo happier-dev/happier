@@ -287,3 +287,17 @@ test('Metro indexes retained private inventory assets before and after its initi
     await rm(fixture, { recursive: true, force: true });
   }
 });
+
+test('an App build without the prepared plugin inventory fails instead of leaving the plugins out', async () => {
+  const requireFromExpo = createRequire(require.resolve('@expo/metro-config/package.json'));
+  const collectDependencies = requireFromExpo('./build/transform-worker/collect-dependencies.js').default;
+  const source = await readFile(join(uiRoot, 'sources/sync/domains/plugins/availability/bundledPluginUiArtifactsLoader.ts'), 'utf8');
+  const { dependencies } = collectDependencies(require('@babel/parser').parse(source, { sourceType: 'module', plugins: ['typescript'] }), {
+    asyncRequireModulePath: 'metro-runtime/src/modules/asyncRequire', dynamicRequires: 'reject',
+    keepRequireNames: false, inlineableCalls: [], allowOptionalDependencies: true,
+  });
+  const inventory = dependencies.find(({ name }) => name === './generatedBundledPluginUiArtifacts');
+  assert.equal(inventory?.data.asyncType, 'async');
+  // Metro drops an optional import it cannot resolve and still reports a good build.
+  assert.ok(!inventory.data.isOptional);
+});

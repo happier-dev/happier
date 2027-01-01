@@ -2138,6 +2138,31 @@ describe('ProductAnalyticsView', () => {
     }
   });
 
+  it.each([
+    ['action_failed', 'errors.tryAgain'],
+    ['approval_stale', 'approvals.staleFailure'],
+  ] as const)('says why an export failed in words, not as %s', async (code, sentence) => {
+    const { reads } = productReads({ beforeRead: async (actionId) => {
+      if (actionId === database.TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1) throw Object.assign(new Error(code), { code });
+    } });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
+    modal.spies.alert.mockClear();
+    try {
+      const screen = await renderScreen(productTab(reads));
+      const more = 'project-deployments.telemetry.product.more';
+      await vi.waitFor(() => expect(screen.findByTestId(more)).not.toBeNull());
+      await act(async () => { screen.pressByTestId(more); });
+      await vi.waitFor(() => expect(screen.findByTestId(`${more}.export`)).not.toBeNull());
+      await act(async () => { screen.pressByTestId(`${more}.export`); });
+      await vi.waitFor(() => expect(modal.spies.alert.mock.calls).toEqual([[
+        t('deploymentTelemetry.product.actions.exportFailed'), t(sentence),
+      ]]));
+      await screen.unmount();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it.each(['shared', 'shared with cleanup failure', 'sink failed', 'sharing unavailable', 'canceled'] as const)('reports the native export outcome when %s', async (outcome) => {
     const { reads, calls } = productReads();
     const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);

@@ -23,6 +23,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { Modal } from '@/modal';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { getAppFormattingLocale, formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
@@ -217,7 +218,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
     } catch (error) {
       const { code } = telemetryCaptureFailure(error);
       if (!isActionApprovalDeclinedErrorCode(code)) {
-        Modal.alert(t('deploymentTelemetry.product.actions.viewCreateFailed'), code);
+        Modal.alert(t('deploymentTelemetry.product.actions.viewCreateFailed'), resolveActionExecutionErrorMessage(error, t('errors.tryAgain')));
       }
     } finally {
       actionBusyRef.current = false;
@@ -255,7 +256,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
         } catch (error) {
           const { code } = telemetryCaptureFailure(error);
           if (!isActionApprovalDeclinedErrorCode(code)) {
-            Modal.alert(t('deploymentTelemetry.product.actions.exportFailed'), code);
+            Modal.alert(t('deploymentTelemetry.product.actions.exportFailed'), resolveActionExecutionErrorMessage(error, t('errors.tryAgain')));
           }
         } finally {
           actionBusyRef.current = false;
@@ -286,7 +287,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
         } catch (error) {
           const { code } = telemetryCaptureFailure(error);
           if (!isActionApprovalDeclinedErrorCode(code)) {
-            Modal.alert(t('deploymentTelemetry.product.actions.deleteActorFailed'), code);
+            Modal.alert(t('deploymentTelemetry.product.actions.deleteActorFailed'), resolveActionExecutionErrorMessage(error, t('errors.tryAgain')));
           }
         } finally {
           actionBusyRef.current = false;

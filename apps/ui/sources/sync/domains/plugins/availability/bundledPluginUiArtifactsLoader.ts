@@ -82,19 +82,23 @@ export function markBundledPluginUiArtifactsTerminalError(error: unknown): Bundl
 export function loadBundledPluginUiArtifacts(): Promise<BundledPluginUiArtifactsModule> {
     if (loadedModule) return Promise.resolve(loadedModule);
     if (terminalLoadError) return Promise.reject(terminalLoadError);
-    loadPromise ??= import('./generatedBundledPluginUiArtifacts')
-        .then((mod) => {
-            loadedModule = mod;
-            terminalLoadError = null;
-            return mod;
-        })
-        .catch((error) => {
-            loadPromise = null;
-            if (!isTransientBundledPluginUiArtifactsError(error)) {
-                throw markBundledPluginUiArtifactsTerminalError(error);
-            }
-            throw error;
-        });
+    if (!loadPromise) {
+        // An inline rejection handler makes this required dependency optional in Metro.
+        const inventory = import('./generatedBundledPluginUiArtifacts');
+        loadPromise = inventory
+            .then((mod) => {
+                loadedModule = mod;
+                terminalLoadError = null;
+                return mod;
+            })
+            .catch((error) => {
+                loadPromise = null;
+                if (!isTransientBundledPluginUiArtifactsError(error)) {
+                    throw markBundledPluginUiArtifactsTerminalError(error);
+                }
+                throw error;
+            });
+    }
     return loadPromise;
 }
 
