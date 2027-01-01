@@ -404,6 +404,7 @@ export type WorkflowRunContentProps = Readonly<{
         canInspectExecution: boolean;
     }> | null;
     selectedInvocationRecoveryAvailability?: WorkflowInvocationRecoveryAvailabilityV1 | null;
+    selectedInvocationRecoveryReadPending?: boolean;
     invocationProgressById?: ReadonlyMap<string, WorkflowProgressEnvelopeV1>;
     /**
      * Navigable identity for every loaded row, derived by the canonical
@@ -1213,6 +1214,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             run: props.run, invocation: failureInvocation,
             progress: failureInvocation === null ? null : structureProgressById?.get(failureInvocation.id) ?? null,
             recoveryAvailability: failureInvocation?.id === props.selectedInvocationId ? props.selectedInvocationRecoveryAvailability : null,
+            recoveryReadPending: failureInvocation?.id === props.selectedInvocationId && props.selectedInvocationRecoveryReadPending === true,
             structure: derivedStructure, projection: flowProjection,
             machineName: props.machineName,
             machineHomeDirectory: props.workspaceHomeDirectory ?? null,
@@ -1220,7 +1222,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 reachable: props.machineReachable, lastSeenAt: props.machineLastSeenAt ?? null } }),
             invocations: props.invocations, invocationHistoryComplete: props.invocationHistoryComplete,
         }), [props.failurePresentation, props.run, failureInvocation, structureProgressById, props.selectedInvocationId,
-            props.selectedInvocationRecoveryAvailability, derivedStructure, flowProjection, props.workspaceHomeDirectory,
+            props.selectedInvocationRecoveryAvailability, props.selectedInvocationRecoveryReadPending, derivedStructure, flowProjection, props.workspaceHomeDirectory,
             props.machineReachable, machineLabel, props.machineName, props.machineLastSeenAt, props.invocations, props.invocationHistoryComplete]);
     // One dominant action per state (UX §1, §3.3): the lifecycle owner resolves it, every other eligible
     // action stays secondary. A failed Run leads with Run again next to its failure, or with the Machine
@@ -1302,24 +1304,6 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         ? [...structureProgressById?.values() ?? []].find((progress) => progress.reason?.code === 'browser_request_unanswered')?.reason?.message
         : undefined;
     const unansweredReason = unansweredRequest ? t('workflowSuites.unanswered', { request: unansweredRequest }) : null;
-    const failureRecovery = failurePresentation?.recovery;
-    const failureConversationChoices = props.run.state === 'interrupted' && !failureCardSaysRecovery && failureRecovery
-        ? [
-            failureRecovery.canRetrySameConversation ? t('workflows.recovery.resumeSameConversation') : null,
-            failureRecovery.canRetryFreshAgent ? t('workflows.recovery.startFresh') : null,
-        ].filter(choice => choice !== null).join(' · ')
-        : '';
-    // A Wait has nothing to recover: it ends with an answer or at its date, whether its computer is there or not.
-    const heldByWait = dateWait !== null
-        || (props.run.state === 'waiting_for_review' && attentionRows.length > 0 && attentionRows.every(attentionWaitsForYou));
-    // A sleeping computer comes back with Start, so nothing else says what the Run waits for.
-    const failureRecoveryInstruction = (heldByWait || props.waitingMachine != null) && failurePresentation?.recovery.usageLimitWait == null ? null
-        : (failureCardSaysRecovery ? null : failurePresentation?.recovery.usageLimitWait ?? failureChoices?.waitLine)
-        ?? (failureConversationChoices || (failureChoices?.noChoices === true && primaryAction === 'stop' ? t('workflows.recovery.nextStop') : null));
-    // That line already names the away Machine and when choices appear, so the page does not say contact was lost
-    // a second time beside it (FIN-DESIGN-ACCEPT-4 G).
-    const failureSaysReconnect = failureRecoveryInstruction != null && failurePresentation?.recovery.usageLimitWait == null
-        && failureRecoveryInstruction === failureChoices?.waitLine;
     const machineWait = presentWorkflowRunMachineWait(props.run.state,
         { reachable: props.machineReachable, name: props.machineName ?? props.run.machineId,
             namePending: props.machineNamePending, start: props.computerStart }, props.run.startWaitReason);
@@ -1569,6 +1553,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             invocation: selectedInvocation,
             progress: props.selectedInvocationProgress ?? null,
             recoveryAvailability: props.selectedInvocationRecoveryAvailability ?? null,
+            recoveryReadPending: props.selectedInvocationRecoveryReadPending === true,
             machineName: props.machineName,
             ...(machineLabel === null || props.machineReachable === undefined ? {} : { machine: {
                 name: machineLabel, reachable: props.machineReachable,
@@ -1593,7 +1578,34 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         return props.preparedRecovery === undefined || props.preparedRecovery === projected.preparedRecovery
             ? projected
             : { ...projected, preparedRecovery: props.preparedRecovery };
-    }, [failurePresentation, props.invocationHistoryComplete, props.invocations, props.machineLastSeenAt, machineLabel, props.machineName, props.machineReachable, props.preparedRecovery, props.run, selectedInvocation, props.selectedInvocationProgress, props.selectedInvocationRecoveryAvailability, props.workspaceHomeDirectory, purpose, suiteTests, structureProgressById, derivedStructure, flowProjection]);
+    }, [failurePresentation, props.invocationHistoryComplete, props.invocations, props.machineLastSeenAt, machineLabel, props.machineName, props.machineReachable, props.preparedRecovery, props.run, selectedInvocation, props.selectedInvocationProgress, props.selectedInvocationRecoveryAvailability,
+        props.selectedInvocationRecoveryReadPending, props.workspaceHomeDirectory, purpose, suiteTests, structureProgressById, derivedStructure, flowProjection]);
+    // A group can explain why the Run stopped while its selected held step owns the way forward.
+    const selectedChoices = props.run.state === 'interrupted' && failureChoices?.noChoices === true
+        && failureChoices.waitLine === null && selectedInvocation !== null
+        && selectedInvocation.id !== failurePresentation?.invocationId
+        && attentionRows.some((row) => row.id === selectedInvocation.id)
+        ? resolveWorkflowRecoveryChoices(recovery, props) : null;
+    const selectedRecoveryLeads = selectedChoices?.awaitingChoices === true || selectedChoices?.choiceOffered === true;
+    const failureRecovery = selectedRecoveryLeads ? recovery : failurePresentation?.recovery;
+    const recoveryChoices = selectedRecoveryLeads ? selectedChoices : failureChoices;
+    const failureConversationChoices = props.run.state === 'interrupted' && !failureCardSaysRecovery && recoveryChoices?.awaitingChoices !== true && failureRecovery
+        ? [
+            failureRecovery.canRetrySameConversation ? t('workflows.recovery.resumeSameConversation') : null,
+            failureRecovery.canRetryFreshAgent ? t('workflows.recovery.startFresh') : null,
+        ].filter(choice => choice !== null).join(' · ')
+        : '';
+    // A Wait has nothing to recover: it ends with an answer or at its date, whether its computer is there or not.
+    const heldByWait = dateWait !== null
+        || (props.run.state === 'waiting_for_review' && attentionRows.length > 0 && attentionRows.every(attentionWaitsForYou));
+    // A sleeping computer comes back with Start, so nothing else says what the Run waits for.
+    const failureRecoveryInstruction = (heldByWait || props.waitingMachine != null) && failureRecovery?.usageLimitWait == null ? null
+        : (failureCardSaysRecovery ? null : failureRecovery?.usageLimitWait ?? recoveryChoices?.waitLine)
+        ?? (failureConversationChoices || (recoveryChoices?.noChoices === true && primaryAction === 'stop' ? t('workflows.recovery.nextStop') : null));
+    // That line already names the away Machine and when choices appear, so the page does not say contact was lost
+    // a second time beside it (FIN-DESIGN-ACCEPT-4 G).
+    const failureSaysReconnect = failureRecoveryInstruction != null && failureRecovery?.usageLimitWait == null
+        && failureRecoveryInstruction === recoveryChoices?.waitLine;
     const selectedWorkspace = recovery.workspace;
     const workspaceSourceBlockLabel = selectedWorkspace?.sourceBlockId === null
         || selectedWorkspace?.sourceBlockId === undefined

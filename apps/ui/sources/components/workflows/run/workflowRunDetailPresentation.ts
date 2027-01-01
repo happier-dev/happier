@@ -215,6 +215,8 @@ export type WorkflowInvocationRecoveryPresentation = Readonly<{
     repairGuidance?: string | null;
     /** Connectivity is separate from the recorded failure and exact recovery eligibility. */
     unavailableMachine?: Readonly<{ name: string; lastSeenAt: number | null; ended?: true; gone?: WorkflowRunMachineGone }> | null;
+    /** The exact recovery read for this step is in flight. */
+    recoveryReadPending?: boolean;
     canInspectExecution: boolean;
     canReattach: boolean;
     canRetrySameConversation: boolean;
@@ -292,6 +294,7 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
     invocations?: readonly WorkflowRunInvocationIndexV1[];
     invocationHistoryComplete?: boolean;
     recoveryAvailability?: WorkflowInvocationRecoveryAvailabilityV1 | null;
+    recoveryReadPending?: boolean;
     machine?: Readonly<{ name: string; reachable: boolean; lastSeenAt?: number | null; gone?: WorkflowRunMachineGone }>;
     machineName?: string | null;
     nowMs?: number;
@@ -509,6 +512,7 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
             ? FAILURE_REMEDY_BY_REASON_CODE.get(failureCause.code) ?? null : null,
         repairGuidance: failureCause?.kind === 'reported_failure' ? startupRecovery?.repairGuidance ?? null : null,
         unavailableMachine,
+        ...(params.recoveryReadPending ? { recoveryReadPending: true } : {}),
         canInspectExecution: params.run.availability.inspectExecution
             && params.progress?.execution !== undefined,
         canReattach: canOfferWorkflowInvocationReattach(params),
@@ -618,7 +622,9 @@ export function resolveWorkflowRecoveryChoices(recovery: WorkflowInvocationRecov
         ['restore', restore], ['reviewed', reviewed], ['another', another],
     ] as const).filter(([, isOffered]) => isOffered).map(([choice]) => choice);
     const choiceOffered = offered.length > 0 || replacement;
-    const noChoices = !(choiceOffered || recovery.workspaceUnavailable || recovery.waitingForStop
+    const awaitingChoices = recovery.recoveryReadPending === true
+        && recovery.unavailableMachine == null && recovery.usageLimitWait == null;
+    const noChoices = !(choiceOffered || awaitingChoices || recovery.workspaceUnavailable || recovery.waitingForStop
         || (recovery.remainingNotStartedSiblingCount ?? 0) > 0);
     // With nothing to choose yet, the one line saying when choices appear: a usage limit's reset, else the Machine's
     // return. The step's recovery card and the Run page (a phone, or no step open beside it) both read it.
@@ -627,7 +633,7 @@ export function resolveWorkflowRecoveryChoices(recovery: WorkflowInvocationRecov
         : recovery.usageLimitWait ?? (recovery.unavailableMachine && !recovery.unavailableMachine.ended
         ? t('workflows.recovery.choicesOnReconnect', { machine: recovery.unavailableMachine.name }) : null);
     return { prepared, reattach, retrySame, retryFresh, retry, replacement, restore, reviewed, another, offered, choiceOffered,
-        noChoices, waitLine };
+        awaitingChoices, noChoices, waitLine };
 }
 
 export type WorkflowRunFailurePresentation = Readonly<{

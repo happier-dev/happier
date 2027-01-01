@@ -1606,6 +1606,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         requestedInvocationId === null || requestedInvocationAttempt === null
         || (selectedInvocation?.id === requestedInvocationId && selectedInvocation.attempt !== requestedInvocationAttempt)
     );
+    const selectedRecoveryReadPending = selectedReadPending && selectedInvocationId !== null
+        && activelyViewed && !invalidReviewAddress && canEdit && !historyOnly
+        && interrupted && summary?.machineId != null && !interruptedComputerAway && runMachineGone === null;
     const selectedInvocationContentRevision = selectedInvocation?.contentRevision ?? null;
     const selectedInvocationLifecycle = selectedInvocation?.lifecycle ?? null;
     const selectedEvidence = selectedInvocationId === null ? undefined : invocationEvidenceById.get(selectedInvocationId);
@@ -1661,6 +1664,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         run: summary, invocation: failureInvocation,
         progress: failureInvocation === null ? null : visibleProgressByInvocationId.get(failureInvocation.id) ?? null,
         recoveryAvailability: failureInvocation === null ? null : recoveryAvailabilityByInvocationId.get(failureInvocation.id) ?? null,
+        recoveryReadPending: failureInvocation?.id === selectedInvocationId && selectedRecoveryReadPending,
         structure: invocationStructure, projection: announcementProjection,
         machineName: runMachineName,
         machineHomeDirectory: runMachineHomeDir ?? null,
@@ -1669,7 +1673,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         } }),
         invocations: allInvocations,
         invocationHistoryComplete: invocationWindow?.loaded === true && invocationWindow.nextCursor == null,
-    }), [summary, failureInvocation, visibleProgressByInvocationId, recoveryAvailabilityByInvocationId, invocationStructure,
+    }), [summary, failureInvocation, visibleProgressByInvocationId, recoveryAvailabilityByInvocationId, selectedInvocationId,
+        selectedRecoveryReadPending, invocationStructure,
         announcementProjection, runMachineName, runMachineHomeDir, runMachineReachable, runMachineGone, runMachineLastSeenAt, allInvocations, invocationWindow?.loaded, invocationWindow?.nextCursor]);
     // Open the same exact outcome/attention identity the Run already presents. Wait for terminal
     // failure discovery so a completed output cannot briefly displace the failed step.
@@ -3307,6 +3312,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 selectedInvocationRecoveryAvailability={selectedInvocationId === null
                     ? null
                     : recoveryAvailabilityByInvocationId.get(selectedInvocationId) ?? null}
+                selectedInvocationRecoveryReadPending={selectedRecoveryReadPending}
                 invocationProgressById={visibleProgressByInvocationId}
                 invocationStructure={invocationStructure}
                 invocationStructureProjector={invocationStructureProjector}

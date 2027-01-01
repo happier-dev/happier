@@ -6393,6 +6393,95 @@ describe('WorkflowRunScreen', () => {
         expect(screen.findByTestId('workflow-run-machine-start')).toBeNull();
     });
 
+    it.each(['fresh agent', 'nested fresh agent', 'no choices', 'failed read', 'viewer'] as const)(
+        'keeps the interrupted step readable while its exact recovery read settles (%s)',
+        async (outcome) => {
+            Object.assign(platformViewport, { width: 1440, height: 900 });
+            const run = createWorkflowRunSummaryFixture({
+                state: 'interrupted', errorCode: 'opencode_session_retry', workflowCustodyState: 'settled',
+                origin: { kind: 'direct' }, availability: { cancel: true, pause: false },
+            });
+            const root = createWorkflowInvocationIndexFixture({
+                id: '33333333-3333-4333-8333-333333333333', lifecycle: 'running',
+            });
+            const frame = outcome === 'nested fresh agent' ? createWorkflowInvocationIndexFixture({
+                id: '55555555-5555-4555-8555-555555555555', parentRecordId: root.id, sequence: '1',
+                lifecycle: 'needs_attention',
+            }) : null;
+            const step = createWorkflowInvocationIndexFixture({
+                id: '44444444-4444-4444-8444-444444444444', parentRecordId: frame?.id ?? root.id, sequence: '2',
+                lifecycle: 'needs_attention',
+            });
+            const detail = {
+                index: step, parentRevision: run.revision,
+                progress: WorkflowProgressEnvelopeV1Schema.parse({
+                    kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: step.attempt,
+                    logicalInvocationRecordId: step.id, invocationPath: { blockId: 'analyze', scope: [] },
+                    reason: { code: 'opencode_session_retry', message: 'Usage limit reached', runtimeIssueV1: {
+                        v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 100,
+                        sanitizedPreview: 'Usage limit reached',
+                        usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' },
+                    } },
+                    execution: { kind: 'session', sessionId: 'held-session', localInputId: 'input-1' },
+                }),
+            };
+            const read = createDeferred<WorkflowInvocationGetResultV1>();
+            detailActions.getInvocation.mockReturnValue(read.promise);
+            nativeRecoveryEvidence.set(step.id, {
+                activity: outcome === 'no choices' ? 'unknown' : 'not_active',
+                canReattach: false, canContinueConversation: false,
+            });
+            routeState.invocationId = step.id;
+            const frameDetail = frame === null ? null : {
+                index: frame, parentRevision: run.revision,
+                progress: WorkflowProgressEnvelopeV1Schema.parse({
+                    kind: 'happier.workflow-progress.v1', blockKind: 'group', attempt: frame.attempt,
+                    logicalInvocationRecordId: frame.id, invocationPath: { blockId: 'variants', scope: [] },
+                }),
+            };
+            const definition = frame === null ? DEFINITION : {
+                ...DEFINITION, blocks: [{ kind: 'group', id: 'variants', name: 'Explore variants', body: DEFINITION.blocks }],
+            };
+            const invocations = frame === null ? [root, step] : [root, frame, step];
+            const invocationDetails = frameDetail === null ? [detail] : [frameDetail, detail];
+            keyInvocationReads(invocations, new Map(invocationDetails.map(({ index, progress }) => [index.id, progress])));
+            const screen = await renderRunScreen({ run, definition, invocations, invocationDetails, canEdit: outcome !== 'viewer' });
+            await vi.waitFor(() => {
+                expect(screen.findByTestId('workflow-run-recovery-card')).not.toBeNull();
+                expect(detailActions.getInvocation.mock.calls.some(([input]) => input.invocationId === step.id)).toBe(true);
+            });
+            expect(readContentProps()?.failurePresentation?.invocationId).toBe(frame?.id ?? step.id);
+            const next = () => screen.findByTestId('workflow-run-failure-next')?.props.children;
+            if (outcome === 'viewer') {
+                expect(screen.getTextContent()).toContain(t('workflows.recovery.noChoices'));
+            } else {
+                expect.soft(next()).toBeUndefined();
+                expect.soft(screen.getTextContent()).not.toContain(t('workflows.recovery.noChoices'));
+            }
+            expect(screen.findByTestId('workflow-run-retry-fresh')).toBeNull();
+
+            await act(async () => {
+                if (outcome === 'failed read') read.reject(new WorkflowActionError({ message: 'Read failed', rawCode: 'content_unavailable' }));
+                else read.resolve({ invocation: detail });
+            });
+
+            if (outcome === 'fresh agent' || outcome === 'nested fresh agent') {
+                await vi.waitFor(() => expect(screen.findByTestId('workflow-run-retry-fresh')).not.toBeNull());
+                expect(screen.findByTestId('workflow-run-retry-same')).toBeNull();
+                expect.soft(next()).toBe(t('workflows.recovery.startFresh'));
+            } else {
+                if (outcome === 'failed read') {
+                    await vi.waitFor(() => expect(screen.findByTestId('workflow-run-read-problem')).not.toBeNull());
+                } else {
+                    await vi.waitFor(() => expect(readContentProps()?.selectedContentUnavailable).toBe(false));
+                }
+                expect(screen.getTextContent()).toContain(t('workflows.recovery.noChoices'));
+                expect(screen.findByTestId('workflow-run-retry-fresh')).toBeNull();
+                if (outcome !== 'viewer') expect(next()).toBe(t('workflows.recovery.nextStop'));
+            }
+        },
+    );
+
     it('wires no plain Retry for an Agent step', async () => {
         const rootId = '66666666-6666-4666-8666-666666666666';
         const selectedId = '44444444-4444-4444-8444-444444444444';
