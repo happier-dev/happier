@@ -55,7 +55,8 @@ export type ConversationSessionProjectionBinding = Readonly<{
   parentBindingId?: string;
   target: Readonly<{
     sessionId: string;
-    deliveryMode: 'repliesOnly' | 'mirrorSession';
+    /** `none`: a pull request watch reports in its Session and replies only through the publication Action. */
+    deliveryMode: 'repliesOnly' | 'mirrorSession' | 'none';
   }>;
 }>;
 
@@ -234,7 +235,7 @@ function readProjectionBinding(input: Readonly<{
     ...(binding.parentBindingId === undefined ? {} : { parentBindingId: binding.parentBindingId }),
     target: {
       sessionId: binding.target.sessionId,
-      deliveryMode: binding.target.policy.deliveryMode,
+      deliveryMode: binding.target.pullRequestLink === undefined ? binding.target.policy.deliveryMode : 'none',
     },
   };
 }
@@ -532,6 +533,7 @@ function shouldProjectItem(input: Readonly<{
   item: ExternalShareableTranscriptItem;
 }>): boolean {
   const { binding, item } = input;
+  if (binding.target.deliveryMode === 'none') return false;
   if (binding.target.deliveryMode === 'repliesOnly') {
     return item.kind === 'assistantText'
       && item.consumedInputs.some(({ origin }) => hasConversationInputOriginFromBinding(origin, binding.bindingId));

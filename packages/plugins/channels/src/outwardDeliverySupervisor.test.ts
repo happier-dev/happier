@@ -5466,6 +5466,39 @@ describe('Channels outward-delivery supervisor', () => {
     },
   );
 
+  it('keeps the answers and questions of a pull request watch in the Session', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedProjectionState(state);
+    const binding = state.rows.get('binding-1');
+    if (binding === undefined || !isChannelStateJsonRecord(binding.value.payload)) throw new Error('Expected binding');
+    const pullRequest = { repository: 'acme/widgets', number: 5 };
+    await state.put({ ...binding.value, payload: { ...binding.value.payload,
+      endpoint: { kind: 'githubPullRequest', audience: 'shared', id: 'pr-5', pullRequest },
+      target: { ...sessionTarget, pullRequestLink: pullRequest,
+        policy: { ...sessionTarget.policy, deliveryMode: 'repliesOnly' },
+        pullRequestWatch: { policy: { mode: 'analyse', archiveAfterMerge: false } } },
+    } }, { expectedRevision: binding.revision });
+    const execute = vi.fn(async (action: string) => action === 'session.permission.remote.pending.list'
+      ? { requests: [{ kind: 'user_action', requestId: 'question-1', turnId: 'turn-5', createdAtMs: 100,
+          agentRequestSummary: { kind: 'user_action', questions: [{ question: 'Which way?', selection: 'text',
+            required: true, allowCustom: true, choices: [] }] } }], truncated: false, nextCursor: null }
+      : { ok: true, projection: 'externalShareableV1', sessionId: 'session-1',
+          scannedThroughSeq: 5, nextCursor: '5', hasMore: false, items: [{
+            kind: 'assistantText', sessionId: 'session-1', seq: 5, itemId: 'final-5', turnId: 'turn-5',
+            final: 'completed', text: 'Findings', consumedInputs: [{ localId: 'input-5', origin: {
+              v: 1, producer: 'pluginSession', actor: 'machine',
+              sourceAuthority: { mediatorPluginId: 'happier.channels', sourceRef: 'channels:binding:binding-1' } } }],
+          }] });
+    const deliver = vi.fn(async () => ({ result: { kind: 'delivered', providerMessageIds: ['comment-1'] },
+      executionOrigin: providerTransportOrigin }));
+    await runConversationOutwardDeliveryCycle({ context: backgroundContext({ state, deliveries, execute,
+      executeAdmittedTargetedOperationWithExecutionOrigin: deliver }), now: () => 100 });
+    expect(deliver).not.toHaveBeenCalled();
+    expect(deliveries.rows.size).toBe(0);
+    expect(state.rows.get('projection-frontier:binding-1')?.value.payload).toMatchObject({ lastScannedSeq: 5 });
+  });
+
   it.each([
     { name: 'second answer after a delivered frontier', firstSeq: 5, finalSeq: 9 },
     { name: 'answer to an attachment-backed shareable user item', firstSeq: 0, finalSeq: 5 },

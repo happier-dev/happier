@@ -2915,7 +2915,8 @@ async function readCurrentConversationPermissionWaitMediationSource(input: Reado
   }
   const target = ConversationBindingTargetV1Schema.safeParse(binding.target);
   if (!target.success) return { kind: 'unavailable', reason: 'stateCorrupt' };
-  if (target.data.kind !== 'session') {
+  // A pull request watch asks its person in the Session, never in the pull request.
+  if (target.data.kind !== 'session' || target.data.pullRequestLink !== undefined) {
     return { kind: 'notEligible' };
   }
   let connectionRow: StoredCollectionRow | null;

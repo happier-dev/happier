@@ -233,6 +233,10 @@ Existing Action and Session approvals still apply. Auto-fix preparation uses the
 existing fast-forward-only pull path; an unresolved checkout, branch, remote,
 conflict or approval holds preparation instead of guessing another target.
 
+What the Agent answers or asks stays in the Session. In Address and Auto-fix it
+comments on the pull request only through those reply Actions; in Analyse it does
+not comment at all.
+
 Comments reach the Agent only from people with write access to the repository.
 A pull request from a fork can still carry a visitor's text: the name and log
 of a check, and the code that a review comment quotes. When such a watch starts to use
