@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { MultiTextInput } from '@/components/ui/forms/MultiTextInput';
@@ -44,7 +44,10 @@ export function WayToHelpCard(props: WayToHelpCardProps) {
     const beside = width >= BESIDE_MIN_WIDTH_PX;
     const open = way.state === 'open';
     const phone = useViewportClass() === 'compact';
-    const answer = phone ? { size: 'normal', style: styles.answerWide } as const : { size: 'small' } as const;
+    const answers = <>
+        <RoundButton testID={`${testID}.later`} size="small" style={phone ? styles.answerWide : undefined} display="secondary" title={t('waysToHelp.later')} disabled={pending !== null} onPress={props.onLater} />
+        <RoundButton testID={`${testID}.start`} size="small" style={phone ? styles.answerWide : undefined} title={t('waysToHelp.start')} loading={pending === 'start'} disabled={pending !== null || !props.message.trim()} onPress={props.onStart} />
+    </>;
     const notAgain = <View style={phone ? styles.quietAnswerBelow : styles.quietAnswer}><TextLinkButton testID={`${testID}.ask-not-again`} size="label" label={t('waysToHelp.notAgain')} disabled={pending !== null} onPress={() => setSaysWhy(true)} /></View>;
     return <View testID={testID} style={styles.root} onLayout={event => setWidth(event.nativeEvent.layout.width)}>
         {props.titled ? null : <Text variant="label" emphasis="semiBold" accessibilityRole="header">{wayQuestion(way)}</Text>}
@@ -66,8 +69,7 @@ export function WayToHelpCard(props: WayToHelpCardProps) {
                 onPress={() => props.onNotAgain(reason.trim() || undefined)} />
         </View> : open ? <View style={styles.foot}>
             {phone ? null : notAgain}
-            <RoundButton testID={`${testID}.later`} {...answer} display="secondary" title={t('waysToHelp.later')} disabled={pending !== null} onPress={props.onLater} />
-            <RoundButton testID={`${testID}.start`} {...answer} title={t('waysToHelp.start')} loading={pending === 'start'} disabled={pending !== null || !props.message.trim()} onPress={props.onStart} />
+            {phone ? <RoundButtonSizeScope size="sheet" presentation="uniform">{answers}</RoundButtonSizeScope> : answers}
             {phone ? notAgain : null}
         </View> : way.state === 'linked' ? <View style={styles.foot}>
             <RoundButton testID={`${testID}.open-work`} size="small" title={t('waysToHelp.openWork')} loading={pending === 'open'} disabled={pending !== null} onPress={props.onOpenWork} />
@@ -107,6 +109,6 @@ const styles = StyleSheet.create((theme) => ({
     quietAnswer: { marginRight: 'auto' },
     // On a phone the two answers share the width and the quiet one stands under them.
     answerWide: { flexGrow: 1, flexBasis: 0 },
-    quietAnswerBelow: { flexBasis: '100%', alignItems: 'center', paddingVertical: theme.space.s8 },
+    quietAnswerBelow: { flexBasis: '100%', flexDirection: 'row', justifyContent: 'center', paddingVertical: theme.space.s8 },
     reason: { flexGrow: 1, flexBasis: 200, minWidth: 0 },
 }));

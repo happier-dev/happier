@@ -51,7 +51,7 @@ const ROW_MARK_PX = 28;
 /** The list column (lab N1: search, the two ways in, then every template) and the details beside it. */
 const LIST_MIN_WIDTH_PX = 300;
 const DETAIL_MIN_WIDTH_PX = 420;
-const LIST_RATIO = 0.4;
+const LIST_RATIO = 0.41;
 const OWN_WORDS_KEY = 'own-words';
 
 type Choice =
@@ -496,7 +496,8 @@ const styles = StyleSheet.create((theme) => ({
   listTitle: { paddingTop: theme.space.s16, paddingBottom: theme.space.s4, paddingHorizontal: theme.space.s20, color: theme.colors.text.primary },
   // One list of 48 px rows, 54 alone on a phone, its headings on the rows' marks (lab story 5).
   row: { borderRadius: theme.borderRadius.lg },
-  rowInside: { minHeight: 48, paddingVertical: theme.space.s4, paddingRight: theme.space.s6 },
+  // The row's empty end cell already keeps the words off its edge.
+  rowInside: { minHeight: 48, paddingVertical: theme.space.s4, paddingRight: 0 },
   rowAlone: { minHeight: 54, paddingVertical: theme.space.s6 },
   groupHeader: { paddingHorizontal: theme.space.s10, paddingTop: theme.space.s14 },
   groupTitle: { ...Typography.variant('meta', 'medium'), color: theme.colors.text.secondary },

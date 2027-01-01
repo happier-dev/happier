@@ -268,7 +268,7 @@ export const en = {
     },
     automationsPane: {
         pauseBot: ({ name }: { name: string }) => `Pause ${name}`,
-        pauseDescription: "Holds new automation runs, Channel messages and new sessions. Running work finishes. Skipped runs don't replay when you resume.",
+        pauseDescription: "Holds new automation runs, Channel messages and new sessions. Running work finishes. Skipped runs don’t replay when you resume.",
         pausePreview: {
             title: ({ name }: { name: string }) => `Pause ${name}?`,
             message: 'Nothing new starts by itself until you resume. Skipped runs aren’t made up for.',

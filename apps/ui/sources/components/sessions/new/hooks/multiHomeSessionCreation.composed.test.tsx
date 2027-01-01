@@ -4876,6 +4876,7 @@ describe('multi-Home Session creation composition', () => {
             seed: { prompt: 'Read my note', placement: { kind: 'exactTarget', serverId: homeAScopeId,
                 machineId: 'machine-b', directory: '/workspace/project' } },
             configurationDraft: { input: '', sessionName: 'Note helper', selectedMachineId: 'machine-b',
+                botTemplate: { source: { kind: 'artifact', serverId: homeAScopeId, artifactId: 'note-helper' }, version: '1.0.0' },
                 selectedPath: '/workspace/project', targetServerId: homeAScopeId, selectedProfileId: null,
                 selectedSecretId: null, agentType: 'codex', backendTarget: { kind: 'backend', backendId: 'codex' },
                 permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
@@ -4890,9 +4891,12 @@ describe('multi-Home Session creation composition', () => {
             await act(async () => {
                 recordMachineRequestFailed({ ...scope, machineId: 'machine-b' });
                 storage.getState().applyMachines(machineHttpSnapshots.get(new URL(homeA.serverUrl).origin)!
-                    .map(machine => ({ ...machine, active: false, activeAt: 1 })), true, { sourceServerId: homeAScopeId });
+                    .map(machine => ({ ...machine, active: false, activeAt: 1,
+                        metadata: { ...machine.metadata!, displayName: undefined, host: 'workshop' } })), true, { sourceServerId: homeAScopeId });
             });
             await vi.waitFor(() => expect(hook.getCurrent().botCreation?.start?.offline).toBe(true));
+            // A computer nobody renamed is still named where the template's missing software is said.
+            expect(hook.getCurrent().botCreation?.template?.computer.name).toBe('workshop');
             const model = hook.getCurrent();
             expect((model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer).connectionStatus).toBeUndefined();
         } finally { await hook.unmount(); }

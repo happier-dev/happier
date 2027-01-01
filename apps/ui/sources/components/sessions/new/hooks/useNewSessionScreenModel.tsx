@@ -5335,7 +5335,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         draftId, scope: draftScope, serverId: targetServerId, machineId: selectedMachineId,
         computer: {
             state: selectedMachineReachability === 'unknown' ? 'checking' : selectedMachineOnline ? 'ready' : 'offline',
-            ...(selectedMachine?.metadata?.displayName ? { name: selectedMachine.metadata.displayName } : {}),
+            ...(selectedMachine ? { name: selectedMachineSentenceName ?? getMachineSentenceName(selectedMachine) } : {}),
         },
     });
     const readBotFirstTurnPreparation = newSessionComposerDocument.attachments.length === 0
