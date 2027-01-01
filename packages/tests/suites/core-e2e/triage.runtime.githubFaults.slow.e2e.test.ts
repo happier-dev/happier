@@ -111,7 +111,7 @@ it('keeps GitHub get faults unresolved and scan faults explicitly unhealthy, the
       [{ status: 429 }, { class: 'rateLimit', code: GITHUB_RESPONSE_FAILURE_CODE.rateLimited }],
       [{ status: 503 }, { class: 'transient', code: GITHUB_RESPONSE_FAILURE_CODE.serverError }],
       [{ status: 418 }, { class: 'unknown', code: 'github_status_418' }],
-      [{ status: 404 }, { class: 'unknown', code: GITHUB_RESPONSE_FAILURE_CODE.notFound }],
+      [{ status: 404 }, { class: 'permission', code: GITHUB_RESPONSE_FAILURE_CODE.notFound }],
       [{ malformed: true }, { class: 'unknown', code: 'route-body-mismatch' }],
       [{ disconnect: true }, { class: 'transient', code: 'github_request_failed' }],
     ] as const) {
