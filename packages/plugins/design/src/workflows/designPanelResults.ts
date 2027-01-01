@@ -139,19 +139,19 @@ type NotePublicationFailure = Readonly<{ reason: ImprovementFailure; firstNote: 
 type ImprovementRound = Readonly<{ round: number }> & (
     | Readonly<{ status: 'running'; startedAt: string; reason?: ImprovementFailure }>
     | Readonly<{ status: 'failed'; reason: { code: string; message?: string }; reviewFailed?: true }>
-    | Readonly<{ status: 'saved'; revision: z.infer<typeof ArtifactRevisionV1Schema>; review?: z.infer<typeof designPanelImproveReviewProjection>; publicationFailure?: NotePublicationFailure; publishedNoteCount?: number }>
+    | Readonly<{ status: 'saved'; revision: z.infer<typeof ArtifactRevisionV1Schema>; review?: z.infer<typeof designPanelImproveReviewProjection>; publicationFailure?: NotePublicationFailure; publicationPause?: NotePublicationFailure; publishedNoteCount?: number }>
     | Readonly<{ status: 'rejected'; baseRevision: z.infer<typeof ArtifactRevisionV1Schema>; draft: z.infer<typeof DesignWorkV1Schema>;
         review: z.infer<typeof designPanelImproveReviewProjection> }>
 );
 
 type ImprovementInvocation = NonNullable<ReturnType<typeof WorkflowInvocationListResultV1Schema.parse>['invocationDetails']>[number];
-type ImprovementFact = Readonly<{ kind: 'runFailed'; reason: ImprovementFailure }> | (Readonly<{ round: number }> & (
+type ImprovementFact = Readonly<{ kind: 'runFailed'; reason: ImprovementFailure }> | Readonly<{ kind: 'runPaused'; reason: ImprovementFailure }> | (Readonly<{ round: number }> & (
     | Readonly<{ kind: 'started'; startedAt: string; reason?: ImprovementFailure }>
     | Readonly<{ kind: 'draft'; draft: z.infer<typeof DesignWorkV1Schema> }>
     /** `reviewFailed`: the round was drawn, and its Judge failed. */
     | Readonly<{ kind: 'failed'; reason: ImprovementFailure; reviewFailed?: true }>
     | Readonly<{ kind: 'publicationCompleted'; note: number }>
-    | (Readonly<{ kind: 'publicationFailed' }> & NotePublicationFailure)
+    | (Readonly<{ kind: 'publicationFailed' | 'publicationPaused' }> & NotePublicationFailure)
     | Readonly<{ kind: 'cancelled' }>
     | Readonly<{ kind: 'evaluated'; best: z.infer<typeof designPanelImproveEvaluationProjection.shape.best>; review: z.infer<typeof designPanelImproveReviewProjection> }>
 ));
@@ -163,8 +163,12 @@ export function readDesignImprovementFact(runId: string, { index, progress }: Im
     if (index.runId !== runId) return;
     const { blockId, scope: [iteration, publication] } = progress.invocationPath;
     const failure = index.lifecycle === 'failed' ? progress.reason : undefined;
+    const pause = index.lifecycle === 'needs_attention' || index.lifecycle === 'outcome_uncertain';
     if (iteration?.kind !== 'iteration' || iteration.blockId !== DESIGN_PANEL_IMPROVE_LOOP_ID) {
         if (failure && !iteration && blockId !== DESIGN_PANEL_IMPROVE_LOOP_ID) return { kind: 'runFailed', reason: failure };
+        if (pause && progress.reason && !iteration && blockId !== DESIGN_PANEL_IMPROVE_LOOP_ID) {
+            return { kind: 'runPaused', reason: progress.reason };
+        }
         return;
     }
     const round = iteration.index + 1;
@@ -176,7 +180,10 @@ export function readDesignImprovementFact(runId: string, { index, progress }: Im
             ...(blockId === DESIGN_PANEL_IMPROVE_JUDGE_ID ? { reviewFailed: true as const } : {}) };
     }
     if (blockId === DESIGN_PANEL_IMPROVE_LOOP_ID && index.lifecycle === 'cancelled') return { round, kind: 'cancelled' };
-    if (index.lifecycle === 'needs_attention' || index.lifecycle === 'outcome_uncertain') {
+    if (pause) {
+        if (progress.reason && blockId === designPanelPublishJudgeNoteBlockId && publication?.kind === 'iteration') {
+            return { round, kind: 'publicationPaused', reason: progress.reason, firstNote: publication.index };
+        }
         return { round, kind: 'started', startedAt: index.createdAt, reason: progress.reason };
     }
     if (blockId === DESIGN_PANEL_IMPROVE_DRAFT_ID
@@ -206,16 +213,22 @@ export function projectDesignImprovementFacts(revision: z.infer<typeof ArtifactR
     const drafts = new Map<number, z.infer<typeof DesignWorkV1Schema>>();
     const cancelled = new Set<number>();
     const evaluations: Extract<ImprovementFact, { kind: 'evaluated' }>[] = [];
+    const pausedPublications = new Map<number, NotePublicationFailure>();
     const failedPublications = new Map<number, NotePublicationFailure>();
     const publishedNoteCounts = new Map<number, number>();
     let lastStartedRound = 0;
     let bestRevision = revision;
     let saveRevision = revision;
     let failure: ImprovementFailure | undefined;
+    let pause: ImprovementFailure | undefined;
     for (const fact of facts) {
         if (!fact) continue;
         if (fact.kind === 'runFailed') {
             failure = fact.reason;
+            continue;
+        }
+        if (fact.kind === 'runPaused') {
+            pause = fact.reason;
             continue;
         }
         const { round } = fact;
@@ -240,6 +253,9 @@ export function projectDesignImprovementFacts(revision: z.infer<typeof ArtifactR
                 // Publication is sequential and stops on failure, so this is a confirmed prefix.
                 publishedNoteCounts.set(round, Math.max(publishedNoteCounts.get(round) ?? 0, fact.note + 1));
                 break;
+            case 'publicationPaused':
+                pausedPublications.set(round, fact);
+                break;
             case 'publicationFailed':
                 failedPublications.set(round, fact);
                 break;
@@ -256,12 +272,13 @@ export function projectDesignImprovementFacts(revision: z.infer<typeof ArtifactR
         saveRevision = best.saveRevision ?? bestRevision;
         const draft = drafts.get(round);
         const publicationFailure = failedPublications.get(round);
+        const publicationPause = cancelled.has(round) ? undefined : pausedPublications.get(round);
         if (review.better) rounds.set(round, { round, status: 'saved', revision: bestRevision, review,
             publishedNoteCount: publishedNoteCounts.get(round) ?? 0,
-            ...(publicationFailure ? { publicationFailure } : {}) });
+            ...(publicationFailure ? { publicationFailure } : {}), ...(publicationPause ? { publicationPause } : {}) });
         else if (draft) rounds.set(round, { round, status: 'rejected', baseRevision: bestRevision, draft, review });
     }
-    return { bestRevision, saveRevision, lastStartedRound, ...(failure ? { failure } : {}), rounds: [...rounds.values()].filter(row => row.status !== 'running' || !cancelled.has(row.round))
+    return { bestRevision, saveRevision, lastStartedRound, ...(failure ? { failure } : {}), ...(pause ? { pause } : {}), rounds: [...rounds.values()].filter(row => row.status !== 'running' || !cancelled.has(row.round))
         .sort((a, b) => a.round - b.round) };
 }
 

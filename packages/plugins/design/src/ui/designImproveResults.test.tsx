@@ -133,7 +133,9 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     interrupted?: boolean;
     pausedRound?: 'needs_attention' | 'outcome_uncertain';
     captureFailed?: boolean;
+    capturePaused?: boolean;
     noteFailure?: boolean;
+    notePaused?: boolean;
     /** The person stopped the Run. */
     cancelled?: boolean;
 }> = {}) {
@@ -142,7 +144,7 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     const { ref, revision } = pinned('destination');
     const improve = { ref, revision, frameId, rounds: 3 };
     const scene = home.rows.get(ref.artifactId)!;
-    const headlines = options.captureFailed ? [] : ['Team, the obvious choice', 'Team, plainly the better plan', 'Team, and why'].slice(0, options.laterBest ? 2 : options.rounds ?? 1);
+    const headlines = (options.captureFailed || options.capturePaused) ? [] : ['Team, the obvious choice', 'Team, plainly the better plan', 'Team, and why'].slice(0, options.laterBest ? 2 : options.rounds ?? 1);
     const later = { headerVersion: revision.headerVersion, bodyVersion: revision.bodyVersion + 2 };
     const asDrawn = withPhoto(scene);
     const media = decodeDesignPackageV1(encodeDesignPackageV1({ snapshot: JSON.stringify(asDrawn), assets: [photo], fontFaces: [] }));
@@ -171,8 +173,8 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     }) : [];
     const rows = WorkflowInvocationListResultV1Schema.parse({
         invocations: [], parentRevision: 1,
-        invocationDetails: options.captureFailed ? roundRows(1, [{ blockId: 'captureBase', result: undefined }]).map(row => ({
-            ...row, index: { ...row.index, lifecycle: 'failed' }, progress: { ...row.progress, invocationPath: { blockId: 'captureBase', scope: [] },
+        invocationDetails: (options.captureFailed || options.capturePaused) ? roundRows(1, [{ blockId: 'captureBase', result: undefined }]).map(row => ({
+            ...row, index: { ...row.index, lifecycle: options.capturePaused ? 'needs_attention' : 'failed' }, progress: { ...row.progress, invocationPath: { blockId: 'captureBase', scope: [] },
                 reason: { code: 'browser_media_unavailable', message: 'The starting picture could not be taken.' } },
         })) : options.laterBest ? [
             ...rejectedRound(1, headlines[0]!, asDrawn, revision, false, withPhoto(work(headlines[0]!, pinned('destination')))),
@@ -180,9 +182,9 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
                 decision: 'done', better: true, reason: 'The plan names read faster.', basis: 'rendered',
                 notes: options.noteFailure ? [{ text: 'Keep the pricing terms together.' }] : [],
                 best: { revision: later, scene: work(headlines[1]!, pinned('destination')) },
-            } }, ...(options.noteFailure ? [{ blockId: 'publishJudgeNote', result: undefined }] : [])]).map(row =>
+            } }, ...((options.noteFailure || options.notePaused) ? [{ blockId: 'publishJudgeNote', result: undefined }] : [])]).map(row =>
                 row.progress.invocationPath.blockId !== 'publishJudgeNote' ? row : {
-                    ...row, index: { ...row.index, lifecycle: 'failed' }, progress: { ...row.progress,
+                    ...row, index: { ...row.index, lifecycle: options.notePaused ? 'outcome_uncertain' : 'failed' }, progress: { ...row.progress,
                         invocationPath: { ...row.progress.invocationPath, scope: [...row.progress.invocationPath.scope,
                             { kind: 'iteration', blockId: 'publishRoundNotes', index: 0 }] },
                         reason: { code: 'design_content_unavailable', message: 'A review note could not be saved.' },
@@ -284,6 +286,14 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
             ];
             await act(async () => publishInvocations?.({ ...rows, invocationDetails: evaluated }));
         },
+        async resumePublication() {
+            const pending = rows.invocationDetails?.find(row => row.progress.invocationPath.blockId === 'publishJudgeNote');
+            if (!pending || !publishInvocations) throw new Error('Expected to be following publication');
+            await act(async () => publishInvocations?.({ ...rows, invocationDetails: [{
+                ...pending, index: { ...pending.index, lifecycle: 'completed', contentRevision: '2' },
+                progress: { ...pending.progress, reason: undefined },
+            }] }));
+        },
         modelReads: () => modelReads };
 }
 
@@ -382,6 +392,28 @@ it('keeps a saved round and shows the review notes that could not be published',
     await vi.waitFor(() => expect(element.textContent).toContain('Keep the pricing terms together.'));
     expect(element.textContent).toContain('A review note could not be saved.');
     expect(tabs()[2]!.getAttribute('aria-label')).toBe('Round 2');
+});
+
+it('explains why Keep improving paused before the first round without inventing a round', async () => {
+    const { element, tabs, starts } = await mountImprovement([], { interrupted: true, capturePaused: true });
+    expect(tabs()).toHaveLength(1);
+    expect(element.textContent).toContain('The starting picture could not be taken.');
+    expect(element.textContent).not.toContain('Keep improving stopped');
+    expect(element.querySelector('button.keep')).toBeNull();
+    expect(starts).toEqual([]);
+});
+
+it('shows why review publication paused, keeps the saved round, and clears the reason when publication resumes', async () => {
+    const { element, tabs, resumePublication, starts } = await mountImprovement([], { laterBest: true, interrupted: true, notePaused: true });
+    await act(async () => tabs()[2]!.click());
+    expect(tabs()[2]!.getAttribute('aria-label')).toBe('Round 2');
+    expect.soft(element.textContent).toContain('A review note could not be saved.');
+    expect.soft(element.textContent).not.toMatch(/Round 2 of 3 · Improving|Keep improving stopped/);
+    expect.soft(element.querySelector('button.keep')).toBeNull();
+    await resumePublication();
+    expect(element.textContent).not.toContain('A review note could not be saved.');
+    expect(tabs()[2]!.getAttribute('aria-label')).toBe('Round 2');
+    expect(starts).toEqual([]);
 });
 
 it('says why a round failed in the host’s words for its typed cause, never as a bare code', async () => {

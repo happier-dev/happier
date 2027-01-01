@@ -196,9 +196,10 @@ type PanelRow = Readonly<{
     variant: DesignPanelVariant;
     selection?: DesignPanelCandidateSelection;
     unavailableRevision?: ArtifactRevisionV1;
+    stopReason?: string;
 }>;
 
-type RevisionRefresh = { refresh?: Promise<DesignPanelCandidateSelection | undefined> };
+type RevisionRefresh = { refresh?: Promise<DesignPanelCandidateSelection | undefined>; reopening?: Promise<void> };
 
 function matchesDisplayedRevision(selection: DesignPanelCandidateSelection, next: DisplayedDesignRevision) {
     const prior = selection.refinement;
@@ -295,7 +296,7 @@ type VariantReviewTarget = Readonly<{
     review?: DesignPanelReview;
 } & ({ state: 'unread' | 'reading' | 'ready' } | { state: 'failed'; message: string })>;
 
-function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement, readFocusedReview, reviewTargetFor, reviewFailure, retry, reopen, regenerate, current, previousBoardItemId, mode, tooLarge, refreshSelected, readPinned, stop, observationFailure, improveSetup, listEngines }: {
+function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement, readFocusedReview, refreshFocusedReview, reviewTargetFor, reviewFailure, retry, reopen, regenerate, current, previousBoardItemId, mode, tooLarge, refreshSelected, readPinned, stop, observationFailure, improveSetup, listEngines }: {
     input: MountInput;
     signal: AbortSignal;
     visitorTest?: DesignPanelVisitorTest;
@@ -306,6 +307,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
     rows?: readonly PanelRow[];
     improvement?: ImprovementCard;
     readFocusedReview(index: number, expectedState?: 'unread' | 'failed' | 'ready'): void;
+    refreshFocusedReview(index: number | undefined): void;
     reviewTargetFor(row: Pick<PanelRow, 'index' | 'selection'>): VariantReviewTarget | undefined;
     /** Why the design review did not run, in the host's words. */
     reviewFailure?: string;
@@ -347,7 +349,6 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
         if (improvement) return improvement.select(Number(id));
         setChosen(true);
         setPanelFocus(id);
-        if (focus !== id) readFocusedReview(Number(id), 'ready');
     }
     const focusedRow = rows.find(row => row.variant.id === focus);
     const focusedReview = focusedRow?.variant.status === 'ready' ? reviewTargetFor(focusedRow) : undefined;
@@ -383,7 +384,8 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
     useEffect(() => { readFocusedComments(); }, [focusedRef?.artifactId]);
     const [mixOpen, setMixOpen] = useState(Boolean(inDetails));
     const [mixParts, setMixParts] = useState<readonly DesignMixPart[]>([]);
-    const latestSelection = useRef({ parts: mixParts });
+    type PartGesture = { added?: DesignMixPart; settled?: true };
+    const latestSelection = useRef({ parts: mixParts, gestures: [] as PartGesture[] });
     const draftWrites = useRef<{
         unsettled: boolean;
         pending?: ReturnType<DesignPanelMixDraft['update']>;
@@ -469,7 +471,8 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
         if (!candidate) return;
         setFailure(null);
         try {
-            const fresh = await (building ? refreshBuildSelection(candidate) : refreshSelected(candidate.index));
+            const requireReadable = !candidate.original || !sameDesignRevision(candidate.original, candidate.ref.revision);
+            const fresh = await (building ? refreshBuildSelection(candidate) : refreshSelected(candidate.index, { requireReadable }));
             if (!fresh) return;
             await action(fresh, results.candidates);
         } catch (error) {
@@ -578,7 +581,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
         refreshExplore();
         if (focus && (!improvement || find(focus))) void refreshSelected(Number(focus), { requireReadable: true }).catch(() => undefined);
         if (improvement) improvement.refreshReview();
-        else if (focusedRow) readFocusedReview(focusedRow.index, 'ready');
+        else refreshFocusedReview(focusedReview ? focusedRow?.index : undefined);
     }
     const refreshOnActivity = useEffectEvent(refreshVisible);
     const refreshExploreOnMount = useEffectEvent(refreshExplore);
@@ -709,7 +712,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
     function clearSelection(onSaved?: () => void, onRetry?: () => Promise<void>,
         baseParts = draftWrites.current.baseParts ?? latestSelection.current.parts) {
         // Retire pending gestures at the clear request, including when its write needs Retry.
-        latestSelection.current = { parts: latestSelection.current.parts };
+        latestSelection.current = { parts: latestSelection.current.parts, gestures: [] };
         return saveDraft({ selecting: false, parts: [] }, { baseParts, onRetry, onSaved() {
             setMixOpen(false);
             latestSelection.current.parts = [];
@@ -785,7 +788,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
         action: (candidate: DesignPanelCandidateSelection, part: DesignMixPart) => void | Promise<void>,
         selection?: typeof latestSelection.current) {
         if (!candidate) return;
-        void runControl(async () => {
+        return runControl(async () => {
             const fresh = await refreshSelected(candidate.index);
             if (selection && selection !== latestSelection.current) return;
             const frame = fresh?.opened.work.frames[part.frameId];
@@ -802,11 +805,25 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
     }
 
     function togglePart(part: DesignMixPart, openSelection = false) {
-        actOnPart(find(focus), part, (_candidate, pinned) => {
+        const candidate = find(focus);
+        if (!candidate) return;
+        const selection = latestSelection.current;
+        const { gestures } = selection;
+        const gesture: PartGesture = {};
+        gestures.push(gesture);
+        void actOnPart(candidate, part, (_candidate, pinned) => {
             setRefusal(undefined);
-            setParts(toggleDesignMixPart(latestSelection.current.parts, pinned));
+            // Show a ready pick immediately, with earlier gestures taking their place when ready.
+            const following = new Set(gestures.slice(gestures.indexOf(gesture) + 1).map(item => item.added));
+            const before = selection.parts.find(item => following.has(item));
+            const next = toggleDesignMixPart(selection.parts, pinned, before);
+            if (next.length > selection.parts.length) gesture.added = pinned;
+            setParts(next);
             if (openSelection) setMixOpen(true);
-        }, latestSelection.current);
+        }, selection)?.finally(() => {
+            gesture.settled = true;
+            while (gestures[0]?.settled) gestures.shift();
+        });
     }
 
     async function previewMix() {
@@ -1220,7 +1237,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 render();
             });
         }
-        function renderImprovement(improve: NonNullable<typeof improvement>, { bestRevision, lastStartedRound, rounds, failure }: NonNullable<typeof improveRounds>) {
+        function renderImprovement(improve: NonNullable<typeof improvement>, { bestRevision, lastStartedRound, rounds, failure, pause }: NonNullable<typeof improveRounds>) {
             for (const round of rounds) {
                 if ((round.status !== 'saved' && round.status !== 'rejected') || improvePreviewAttempts.has(round.round)) continue;
                 const basis = round.status === 'saved' ? round.revision : round.baseRevision;
@@ -1229,13 +1246,13 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             const asDrawn = improveCandidates.get(0)?.selection.opened;
             const name = asDrawn?.work.nodes[improve.frameId]?.title || asDrawn?.title || say('plugin.design.name', 'Design');
             const view: DesignImprovementView = { improve, bestRevision, lastStartedRound, rounds, published: improvePublished,
-                ended: improveTerminal?.ended, failure: failure ?? improveTerminal?.failure };
+                ended: improveTerminal?.ended, failure: failure ?? improveTerminal?.failure, pause };
             root.render(<PanelResults input={input} signal={lifetime.signal} visitorTest={visitorTest}
                 improvement={{ view, candidates: improveCandidates, focus: selectedRound, select: selectRound, name,
                     previewFailure: round => improvePreviewAttempts.get(round)?.failure, engines: { improve: engines[0], judge: accepted.judgeEngine, labels: improveEngineLabels },
                     settle: settleImproved, refreshReview: refreshImprovementReview }}
                 refreshSelected={refreshImproved} readPinned={readPinned} reopen={reopen}
-                readFocusedReview={readFocusedReview} reviewTargetFor={reviewTargetFor}
+                readFocusedReview={readFocusedReview} refreshFocusedReview={refreshFocusedReview} reviewTargetFor={reviewTargetFor}
                 current={current} mode={mode} observationFailure={observationFailure}
                 stop={pendingRun && run.availability.cancel ? stop : undefined}
                 listEngines={listEngines}
@@ -1253,7 +1270,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 ? say('plugins.design.ui.designsNotReviewed', 'Not reviewed: {designs}.', { designs: missed.join(', ') })
                 : reviewFailure?.text;
             root.render(<PanelResults input={input} signal={lifetime.signal} visitorTest={visitorTest} rows={[...rows.values()].sort((a, b) => a.index - b.index)}
-                readFocusedReview={readFocusedReview} reviewTargetFor={reviewTargetFor} reviewFailure={reviewNotice}
+                readFocusedReview={readFocusedReview} refreshFocusedReview={refreshFocusedReview} reviewTargetFor={reviewTargetFor} reviewFailure={reviewNotice}
                 current={current} mode={mode}
                 previousBoardItemId={typeof accepted.previousBoardItemId === 'string' ? accepted.previousBoardItemId : undefined}
                 tooLarge={tooLarge} refreshSelected={refreshSelected} readPinned={readPinned}
@@ -1281,25 +1298,27 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             const opened = await input.readCandidate(original, { ...options, latest: true });
             return { opened, preview: candidatePreview(opened) };
         }
-        async function open(outcome: PanelOutcome, displayed?: DisplayedDesignRevision) {
+        async function open(outcome: PanelOutcome, displayed?: DisplayedDesignRevision, retryRow?: PanelRow) {
+            const isCurrent = () => !lifetime.signal.aborted && outcomes.get(outcome.index) === outcome
+                && (!retryRow || rows.get(outcome.index) === retryRow);
             try {
                 const unavailable = rows.get(outcome.index)?.unavailableRevision;
                 const recover = displayed && unavailable && sameDesignRevision(displayed.revision, unavailable)
                     ? recoverCandidate : undefined;
                 const row = await openCandidate(outcome, session.serverId, lifetime.signal, readPreview,
                     displayed ? async () => displayed : readDisplayed, input.presentFailure, recover);
-                if (lifetime.signal.aborted || outcomes.get(outcome.index) !== outcome) return;
+                if (!isCurrent()) return;
                 const selection = row.selection;
                 if (displayed && selection && !sameDesignRevision(displayed.revision, selection.ref.revision)) {
                     const { ref } = selection;
                     if (selection.original) await input.displayedRound?.clear(ref, options);
                     else await input.displayedRound?.write(ref, ref.revision, options, null);
-                    if (lifetime.signal.aborted || outcomes.get(outcome.index) !== outcome) return;
+                    if (!isCurrent()) return;
                 }
                 rows.set(row.index, row);
                 render();
             } catch (error) {
-                if (!lifetime.signal.aborted) retainCard(errorMessage(error, say('plugins.design.ui.theSavedDesignCouldNot', 'The saved Design could not be opened.')));
+                if (isCurrent()) retainCard(errorMessage(error, say('plugins.design.ui.theSavedDesignCouldNot', 'The saved Design could not be opened.')));
             }
         }
         function reopen(index: number) {
@@ -1308,12 +1327,15 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 return;
             }
             const outcome = outcomes.get(index);
-            if (outcome?.status !== 'completed') return;
-            const candidate = outcome.results.variant.variant;
-            void readDisplayed(candidate).then(displayed => {
-                previews.delete(designPanelVariantRevisionKey({ ...candidate, revision: displayed.revision }));
-                return open(outcome, displayed);
-            }).catch(error => retainCard(errorMessage(error, say('plugins.design.ui.theSavedDesignCouldNot', 'The saved Design could not be opened.'))));
+            const row = rows.get(index);
+            if (outcome?.status !== 'completed' || !row || row.reopening) return;
+            row.reopening = readDisplayed(outcome.results.variant.variant).then(displayed => {
+                if (rows.get(index) === row && outcomes.get(index) === outcome) return open(outcome, displayed, row);
+            }).catch(error => {
+                if (rows.get(index) === row && outcomes.get(index) === outcome) {
+                    retainCard(errorMessage(error, say('plugins.design.ui.theSavedDesignCouldNot', 'The saved Design could not be opened.')));
+                }
+            }).finally(() => { delete row.reopening; });
         }
         async function observe(outcome: PanelOutcome) {
             const old = outcomes.get(outcome.index);
@@ -1366,7 +1388,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 const row = rows.get(index);
                 if (!words || lifetime.signal.aborted) return;
                 stopWords.set(reason.code, words);
-                if (outcomes.has(index) || row?.variant.status !== 'building' || row.variant.error !== plain) return;
+                if (outcomes.has(index) || row?.stopReason !== reason.code || row.variant.status !== 'building' || row.variant.error !== plain) return;
                 rows.set(index, { ...row, variant: { ...row.variant, error: words } });
                 render();
             });
@@ -1380,7 +1402,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             const openings: Promise<void>[] = [];
             let changed = false;
             // The latest step each variant reached: a card can open after its design was drawn.
-            const reached = new Map<number, Pick<PanelRow['variant'], 'status' | 'awaitingApproval' | 'error'>>();
+            const reached = new Map<number, Pick<PanelRow['variant'], 'status' | 'awaitingApproval' | 'error'> & Pick<PanelRow, 'stopReason'>>();
             for (const { index: record, progress } of page.data.invocationDetails ?? []) {
                 if (record.runId !== runId) continue;
                 const { blockId, scope: [iteration] } = progress.invocationPath;
@@ -1404,14 +1426,14 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                     openings.push(observe({ index, status: 'failed', reason: progress.reason?.message ?? progress.reason?.code ?? say('plugins.design.ui.theVariantCouldNotBe', 'The variant could not be drawn.') }));
                 } else if ((blockId === 'draft' || blockId === 'variant') && ['needs_attention', 'outcome_uncertain'].includes(record.lifecycle)) {
                     // The Run still waits for the person: the design has stopped, and goes on if they resume that step.
-                    reached.set(index, { status: 'building', error: readStop(index, progress.reason) });
+                    reached.set(index, { status: 'building', stopReason: progress.reason?.code, error: readStop(index, progress.reason) });
                 }
             }
-            for (const [index, { status, awaitingApproval, error }] of reached) {
+            for (const [index, { status, awaitingApproval, error, stopReason }] of reached) {
                 const row = rows.get(index);
                 if (outcomes.has(index) || !row || row.variant.status === status
-                    && row.variant.awaitingApproval === awaitingApproval && row.variant.error === error) continue;
-                rows.set(index, { ...row, variant: { ...row.variant, status, awaitingApproval, error } });
+                    && row.variant.awaitingApproval === awaitingApproval && row.variant.error === error && row.stopReason === stopReason) continue;
+                rows.set(index, { ...row, stopReason, variant: { ...row.variant, status, awaitingApproval, error } });
                 changed = true;
             }
             if (changed) render();
@@ -1556,6 +1578,14 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             const target = reviewTargets.get(row.index);
             return target && row.selection && designPanelVariantRevisionKey(target.variant) === designPanelVariantRevisionKey(row.selection.ref)
                 ? target : undefined;
+        }
+        function refreshFocusedReview(index: number | undefined) {
+            for (const [otherIndex, target] of reviewTargets) {
+                if (otherIndex !== index && (target.state === 'ready' || target.state === 'reading')) {
+                    reviewTargets.set(otherIndex, { ...target, state: 'unread' });
+                }
+            }
+            if (index !== undefined) readFocusedReview(index, 'ready');
         }
         function readFocusedReview(index: number, expectedState: 'unread' | 'failed' | 'ready' = 'unread') {
             const row = rows.get(index);

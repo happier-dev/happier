@@ -123,6 +123,7 @@ export type DesignImprovementView = Readonly<{
     /** The run's terminal state, once it has one. */
     ended?: 'completed' | 'cancelled' | 'failed';
     failure?: ReturnType<typeof projectDesignImprovementRounds>['failure'];
+    pause?: ReturnType<typeof projectDesignImprovementRounds>['pause'];
 }>;
 
 /** The key the widget's candidate reader files a saved revision of the improved Work under. */
@@ -142,8 +143,9 @@ export function designImprovementVariant(view: DesignImprovementView, round: Des
     const base = { id: String(round.round), index: round.round + 1, title: roundTitle(round.round), frameId: view.improve.frameId };
     // A saved round's notes are its published comments; a rejected round published nothing, so its notes are the review's own.
     const published = round.status === 'saved' ? view.published.get(designImprovedRevisionKey(view.improve, round.revision)) ?? [] : [];
-    const retainedNotes = round.status === 'saved' && (round.publicationFailure || view.ended === 'cancelled')
-        ? round.review?.notes.slice(round.publicationFailure?.firstNote ?? round.publishedNoteCount ?? 0)
+    const unpublished = round.status === 'saved' ? round.publicationFailure ?? round.publicationPause : undefined;
+    const retainedNotes = round.status === 'saved' && (unpublished || view.ended === 'cancelled')
+        ? round.review?.notes.slice(unpublished?.firstNote ?? round.publishedNoteCount ?? 0)
         : round.status === 'rejected' ? round.review.notes : undefined;
     const notes = [...published, ...(retainedNotes?.map((note, at) => ({ id: `retained-${at}`, ...note })) ?? [])];
     const review = showReview && 'review' in round && round.review ? {
@@ -187,6 +189,9 @@ export function designImprovementRounds(view: DesignImprovementView, name: strin
     const started = { text: say('plugins.design.ui.youStartedKeepImproving', 'You started Keep improving'), detail: `${name} · ${engines.judge ? say('plugins.design.ui.reviewedBy', '{plan}, reviewed by {judge}', { plan: upTo, judge: engines.judge }) : upTo}` };
     // A definite round failure ends the loop even while its Run waits for attention.
     if (!view.ended && !reason && !(failed && !running)) {
+        const pausedPublication = view.rounds.find(round => round.status === 'saved' && round.publicationPause);
+        const pause = view.pause ?? (pausedPublication?.status === 'saved' ? pausedPublication.publicationPause?.reason : undefined);
+        if (pause) return { name, started, onStop, paused: readableDesignMessage(pause.message) ?? words.get(pause.code) ?? '' };
         const round = view.lastStartedRound;
         return { name, started, onStop, ...(onStop && round > 0 && !running?.reason ? { running: {
             text: engines.improve ? say('plugins.design.ui.roundOfImprovingWith', 'Round {round} of {max} · Improving with {engine}…', { round, max, engine: engines.improve })
@@ -213,8 +218,8 @@ export function designImprovementRounds(view: DesignImprovementView, name: strin
 export function useDesignRoundFailureWords(view: DesignImprovementView | undefined, presentFailure: PresentDesignFailure | undefined,
     signal: AbortSignal) {
     const [words, setWords] = useState<ReadonlyMap<string, string>>(new Map());
-    const reasons = [view?.failure, ...(view?.rounds.map(round => round.status === 'failed' || round.status === 'running' ? round.reason
-        : round.status === 'saved' ? round.publicationFailure?.reason : undefined) ?? [])];
+    const reasons = [view?.failure, view?.pause, ...(view?.rounds.map(round => round.status === 'failed' || round.status === 'running' ? round.reason
+        : round.status === 'saved' ? (round.publicationFailure ?? round.publicationPause)?.reason : undefined) ?? [])];
     const unworded = [...new Set(reasons.flatMap(reason => reason && !readableDesignMessage(reason.message)
         && !words.has(reason.code) ? [reason.code] : []))].join('\n');
     useEffect(() => {

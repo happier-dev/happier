@@ -457,7 +457,9 @@ export async function mountDesignPage(context: RenderContext) {
     async function changedPanelChoice(ref: Pick<DesignPanelCandidateSelection['ref'], 'serverId' | 'artifactId'>, shown: ArtifactRevisionV1,
         { original, round }: Pick<DesignPanelCandidateSelection, 'original' | 'round'>, choice: 'stored' | 'displayed' = 'stored') {
         if (!original) return;
-        const { revision, refinement } = await displayed.read(ref, original, { ...options, round });
+        const { revision, refinement } = await displayed.read(ref, original, {
+            ...options, round, requireReadable: choice === 'displayed' && !sameDesignRevision(original, shown),
+        });
         if ((refinement || choice === 'displayed') && !sameDesignRevision(revision, shown)) return revision;
     }
 

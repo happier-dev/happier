@@ -95,6 +95,7 @@ export type DesignPanelRounds = Readonly<{
   name: string;
   /** While a round runs: what it is doing, and Stop. Nothing else edits the design meanwhile. */
   running?: Readonly<{ text: string; onStop: () => void }>;
+  paused?: string;
   /** Who started it and how, once, above the card. */
   started?: Readonly<{ text: string; detail: string }>;
   /** How it ended, once, under the card. */
@@ -980,12 +981,14 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           {button(say('plugins.design.ui.refineLatest', 'Refine latest'), 'primary', 'sparkle', stale.onRefineLatest)}
         </div>
       );
-    } else if (rounds?.running || rounds?.onStop) {
+    } else if (rounds?.running || rounds?.onStop || rounds?.paused !== undefined) {
+      const stop = rounds.running?.onStop ?? rounds.onStop;
       foot = (
         <div className="dpc-acts">
-          {rounds.running ? <span className="count run" role="status"><i className="dce-spin" />{rounds.running.text}</span> : null}
+          {rounds.running ? <span className="count run" role="status"><i className="dce-spin" />{rounds.running.text}</span>
+            : rounds.paused ? <span className="count" role="status">{rounds.paused}</span> : null}
           <span className="sp" />
-          {button(say('plugins.design.ui.stop', 'Stop'), 'secondary', 'stop', rounds.running?.onStop ?? rounds.onStop!)}
+          {stop ? button(say('plugins.design.ui.stop', 'Stop'), 'secondary', 'stop', stop) : null}
         </div>
       );
     } else if (drawing && !ready) {

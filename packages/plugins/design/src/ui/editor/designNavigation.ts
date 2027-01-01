@@ -227,12 +227,13 @@ export function designMixPart(
 export function toggleDesignMixPart(
   parts: readonly DesignMixPart[],
   part: DesignMixPart,
+  before?: DesignMixPart,
 ): readonly DesignMixPart[] {
   const key = designMixPartKey(part);
   const at = parts.findIndex(candidate => designMixPartKey(candidate) === key);
-  return at >= 0
-    ? [...parts.slice(0, at), ...parts.slice(at + 1)]
-    : [...parts, part];
+  if (at >= 0) return [...parts.slice(0, at), ...parts.slice(at + 1)];
+  const position = before ? parts.indexOf(before) : -1;
+  return position < 0 ? [...parts, part] : [...parts.slice(0, position), part, ...parts.slice(position)];
 }
 
 export function designMixCounts(
