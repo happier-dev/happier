@@ -735,11 +735,16 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
           home: home.split('\n').filter(line => line.includes(sessionId) && /pending|admission/i.test(line)).slice(-24),
         });
       };
-      const waitForAnswer = async (input: typeof next) => {
-        await waitFor(async () => (await providerInputs()).some(event => event.input === input.text)
-          && (await readSession()).latestTurnStatus === 'completed',
-        { timeoutMs: 45_000, context: `B answers ${input.text}` });
+      const waitForAnswer = async (input: typeof next, previousTurnId: Awaited<ReturnType<typeof readSession>>['latestTurnId']) => {
+        await waitFor(async () => {
+          const session = await readSession();
+          return Boolean(session.latestTurnId && session.latestTurnId !== previousTurnId
+            && session.latestTurnStatus === 'completed'
+            && (await providerInputs()).some(event => event.input === input.text)
+            && !(await pending()).some(row => row.localId === input.localId));
+        }, { timeoutMs: 45_000, context: `Home settles B's answer to ${input.text}` });
       };
+      let turnBeforeSend: Awaited<ReturnType<typeof readSession>>['latestTurnId'] = null;
       try {
         await send({ text });
         await waitFor(async () => (await providerInputs()).some(event => event.input === text)
@@ -769,6 +774,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
           await waitFor(async () => (await readSession()).latestTurnStatus === 'cancelled',
             { timeoutMs: 45_000, context: 'Home applies Stop before continuation admission' });
           if (sendsDuringAdmission) {
+            turnBeforeSend = (await readSession()).latestTurnId;
             await sendQueued(next);
             expect((await pending()).map(row => row.localId)).toEqual([next.localId]);
           }
@@ -780,7 +786,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
           { timeoutMs: 45_000, context: 'the pool moves to B after Stop' });
         if (sendsDuringAdmission) {
           expect(continuationPostStatus).toBe(200);
-          await waitForAnswer(next);
+          await waitForAnswer(next, turnBeforeSend);
           expect((await providerInputs()).filter(event => event.account === 'b').map(event => event.input)).toEqual([next.text]);
           const transcript = await fetchMessagesSince({ ...query, afterSeq: 0 });
           const sentRows = transcript.filter(row => row.localId === next.localId);
@@ -820,9 +826,10 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
           let afterNext: Awaited<ReturnType<typeof inspect>>;
           try {
             // The App queues the message and uses the same request ID to resume after a person's Stop.
+            const previousTurnId = (await readSession()).latestTurnId;
             await send({ ...next, requestedAction: { v: 1, kind: 'enqueue' } });
             expect(await resume(next.localId)).toMatchObject({ ok: true });
-            await waitForAnswer(next);
+            await waitForAnswer(next, previousTurnId);
           } catch (error) {
             await reportPendingFailure();
             throw error;
@@ -841,9 +848,10 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
           await waitFor(async () => (await readSession()).active === true && !!(await hostedPid(sessionId)),
             { timeoutMs: 45_000, context: 'the same Session reopens' });
           const afterOpening = await inspect('after reopening without input');
+          const turnBeforeReopenedSend = (await readSession()).latestTurnId;
           await send(afterReopen);
           try {
-            await waitForAnswer(afterReopen);
+            await waitForAnswer(afterReopen, turnBeforeReopenedSend);
           } catch (error) {
             await reportPendingFailure();
             throw error;

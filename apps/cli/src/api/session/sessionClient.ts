@@ -6400,7 +6400,9 @@ export class ApiSessionClient extends EventEmitter {
         if (!result.delivered) throw new Error('Request settlement is durably admitted and awaiting acknowledged delivery');
     }
 
-    async settleExplicitStopTurn(activeTurnId: string | null, observedAt: number): Promise<void> {
+    async settleExplicitStopTurn(
+        activeTurnId: string | null, observedAt: number, options?: Readonly<{ awaitDelivery: true }>,
+    ): Promise<void> {
         // The Agent may already have retired the failed turn locally. Home can
         // still settle that exact refusal, even if it won the race to publish.
         let turnId = activeTurnId;
@@ -6417,7 +6419,7 @@ export class ApiSessionClient extends EventEmitter {
         await this.enqueueSessionTurnMutation({
             v: 1, sessionId: this.sessionId, mutationId: randomUUID(), observedAt,
             action: 'cancel', turnId, reason: 'explicit_stop',
-        });
+        }, options);
     }
 
     private enqueueWaitingTurnSettlement(mutation: RuntimeSessionTurnMutationV1): Promise<void> {
@@ -6428,7 +6430,9 @@ export class ApiSessionClient extends EventEmitter {
         return update;
     }
 
-    enqueueSessionTurnMutation(mutation: RuntimeSessionTurnMutationV1): Promise<void> {
+    enqueueSessionTurnMutation(
+        mutation: RuntimeSessionTurnMutationV1, options?: Readonly<{ awaitDelivery: true }>,
+    ): Promise<void> {
         if (mutation.action === 'cancel' && mutation.reason === 'question_withdrawn') {
             return this.enqueueWaitingTurnSettlement(mutation);
         }
@@ -6454,7 +6458,7 @@ export class ApiSessionClient extends EventEmitter {
                 });
                 void publication.catch(reject);
             })
-            : this.durableMutationOutbox.enqueueSessionTurnMutation(mutation);
+            : this.durableMutationOutbox.enqueueSessionTurnMutation(mutation, options);
         const update = observed.isTerminal
             ? persistedUpdate.then(async () => {
                 await this.durableMutationOutbox.flush('flush');

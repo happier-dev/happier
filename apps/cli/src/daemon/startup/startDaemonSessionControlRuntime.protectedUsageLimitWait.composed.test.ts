@@ -700,6 +700,30 @@ it("ends a protected Session's wait with its own Account when it is stopped on a
   expect(reads.includes(`Bearer ${custodianToken}`)).toBe(false);
 }, 30_000);
 
+it("clears the protected wait only after foreground Stop settles, even without a scheduler attempt", async () => {
+  const home = await createProtectedRecoveryHome();
+  const { h, row, reads, token, readRecovery, readWait, seedLinkedWaitOnPredecessor } = home;
+  const now = Date.now();
+  seedLinkedWaitOnPredecessor({ v: 1, status: 'waiting', resumePromptMode: 'standard', issueFingerprint: 'usage-limit:stop',
+    armedAtMs: now, resetAtMs: now + 60_000, nextCheckAtMs: now + 60_000, attemptCount: 0, maxAttempts: 0,
+    lastProbeError: null, selectedAuth: { kind: 'native' } });
+  row.machineId = 'machine';
+  row.active = true;
+  expect(readWait()).toMatchObject({ status: 'armed', dueAtMs: now + 60_000 });
+  const notify = (boundary.control as Parameters<typeof startDaemonControlServer>[0]).handleConnectedServiceTurnLifecycle!;
+  await expect(notify({ sessionId: h.sessionId, event: 'foreground_stop_requested' }))
+    .resolves.toMatchObject({ status: 'foreground_stop_recorded' });
+  expect(readWait()).toMatchObject({ status: 'armed', dueAtMs: now + 60_000 });
+  await notify({ sessionId: h.sessionId, event: 'foreground_stop_settled', stopRequestedAtMs: now - 1 });
+  expect(readWait()).toMatchObject({ status: 'armed', dueAtMs: now + 60_000 });
+  await expect(notify({ sessionId: h.sessionId, event: 'foreground_stop_settled', stopRequestedAtMs: now }))
+    .resolves.toMatchObject({ status: 'foreground_stop_recorded' });
+  await expect.poll(readWait, { timeout: 5_000 }).toMatchObject({ status: 'cleared', dueAtMs: null });
+  expect(readRecovery()).toMatchObject({ status: 'cancelled', nextCheckAtMs: null });
+  expect(reads).toContain(`Bearer ${token}`);
+  expect(reads).not.toContain(`Bearer ${custodianToken}`);
+}, 30_000);
+
 it('keeps a wait when the computer itself stops the Session', async () => {
   const home = await createProtectedRecoveryHome();
   const { h, writes, readRecovery, readWait, seedLinkedWaitOnPredecessor, row } = home;

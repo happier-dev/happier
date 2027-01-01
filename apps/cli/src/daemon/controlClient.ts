@@ -558,6 +558,7 @@ export async function notifyDaemonConnectedServiceTurnLifecycle(
     sessionId: body.sessionId,
     ...(body.turnId ? { turnId: body.turnId } : {}),
     event: body.event,
+    ...(body.stopRequestedAtMs !== undefined ? { stopRequestedAtMs: body.stopRequestedAtMs } : {}),
     ...(body.terminalStatus ? { terminalStatus: body.terminalStatus } : {}),
     ...(body.providerAnswered ? { providerAnswered: true } : {}),
     ...(body.nativeSignInRefused ? { nativeSignInRefused: true } : {}),

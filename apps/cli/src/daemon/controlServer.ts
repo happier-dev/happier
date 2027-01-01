@@ -3177,6 +3177,7 @@ export function createDaemonControlApp({
       sessionId: request.body.sessionId,
       ...(request.body.turnId ? { turnId: request.body.turnId } : {}),
       event: request.body.event,
+      ...(request.body.stopRequestedAtMs !== undefined ? { stopRequestedAtMs: request.body.stopRequestedAtMs } : {}),
       ...(request.body.terminalStatus ? { terminalStatus: request.body.terminalStatus } : {}),
       ...(request.body.providerAnswered ? { providerAnswered: true } : {}),
       ...(request.body.nativeSignInRefused ? { nativeSignInRefused: true } : {}),

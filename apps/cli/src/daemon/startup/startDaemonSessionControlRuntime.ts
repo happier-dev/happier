@@ -243,6 +243,7 @@ import { hasInstalledRuntimeAccountCustody, projectRpcRequesterWorkAttribution, 
 import { canTargetConnectedServiceQuotaResetV1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import { projectRequesterHomeReadFailure, captureRequesterCurrentnessRefusal, recordRequesterCurrentnessRefusal, readRequesterHomeActionFailure, readRequesterHomeWithinActionLifetime, readRequesterSessionCustodyRefusalCode,
   type RequesterSessionCustodyRefusalCode } from '@/daemon/sessionEncryption/requesterCurrentness';
+import { FOREGROUND_STOP_REQUESTED_RECOVERY_REASON } from '@/daemon/connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { buildRuntimeAuthUsageLimitRecoveryProjection } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
 import { checkRuntimeAuthUsageLimitRecovery } from '@/daemon/connectedServices/runtimeAuth/checkRuntimeAuthUsageLimitRecovery';
 import { continueSingleAccountUsageLimitReset } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
@@ -8983,6 +8984,32 @@ export async function startDaemonSessionControlRuntime(
   };
   const protectedOwnerPublications = new WeakMap<TrackedSession,
     Promise<Awaited<ReturnType<typeof persistProtectedRunnerOwnerMetadata>> | PluginError>>();
+  const clearStoredUsageLimitWaitAfterStop = async (
+    sessionId: string,
+    options?: StopSessionOptions,
+    stopCredentials = params.credentials,
+    stopRequestedAtMs?: number,
+  ): Promise<void> => {
+    // Only the Session's own Account can open its wait, whoever's computer runs it.
+    await withSessionAccountContext(sessionId, async (accountContext) => {
+      if (options?.deletedFromBoundHome && !accountContext) return;
+      const stage = (accountContext?.daemonSessionMutationCustody ?? params.daemonSessionMutationCustody).stage;
+      if (!stage) return;
+      await withSessionAccountHome(accountContext, () => cancelStoredSessionUsageLimitWait({
+        credentials: accountContext?.bootstrap.credentials ?? stopCredentials,
+        sessionId,
+        mutationCustody: { stage },
+        ...(stopRequestedAtMs !== undefined
+          ? { shouldCancel: async ({ recovery }) => recovery.armedAtMs <= stopRequestedAtMs } : {}),
+        ...(!accountContext && options?.metadataContext?.resolveAuthorizationHeaders
+          ? { resolveAuthorizationHeaders: options.metadataContext.resolveAuthorizationHeaders } : {}),
+      }));
+    }).catch(error => {
+      logger.warn('[DAEMON RUN] Failed to publish explicit Stop recovery cancellation', {
+        sessionId, error: serializeAxiosErrorForLog(error),
+      });
+    });
+  };
   const stopSession = async (
     sessionId: string,
     options?: StopSessionOptions,
@@ -9045,27 +9072,7 @@ export async function startDaemonSessionControlRuntime(
             );
           });
           temporaryThrottleResumeSnapshotsBySessionId.delete(sessionId);
-          // Only the Session's own Account can open its wait, whoever's computer runs it.
-          if (!holdJournaledLocally) await withSessionAccountContext(sessionId, async (accountContext) => {
-            if (options?.deletedFromBoundHome && !accountContext) return;
-            const stage = (accountContext?.daemonSessionMutationCustody ?? params.daemonSessionMutationCustody).stage;
-            if (!stage) return;
-            await withSessionAccountHome(accountContext, () => cancelStoredSessionUsageLimitWait({
-              credentials: accountContext?.bootstrap.credentials ?? stopCredentials,
-              sessionId,
-              mutationCustody: { stage },
-              ...(!accountContext && options?.metadataContext?.resolveAuthorizationHeaders
-                ? { resolveAuthorizationHeaders: options.metadataContext.resolveAuthorizationHeaders } : {}),
-            }));
-          }).catch((error) => {
-            logger.warn(
-              '[DAEMON RUN] Failed to publish explicit Stop recovery cancellation',
-              {
-                sessionId,
-                error: serializeAxiosErrorForLog(error),
-              },
-            );
-          });
+          if (!holdJournaledLocally) await clearStoredUsageLimitWaitAfterStop(sessionId, options, stopCredentials);
         }
         physicallyRetiredTerminalAttachmentIdBySessionId.delete(sessionId);
         logger.infoFile('[DAEMON STOP] Recovery cancellation completed', {
@@ -10286,7 +10293,9 @@ export async function startDaemonSessionControlRuntime(
       // The scoped runner presents its own account wait over failure intake.
       return;
     }
-    const usageLimitRecovery = buildRuntimeAuthUsageLimitRecoveryProjection(delivery.recoveryIntent);
+    // Explicit Stop releases the stored wait after Home settles the stopped turn.
+    const usageLimitRecovery = delivery.recoveryIntent.terminalReason === FOREGROUND_STOP_REQUESTED_RECOVERY_REASON
+      ? null : buildRuntimeAuthUsageLimitRecoveryProjection(delivery.recoveryIntent);
     await stageRuntimeAuthRecoveryPresentation({
       sessionId: delivery.sessionId,
       eventId: buildRuntimeAuthRecoveryAttemptTransitionLocalId(delivery),
@@ -19399,11 +19408,15 @@ export async function startDaemonSessionControlRuntime(
         if (input.event === 'foreground_stop_requested') {
           connectedServiceTurnDeferralQueue.recordForegroundStop(input.sessionId);
           const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), input.sessionId);
-          if (tracked) {
-            await runtimeAuthRecoveryScheduler.cancel({
-              sessionId: input.sessionId, reason: 'session_stopped', usageLimitOnly: true,
-            });
-          }
+          const cancelled = tracked && await runtimeAuthRecoveryScheduler.cancel({
+            sessionId: input.sessionId, reason: 'session_stopped', usageLimitOnly: true,
+          });
+          return { status: 'foreground_stop_recorded', ...(cancelled ? { settleUsageLimitWait: true } : {}) };
+        }
+        if (input.event === 'foreground_stop_settled') {
+          if (input.stopRequestedAtMs === undefined) throw new Error('Foreground Stop requires its request time');
+          // A wait at Home can outlive its local scheduler attempt.
+          await clearStoredUsageLimitWaitAfterStop(input.sessionId, undefined, params.credentials, input.stopRequestedAtMs);
           return { status: 'foreground_stop_recorded' };
         }
         if (input.event === 'admit_recovery_continuation') {

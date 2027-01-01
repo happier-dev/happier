@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest';
+import { createCliActionExecutorFromCredentials } from '../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
+import { SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionConnectedServiceAuthSwitchOptionsResultSchema, SessionConnectedServiceAuthSwitchRpcParamsSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { SESSION_USAGE_LIMIT_WAITS_PATH_V1, SessionUsageLimitWaitPageV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -49,6 +51,7 @@ type NativeTurnError = Readonly<{ message: string; codexErrorInfo: string | null
 type Attempt = Readonly<{ profileId: string; prompt: string }>;
 const attempts: Attempt[] = [];
 const refusals = new Map<string, () => NativeTurnError>();
+let stopPoolReset: number | undefined;
 
 let vendor: Awaited<ReturnType<typeof startFakeTokenServer>>;
 let fixture: Awaited<ReturnType<typeof startConnectedServicesCodexDaemon>>;
@@ -60,8 +63,14 @@ const features = {
 beforeAll(async () => {
   vendor = await startFakeTokenServer({
     respond: ({ path, body }) => {
-      // Usage reads never provide a snapshot. Inference still knows what
-      // each sign-in can serve at the moment it receives the message.
+      // Only the Stop scenario supplies a quota snapshot. Other scenarios
+      // exercise recovery using inference refusals alone.
+      if (path.endsWith('/wham/usage') && stopPoolReset !== undefined) {
+        return { status: 200, body: { plan_type: 'plus', rate_limit: {
+          allowed: false, limit_reached: true,
+          primary_window: { used_percent: 100, limit_window_seconds: 18_000, reset_at: stopPoolReset / 1000 },
+        } } };
+      }
       if (path !== '/turn') return { status: 503, body: {} };
       const { accessToken, prompt } = JSON.parse(body) as { accessToken: string | null; prompt: string };
       if (!accessToken?.startsWith('access-')) return { status: 401, body: {} };
@@ -96,9 +105,10 @@ afterAll(async () => {
   }
 });
 
-async function startPool(groupId: string) {
+async function startPool(groupId: string, oneAccount = false) {
   const members = [`${groupId}-work`, `${groupId}-backup`, `${groupId}-last`] as const;
-  for (const profileId of members) {
+  const enrolledMembers = oneAccount ? [members[0]] : members;
+  for (const profileId of enrolledMembers) {
     await createConnectedServiceProfile({ fixture, serviceId, profileId, providerEmail: `${profileId}@example.test` });
   }
   const pool = {
@@ -110,7 +120,7 @@ async function startPool(groupId: string) {
   await createQualifiedConnectedAccountGroup({
     ...pool,
     activeConnectedAccountId: members[0],
-    memberConnectedAccountIds: members,
+    memberConnectedAccountIds: enrolledMembers,
     preTurnProbeMode: 'never',
   });
   const sessionId = await spawnConnectedCodexGroupSession({
@@ -141,15 +151,15 @@ async function startPool(groupId: string) {
     const expected = JSON.stringify(`reply:${attempt.prompt}:done`);
     return (await readTranscript()).some(line => line.includes(expected));
   };
-  const readIntents = () => Promise.all(members.map(profileId =>
+  const readIntents = () => Promise.all(enrolledMembers.map(profileId =>
     readRuntimeAuthRecoveryIntent({ fixture, sessionId, serviceId, profileId, groupId })));
   const tell = async (text: string) => {
     const start = attempts.length;
     await sendUserMessage({ fixture, sessionId, text });
-    return () => attempts.slice(start).filter(attempt => members.some(id => id === attempt.profileId));
+    return () => attempts.slice(start).filter(attempt => enrolledMembers.some(id => id === attempt.profileId));
   };
   return {
-    members, tell, readSession, readIntents, hasCompletedReply,
+    sessionId, members, tell, readSession, readIntents, hasCompletedReply,
     readActive: async () => (await fetchQualifiedConnectedAccountGroup(pool)).activeConnectedAccountId,
   };
 }
@@ -180,6 +190,61 @@ it.each(usageLimitSentences)('continues a refused Codex %s turn on a free sign-i
     ), { timeoutMs: 120_000, context: 'all three sign-ins refuse once and the original message waits' });
     expect(exhausted().map(attempt => attempt.profileId).toSorted()).toEqual([...pool.members].toSorted());
   }
+});
+
+it('clears the exhausted Codex pool wait on terminal Stop before another Send', async () => {
+  await (manualWaitSettings ??= upsertEncryptedAccountSettingsV2({
+    baseUrl: fixture.serverBaseUrl, token: fixture.auth.token, secret: fixture.accountSecret,
+    settings: { usageLimitRecoverySettingsV1: { v: 1, mode: 'auto_wait' } },
+  }));
+  const pool = await startPool('stop-pool', true);
+  const [work] = pool.members;
+  const reset = Math.floor(Date.now() / 1000) * 1000 + 15 * 60_000;
+  stopPoolReset = reset;
+  onTestFinished(() => {
+    stopPoolReset = undefined;
+    refusals.delete(work);
+  });
+  refusals.set(work, () => ({ ...accountLimit('You’ve hit your usage limit.'), resetsAtMs: reset }));
+  const interrupted = await pool.tell('Try these exhausted Codex sign-ins.');
+  const { sessionId } = pool;
+  const home = { baseUrl: fixture.serverBaseUrl, token: fixture.auth.token, sessionId };
+  const readWait = async () => {
+    const response = await fetchJson(`${home.baseUrl}${SESSION_USAGE_LIMIT_WAITS_PATH_V1}?sessionId=${encodeURIComponent(sessionId)}`, {
+      headers: { authorization: `Bearer ${home.token}` },
+    });
+    expect(response.status).toBe(200);
+    return SessionUsageLimitWaitPageV1Schema.parse(response.data).waits[0];
+  };
+  await waitForApi(async () => (await readWait())?.status === 'armed'
+    && (await pool.readIntents()).some(intent => intent?.status === 'waiting'),
+  { timeoutMs: 65_000, context: 'the Codex pool writes its wait at Home' }).catch(async cause => {
+    const session = await pool.readSession();
+    throw new Error(JSON.stringify({ wait: await readWait(), intents: await pool.readIntents(),
+      turn: session.latestTurnStatus, issue: session.lastRuntimeIssue, requests: interrupted() }), { cause });
+  });
+  expect(await readWait()).toMatchObject({ status: 'armed', dueAtMs: expect.any(Number) });
+  const queued = 'Keep this Codex message until the next Send.';
+  const queuedId = randomUUID();
+  await sendUserMessage({
+    fixture, sessionId, localId: queuedId, text: queued,
+    requestedAction: { v: 1, kind: 'enqueue' },
+  });
+  const credentials = { token: fixture.terminalToken, encryption: { type: 'legacy' as const, secret: fixture.accountSecret } };
+  const cli = createCliActionExecutorFromCredentials({
+    credentials, readCredentials: async () => credentials, serverApiUrl: home.baseUrl,
+    serverId: fixture.serverId, serverIdentityId: fixture.serverId,
+  });
+  expect(await cli.execute(SESSION_TURN_CANCEL_ACTION_ID_V1, { sessionId }, {
+    surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+    serverId: fixture.serverId, actionRequestId: randomUUID(),
+  })).toMatchObject({ ok: true });
+  await expect.poll(readWait, { timeout: 5_000 }).toMatchObject({ status: 'cleared', dueAtMs: null });
+  expect(await pool.readSession()).toMatchObject({ latestTurnStatus: 'cancelled' });
+  expect((await listPendingQueueV2(home)).data.pending).toEqual(expect.arrayContaining([
+    expect.objectContaining({ localId: queuedId, status: 'queued' }),
+  ]));
+  expect(interrupted().some(attempt => attempt.prompt.endsWith(queued))).toBe(false);
 });
 
 it('keeps a model-specific usage limit on the current sign-in', async () => {

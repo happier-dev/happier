@@ -1156,6 +1156,8 @@ function readTerminalSignInRefusal(intents: ReadonlyArray<RuntimeAuthRecoveryInt
   return { ...newest, attemptId: newest.attemptId };
 }
 
+export const FOREGROUND_STOP_REQUESTED_RECOVERY_REASON = 'foreground_stop_requested';
+
 export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedulerLike {
   readonly #nowMs: () => number;
   readonly #baseBackoffMs: number;
@@ -1260,7 +1262,8 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
         lastError: next.lastError,
       }),
       markCancelled: (intent) => ({
-        ...settleVisibleTransition(intent, intent.lastSettledTransition === 'recovered' ? 'recovered' : 'terminal', intent.terminalReason
+        ...settleVisibleTransition(intent, intent.lastSettledTransition === 'recovered' ? 'recovered' : 'terminal',
+          (intent.terminalReason === FOREGROUND_STOP_REQUESTED_RECOVERY_REASON ? 'session_stopped' : intent.terminalReason)
           ?? `${readRecoveryCause(intent.classification.kind) ?? 'runtime_auth_recovery'}_cancelled`),
         status: intent.lastSettledTransition === 'recovered' ? 'recovered' : 'cancelled',
         nextRetryAtMs: null,
@@ -2375,10 +2378,12 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
   }>): Promise<RuntimeAuthRecoveryIntent | null> {
     const pendingUsageLimit = (intent: RuntimeAuthRecoveryIntent) =>
       intent.classification.kind === 'usage_limit' && isPendingRuntimeAuthRecoveryStatus(intent.status);
+    const terminalReason = input.usageLimitOnly && input.reason === 'session_stopped'
+      ? FOREGROUND_STOP_REQUESTED_RECOVERY_REASON : input.reason;
     const cancelKey = (sessionId: string, matches?: (intent: RuntimeAuthRecoveryIntent) => boolean) => this.#scheduler.cancel({
       sessionId,
       matches,
-      selectIntent: current => current && input.reason ? { ...current, terminalReason: input.reason } : current,
+      selectIntent: current => current && terminalReason ? { ...current, terminalReason } : current,
     });
     let firstCancelled: RuntimeAuthRecoveryIntent | null = null;
     const intents = input.usageLimitOnly

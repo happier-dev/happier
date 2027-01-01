@@ -13,7 +13,7 @@ import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pe
 import { attributeConnectedAccountSignInFailure, withConnectedAccountSignInFailure } from '@/daemon/connectedServices/runtimeAuth/attributeConnectedAccountSignInFailure';
 import { isSessionRuntimeIssueSignInFailure, readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { buildRuntimeAuthRecoveryAttemptTransitionLocalId, buildRuntimeAuthSignInReportId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
-import { buildUndatedUsageLimitIssueFingerprint, buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { buildUndatedUsageLimitIssueFingerprint, buildUsageLimitIssueFingerprint, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { projectActionFailureCauseV1, readActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isForegroundTurnRuntimeTranscriptEvent, isSessionScopedRuntimeTranscriptEvent } from '@happier-dev/agent-session-host/runtimeTranscriptScope';
@@ -1900,7 +1900,11 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     if (stoppedTurnId) requestedStop = { turnId: stoppedTurnId, byPerson: stoppedByPerson || wasTurnStoppedByPerson(stoppedTurnId) };
     params.permissionModeState.messageQueue.discardMatching((prompt, mode) =>
       mode.providerPromptAlreadyResolved === true && prompt.localId?.startsWith(planContinuationInputIdPrefix) === true);
-    const stopNote = stoppedByPerson && params.opts.startedBy === 'daemon' ? (async () => {
+    const stopsUsageLimitWait = replacementInputIds === undefined && Boolean(
+      readSessionUsageLimitWaitFromMetadata(params.session.getMetadataSnapshot()),
+    );
+    const notifiesDaemon = params.opts.startedBy === 'daemon' && (stoppedByPerson || stopsUsageLimitWait);
+    const stopNote = notifiesDaemon ? (async () => {
       try {
         const result = await notifyDaemonConnectedServiceTurnLifecycleFn({
           sessionId: params.session.sessionId,
@@ -1908,9 +1912,12 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         });
         if (!('status' in result) || result.status !== 'foreground_stop_recorded') {
           logger.warn('[connected-services] Daemon could not record the foreground Stop');
+          return false;
         }
+        return result.settleUsageLimitWait === true;
       } catch {
         logger.warn('[connected-services] Daemon could not record the foreground Stop');
+        return false;
       }
     })() : undefined;
     const [cancellation] = await Promise.allSettled([
@@ -1918,8 +1925,24 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         .then(async outcome => {
           if (outcome === 'runtime_reports_outcome') return;
           if (stoppedByPerson) await settleExplicitlyStoppedTurn(false, stoppedTurnId);
-          void params.session.settleExplicitStopTurn(stoppedTurnId, stoppedAt)
-            .catch(() => logger.warn('[session] Could not publish the stopped turn'));
+          // Home must settle the refused turn and its pending queue before we release the wait.
+          // Keep its outbox independent of the Stop acknowledgement.
+          void (async () => {
+            const settleUsageLimitWait = stopNote && ((await stopNote) || stopsUsageLimitWait);
+            if (!settleUsageLimitWait) {
+              await params.session.settleExplicitStopTurn(stoppedTurnId, stoppedAt);
+              return;
+            }
+            await params.session.settleExplicitStopTurn(stoppedTurnId, stoppedAt, { awaitDelivery: true });
+            const result = await notifyDaemonConnectedServiceTurnLifecycleFn({
+              sessionId: params.session.sessionId,
+              event: 'foreground_stop_settled',
+              stopRequestedAtMs: stoppedAt,
+            });
+            if (!('status' in result) || result.status !== 'foreground_stop_recorded') {
+              logger.warn('[connected-services] Daemon could not clear the settled foreground Stop wait');
+            }
+          })().catch(() => logger.warn('[session] Could not finish foreground Stop publication'));
         }),
       stopNote,
     ]);

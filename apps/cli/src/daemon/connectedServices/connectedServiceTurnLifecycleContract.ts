@@ -16,8 +16,10 @@ export const ConnectedServiceTurnLifecycleRequestBodySchema =
       'assistant_message_end',
       'turn_cancelled',
       'foreground_stop_requested',
+      'foreground_stop_settled',
       'admit_recovery_continuation',
     ]),
+    stopRequestedAtMs: z.optional(z.int().check(z.nonnegative())),
     terminalStatus: z.optional(z.enum(['completed', 'failed'])),
     providerAnswered: z.optional(z.boolean()),
     nativeSignInRefused: z.optional(z.literal(true)),
@@ -39,6 +41,7 @@ export const ConnectedServiceTurnLifecycleResultSchema =
     }),
     z.object({
       status: z.literal('foreground_stop_recorded'),
+      settleUsageLimitWait: z.optional(z.literal(true)),
     }),
     z.strictObject({
       status: z.literal('recovery_continuation'),
