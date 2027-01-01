@@ -11389,7 +11389,6 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (actionId === 'approval.request.decide') {
         // The canonical Action input schema admitted this value before dispatch.
         const triggerConsent = data.triggerConsent as z.infer<typeof ApprovalRequestDecideInputSchema>['triggerConsent'];
-        const cancelIfOpen = data.cancelIfOpen === true;
         const bySettings = data.bySettings === true;
         // Only the person's own App answers from their settings, and only as they are.
         if (bySettings && (resolveHostStampedAuthority(ctx) !== 'present_user' || ctx.externalActionCredential
@@ -11462,7 +11461,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
             }
             const forwarded = await deps.approvalRequestApprovedReplay({ artifactId, request: preview,
-              decision, ...(cancelIfOpen ? { cancelIfOpen: true } : {}),
+              decision,
               ...(data.narrowedInput === undefined ? {} : { narrowedInput: projectNativeJsonValueForTransport(data.narrowedInput) }),
               ...(triggerConsent ? { triggerConsent: triggerConsent } : {}), context: ctx, ...(ctx.actionRequestId ? { requestId: ctx.actionRequestId } : {}),
               ...(ctx.signal ? { signal: ctx.signal } : {}) });
@@ -11494,7 +11493,6 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           const replay = await targetActionApprovalReplay({
             artifactId,
             decision,
-            ...(cancelIfOpen ? { cancelIfOpen: true } : {}),
             ...(triggerConsent ? { triggerConsent } : {}),
             ...(bySettings ? { bySettings } : {}),
             ...(data.narrowedInput === undefined ? {} : { narrowedInput: projectNativeJsonValueForTransport(data.narrowedInput) }),
@@ -11544,7 +11542,6 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
         if (family.kind === 'target') {
           const replay = await targetActionApprovalReplay?.({ artifactId, decision,
-            ...(cancelIfOpen ? { cancelIfOpen: true } : {}),
             ...(triggerConsent ? { triggerConsent } : {}), initialRead: { request: family.request }, context: ctx,
             publishResult: publishTargetApprovalResult(ctx),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
@@ -11631,9 +11628,6 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           || !isApprovalRequestActionReplayAdmitted(existing, ctx)
         ) {
           return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-        }
-        if (cancelIfOpen && existing.status !== 'open') {
-          return { ok: false, errorCode: 'approval_not_open', error: 'approval_not_open' };
         }
         if (decision === 'approve' && existing.status === 'open'
           && approveAdmission?.status === 'unavailable' && approveAdmission.reason !== 'legacy_request') {

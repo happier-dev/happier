@@ -1883,7 +1883,7 @@ export function createBundledRealtimeProviderRuntime(
     const binding = visualConnection;
     if (!binding?.feature || binding.signal.aborted) return;
     const feature = binding.ready ?? await binding.feature;
-    if (!feature?.available || visualConnection !== binding || binding.signal.aborted) return;
+    if (!feature || visualConnection !== binding || binding.signal.aborted) return;
     await feature.controlSharedWork(control);
   }
 

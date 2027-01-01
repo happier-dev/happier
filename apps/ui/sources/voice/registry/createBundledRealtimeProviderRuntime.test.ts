@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { createDeferred, waitForTestEvent } from '@/dev/testkit';
 import { createOpenAiVoiceRuntimeEnvironment } from '@/dev/testkit/harness/openAiVoiceRuntime';
@@ -794,6 +795,62 @@ describe('createBundledRealtimeProviderRuntime', () => {
     expect(firstDisposeSettled).toBe(true);
     expect(secondDisposeSettled).toBe(true);
     expect(controller.stop).toHaveBeenCalledTimes(stopCallsBeforeDispose + 1);
+  });
+
+  it('withdraws a waiting question on Realtime full Stop without the visual module', async () => {
+    const visualPackagePresent = existsSync(new URL('../../../../../packages/voice-visual', import.meta.url));
+    if (visualPackagePresent) vi.doMock('../../../../../packages/voice-visual/src/index.ts', () => {
+      throw new Error('Optional module could not be loaded');
+    });
+    const environment = await createOpenAiVoiceRuntimeEnvironment();
+    const browser = installVoiceWebRtcBrowserBoundary();
+    const composed = await environment.createRuntime(browser);
+    const { beginVoiceSessionRuntimePreparation } = await import('@/voice/session/voiceSessionStore');
+    const { adapter, controlSessionId } = composed;
+    const scope = storage.getState().profileScope;
+    if (!scope) throw new Error('Expected the signed-in Voice Account');
+    const preparation = beginVoiceSessionRuntimePreparation({
+      adapterId: adapter.id, sessionId: controlSessionId, status: 'connecting', mode: 'idle', canStop: true,
+    }, { accountScope: scope, conversationScope: null });
+    const decision = createDeferred<string>();
+    try {
+      const registration = await preparation.visualFeature;
+      if (!registration || registration.available) throw new Error('Expected the non-visual Voice registration');
+      const starting = adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '' });
+      const peer = await Promise.race([
+        browser.peerCreated(),
+        starting.then(() => { throw new Error('Realtime settled before opening its WebRTC peer'); }),
+      ]);
+      await peer.dataChannelCreated;
+      peer.channel.open();
+      await starting;
+      expect(adapter.getSnapshot().status).toBe('connected');
+      preparation.adopt(adapter.getSnapshot());
+      const asked = await registration.waitingRequests.follow({
+        actionId: 'settings.set', input: {}, cardKey: 'question',
+        async run({ ask }) {
+          ask('speech-question', scope, undefined, { title: 'Choose', body: 'Leave this open?', async decide(answer) {
+            decision.resolve(answer);
+            return { ok: true, result: { status: 'canceled' } };
+          } });
+          return { ok: true, result: { status: await decision.promise } };
+        },
+      });
+      expect(asked).toMatchObject({ result: { artifactId: 'speech-question' } });
+
+      await adapter.interrupt({ sessionId: controlSessionId });
+      expect(registration.waitingRequests.read()).toEqual([]);
+      await expect(decision.promise).resolves.toBe('cancel');
+      expect(adapter.getSnapshot().status).toBe('connected');
+    } finally {
+      decision.resolve('cancel');
+      preparation.dispose();
+      await composed.runtime.dispose();
+      composed.hostLease.revoke();
+      browser.restore();
+      await environment.dispose();
+      if (visualPackagePresent) vi.doUnmock('../../../../../packages/voice-visual/src/index.ts');
+    }
   });
 
   it('cancels a start while the Home still answers for its conversation, before anything reaches the voice service', async () => {

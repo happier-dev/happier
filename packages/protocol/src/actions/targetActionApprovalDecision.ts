@@ -132,7 +132,7 @@ export function createTargetActionApprovalDecision(deps: Readonly<{
 
 function createDecision(deps: Parameters<typeof createTargetActionApprovalDecision>[0],
   settingsRefusal?: ActionExecuteFailure): NonNullable<ActionExecutorDeps['targetActionApprovalReplay']> {
-  return async ({ artifactId: rawArtifactId, decision, narrowedInput, cancelIfOpen, triggerConsent, bySettings, initialRead, context: decidingContext, callerGrant, signal }) => {
+  return async ({ artifactId: rawArtifactId, decision, narrowedInput, triggerConsent, bySettings, initialRead, context: decidingContext, callerGrant, signal }) => {
     // Nobody looked at an answer from the settings, so it carries no person's authority.
     const context = bySettings ? { ...decidingContext, authority: 'account_automation' as const } : decidingContext;
     const actionAutomations = deps.actionAutomations ?? context?.actionAutomationPort;
@@ -217,7 +217,6 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
         if (!editedInput) return failure('approval_invalid');
       }
     }
-    if (cancelIfOpen && existing.status !== 'open') return failure('approval_not_open');
     if (existing.status === 'outcome_unknown') return failure('approval_execution_outcome_unknown');
     const nextTimestamp = (request: TargetActionApprovalRequestV1) => Math.max((deps.now ?? Date.now)(), request.updatedAtMs);
     const persist = async (request: TargetActionApprovalRequestV1, revalidateDecision = false,

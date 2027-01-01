@@ -13,6 +13,7 @@ import {
     getVoiceSessionAttemptId,
     getVoiceSessionSnapshot,
     retireVoiceSessionAttempt,
+    stopVoiceSessionSharedWork,
 } from '../session/voiceSessionStore';
 import { prepareMountedVoiceVisualTurn, registerVoiceVisualFeature } from './registerVoiceVisualFeature';
 
@@ -152,6 +153,41 @@ it.runIf(packagePresent)('returns an inert fallback when the optional import rej
     } finally {
         vi.doUnmock('../../../../../packages/voice-visual/src/index.ts');
         vi.unstubAllGlobals();
+    }
+});
+
+it('withdraws a waiting question on full Stop without the visual module', async () => {
+    if (packagePresent) vi.doMock('../../../../../packages/voice-visual/src/index.ts', () => {
+        throw new Error('Optional module could not be loaded');
+    });
+    const scope = { serverId: 'home', accountId: 'requester' };
+    const preparation = beginVoiceSessionRuntimePreparation(snapshot, { accountScope: scope, conversationScope: null });
+    try {
+        const registration = await preparation.visualFeature;
+        expect(registration).toMatchObject(unavailable);
+        if (!registration || registration.available) throw new Error('Expected the non-visual Voice registration');
+        preparation.adopt({ ...snapshot, status: 'connected' });
+        const decision = createDeferred<string>();
+        const asked = await registration.waitingRequests.follow({
+            actionId: 'settings.set', input: {}, cardKey: 'question',
+            async run({ ask }) {
+                ask('speech-question', scope, undefined, { title: 'Choose', body: 'Leave this open?', async decide(answer) {
+                    decision.resolve(answer);
+                    return { ok: true, result: { status: 'canceled' } };
+                } });
+                return { ok: true, result: { status: await decision.promise } };
+            },
+        });
+        expect(asked).toMatchObject({ result: { artifactId: 'speech-question' } });
+
+        await stopVoiceSessionSharedWork('stop');
+        expect(registration.waitingRequests.read()).toEqual([]);
+        await expect(decision.promise).resolves.toBe('cancel');
+    } finally {
+        preparation.dispose();
+        const { resetVoiceSessionStoreForTests } = await import('../session/voiceSessionStore');
+        resetVoiceSessionStoreForTests();
+        if (packagePresent) vi.doUnmock('../../../../../packages/voice-visual/src/index.ts');
     }
 });
 

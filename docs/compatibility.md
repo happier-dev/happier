@@ -15534,13 +15534,6 @@ the group and topic labels. Proposals without a sender label still show the
 sender ID. Earlier strict development surfaces need the matching Channels
 Resource reader. The pairing admission and stored formats keep their shapes.
 
-In unreleased 0.3, `approval.request.decide` accepts `cancelIfOpen: true`
-with `decision: 'cancel'`. Voice uses it at call end so recorded approvals
-keep their existing execution path. Explicit Stop still uses ordinary cancel.
-Earlier strict decision readers reject this optional field. Voice requires the
-updated reader for withdrawal on those routes, since retrying with ordinary
-cancel could stop a recorded approval.
-
 In unreleased 0.3, the repository Workflow reader can include the source
 checkout and its branch. Run acceptance keeps these facts with the file
 digest in the existing Account-mode envelope. Full `workflow.run.list` rows

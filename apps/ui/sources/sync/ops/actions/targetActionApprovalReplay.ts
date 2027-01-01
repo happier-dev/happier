@@ -160,7 +160,6 @@ export function createUiTargetActionApprovalReplay(params: Readonly<{
         }
         const input = { artifactId: args.artifactId, decision: args.decision,
             ...(args.narrowedInput === undefined ? {} : { narrowedInput: args.narrowedInput }),
-            ...(args.cancelIfOpen ? { cancelIfOpen: args.cancelIfOpen } : {}),
             ...(args.triggerConsent ? { triggerConsent: args.triggerConsent } : {}),
             ...(args.bySettings ? { bySettings: args.bySettings } : {}),
             serverIdentityId: route.serverIdentityId, originServerId: route.originServerId };

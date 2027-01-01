@@ -558,7 +558,7 @@ export async function stopVoiceSessionSharedWork(control: 'stop' | DirectedVoice
   if (control === 'stop') stopDeferredVoiceReplies();
   const attempt = getVoiceSessionAttemptId();
   const feature = await getRegisteredVoiceVisualFeature(attempt);
-  if (feature?.available && getVoiceSessionAttemptId() === attempt) await feature.controlSharedWork(control);
+  if (feature && getVoiceSessionAttemptId() === attempt) await feature.controlSharedWork(control);
 }
 
 /** End and provider replacement retire participation before the adapter settles physical cleanup. */

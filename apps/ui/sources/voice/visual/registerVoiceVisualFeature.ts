@@ -375,6 +375,7 @@ export type VoiceVisualFeatureRegistration =
         reason: 'voice_visual_not_available';
         message: 'Voice visual assistance is not available in this build.';
         waitingRequests: VoiceWaitingRequests;
+        controlSharedWork: RegisteredVoiceVisualFeature['controlSharedWork'];
     }>;
 
 type VoiceVisualAttemptHost = Pick<VoiceVisualFeatureHost, 'attemptId' | 'signal' | 'readAccountScope'> & Readonly<{
@@ -438,7 +439,7 @@ export async function registerVoiceVisualFeature(
         import('@/voice/context/voiceHooks'),
         import('@/voice/context/voiceRequestReport'),
     ]);
-    // What Voice asks for waits with the call, whether or not this build can show it something.
+    // The call observes approvals whether or not this build can show the Voice card.
     const waitingRequests = createVoiceWaitingRequests({
         signal: attempt.signal,
         present: presentVoiceCard,
@@ -450,12 +451,18 @@ export async function registerVoiceVisualFeature(
             }, () => !attempt.signal.aborted);
         },
     });
+    const withWaitingRequests = (controlVisualWork?: RegisteredVoiceVisualFeature['controlSharedWork']): RegisteredVoiceVisualFeature['controlSharedWork'] =>
+        async (control, options) => {
+            if (control === 'stop') void waitingRequests.withdraw();
+            return controlVisualWork?.(control, options);
+        };
     if (!feature) {
         return {
             available: false,
             reason: 'voice_visual_not_available',
             message: 'Voice visual assistance is not available in this build.',
             waitingRequests,
+            controlSharedWork: withWaitingRequests(),
         };
     }
 
@@ -982,10 +989,9 @@ export async function registerVoiceVisualFeature(
             }
             return browserWork.work.canStop();
         },
-        async controlSharedWork(control, options) {
+        controlSharedWork: withWaitingRequests(async (control, options) => {
             if (control === 'stop_watching') return mounted.stopWatching();
             if (control === 'stop_sharing') return mounted.stopSharing();
-            if (control === 'stop') waitingRequests.withdraw();
             const computer = registered.readComputerShare();
             if (computer && !computer.signal.aborted) {
                 if (computer.access !== 'use') return;
@@ -1013,7 +1019,7 @@ export async function registerVoiceVisualFeature(
                 case 'continue': return browserWork.work.resume();
                 case 'stop': return browserWork.work.cancel();
             }
-        },
+        }),
         readWatches() {
             const watches: VoiceWatchSummary[] = [];
             for (const [id, { about }] of activeRunWatches) {
