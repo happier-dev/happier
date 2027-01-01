@@ -26,12 +26,19 @@ export async function bindServiceDatabaseFindingPublication({
     let id: string | undefined;
     let connection = 0;
     const lifetime = new AbortController();
+    let reopening: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+    function finishReopening() {
+        const pending = reopening;
+        reopening = undefined;
+        pending?.resolve();
+    }
     function end() {
         proof = undefined;
         id = undefined;
         unsubscribe();
         serviceSignal.removeEventListener('abort', stop);
         lifetime.abort();
+        finishReopening();
     }
     function stop() {
         const closing = id;
@@ -42,27 +49,42 @@ export async function bindServiceDatabaseFindingPublication({
         if (!proof || !isConnected()) return;
         const openingConnection = connection;
         const result = await send(proof);
-        if (!result || connection !== openingConnection) return;
+        if (connection !== openingConnection) return;
+        if (!result) {
+            finishReopening();
+            return;
+        }
         if (result.kind !== 'opened') {
             end();
             return;
         }
-        if (proof) id = result.id;
-        else if (isConnected()) void send({ kind: 'close', id: result.id });
+        if (proof) {
+            id = result.id;
+            finishReopening();
+        } else if (isConnected()) void send({ kind: 'close', id: result.id });
     }
     const unsubscribe = subscribe(() => { void open(); }, () => {
         connection++;
         id = undefined;
+        reopening ??= Promise.withResolvers<void>();
     });
     serviceSignal.addEventListener('abort', stop, { once: true });
     await open();
     if (!proof) return;
     return Object.assign(async (finding: CapturedDatabaseFindingV1 | ServiceDatabaseFindingSealedReportV1): Promise<ServiceDatabaseFindingPublicationResult> => {
-        if (!proof) return { kind: 'closed' };
-        if (!id) return { kind: 'rejected' };
-        const reportingConnection = connection;
-        const result = await send('kind' in finding ? { ...finding, id } : { kind: 'report', id, finding });
-        if (result?.kind === 'closed' && connection === reportingConnection) end();
-        return !result || result.kind === 'opened' ? { kind: 'rejected' } : result;
+        while (proof) {
+            if (!id) {
+                if (!reopening) return { kind: 'rejected' };
+                await reopening.promise;
+                continue;
+            }
+            const reportingConnection = connection;
+            const result = await send('kind' in finding ? { ...finding, id } : { kind: 'report', id, finding });
+            // The same evidence keeps its occurrence identity if Home admitted it before the socket dropped.
+            if (!result && connection !== reportingConnection) continue;
+            if (result?.kind === 'closed' && connection === reportingConnection) end();
+            return !result || result.kind === 'opened' ? { kind: 'rejected' } : result;
+        }
+        return { kind: 'closed' };
     }, { signal: lifetime.signal });
 }

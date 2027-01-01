@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { CapturedDatabaseFindingV1, OpenServiceDatabaseFindingPublication } from '@happier-dev/database-protocol';
+import type { ServiceDatabaseFindingSealedReportV1 } from '@happier-dev/protocol/automations/serviceDatabaseFindingEvidenceV1';
 
 import { bindServiceDatabaseFindingPublication } from './serviceDatabaseFindingPublication';
 
@@ -30,6 +31,42 @@ function socketBoundary() {
 }
 
 describe('borrowed Service finding publication', () => {
+    it('delivers the same in-flight sealed finding when the socket drops before acknowledgment', async () => {
+        const socket = socketBoundary();
+        const report = await bindServiceDatabaseFindingPublication(socket.transport);
+        const sealedFinding: ServiceDatabaseFindingSealedReportV1 = {
+            kind: 'sealed', findingId: 'finding-38', occurredAt: 123, triggers: [],
+        };
+        const acknowledgment = Promise.withResolvers<undefined>();
+        socket.send.mockReturnValueOnce(acknowledgment.promise);
+
+        const delivery = report!(sealedFinding);
+        expect(socket.send).toHaveBeenLastCalledWith({ ...sealedFinding, id: 'report-1' });
+        socket.disconnect();
+        acknowledgment.resolve(undefined);
+        await Promise.resolve();
+        socket.send.mockResolvedValueOnce({ kind: 'opened', id: 'new-home-report' });
+        socket.connect();
+
+        await expect(delivery).resolves.toEqual({ kind: 'reported' });
+        expect(socket.send).toHaveBeenLastCalledWith({ ...sealedFinding, id: 'new-home-report' });
+    });
+
+    it('settles an interrupted report when the Service stops before reconnect', async () => {
+        const socket = socketBoundary();
+        const report = await bindServiceDatabaseFindingPublication(socket.transport);
+        const acknowledgment = Promise.withResolvers<undefined>();
+        socket.send.mockReturnValueOnce(acknowledgment.promise);
+
+        const delivery = report!(finding);
+        socket.disconnect();
+        acknowledgment.resolve(undefined);
+        await Promise.resolve();
+        socket.service.abort();
+
+        await expect(delivery).resolves.toEqual({ kind: 'closed' });
+    });
+
     it('reopens with the same Start proof after a lost acknowledgment and a new connection', async () => {
         const socket = socketBoundary();
         const report = await bindServiceDatabaseFindingPublication(socket.transport);
@@ -38,11 +75,10 @@ describe('borrowed Service finding publication', () => {
         socket.send.mockResolvedValueOnce(undefined);
         await expect(report!(finding)).resolves.toEqual({ kind: 'rejected' });
         socket.disconnect();
-        await expect(report!(finding)).resolves.toEqual({ kind: 'rejected' });
+        const duringBreak = report!(finding);
         socket.send.mockResolvedValueOnce({ kind: 'opened', id: 'new-home-report' });
         socket.connect();
-        await Promise.resolve();
-        await expect(report!(finding)).resolves.toEqual({ kind: 'reported' });
+        await expect(duringBreak).resolves.toEqual({ kind: 'reported' });
         expect(socket.send.mock.calls.at(-2)).toEqual([request]);
         expect(socket.send.mock.calls.at(-1)).toEqual([{ kind: 'report', id: 'new-home-report', finding }]);
     });
