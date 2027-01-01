@@ -1,5 +1,6 @@
 import { AutomationTriggerIdSchema, automationTriggerSuccessorPrefix } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { PluginDiagnosticRemediationV1 } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
+import { PluginUiJsonValueV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { v5 as uuidV5 } from 'uuid';
 
 import type { TriageSessionHandoffChoicesV1 } from '@happier-dev/triage-protocol/v1';
@@ -78,8 +79,9 @@ function readConfiguredSource(result: SetupResult): Configured | AssignmentStart
 }
 
 function assignmentWriteFailure(error: unknown): AssignmentStartSourceFailure {
-    return error instanceof WorkflowActionError ? { kind: 'unavailable', code: error.code ?? undefined, reason: error.code ?? undefined,
-        requestId: error.requestId, details: error.rawDetails, failureCause: error.failureCause } : { kind: 'assignmentUnavailable' };
+    if (!(error instanceof WorkflowActionError)) return { kind: 'assignmentUnavailable' };
+    return { kind: 'unavailable', code: error.code ?? undefined, reason: error.code ?? undefined,
+        requestId: error.requestId, details: PluginUiJsonValueV1Schema.safeParse(error.rawDetails).data, failureCause: error.failureCause };
 }
 
 const strangerChoiceRequired = (sourceIds: readonly string[]) => ({ kind: 'strangerChoiceRequired' as const, sourceIds });
