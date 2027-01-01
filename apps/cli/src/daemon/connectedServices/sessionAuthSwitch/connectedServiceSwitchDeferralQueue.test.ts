@@ -21,6 +21,31 @@ describe('connectedServiceSwitchDeferralQueue', () => {
         vi.useFakeTimers();
     });
 
+    it('does not announce a deferred account as ready when the switch is refused', async () => {
+        const refused = { ok: false, errorCode: 'restart_failed' };
+        const notices: unknown[] = [];
+        const queue = createConnectedServiceSwitchDeferralQueue({
+            disableDeferral: false,
+            emitSessionEvent: (_sessionId, event) => { notices.push(event); },
+        });
+        queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'prompt_or_steer' });
+
+        const pending = queue.requestSwitch({
+            sessionId: 'sess_1',
+            policy: 'defer_until_turn_boundary',
+            source: 'manual',
+            requestIdentity: 'switch-request',
+            target: target(),
+            runSwitch: async () => refused,
+        });
+        queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'assistant_message_end' });
+
+        await expect(pending).resolves.toEqual(refused);
+        expect(notices).toEqual([
+            expect.objectContaining({ type: 'connected_service_account_switch_deferred' }),
+        ]);
+    });
+
     it('defers restart_resume until assistant-message-end when the session is mid-turn', async () => {
         const emitSessionEvent = vi.fn();
         const runSwitch = vi.fn(async () => {});

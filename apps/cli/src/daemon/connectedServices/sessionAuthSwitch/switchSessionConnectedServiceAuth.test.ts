@@ -6451,9 +6451,9 @@ describe('switchSessionConnectedServiceAuth', () => {
     }));
   });
 
-  it('does not turn a declared hot-apply continuity into restart recovery', async () => {
-    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' } as const;
-    const serviceKey = 'happier.agent.codex/openai-codex';
+  it.each(['completed', 'failed'])('keeps the selected account when the required restart is %s', async (restartOutcome) => {
+    const service = { pluginId: 'happier.voice.openai', localId: 'openai' } as const;
+    const serviceKey = 'happier.voice.openai/openai';
     const oldBindings: ConnectedServiceBindingsV2 = {
       v: 2,
       bindingsByServiceId: {
@@ -6473,7 +6473,9 @@ describe('switchSessionConnectedServiceAuth', () => {
         connectedServices: oldBindings,
       },
     });
-    const restartSession = vi.fn(async () => {});
+    const restartSession = vi.fn(async () => {
+      if (restartOutcome === 'failed') throw new Error('Runner exit could not be signaled');
+    });
     const persistSessionBindings = vi.fn(async () => {});
     const registerHotApplyTargets = vi.fn();
     const emitSessionEvent = vi.fn();
@@ -6483,7 +6485,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(),
       getChildren: () => [tracked],
       api: {
-        listConnectedServiceProfiles: async () => ({ serviceId: 'happier.agent.codex/openai-codex', profiles: [] }),
+        listConnectedServiceProfiles: async () => ({ serviceId: serviceKey, profiles: [] }),
       },
       qualifiedConnectedAccountApi: {
         readGroup: async () => null,
@@ -6492,7 +6494,7 @@ describe('switchSessionConnectedServiceAuth', () => {
           accounts: [{
             ref: { service, accountId: 'new-profile' },
             status: 'connected',
-            authenticationModeId: 'oauth',
+            authenticationModeId: 'api-key',
             revisionSemantics: 'revisioned',
             credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
             configurationReady: true,
@@ -6519,27 +6521,22 @@ describe('switchSessionConnectedServiceAuth', () => {
         agentId: 'codex',
         bindings: newBindings,
       },
-    })).resolves.toMatchObject({
-      ok: false,
-      errorCode: 'hot_apply_failed',
-      diagnostics: {
-        failurePhase: 'hot_apply',
-      },
-    });
+    })).resolves.toMatchObject(restartOutcome === 'completed'
+      ? { ok: true, action: 'restart_requested' }
+      : { ok: false, errorCode: 'restart_failed' });
 
-    expect(tracked.spawnOptions?.connectedServices).toEqual(oldBindings);
-    expect(persistSessionBindings).toHaveBeenCalledTimes(2);
-    expect(persistSessionBindings).toHaveBeenNthCalledWith(1, expect.objectContaining({
+    expect(tracked.spawnOptions?.connectedServices).toEqual(restartOutcome === 'completed' ? newBindings : oldBindings);
+    expect(persistSessionBindings.mock.calls).toEqual([[expect.objectContaining({
       sessionId: 'sess_1',
       normalizedBindings: newBindings,
-    }));
-    expect(persistSessionBindings).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      sessionId: 'sess_1',
-      normalizedBindings: oldBindings,
-    }));
-    expect(restartSession).not.toHaveBeenCalled();
+    })]]);
+    expect(restartSession).toHaveBeenCalledOnce();
     expect(registerHotApplyTargets).not.toHaveBeenCalled();
-    expect(emitSessionEvent).toHaveBeenCalled();
+    if (restartOutcome === 'failed') {
+      expect(emitSessionEvent.mock.calls).toEqual([['sess_1', expect.objectContaining({
+        type: 'connected_service_account_switch_attempt', ok: false, errorCode: 'restart_failed',
+      })]]);
+    }
   });
 
   it('threads hot-apply mode into emitted manual switch events', async () => {

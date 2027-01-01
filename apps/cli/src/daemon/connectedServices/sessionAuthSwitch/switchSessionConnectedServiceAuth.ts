@@ -551,18 +551,20 @@ async function settleFailedRestartAttempt(input: Readonly<{
 }
 
 /**
- * A running Agent that can't take the credential is restarted onto it by the recovery that asked,
- * like an Agent that always needs a restart. A person's switch and a background move leave it alone.
+ * A person or hard recovery can use the restart path when the Agent requires it.
  */
 function mayRestartOntoCredential(input: Readonly<{
   hotApplyFailure: Readonly<{ errorCode?: string }>;
+  switchReason: ConnectedServiceSessionAuthSwitchReason;
   diagnosticSource: ConnectedServiceUxDiagnosticV1['source'];
   applyReason: ConnectedServiceRuntimeAuthApplyReason | undefined;
 }>): boolean {
   return input.hotApplyFailure.errorCode === 'hot_apply_restart_required'
-    && input.diagnosticSource === 'runtime_auth_recovery'
-    && input.applyReason !== 'soft_threshold'
-    && input.applyReason !== 'same_provider_account_exhausted';
+    && (input.switchReason === 'manual' || (
+      input.diagnosticSource === 'runtime_auth_recovery'
+      && input.applyReason !== 'soft_threshold'
+      && input.applyReason !== 'same_provider_account_exhausted'
+    ));
 }
 
 function isPostSwitchRecoveryFailure(result: Readonly<{ ok: false; errorCode?: string }>): boolean {
@@ -2391,7 +2393,7 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
         if (hotApplyAlreadyAppliedAnyService(hotApplyResult)) {
           // POST-EFFECT PARTIAL: keep the staged target persisted and on the tracked session so a
           // later explicit reconciliation converges the still-unapplied services through the ONE
-          // canonical apply path. A provider-declared hot apply is never translated into restart.
+          // canonical apply path before considering any restart.
           return partialAppliedPendingReconciliation({
             reason: switchReason,
             phase: 'hot_apply',
@@ -2401,7 +2403,7 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
               : {}),
           });
         }
-        if (mayRestartOntoCredential({ hotApplyFailure: hotApplyResult, diagnosticSource,
+        if (mayRestartOntoCredential({ hotApplyFailure: hotApplyResult, switchReason, diagnosticSource,
           applyReason: input.runtimeAuthApplyReason })) {
           action = 'restart_requested';
         } else {
@@ -2496,10 +2498,12 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
         }
         assertConnectedServiceRestartCompleted(restart);
       } catch (error) {
-        // Pure restart-rematerialize: no credential was ever hot-applied, so this attempt really is
-        // PRE-EFFECT and the previous persisted bindings must be restored.
+        // A manual selection that requires replacement stays saved for the next launch.
+        // The incumbent's spawn options still describe the credential it is using.
         const failure = await settleFailedRestartAttempt({
-          persistSessionBindings: input.persistSessionBindings,
+          persistSessionBindings: switchReason === 'manual' && allChangedServicesHotApply
+            ? undefined
+            : input.persistSessionBindings,
           sessionId: input.request.sessionId,
           previousBindings,
           previousSpawnOptions,

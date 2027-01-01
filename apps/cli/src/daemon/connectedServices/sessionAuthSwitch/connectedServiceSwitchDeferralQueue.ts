@@ -290,6 +290,22 @@ export function createConnectedServiceSwitchDeferralQueue(
         });
     };
 
+    const admitCompletedSwitch = (
+        pending: PendingSwitch,
+        reason: ConnectedServiceSwitchDeferralCompletionReason,
+    ): void => {
+        const result = pending.selectedResult;
+        if (result && typeof result === 'object' && 'ok' in result && result.ok === false) {
+            if (!('errorCode' in result) || result.errorCode !== 'switch_cancelled') return;
+            reason = 'switch_cancelled';
+        }
+        admitPendingEvent(pending, {
+            type: 'connected_service_account_switch_deferral_completed',
+            policy: pending.policy,
+            reason,
+        });
+    };
+
     const executePendingSwitch = async (
         pending: PendingSwitch,
         reason: ConnectedServiceSwitchDeferralCompletionReason,
@@ -307,11 +323,7 @@ export function createConnectedServiceSwitchDeferralQueue(
             pending.selectedResult = await pending.runSwitch(signal, acknowledgeBoundary, heldAdmission);
             pending.effectApplied = true;
             if (pending.settled) return;
-            admitPendingEvent(pending, {
-                type: 'connected_service_account_switch_deferral_completed',
-                policy: pending.policy,
-                reason,
-            });
+            admitCompletedSwitch(pending, reason);
             await pending.admissionTail;
             settlePending(pending, 'resolve');
         } catch (error) {
@@ -534,11 +546,7 @@ export function createConnectedServiceSwitchDeferralQueue(
             const acknowledged = pending.selectedResult !== undefined;
             pending.selectedResult = result;
             pending.effectApplied = true;
-            admitPendingEvent(pending, {
-                type: 'connected_service_account_switch_deferral_completed',
-                policy: pending.policy,
-                reason: 'completed_at_boundary',
-            });
+            admitCompletedSwitch(pending, 'completed_at_boundary');
             await pending.admissionTail.catch(() => undefined);
             settlePending(pending, 'resolve');
             if (acknowledged) await pending.runnerHold?.onSettledAfterAcknowledgement(result);

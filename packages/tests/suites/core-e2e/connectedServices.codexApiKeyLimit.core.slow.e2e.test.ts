@@ -1,12 +1,18 @@
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { ConnectedAccountServiceKeyIngressSchema } from '@happier-dev/protocol';
 
-import { writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
+import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
+import { requestInactiveSessionResume } from '../../../../apps/cli/src/session/services/requestInactiveSessionResume';
+import { openSessionForRead } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
+import { fetchSessionById } from '../../../../apps/cli/src/session/transport/http/sessionsHttp';
+
+import { readFakeCodexAppServerRequestLog, writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
 import { startConnectedServicesCodexDaemon } from '../../src/testkit/connectedServicesCodexDaemon';
 import {
   createConnectedServiceProfile,
@@ -149,4 +155,119 @@ it.each(limits)('continues a Codex turn refused with %s on the backup API key', 
   }, { timeoutMs: 120_000, failFast: true, context: 'the original turn finishes on the backup key' });
   expect(attempts()).toEqual([first, backup]);
   expect((await fetchQualifiedConnectedAccountGroup(pool)).activeConnectedAccountId).toBe(backup);
+});
+
+it.each(['between turns', 'during a turn'])('uses the selected Codex API key %s and after reopening', async (when) => {
+  const duringTurn = when === 'during a turn';
+  const groupId = 'manual-switch-pool';
+  const first = duringTurn ? 'pool-first' : 'switch-first';
+  const next = duringTurn ? 'pool-next' : 'switch-next';
+  for (const profileId of [first, next]) {
+    await createConnectedServiceProfile({
+      fixture, serviceId, profileId, providerEmail: `${profileId}@example.test`, apiKey: `fixture-${profileId}`,
+    });
+  }
+  const bindings = (profileId: string) => ({
+    v: 2, bindingsByServiceId: { [service]: { source: 'connected', selection: 'profile', profileId } },
+  });
+  if (duringTurn) {
+    await createQualifiedConnectedAccountGroup({
+      serverBaseUrl: fixture.serverBaseUrl, authToken: fixture.auth.token, legacyServiceId: serviceId,
+      groupId, activeConnectedAccountId: first, memberConnectedAccountIds: [first, next], preTurnProbeMode: 'never',
+    });
+  }
+  const dir = run.testDir(first);
+  await mkdir(dir, { recursive: true });
+  const requestLogPath = join(dir, 'requests.jsonl');
+  const holdPrompt = 'Finish the current answer before switching.';
+  const releaseTurn = join(dir, 'release-turn');
+  const agent = await writeFakeCodexAppServerScript({
+    dir, requestLogPath,
+    persistThreadRollouts: true,
+    ...(duringTurn ? { holdTurn: { text: holdPrompt, untilFile: releaseTurn } } : {}),
+    answerFromConfiguredResponses: true, responsesFixtureUrl: new URL('/v1/responses', vendorUrl).href,
+  });
+  const post = <T>(path: string, body: unknown) => daemonControlPostJson<T>({
+    port: fixture.daemonPort, path, controlToken: fixture.controlToken, timeoutMs: 150_000, body,
+  });
+  const spawned = await post<{ sessionId: string }>('/spawn-session', {
+    directory: fixture.workspaceDir,
+    agent: 'codex',
+    backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+    terminal: { mode: 'plain' },
+    codexBackendMode: 'appServer',
+    modelId: 'gpt-5.4',
+    environmentVariables: { HAPPIER_CODEX_PATH: agent, HAPPIER_CODEX_APP_SERVER_BIN: agent, CODEX_HOME: join(dir, 'codex-home') },
+    connectedServices: duringTurn ? {
+      v: 2, bindingsByServiceId: { [service]: { source: 'connected', selection: 'group', groupId } },
+    } : bindings(first),
+  });
+  expect(spawned.status, JSON.stringify(spawned.data)).toBe(200);
+  expect(spawned.data).toMatchObject({ success: true, sessionId: expect.any(String) });
+  const { sessionId } = spawned.data;
+  const session = { baseUrl: fixture.serverBaseUrl, token: fixture.auth.token, sessionId };
+  const readSession = () => fetchSessionV2(session.baseUrl, session.token, sessionId);
+  const completed = async (start: number, previousTurnId: unknown, context: string) => {
+    await waitForApi(async () => {
+      const current = await readSession();
+      if (current.latestTurnId === previousTurnId) return false;
+      if (current.latestTurnStatus === 'failed') {
+        throw new Error(`The Codex test turn failed (${context}). Vendor profiles: ${attemptedKeys.slice(start).join(', ')}. Codex calls: ${(await readFakeCodexAppServerRequestLog(requestLogPath)).map(request => request.method).join(', ')}`);
+      }
+      return attemptedKeys.length > start && current.latestTurnStatus === 'completed' && current.pendingCount === 0;
+    }, { timeoutMs: 90_000, failFast: true, context });
+    return attemptedKeys.slice(start);
+  };
+  const sendAndObserve = async (text: string) => {
+    const start = attemptedKeys.length;
+    const previousTurnId = (await readSession()).latestTurnId;
+    await sendUserMessage({ fixture, sessionId, text });
+    return await completed(start, previousTurnId, text);
+  };
+  await waitForSessionActive({ ...session, timeoutMs: 60_000 });
+  expect(await sendAndObserve('Start a conversation.')).toEqual([first]);
+
+  if (duringTurn) {
+    const start = attemptedKeys.length;
+    await sendUserMessage({ fixture, sessionId, text: holdPrompt });
+    await waitForApi(async () => attemptedKeys.length > start && (await readSession()).latestTurnStatus === 'in_progress',
+      { timeoutMs: 90_000, context: holdPrompt });
+    expect(attemptedKeys.slice(start)).toEqual([first]);
+  }
+
+  const switched = await post('/connected-service-auth/session/switch', {
+    sessionId, agentId: 'codex', bindings: bindings(next),
+  }).finally(async () => {
+    if (duringTurn) await writeFile(releaseTurn, '');
+  });
+  expect.soft(switched.data).toMatchObject({ ok: true, result: { ok: true, action: 'restart_requested' } });
+  expect.soft(await sendAndObserve('Continue with the selected account.')).toEqual([next]);
+
+  const stopped = await post('/stop-session', { sessionId });
+  expect(stopped.status, JSON.stringify(stopped.data)).toBe(200);
+  await waitForApi(async () => !(await readSession()).active, { timeoutMs: 45_000, context: 'Stop closes the runner' });
+  const localId = randomUUID();
+  const afterStop = 'Continue after stopping.';
+  const start = attemptedKeys.length;
+  const previousTurnId = (await readSession()).latestTurnId;
+  await sendUserMessage({ fixture, sessionId, localId, text: afterStop, requestedAction: { v: 1, kind: 'enqueue' } });
+  const credentials = { token: fixture.auth.token, encryption: { type: 'legacy' as const, secret: fixture.accountSecret } };
+  const resumed = await runWithServerHttpBaseUrl(session.baseUrl, async () => {
+    const rawSession = await fetchSessionById({ token: credentials.token, sessionId, reason: 'session-control' });
+    if (!rawSession) throw new Error('Expected the stopped Session');
+    const { ownerMetadata } = await openSessionForRead({ credentials, rawSession, accountEncryptionMode: 'e2ee' });
+    if (!ownerMetadata) throw new Error('Expected the stopped Session metadata');
+    return await requestInactiveSessionResume({
+      credentials, sessionId, rawSession, metadata: ownerMetadata, requestId: localId,
+      executionAuthority: 'present_user', crossesStopHold: true, waitForReady: true, timeoutMs: 90_000,
+    });
+  });
+  expect(resumed).toMatchObject({ ok: true });
+  expect(await completed(start, previousTurnId, afterStop)).toEqual([next]);
+  const turns = (await readFakeCodexAppServerRequestLog(requestLogPath))
+    .filter(request => request.method === 'turn/start');
+  expect(turns).toHaveLength(duringTurn ? 4 : 3);
+  const threadId = turns[0]?.params?.threadId;
+  expect(threadId).toEqual(expect.any(String));
+  expect(turns.map(request => request.params?.threadId)).toEqual(turns.map(() => threadId));
 });
