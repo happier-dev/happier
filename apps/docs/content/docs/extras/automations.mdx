@@ -1517,11 +1517,12 @@ folder, current size, and last write. Events lists up to 20 files per Machine
 and shows a count when more are settling. **Automate this event** becomes
 available on the completed Event, whose details show the configured quiet
 period. An in-place edit to the same file does not start the Workflow.
-Files added while the observing daemon is stopped do not create Events. On the
-next start, Folder Watch compares the directory once with its retained checkpoint.
-If it finds newly arrived files, the trigger’s **History** retains a dated
-observation gap, including after later arrivals and restarts. An unchanged
-restart and files present before the watch began add no gap. When Folder Watch is paused, choose **Open observing Machine**
+Files added while the folder isn’t being watched do not create Events. Each time
+watching begins again, after a restart, a plugin reload or a lost watch, the
+trigger’s **History** gets one entry dated at that moment, also when nothing in the
+folder changed. The first start of a watch adds no entry. Turning the last trigger
+of a folder off and on adds one only if new files arrived in between, or if Happier
+restarted in the meantime. When Folder Watch is paused, choose **Open observing Machine**
 from the warning to inspect the Machine that watches the folder.
 
 To run on another computer you own, choose a Machine Pool under **Triggers run

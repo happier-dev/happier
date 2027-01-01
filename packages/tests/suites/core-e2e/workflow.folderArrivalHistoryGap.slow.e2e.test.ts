@@ -40,7 +40,7 @@ afterEach(async () => {
 });
 
 // Real catalog/setup/authored trigger/native observer → HTTP source status transaction → persisted History reader.
-it.each([1, 2])('retains one dated Home History gap for %i offline files across observing and same-identity restart', async missed => {
+it.each([1, 2])('retains one dated Home History gap per restart, with %i offline files or an unchanged folder', async missed => {
   if (!fixture?.requestProxy) throw new Error('Expected the composed Home and observing ingress');
   const home = fixture;
   const proxy = fixture.requestProxy;
@@ -165,15 +165,16 @@ it.each([1, 2])('retains one dated Home History gap for %i offline files across 
     if (!previousCheckpoint) throw new Error('Expected the persisted post-arrival checkpoint');
     await restart('unchanged', async () => {});
     await waitFor(async () => ((await checkpoint())?.lastObservedAt ?? 0) > previousCheckpoint.lastObservedAt
-      && (await readSource())?.state === 'observing', { context: 'An unchanged same-identity restart commits its no-gap baseline' });
-    expect(await history()).toEqual([gap]);
-    expect(await storedGaps()).toHaveLength(1);
-    expect(observedEventReceipts()).toHaveLength(1);
-    await restart('next-gap', async () => { await writeFile(join(directory, 'next-offline.txt'), 'another distinct downtime'); });
-    await waitFor(async () => (await history()).length === 2 && Boolean((await checkpoint())?.files['next-offline.txt']),
-      { context: 'A later distinct downtime after observing adds one more dated gap without an Event' });
+      && (await readSource())?.state === 'observing', { context: 'An unchanged same-identity restart saves its baseline and returns to observing' });
+    expect(await history()).toHaveLength(2);
     expect(await history()).toContainEqual(gap);
     expect(await storedGaps()).toHaveLength(2);
+    expect(observedEventReceipts()).toHaveLength(1);
+    await restart('next-gap', async () => { await writeFile(join(directory, 'next-offline.txt'), 'another distinct downtime'); });
+    await waitFor(async () => (await history()).length === 3 && Boolean((await checkpoint())?.files['next-offline.txt']),
+      { context: 'A later distinct downtime after observing adds one more dated gap without an Event' });
+    expect(await history()).toContainEqual(gap);
+    expect(await storedGaps()).toHaveLength(3);
     expect(observedEventReceipts()).toHaveLength(1);
     await assertZeroRuns();
   } finally { await database.$disconnect(); }

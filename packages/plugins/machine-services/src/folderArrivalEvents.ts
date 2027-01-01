@@ -339,6 +339,8 @@ export function createFolderArrivalEventSourceAdapter(
         directoryIdentity?: string;
         watcherError: string | null;
         observationGap: boolean;
+        /** Attaching ends a time in which a saved watch was lost; not so right after its last trigger was turned on again. */
+        attachEndsGap: boolean;
         recipients: FolderRecipients;
         /** Retry the observation and its matching baseline together until the checkpoint is saved. */
         pendingCheckpoint: PluginCheckpointedEventAttemptResultV1<FolderCheckpointCandidate> | null;
@@ -351,6 +353,8 @@ export function createFolderArrivalEventSourceAdapter(
     const liveWatchers = new Map<string, LiveWatchState>();
     const pendingListeners = new Map<string, Set<() => void>>();
     const folderRefreshes = new Map<string, FolderRefresh>();
+    /** Watches whose last trigger was turned off in this service: nobody expected them to watch. */
+    const turnedOff = new Set<string>();
     let writeOrder = 0;
     let wakeCallback: ((sourceInstanceId?: string) => Promise<void>) | null = null;
 
@@ -535,6 +539,7 @@ export function createFolderArrivalEventSourceAdapter(
             watcher: null,
             watcherError: null,
             observationGap: false,
+            attachEndsGap: !turnedOff.delete(stateKey),
             recipients: new Map(definitions.map(definition => [folderRecipientKey(definition), definition])),
             pendingCheckpoint: null,
             settleTimers: new Map(),
@@ -724,6 +729,7 @@ export function createFolderArrivalEventSourceAdapter(
                 } else {
                     disposeWatchState(state);
                     liveWatchers.delete(key);
+                    turnedOff.add(key);
                     state.folderRefresh.watchKeys.delete(key);
                     if (state.folderRefresh.watchKeys.size === 0) folderRefreshes.delete(state.directoryPath);
                 }
@@ -806,6 +812,7 @@ export function createFolderArrivalEventSourceAdapter(
                     nextEligibleAt: null,
                     ...(watcherDegraded ? { status: { state: 'attention' as const, code: 'watcher_error' } } : {}),
                 };
+                state.attachEndsGap = true;
                 state.pendingCheckpoint = result;
                 return result;
             }
@@ -840,8 +847,9 @@ export function createFolderArrivalEventSourceAdapter(
                     scanArrivals?.delete(name);
                 }
             }
-            const missedFiles = scanArrivals !== undefined && scanArrivals.size > 0;
-            const status = missedFiles
+            const gap = (newlyAttached && state.attachEndsGap) || (scanArrivals !== undefined && scanArrivals.size > 0);
+            state.attachEndsGap = true;
+            const status = gap
                 ? { state: 'attention' as const, code: 'observation_gap', lastObservedAt: observedAt }
                 : watcherDegraded ? { state: 'attention' as const, code: 'watcher_error' } : undefined;
             const observations: PluginCheckpointedEventAttemptResultV1<FolderCheckpointCandidate>['observations'][number][] = [];
@@ -926,7 +934,7 @@ export function createFolderArrivalEventSourceAdapter(
                 ...(status ? { status } : {}),
             };
             // Keep the classified identities and gap date while Machine routing is unavailable.
-            if (observations.length > 0 || missedFiles) state.pendingCheckpoint = result;
+            if (observations.length > 0 || gap) state.pendingCheckpoint = result;
             return observations.length > 0 ? routePendingObservations(context, state, result) : result;
         },
 
@@ -936,6 +944,7 @@ export function createFolderArrivalEventSourceAdapter(
             if (!state) return;
             state.baselineFiles = checkpoint.value.files;
             const wasPending = state.pendingCheckpoint?.checkpoint === checkpoint;
+            const savedGap = wasPending && state.pendingCheckpoint?.status?.code === 'observation_gap';
             if (wasPending) state.pendingCheckpoint = null;
             for (const [relativePath, committed] of checkpoint.committedSettled ?? []) {
                 if (state.settledQueue.get(relativePath) === committed) {
@@ -943,7 +952,8 @@ export function createFolderArrivalEventSourceAdapter(
                 }
             }
             // A native wake may already have been consumed replaying the previous observation.
-            if (wasPending && (state.settledQueue.size > 0 || state.observationGap || state.watcher === null)) {
+            // After a gap, look again so the trigger's status returns to observing.
+            if (wasPending && (savedGap || state.settledQueue.size > 0 || state.observationGap || state.watcher === null)) {
                 void wakeCallback?.(definition.sourceInstanceId).catch(() => {});
             }
         },
