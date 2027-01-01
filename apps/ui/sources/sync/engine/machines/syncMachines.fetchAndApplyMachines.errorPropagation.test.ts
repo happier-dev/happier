@@ -33,6 +33,7 @@ describe('fetchAndApplyMachines error propagation', () => {
                 encryption: {
                     captureMachineEncryptionContext: contextOwner.captureMachineEncryptionContext.bind(contextOwner),
                     captureMachineEncryptionContextRead: contextOwner.captureMachineEncryptionContextRead.bind(contextOwner),
+                    getMachineEncryptionContext: contextOwner.getMachineEncryptionContext.bind(contextOwner),
                     decryptEncryptionKeys: vi.fn(async (values: readonly string[]) => values.map(() => null)),
                     initializeMachines: vi.fn(async () => {}),
                     getMachineEncryption: vi.fn(() => null),
@@ -58,6 +59,7 @@ describe('fetchAndApplyMachines error propagation', () => {
             encryption: {
                 captureMachineEncryptionContext: contextOwner.captureMachineEncryptionContext.bind(contextOwner),
                 captureMachineEncryptionContextRead: contextOwner.captureMachineEncryptionContextRead.bind(contextOwner),
+                getMachineEncryptionContext: contextOwner.getMachineEncryptionContext.bind(contextOwner),
                 decryptEncryptionKeys: vi.fn(async (values: readonly string[]) => values.map(() => null)),
                 initializeMachines: vi.fn(async () => {}),
                 getMachineEncryption: vi.fn(() => null),
@@ -161,6 +163,7 @@ describe('fetchAndApplyMachines error propagation', () => {
             encryption: {
                 captureMachineEncryptionContext: contextOwner.captureMachineEncryptionContext.bind(contextOwner),
                 captureMachineEncryptionContextRead: contextOwner.captureMachineEncryptionContextRead.bind(contextOwner),
+                getMachineEncryptionContext: contextOwner.getMachineEncryptionContext.bind(contextOwner),
                 decryptEncryptionKeys: vi.fn(async (values: readonly string[]) => values.map(() => new Uint8Array([1, 2, 3]))),
                 initializeMachines: vi.fn(async () => {}),
                 getMachineEncryption: vi.fn(() => ({
@@ -204,6 +207,7 @@ describe('fetchAndApplyMachines error propagation', () => {
             encryption: {
                 captureMachineEncryptionContext: contextOwner.captureMachineEncryptionContext.bind(contextOwner),
                 captureMachineEncryptionContextRead: contextOwner.captureMachineEncryptionContextRead.bind(contextOwner),
+                getMachineEncryptionContext: contextOwner.getMachineEncryptionContext.bind(contextOwner),
                 decryptEncryptionKeys: vi.fn(async (values: readonly string[]) => values.map(() => null)),
                 initializeMachines: vi.fn(async () => {
                     throw new Error('Failed to initialize machines');

@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as platformCrypto from 'rn-encryption';
 import { readSessionDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
-import { MACHINE_PAIRING_STATUS_QUERY_V1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { MACHINE_PAIRING_STATUS_QUERY_V1, MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { StoredMachinePublishedMetadataV1Schema, StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 
@@ -17,6 +17,8 @@ import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/
 import { hasCurrentMachineContent, readLiveMachineInventoryRows, resolveServerScopedMachineInventory } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { resolveAllProfileMachineInventorySnapshots } from '@/sync/domains/machines/machineInventorySnapshots';
 import { Encryption } from '@/sync/encryption/encryption';
+import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
+import { resolveScopedMachineTransport } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { createFakeCryptoWorker } from '@/sync/encryption/nativeCryptoWorker/fakeCryptoWorker';
 import { InvalidateSync } from '@/utils/sessions/sync';
@@ -913,5 +915,94 @@ describe('Machine-list settlement through sync and the real store', () => {
             machineDataKeys: new Map(), replace: true, request: async () => Response.json([]) });
         expect(inventory.read().status).toBe('idle');
         expect(inventory.read().machines).toEqual([]);
+    });
+});
+
+describe('A computer the Home answered is never shown as removed', () => {
+    const home = async () => {
+        const inventory = createInventory();
+        const encryption = await Encryption.create(new Uint8Array(32).fill(17));
+        encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
+        const metadata = createMachineFixture().metadata!;
+        const row = async (id: string, keyByte: number) => {
+            const key = new Uint8Array(32).fill(keyByte);
+            const cipher = await encryption.openEncryption(key);
+            const plain = createPlainMachineRowFixture({ id, accountId: 'account-1' });
+            return { ...plain, storageMode: 'e2ee' as const, access: { ...plain.access, resourceMode: 'e2ee' as const },
+                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64'),
+                metadata: encodeBase64((await cipher.encrypt([metadata]))[0]!, 'base64'), daemonState: null, daemonStateVersion: 0 };
+        };
+        const used = await row('used', 21);
+        const rows = [used, await row('other', 22)];
+        const answerExact = (init?: RequestInit) => createMachineReadBatchResponseFixture(init?.body, id => rows.find(candidate => candidate.id === id) ?? null);
+        const validators: (string | null)[] = [];
+        const read = (options: Partial<Parameters<typeof fetchAndApplyMachines>[0]> = {}) => fetchAndApplyMachines({
+            ...inventory.callbacks, credentials, encryption, machineDataKeys: new Map(), expectedAccountMode: 'e2ee',
+            replace: true, displayFirst: true, throwOnError: true,
+            request: async () => Response.json(rows, { headers: { etag: '"list"' } }),
+            onCensusValidator: value => { validators.push(value); },
+            ...options,
+        });
+        // What a call to this computer does before it is sent: select the context of the row it has just read.
+        const call = async (observed: typeof used = used) => {
+            const transport = await resolveScopedMachineTransport({ serverId: inventory.serverId, serverUrl: 'https://home.test', credentials,
+                machineId: observed.id, accountId: 'account-1', encryption, observedMachine: MachinePublishedRowV1Schema.parse(observed),
+                decryptEncryptionKey: value => encryption.decryptEncryptionKey(value, { serverId: inventory.serverId, accountId: 'account-1',
+                    dataKeyPurpose: 'machine', workClass: 'interactive', shouldContinue: () => true }) });
+            expect(transport).not.toBeNull();
+        };
+        const readWithCall = async (observed: typeof used, options: Partial<Parameters<typeof fetchAndApplyMachines>[0]> = {}) => {
+            const started = createDeferred<void>();
+            const answer = createDeferred<Response>();
+            const pending = read({ ...options, request: () => { started.resolve(); return answer.promise; } });
+            await started.promise;
+            await call(observed);
+            const context = encryption.getMachineEncryptionContext(observed.id);
+            answer.resolve(Response.json(rows, { headers: { etag: '"list"' } }));
+            await pending;
+            return context;
+        };
+        const shown = () => ({ status: inventory.read().status, ids: (inventory.read().machines ?? []).map(machine => machine.id).sort() });
+        return { ...inventory, encryption, row, used, answerExact, validators, read, readWithCall, shown };
+    };
+
+    it.each([true, false])('keeps its first row when a call selected the same context during the list read (display first: %s)', async displayFirst => {
+        const h = await home();
+        const context = await h.readWithCall(h.used, { displayFirst });
+        expect(h.shown()).toEqual({ status: 'idle', ids: ['other', 'used'] });
+        expect(h.validators.at(-1)).toBe('"list"');
+        // The call in flight keeps the context it was prepared with.
+        expect(context?.isCurrent()).toBe(true);
+    });
+
+    it.each([true, false])('reports the list as unread, without a validator, when its context changed during the read (display first: %s)', async displayFirst => {
+        const h = await home();
+        const newer = { ...await h.row('used', 23), metadataVersion: h.used.metadataVersion };
+        const context = await h.readWithCall(newer, { displayFirst });
+        expect(h.shown()).toEqual({ status: 'error', ids: ['other'] });
+        expect(h.validators).toEqual([null]);
+        expect(context?.isCurrent()).toBe(true);
+        await h.read();
+        expect(h.shown()).toEqual({ status: 'idle', ids: ['other', 'used'] });
+    });
+
+    it.each([true, false])('completes the list when it also names a revoked computer without its content (display first: %s)', async displayFirst => {
+        const h = await home();
+        const revoked = { ...await h.row('revoked', 24), active: false, revokedAt: 100, metadata: null, dataEncryptionKey: null,
+            historicalContentOmitted: true };
+        await h.read({ displayFirst, request: async () => Response.json([h.used, revoked], { headers: { etag: '"list"' } }) });
+        expect(h.shown().status).toBe('idle');
+        expect(h.validators.at(-1)).toBe('"list"');
+    });
+
+    it('a read of a named computer says nothing about the list', async () => {
+        const h = await home();
+        storage.getState().applyMachineActivityUpdates([{ id: 'other', active: true, activeAt: Date.now() }], { sourceServerId: h.serverId });
+        const readTransport = { key: 'home', read: async (_path: string, init: RequestInit | undefined, _options: unknown,
+            consume: (response: Response) => unknown) => consume(h.answerExact(init)) } as unknown as CapturedServerReadTransport;
+        await h.read({ machineIds: ['other'], readTransport });
+        expect(h.shown()).toEqual({ status: 'loading', ids: ['other'] });
+        await h.read();
+        expect(h.shown()).toEqual({ status: 'idle', ids: ['other', 'used'] });
     });
 });

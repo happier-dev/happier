@@ -14,7 +14,7 @@ import type { MachineDisplayCacheEntryV1 } from '@/sync/domains/state/warmCacheP
 import { isPlainMachineDataKeyMarker, resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { resolveRunnerMachineContentKeyTrustV1 } from '@/sync/domains/machines/runnerMachineContentKeyTrust';
 import type { Encryption, MachineEncryptionContext, MachineEncryptionContextInput } from '@/sync/encryption/encryption';
-import { readMachineEncryptionContextInput } from '@/sync/encryption/machineEncryption';
+import { areMachineEncryptionContextInputsEqual, readMachineEncryptionContextInput } from '@/sync/encryption/machineEncryption';
 import { isDataKeyOpeningCancelled } from '@/sync/encryption/dataKeyOpenings';
 import { parseToken } from '@/utils/auth/parseToken';
 import { AccessibleMachineAccessStoredReadV1Schema, MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -46,6 +46,7 @@ type SyncEncryption = {
     getMachineEncryption: (machineId: string) => MachineEncryption | null;
     captureMachineEncryptionContext: (machineId: string, input: MachineEncryptionContextInput) => MachineEncryptionContext;
     captureMachineEncryptionContextRead: () => (machineId: string) => boolean;
+    getMachineEncryptionContext: (machineId: string) => MachineEncryptionContext | undefined;
 };
 
 /**
@@ -409,7 +410,10 @@ export async function fetchAndApplyMachines(params: {
      * response), so the list owner can end its loading state instead of waiting forever.
      */
     onListUnavailable?: (error: unknown) => void;
-    /** Called after the complete list is published, including display-first hydration. */
+    /**
+     * Called after the complete list is published, including display-first hydration. A read of
+     * named Machines says nothing about the others, so it never completes the list.
+     */
     onListComplete?: () => void;
     /** The active scope owns the validator for its successfully applied census. */
     censusValidator?: string;
@@ -447,7 +451,7 @@ export async function fetchAndApplyMachines(params: {
 
     let machines: readonly FetchedMachineRow[];
     let completeCensus = false;
-    const reportsListStatus = () => params.exactSelection === undefined || completeCensus;
+    const reportsListStatus = () => params.machineIds === undefined || completeCensus;
     let expectedAccountMode = params.expectedAccountMode;
     let nextValidator: string | null = null;
     try {
@@ -511,6 +515,15 @@ export async function fetchAndApplyMachines(params: {
 
     let hasOlderRows = false;
     const currentMachineSnapshot = params.getMachineSnapshot?.();
+    const answeredRows = machines;
+    const publishedIds = new Set<string>();
+    const hadRowAtRequest = (machineId: string) => Boolean(requestMachineSnapshot?.[machineId]);
+    const hasRow = (machineId: string) => Boolean(params.getMachineSnapshot?.()[machineId] ?? params.getExistingMachine?.(machineId));
+    // A call to a Machine can select its encryption context while its first row is still being read.
+    // With no row to protect and the same context on both sides, this answer is not older.
+    const isFirstRowOfSelectedContext = (machine: FetchedMachineRow) => !hadRowAtRequest(machine.id) && !hasRow(machine.id)
+        && areMachineEncryptionContextInputsEqual(encryption?.getMachineEncryptionContext(machine.id),
+            readMachineEncryptionContextInput(machine, viewerAccountId));
     const rowIsNotOlder = (machine: FetchedMachineRow) => {
         const existing = params.getExistingMachine?.(machine.id) ?? params.getMachineSnapshot?.()[machine.id];
         return !existing || (machine.metadataVersion >= existing.metadataVersion
@@ -519,7 +532,8 @@ export async function fetchAndApplyMachines(params: {
     machines = machines.filter((machine) => {
         const current = currentMachineSnapshot?.[machine.id];
         const captured = requestMachineSnapshot?.[machine.id];
-        const accepted = rowIsNotOlder(machine) && isRequestMachineContextCurrent?.(machine.id) !== false
+        const accepted = rowIsNotOlder(machine)
+            && (isRequestMachineContextCurrent?.(machine.id) !== false || isFirstRowOfSelectedContext(machine))
             && (!requestMachineSnapshot || isMachineReadSnapshotCurrent(current, captured)
                 // The addressed read still fills the omitted daemon state when the roster opens metadata first.
                 || (params.exactSelection === true && captured?.offlineDaemonStateOmitted === true
@@ -628,6 +642,7 @@ export async function fetchAndApplyMachines(params: {
             const row = capturedRows.get(machine.id);
             return row ? [row] : [];
         });
+        for (const { id } of current) publishedIds.add(id);
         if (warmDisplays) applyMachines(current, replaceCurrent, publishedRows, warmDisplays);
         else applyMachines(current, replaceCurrent, publishedRows);
         // Warm publication is this read's own synchronous write. Carry its exact
@@ -1042,6 +1057,16 @@ export async function fetchAndApplyMachines(params: {
         }
     };
 
+    /** The one ending of a read. A Machine the Home answered but this read could not place is not a removed one. */
+    const finishList = (replaced: boolean) => {
+        if (!shouldContinue()) return;
+        if (replaced) params.onCensusValidator?.(nextValidator);
+        if (!reportsListStatus()) return;
+        if (answeredRows.some(({ id }) => !publishedIds.has(id) && !hadRowAtRequest(id) && !hasRow(id))) {
+            params.onListUnavailable?.(new Error('The Machine list changed while it was read'));
+        } else params.onListComplete?.();
+    };
+
     if (shouldApplyMachineDisplays) {
         const warmMachines = machines.filter((machine) => isMachineCurrent(machine.id)).map((machine) => buildMachineFromRowAndExisting(
             machine,
@@ -1064,11 +1089,6 @@ export async function fetchAndApplyMachines(params: {
         const replace = completeCensus && (params.replace ?? false) && !hasOlderRows
             && isCensusMembershipCurrent() && machines.every((machine) => isMachineCurrent(machine.id));
         applyCurrentMachines(warmMachines, replace, displayEntries);
-        const complete = () => {
-            if (!shouldContinue()) return;
-            if (replace) params.onCensusValidator?.(nextValidator);
-            if (reportsListStatus()) params.onListComplete?.();
-        };
         hydratingPublishedRows = true;
 
         const machinesNeedingHydration = machines
@@ -1109,7 +1129,7 @@ export async function fetchAndApplyMachines(params: {
                 if (decryptedMachine && isMachineCurrent(machine.id)) hydrationPublication.enqueue(decryptedMachine);
             })).then(() => {
                 hydrationPublication.flush();
-                complete();
+                finishList(replace);
             }).catch((error) => {
                 // A cancelled opening says this read's Encryption scope ended, not that a Machine failed, so it says nothing
                 // about the Home's availability. The key phase above hands it to the caller's retry; so does this one.
@@ -1120,7 +1140,7 @@ export async function fetchAndApplyMachines(params: {
                 console.error('[machinesSnapshot] Background hydration failed', error);
                 if (reportsListStatus() && shouldContinue()) params.onListUnavailable?.(error);
             });
-        } else complete();
+        } else finishList(replace);
 
         log.log(`🖥️ fetchMachines completed - rendered ${displayEntries.length} machine display rows and completed selective hydration`);
         return;
@@ -1135,9 +1155,6 @@ export async function fetchAndApplyMachines(params: {
     if (!shouldContinue()) return;
     const replace = completeCensus && (params.replace ?? false) && !hasOlderRows && machines.every((machine) => isMachineCurrent(machine.id));
     applyCurrentMachines(decryptedMachines, replace);
-    if (shouldContinue()) {
-        if (replace) params.onCensusValidator?.(nextValidator);
-        if (reportsListStatus()) params.onListComplete?.();
-    }
+    finishList(replace);
     log.log(`🖥️ fetchMachines completed - processed ${decryptedMachines.length} machines`);
 }

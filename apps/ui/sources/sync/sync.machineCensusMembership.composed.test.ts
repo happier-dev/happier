@@ -1,7 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
-import { createDeferred, createMachineFixture, countStoreNotifications, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, countStoreNotifications, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 import { createMachineMetadataFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -271,7 +271,7 @@ describe('Machine census membership through public Sync and real stores', () => 
         const { AccountApiTokenSelfV1Schema } = await import('@happier-dev/protocol/auth/accountApiTokens');
         const initialConfig = { v: 1 as const, ui: { attachments: true }, newChat: null,
             organization: { folderId: null, tagIds: [] }, style: null };
-        let embedConfig: typeof import('@happier-dev/protocol/embed')['EmbedConfigV1'] = initialConfig;
+        let embedConfig: import('@happier-dev/protocol/embed').EmbedConfigV1 = initialConfig;
         let holdSelf: Promise<void> | null = null;
         let socket: Socket | undefined;
         const boundary = installDisconnectedServerSocketBoundary(current => { socket = current; });
@@ -987,6 +987,93 @@ describe('Machine census membership through public Sync and real stores', () => 
             holdProjectReadBatch.resolve();
             holdFullList.resolve();
             await stalledFullList;
+        }
+    });
+});
+
+describe('A saved checkout whose computer is called while its first list is read', () => {
+    // A call waits for a list that is loading. It reads the computer itself before the connection
+    // is in place and after a list read failed, and then meets the next list read.
+    it.each(['before the connection', 'after a failed list read'] as const)('shows that computer (call %s)', async moment => {
+        const early = moment === 'before the connection';
+        const accountId = `called-computer-${early ? 'early' : 'failed'}`;
+        const serverIdentityId = `srv_called_computer_${early ? 'early' : 'failed'}`;
+        const secret = new Uint8Array(32).fill(17);
+        const credentials = { token: `e30.${btoa(JSON.stringify({ sub: accountId }))}.signature`, secret: encodeBase64(secret, 'base64url') };
+        const publisher = await Encryption.create(secret);
+        const createRow = async (id: string, keyByte: number) => {
+            const key = new Uint8Array(32).fill(keyByte);
+            const dataEncryptionKey = encodeBase64(await publisher.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64');
+            const fixture = createMachineFixture({ id, active: true, activeAt: Date.now(), daemonState: { status: 'running' } });
+            const [metadata, daemonState] = await (await publisher.openEncryption(key)).encrypt([fixture.metadata, fixture.daemonState]);
+            return { ...createPlainMachineRowFixture({ id, accountId, machine: fixture }),
+                metadata: encodeBase64(metadata!, 'base64'), daemonState: encodeBase64(daemonState!, 'base64'),
+                storageMode: 'e2ee' as const, dataEncryptionKey,
+                keyBasis: { dataEncryptionKey, metadataVersion: fixture.metadataVersion, daemonStateVersion: fixture.daemonStateVersion },
+                access: AccessibleMachineAccessV1Schema.parse({ custodian: { accountId, displayName: 'Test Account' },
+                    role: 'manage', resourceMode: 'e2ee', accessState: 'ready' }) };
+        };
+        const rows = [await createRow('called', 29), await createRow('other', 30)];
+        const rowAsked = createDeferred<void>();
+        const listAsked = createDeferred<void>();
+        const contextSelected = createDeferred<void>();
+        const abort = new AbortController();
+        let call: Promise<unknown> | undefined;
+        const listFiles = async () => {
+            const { machineRpcWithServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+            call = machineRpcWithServerScope({ serverId: serverIdentityId, machineId: 'called', method: 'daemon.filesystem.listDirectory',
+                payload: { rootPath: '/repo', path: '/repo' }, signal: abort.signal }).catch(() => undefined);
+        };
+        let lists = 0;
+        const restored = await restoreServerAccountForTest({ serverUrl: `https://${accountId}.example.test`, serverIdentityId, accountId, credentials,
+            ...(early ? { activation: 'deferred' as const } : {}), configureSocket: configureConnectedServerSocketBoundary,
+            request: async (input, init) => {
+                const path = new URL(String(input)).pathname;
+                if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createLegacyAccountEncryptionCurrentnessFixture({ secret }));
+                if (path === '/v1/account/profile') return Response.json({ id: accountId });
+                if (path === '/v1/machines') {
+                    lists += 1;
+                    if (!early && lists === 1) return new Response('{}', { status: 503 });
+                    listAsked.resolve();
+                    if (!early && lists === 2) void listFiles();
+                    await contextSelected.promise;
+                    return Response.json(rows);
+                }
+                if (path === '/v1/machines/read-batch') {
+                    rowAsked.resolve();
+                    await listAsked.promise;
+                    return createMachineReadBatchResponseFixture(init?.body, id => rows.find(row => row.id === id) ?? null);
+                }
+                return createEmptyAccountBootstrapHttpResponse(path, init) ?? null;
+            },
+        });
+        disposeHome = restored.dispose;
+        const { readScopedAccountEncryption } = await import('@/sync/encryption/scopedAccountEncryption');
+        try {
+            if (early) {
+                await listFiles();
+                await rowAsked.promise;
+                const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+                await restoreConnectionToActiveServer(restored.credentials);
+            }
+            const { sync } = await import('@/sync/sync');
+            void sync.refreshMachinesThrottled().catch(() => undefined);
+            await listAsked.promise;
+            await vi.waitFor(() => expect(readScopedAccountEncryption(restored.serverId)?.getMachineEncryptionContext('called')).toBeDefined());
+            expect(storage.getState().machines.called).toBeUndefined();
+            contextSelected.resolve();
+            await vi.waitFor(() => expect(storage.getState().machineListStatusByServerId[restored.serverId]).toBe('idle'));
+
+            const { useCheckoutReachability } = await import('@/components/workspaces/reachability/checkoutReachabilityModel');
+            const page = await renderHook(() => useCheckoutReachability({ serverId: restored.serverId, machineId: 'called', savedCheckout: true }));
+            try {
+                expect(page.getCurrent()).toMatchObject({ gone: false, unreachable: false, runtime: { status: 'online' } });
+            } finally { await page.unmount(); }
+        } finally {
+            contextSelected.resolve(); abort.abort();
+            await call;
         }
     });
 });

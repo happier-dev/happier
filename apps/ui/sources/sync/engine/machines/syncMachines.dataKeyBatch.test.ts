@@ -84,6 +84,7 @@ async function createEncryptionHarness(
     return {
         captureMachineEncryptionContext: contextOwner.captureMachineEncryptionContext.bind(contextOwner),
         captureMachineEncryptionContextRead: contextOwner.captureMachineEncryptionContextRead.bind(contextOwner),
+        getMachineEncryptionContext: contextOwner.getMachineEncryptionContext.bind(contextOwner),
         decryptEncryptionKeys,
         initializeMachines,
         getMachineEncryption: (machineId: string) => {
