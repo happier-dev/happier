@@ -27,6 +27,7 @@ export type StoreAppealSheetProps = CustomModalInjectedProps &
   Readonly<{
     destination: StorePublishDestination;
     slug: string;
+    onSent: () => void;
   }>;
 
 type Phase =
@@ -49,7 +50,7 @@ export function StoreAppealSheet(
     kind: 'draft',
     failure: null,
   });
-  const { setChrome, onClose, destination, slug } = props;
+  const { setChrome, onClose, destination, slug, onSent } = props;
   const canSend = phase.kind === 'draft' && details.trim().length > 0;
 
   const send = React.useCallback(async () => {
@@ -57,7 +58,8 @@ export function StoreAppealSheet(
     setPhase({ kind: 'sending' });
     const result = await appealCommunityListing(destination, slug, details.trim());
     setPhase(result.ok ? { kind: 'sent' } : { kind: 'draft', failure: result });
-  }, [canSend, destination, details, slug]);
+    if (result.ok) onSent();
+  }, [canSend, destination, details, slug, onSent]);
 
   const sent = phase.kind === 'sent';
   React.useEffect(() => {
@@ -125,7 +127,7 @@ export function StoreAppealSheet(
             kind="error"
             size="line"
             testID="store.appeal.failure"
-            title={storePublishFailureMessage(phase.failure)}
+            title={storePublishFailureMessage(phase.failure, 'listing')}
           />
         ) : null}
       </View>

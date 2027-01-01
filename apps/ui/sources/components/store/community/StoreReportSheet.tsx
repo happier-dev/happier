@@ -166,7 +166,7 @@ export function StoreReportSheet(
             testID="store.report.failure"
             title={phase.failure.code === 'failed'
               ? t('capabilities.store.community.report.failed')
-              : storePublishFailureMessage(phase.failure)}
+              : storePublishFailureMessage(phase.failure, 'listing')}
           />
         ) : null}
       </View>

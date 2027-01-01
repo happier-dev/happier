@@ -101,7 +101,9 @@ export function readStorePublishLicence(
 }
 
 /** The Community Index's typed refusal in the person's words (Publish and My listings share it). */
-export function storePublishFailureMessage(failure: CommunityIndexPublisherFailure): string {
+export function storePublishFailureMessage(failure: CommunityIndexPublisherFailure, target?: 'listing'): string {
+  if (target === 'listing' && (failure.code === 'not_found' || failure.code === 'community_index_not_found'))
+    return t('capabilities.store.community.publish.errors.listing_unavailable');
   // Trying again cannot help here: the Home has to be linked first.
   if (failure.code === 'action' && failure.failure.errorCode === 'directory_identity_not_linked')
     return t('capabilities.store.community.publish.errors.home_not_linked');

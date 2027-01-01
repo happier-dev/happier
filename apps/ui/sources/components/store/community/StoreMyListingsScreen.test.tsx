@@ -230,6 +230,16 @@ describe('Store → My listings', () => {
     expect(screen.getTextContent()).toContain(reason);
   });
 
+  it('shows that the listing is unavailable after a successful empty read', async () => {
+    const { screen } = await open('warm-paper', false, undefined, []);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('store.mine.detail.missing')).not.toBeNull());
+      expect(screen.getTextContent()).toContain(t('capabilities.store.community.publish.errors.listing_unavailable'));
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('shows the website outage when the Home returns an empty My listings shelf', async () => {
     const { screen, reads } = await open(null, true, undefined, [], undefined, undefined, 'outage', true);
     await vi.waitFor(() => {
@@ -721,6 +731,43 @@ describe('Store → My listings', () => {
       expect(reopened.findByTestId('store.mine.detail.openListing')).toBeNull();
     } finally {
       await reopened.unmount();
+    }
+  });
+
+  it('refreshes the addressed listing after an appeal succeeds', async () => {
+    vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 2, fontScale: 1 });
+    const restricted = LISTINGS.find(row => row.status === 'restricted')!;
+    let reportCount = 1;
+    let refuseAppeal = true;
+    const { screen, writes } = await open(null, true, undefined, [], async request => {
+      if (request.method === 'GET') return Response.json({
+        listings: [{ ...restricted, reportCount: request.home === 'home' ? reportCount : 7 }],
+      });
+      if (refuseAppeal) return new Response(null, { status: 503 });
+      expect(request.home).toBe('home');
+      reportCount = 2;
+      return Response.json({ id: 'a1' }, { status: 201 });
+    }, undefined, undefined, true);
+    const reports = () => [...new Set(screen.findAllByTestId('store.mine.row.pricing-page-kit.reports')
+      .map(row => screen.getTextContent(row)))].sort();
+    try {
+      await vi.waitFor(() => expect(reports()).toEqual(['1', '7']));
+      await screen.pressByTestIdAsync('store.mine.appeal');
+      await vi.waitFor(() => expect(screen.findByTestId('store.appeal.details')).not.toBeNull());
+      screen.changeTextByTestId('store.appeal.details', 'I created the original artwork.');
+      await flushHookEffects();
+      await screen.pressByTestIdAsync('store.appeal.send');
+      await vi.waitFor(() => expect(screen.findByTestId('store.appeal.failure')).not.toBeNull());
+      expect(reports()).toEqual(['1', '7']);
+
+      refuseAppeal = false;
+      await screen.pressByTestIdAsync('store.appeal.send');
+      await vi.waitFor(() => expect(screen.findByTestId('store.appeal.done')).not.toBeNull());
+      await screen.pressByTestIdAsync('store.appeal.done');
+      expect(writes).toHaveLength(2);
+      await vi.waitFor(() => expect(reports()).toEqual(['2', '7']));
+    } finally {
+      await screen.unmount();
     }
   });
 

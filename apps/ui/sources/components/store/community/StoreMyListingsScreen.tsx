@@ -272,7 +272,7 @@ export function StoreMyListingsScreen(
         size="page"
         kind="error"
         title={t('capabilities.store.community.mine.loadFailed')}
-        reason={storePublishFailureMessage(mine.failure)}
+        reason={storePublishFailureMessage(mine.failure, props.slug === null ? undefined : 'listing')}
         action={{
           label: t('capabilities.store.retry'),
           onPress: () => void mine.reload(),
@@ -301,7 +301,7 @@ export function StoreMyListingsScreen(
             testID="store.mine.detail.missing"
             size="page"
             kind="unavailable"
-            title={t('capabilities.store.community.publish.errors.not_found')}
+            title={t('capabilities.store.community.publish.errors.listing_unavailable')}
           />
         </PageContentColumn>
       </ItemList>
@@ -331,6 +331,7 @@ export function StoreMyListingsScreen(
               destination={row.destination}
               listing={row.listing}
               destinationLabel={destinations.length > 1 ? row.destination.label : undefined}
+              onAppealed={mine.reload}
               onWithdrawn={() => mine.patch(row, held => ({ ...held, status: 'withdrawn' }))}
               onOpen={() =>
                 go(
@@ -391,7 +392,7 @@ export function StoreMyListingsScreen(
             </View>
           ) : null}
           {restricted ? (
-            <RestrictedNotice destination={restricted.destination} listing={restricted.listing} />
+            <RestrictedNotice destination={restricted.destination} listing={restricted.listing} onAppealed={mine.reload} />
           ) : null}
           {hasListings && mine.failure ? (
             <View style={styles.inset}>
@@ -453,7 +454,7 @@ function ListingColumnHeads() {
 }
 
 function ListingRow(
-  props: Readonly<{ destination: StorePublishDestination; listing: MyListing; destinationLabel?: string; onOpen: () => void; onWithdrawn: () => void }>,
+  props: Readonly<{ destination: StorePublishDestination; listing: MyListing; destinationLabel?: string; onOpen: () => void; onWithdrawn: () => void; onAppealed: () => void }>,
 ) {
   const { destination, listing } = props;
   const phone = useDeviceType() === 'phone';
@@ -480,7 +481,7 @@ function ListingRow(
   };
   const actions: ItemAction[] = [
     ...(listing.status === 'restricted' ? [{ id: 'appeal', title: t('capabilities.store.community.mine.appeal'), icon: 'flag' as const,
-      onPress: () => showStoreAppealSheet({ destination, slug: listing.slug }) }] : []),
+      onPress: () => showStoreAppealSheet({ destination, slug: listing.slug, onSent: props.onAppealed }) }] : []),
     { id: 'details', title: t('capabilities.store.community.mine.detailsTitle'), icon: 'pencil-simple' as const, onPress: props.onOpen },
     ...(withdrawn ? [] : [{ id: 'withdraw', title: t('capabilities.store.community.mine.withdraw'), icon: 'trash' as const,
       destructive: true, onPress: () => void withdraw() }]),
@@ -532,7 +533,7 @@ function ListingRow(
 
 /** A restricted listing says why and how to answer, once, above everything else. */
 function RestrictedNotice(
-  props: Readonly<{ destination: StorePublishDestination; listing: MyListing }>,
+  props: Readonly<{ destination: StorePublishDestination; listing: MyListing; onAppealed: () => void }>,
 ) {
   const { destination, listing } = props;
   return (
@@ -549,7 +550,7 @@ function RestrictedNotice(
       action={{
         label: t('capabilities.store.community.mine.appeal'),
         display: 'default',
-        onPress: () => showStoreAppealSheet({ destination, slug: listing.slug }),
+        onPress: () => showStoreAppealSheet({ destination, slug: listing.slug, onSent: props.onAppealed }),
         testID: 'store.mine.appeal',
       }}
     />
@@ -978,7 +979,7 @@ function ListingDetail(
             ]}
           />
           {listing.status === 'restricted' ? (
-            <RestrictedNotice destination={destination} listing={listing} />
+            <RestrictedNotice destination={destination} listing={listing} onAppealed={reload} />
           ) : null}
           {refreshFailure ? (
             <View style={styles.inset}>
@@ -987,7 +988,7 @@ function ListingDetail(
                 size="line"
                 kind="warning"
                 title={t('capabilities.store.community.mine.loadFailed')}
-                reason={storePublishFailureMessage(refreshFailure)}
+                reason={storePublishFailureMessage(refreshFailure, 'listing')}
                 action={{ label: t('capabilities.store.retry'), testID: 'store.mine.detail.retry', onPress: reload }}
               />
             </View>
@@ -1018,7 +1019,7 @@ function ListingDetail(
             </ListingDetailField>
             <ListingDetailField {...rowEditProps('gallery')} editable={editable && !galleryUnavailable}
               title={t('capabilities.store.community.publish.galleryLabel')}
-              summary={galleryUnavailable ? t('capabilities.store.community.publish.errors.not_found') : undefined}>
+              summary={galleryUnavailable ? t('capabilities.store.community.publish.errors.listing_unavailable') : undefined}>
               {!galleryUnavailable && (edit === 'gallery' || draft.gallery?.items.length) ? (
                 <Item title={null} showChevron={false} accessoryLayout="stacked" rightElement={
                   <StoreListingGalleryField

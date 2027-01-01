@@ -131,9 +131,10 @@ describe('Report a Store listing', () => {
     }
   });
 
-  it('keeps the report and names the failure when the Home refuses it', async () => {
-    const { screen } = await open(() =>
-      Response.json({ error: 'not_found' }, { status: 404 }),
+  it.each(['community_index_not_found', null])('keeps the report when its listing is unavailable (%s)', async (code) => {
+    const { screen } = await open(() => code
+      ? Response.json({ error: code }, { status: 404 })
+      : new Response(null, { status: 404 }),
     );
     try {
       screen.changeTextByTestId(
@@ -147,7 +148,7 @@ describe('Report a Store listing', () => {
         expect(screen.findByTestId('store.report.failure')).not.toBeNull(),
       );
       expect(screen.getTextContent()).toContain(
-        t('capabilities.store.community.publish.errors.not_found'),
+        t('capabilities.store.community.publish.errors.listing_unavailable'),
       );
       expect(screen.findByTestId('store.report.details')?.props.value).toBe(
         'Promotes another product.',
