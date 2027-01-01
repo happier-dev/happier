@@ -71,8 +71,7 @@ import {
 } from '@/sync/domains/models/extendedContextModelControl';
 import type { CurrentSessionRunnerProcessIdentity } from '@/sync/domains/models/resolveSessionModelSelectionDisposition';
 import { ReportedModelStatusIcon } from '@/components/sessions/modelPicker/reportedModelPresentation';
-import { buildSessionModelSelectedTriggerPresentation } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
-import { isSessionModelRefSourceBound } from '@happier-dev/protocol/providers/selection/v2';
+import { readSourceBoundModelName } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
 import { Modal } from '@/modal';
 import {
     hapticsLight,
@@ -716,7 +715,7 @@ interface AgentInputProps {
      */
     engineUnselected?: boolean;
     /** Already-demanded picker facts; the closed chip shares the picker's label owner without discovery. */
-    modelPickerPresentation?: Parameters<typeof buildSessionModelSelectedTriggerPresentation>[0];
+    modelPickerPresentation?: Parameters<typeof readSourceBoundModelName>[0];
     /** Current machine-qualified catalog identity for the running/preflight Agent. */
     agentCatalogIdentity?: Readonly<{
         entry: ResolvedAgentCatalogEntry;
@@ -3641,18 +3640,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         if (props.engineLabel !== undefined) return props.engineLabel;
         if (engineChipMarkAgentId === null) return t('status.unknown');
         const picker = props.modelPickerPresentation;
-        const sourceBoundModel = picker?.selectedTeamCredentialModel
-            ?? (picker?.selected && isSessionModelRefSourceBound(picker.selected) ? picker.selected : null);
-        if (picker && sourceBoundModel && (
-            !armedComposerTarget || armedComposerTarget.backendTargetKey === picker.agentTargetKey
-        )) {
-            const name = buildSessionModelSelectedTriggerPresentation(picker).subtitle;
-            // An id is not a name: until the projection answers, the chip stays on the Agent.
-            return !picker.selectedTeamCredentialModel && !picker.providerProjectionAuthoritative
-                && !picker.providerProjectionFailed && !picker.providerProjectionOnDemand && name === sourceBoundModel.modelId
-                ? resolvedAgentLabel
-                : withEffort(name);
-        }
+        const sourceBoundName = !armedComposerTarget || armedComposerTarget.backendTargetKey === picker?.agentTargetKey
+            ? readSourceBoundModelName(picker) : undefined;
+        // Until its source names the model, the chip stays on the Agent.
+        if (sourceBoundName !== undefined) return sourceBoundName === null ? resolvedAgentLabel : withEffort(sourceBoundName);
         // Selection IS the selection. An armed target with a model chosen names
         // that model; an armed target still on the Agent's own defaults names the
         // Agent, because no model has been chosen to name.

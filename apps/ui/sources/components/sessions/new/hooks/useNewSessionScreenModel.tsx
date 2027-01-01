@@ -344,8 +344,9 @@ import { resolveLaunchProfileAuthoringIntent } from '@/sync/domains/profiles/res
 import { useProviderModelProjection } from '@/providers/hooks/useProviderModelProjection';
 import { buildConnectedServicesBindingsPayload } from '@/components/sessions/new/modules/connectedServicesNewSessionBindings';
 import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
-import { hiddenModelVisibilityKeys } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
+import { hiddenModelVisibilityKeys, readSourceBoundModelName } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
 import type { SessionModelPicker } from '@/components/sessions/modelPicker/SessionModelPicker';
+import { readChosenModelName } from '@/sync/domains/models/knownModelName';
 import { findModelOptionForEffectiveModelId, resolveCanonicalModelOptionId, supportsFreeformModelSelectionForSession } from '@/sync/domains/models/modelOptions';
 import { notifyComposerPresentationTargetChanged } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { useAtmosphereComposerText, useAtmosphereSendSignal } from '@/components/atmosphere/atmosphereStage';
@@ -6507,18 +6508,21 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const chosenForStart = React.useMemo(() => readChosenForThisStart(startAsChosen, startProvenance), [startAsChosen, startProvenance]);
     // Only the open Start as picker calls this.
     const readStartSetup = React.useCallback(() => {
+        // The composer's own readers name the model, so both say the same.
+        const sourceBoundName = readSourceBoundModelName(modelPickerPresentation);
         return {
             // A pool chooses the Agent and its model when it starts.
             agent: poolMaySupplyLaunchRoute ? null : agentLabel,
-            model: poolMaySupplyLaunchRoute ? null : findModelOptionForEffectiveModelId(modelOptions, modelMode)?.label ?? modelMode,
+            model: poolMaySupplyLaunchRoute ? null : sourceBoundName !== undefined ? sourceBoundName
+                : readChosenModelName({ agentId: selectedUiAgentType, modelId: modelMode, modelOptions, catalogNames: modelOptionsProbeState }),
             // The Agent's own mode is said where it isn't the usual one, or where it is what counts.
             permission: permissionMode === 'default' && approvalInvolvement.value !== 'own_rules' ? null : getPermissionModeLabelForAgentType(selectedUiAgentType, permissionMode),
             account: poolMaySupplyLaunchRoute || hostBoundMachineId !== null ? null : startAccount,
             provenance: startProvenance,
             involvement: { value: approvalInvolvement.value, source: approvalInvolvement.source },
         };
-    }, [agentLabel, approvalInvolvement.source, approvalInvolvement.value, hostBoundMachineId, modelMode, modelOptions, permissionMode, poolMaySupplyLaunchRoute,
-        selectedUiAgentType, startAccount, startProvenance]);
+    }, [agentLabel, approvalInvolvement.source, approvalInvolvement.value, hostBoundMachineId, modelMode, modelOptions, modelOptionsProbeState, modelPickerPresentation,
+        permissionMode, poolMaySupplyLaunchRoute, selectedUiAgentType, startAccount, startProvenance]);
 
     const startAsFolder = React.useMemo(() => directoryKind === 'path' && selectedPath.trim()
         ? { path: selectedPath, homeDir: displayedMachineHomeDir ?? undefined, machineId: selectedMachineId } : null,

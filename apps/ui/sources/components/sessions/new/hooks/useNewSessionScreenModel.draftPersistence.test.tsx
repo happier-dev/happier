@@ -4234,6 +4234,34 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         } finally { await hook.unmount(); }
     });
 
+    it.each([
+        { modelId: 'claude-opus-5-5', name: 'Opus 5.5' },
+        { modelId: 'house-model-7', name: 'house-model-7' },
+    ])('names the chosen model $modelId in Start as like the composer', async ({ modelId, name }) => {
+        loadNewSessionDraftMock.mockImplementation(() => null);
+        onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
+        settingsState.useEnhancedSessionWizard = true;
+        const { useSessionAuthoringControls } = await import('@/components/sessions/authoring/controls/useSessionAuthoringControls');
+        const hook = await renderNewSessionScreenModel(() => {});
+        try {
+            const read = () => {
+                const model = hook.getCurrent();
+                if (model.variant !== 'wizard') throw new Error('Expected the new-session wizard');
+                return model.wizardProps;
+            };
+            await act(async () => { read().agent.setModelMode?.(modelId); });
+            const { agentType, modelMode, modelOptions, modelOptionsProbe } = read().agent;
+            expect(modelMode).toBe(modelId);
+            const composer = await renderHook(() => useSessionAuthoringControls({
+                agentId: agentType, modelMode, modelOptionsOverride: modelOptions, modelCatalogNames: modelOptionsProbe,
+                canChangeModel: true, canChangeSessionMode: false, canChangeConfigOption: false,
+            }));
+            expect(composer.getCurrent().selectedModelLabel).toBe(name);
+            expect(read().profiles.readStartSetup?.().model).toBe(name);
+            await composer.unmount();
+        } finally { await hook.unmount(); }
+    });
+
     it('tells the composer what the person chose for this start, not what its defaults say', async () => {
         loadNewSessionDraftMock.mockImplementation(() => null);
         onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });

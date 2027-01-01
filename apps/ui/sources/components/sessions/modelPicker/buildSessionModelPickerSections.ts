@@ -566,6 +566,22 @@ export function buildSessionModelPickerSections(input: Readonly<{
 }
 
 /**
+ * The composer's name for a chosen model that runs through a Provider or a Team key. Undefined when the Agent's own
+ * list names the model; null while only its id is known, which is not a name until that source has answered.
+ */
+export function readSourceBoundModelName(
+    picker: Parameters<typeof buildSessionModelSelectedTriggerPresentation>[0] | undefined,
+): string | null | undefined {
+    const model = picker?.selectedTeamCredentialModel
+        ?? (picker?.selected && isSessionModelRefSourceBound(picker.selected) ? picker.selected : null);
+    if (!picker || !model) return undefined;
+    const name = buildSessionModelSelectedTriggerPresentation(picker).subtitle;
+    return !picker.selectedTeamCredentialModel && !picker.providerProjectionAuthoritative
+        && !picker.providerProjectionFailed && !picker.providerProjectionOnDemand && name === model.modelId
+        ? null : name;
+}
+
+/**
  * Reuses the canonical picker row presentation for a closed selection trigger
  * without eagerly presenting every row in a potentially large model catalog.
  */

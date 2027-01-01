@@ -20,6 +20,7 @@ import {
 import { describeEffectiveModelMode } from '@/sync/domains/models/describeEffectiveModelMode';
 import type { CurrentSessionRunnerProcessIdentity } from '@/sync/domains/models/resolveSessionModelSelectionDisposition';
 import { buildExtendedContextModelControl } from '@/sync/domains/models/extendedContextModelControl';
+import { readChosenModelName } from '@/sync/domains/models/knownModelName';
 import {
     findModelOptionForEffectiveModelId,
     getModelOptionsForSession,
@@ -220,15 +221,9 @@ export function useSessionAuthoringControls(
 
     const selectedModelLabel = React.useMemo(() => {
         if (effectiveModelPolicy.selectedModelId === 'default') return null;
-        const found = findModelOptionForEffectiveModelId(modelOptions, effectiveModelPolicy.selectedModelId);
-        if (found && found.label !== found.value) return found.label;
-        const label = resolveSessionModelLabel(agentId, composerOptionsInput, effectiveModelPolicy.selectedModelId);
-        if (label) return label;
-        const retained = input.modelCatalogNames?.retainedModelName?.(effectiveModelPolicy.selectedModelId);
-        if (retained) return retained;
-        if (input.modelCatalogNames?.namesPending && !canEnterCustomModel) return null;
-        return findBundledModelName(effectiveModelPolicy.selectedModelId) ?? effectiveModelPolicy.selectedModelId;
-    }, [agentId, canEnterCustomModel, composerOptionsInput, effectiveModelPolicy.selectedModelId, input.modelCatalogNames, modelOptions]);
+        return readChosenModelName({ agentId, modelId: effectiveModelPolicy.selectedModelId, modelOptions, composerOptionsInput,
+            catalogNames: input.modelCatalogNames });
+    }, [agentId, composerOptionsInput, effectiveModelPolicy.selectedModelId, input.modelCatalogNames, modelOptions]);
 
     const appliedModelPresentation = React.useMemo<SessionAuthoringAppliedModelPresentation | null>(() => {
         const appliedModelId = effectiveModelPolicy.appliedModelId;
