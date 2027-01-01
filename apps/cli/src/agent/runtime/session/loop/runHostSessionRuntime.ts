@@ -5739,14 +5739,22 @@ async function runHostedSessionRuntime(
         startRemoteModeStaticControlFn: deps.startRemoteModeStaticControlFn ?? deps.sessionLoopLifecycleDeps?.startRemoteModeStaticControlFn,
         remoteOnlyTerminalDisplayComponent: deps.remoteOnlyTerminalDisplayComponent ?? deps.sessionLoopLifecycleDeps?.remoteOnlyTerminalDisplayComponent,
         onBeforeSessionClose: async (params) => {
+          const drainStartupPublication = async (publisher: { stopAndDrain(): Promise<void> } | null) => {
+            try {
+              await publisher?.stopAndDrain();
+            } catch (error) {
+              // Closing the Session can cancel its still-pending initial publication.
+              if (!startupStop.signal.aborted || error !== startupStop.signal.reason) throw error;
+            }
+          };
           await runCleanupSteps([
             () => sessionBirth?.cancel(),
             () => startupRegistrationLifetime.abort(),
             // Let the journal take custody before the Session client closes.
             () => publishStartupSkillNotices?.(),
             () => modelChangeSubscription?.dispose(),
-            () => runtimeModelsPublisher?.stopAndDrain(),
-            () => runtimeModesPublisher?.stopAndDrain(),
+            () => drainStartupPublication(runtimeModelsPublisher),
+            () => drainStartupPublication(runtimeModesPublisher),
             () => deps.sessionLoopLifecycleDeps?.onBeforeSessionClose?.(params),
           ]);
         },

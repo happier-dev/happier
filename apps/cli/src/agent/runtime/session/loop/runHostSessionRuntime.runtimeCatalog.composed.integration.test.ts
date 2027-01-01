@@ -1245,7 +1245,7 @@ async function runTranscriptFollowTurn(harness: ReturnType<typeof createHarness>
 
 describe('runHostSessionRuntime', () => {
   it.each([
-    'committed birth', 'exit before join', 'late receipt', 'native resume after receipt',
+    'committed birth', 'exit during startup model publication', 'exit before join', 'late receipt', 'native resume after receipt',
     'refused birth with unsent words', 'unavailable invocation with unsent words', 'nonzero exit code',
     'typed refusal before birth', 'typed opening failure after refused birth',
     'ready service with default model', 'ready service with selected model', 'ready service interrupted', 'ready service online',
@@ -1273,6 +1273,31 @@ describe('runHostSessionRuntime', () => {
         await rm(home, { recursive: true, force: true });
       });
       const harness = createHarness('invocation-birth');
+      const exitDuringPublication = scenario === 'exit during startup model publication';
+      const startupModelWrite = createDeferred<AbortSignal>();
+      const releaseHomeWrite = createDeferred<void>();
+      if (exitDuringPublication) {
+        const models: AgentSessionModelsSnapshot = { currentModelId: 'default', models: [{ id: 'default', name: 'Default' }] };
+        harness.runtime.models = {
+          read: () => models,
+          subscribe: (listener: (snapshot: AgentSessionModelsSnapshot) => void) => {
+            listener(models);
+            return { dispose() {} };
+          },
+        };
+        // Hold the initial model write at the simulated Home boundary until the Host cancels it.
+        const save = harness.session.updateMetadataAsCurrentPublisher.getMockImplementation()!;
+        harness.session.updateMetadataAsCurrentPublisher.mockImplementation(async (update, signal?: AbortSignal) => {
+          if (signal && update(harness.session.getMetadataSnapshot()).sessionModelsV1) {
+            startupModelWrite.resolve(signal);
+            await Promise.race([releaseHomeWrite.promise, new Promise<void>((_, reject) => {
+              if (signal.aborted) reject(signal.reason);
+              else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            })]);
+          }
+          await save(update);
+        });
+      }
       const admissionFilePath = join(home, 'admission.json');
       const descriptor = { v: 1, pluginId: 'happier.agent.qwen', pluginVersion: '1.0.0', agentId: 'qwen', backendId: 'qwen',
         occurrenceId: 'invocation-qwen', sourceCustody: { kind: 'bundled_first_party',
@@ -1598,6 +1623,16 @@ describe('runHostSessionRuntime', () => {
           homeOnline = true;
           receipt.resolve(committed);
           await expect(ready).resolves.toBe(true);
+          if (exitDuringPublication) {
+            const modelSignal = await Promise.race([startupModelWrite.promise, running.then(() => {
+              throw new Error('The Host ended before it started publishing the model');
+            })]);
+            leave.resolve();
+            await expect(running).resolves.toBe(0);
+            expect(modelSignal.aborted).toBe(true);
+            expect(harness.session.endSessionAndClose).toHaveBeenCalledOnce();
+            return;
+          }
           await vi.waitFor(() => expect(socket.connect).toHaveBeenCalled());
           if (resumesNativeConversation) {
             await vi.waitFor(() => expect(harness.session.getMetadataSnapshot().summary?.text).toBe('Previous native conversation'));
@@ -1631,6 +1666,7 @@ describe('runHostSessionRuntime', () => {
         serviceReady.resolve();
         receipt.resolve(committed);
         failOpeningAfterRefusedBirth.resolve();
+        releaseHomeWrite.resolve();
         try {
           await running.catch(() => undefined);
         } finally {
