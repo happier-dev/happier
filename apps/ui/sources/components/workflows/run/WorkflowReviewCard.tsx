@@ -396,7 +396,8 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
     const wait = props.waitForYou ? projectWorkflowWaitV1({ index: { id: props.invocationId ?? props.progress.invocationPath.blockId,
         lifecycle: props.lifecycle ?? 'waiting_for_review', contentRevision: props.contentRevision }, progress: props.progress }) : null;
     const waitEndsAt = props.waitForYou ? props.progress.wait?.waitEndsAt : undefined;
-    const waitBody = waitEndsAt === undefined ? props.waitIdentity?.waitingLabel ?? t('workflows.review.waitBody')
+    const waitBody = waitEndsAt === undefined
+        ? props.waitIdentity?.waitingLabel ?? (props.readOnly ? undefined : t('workflows.review.waitBody'))
         : props.machineReachable === false ? t('workflows.review.waitBodyUntilOffline', { time: formatWorkflowWaitTime(waitEndsAt),
             machine: props.machineName ?? t('workflows.run.technical.machine') })
             : t('workflows.review.waitBodyUntil', { time: formatWorkflowWaitTime(waitEndsAt) });
@@ -730,7 +731,8 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
                 {/* The card's head, as the lab's hold header reads: what is asked first, then what waiting means. */}
                 <View style={styles.head}>
                     {props.waitIdentity.prompt ? <MarkdownView testID={`${prefix}-wait-prompt`} markdown={props.waitIdentity.prompt} textStyle={styles.prompt} /> : null}
-                    {!wait?.settlement && (waitEndsAt !== undefined || !props.waitIdentity.waitingLabel || props.waitIdentity.title === undefined)
+                    {waitBody !== undefined && !wait?.settlement
+                        && (waitEndsAt !== undefined || !props.waitIdentity.waitingLabel || props.waitIdentity.title === undefined)
                         ? <Text style={styles.secondary}>{waitBody}</Text> : null}
                 </View>
             </SectionContentRow> : null}

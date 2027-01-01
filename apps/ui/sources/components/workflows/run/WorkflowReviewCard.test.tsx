@@ -102,6 +102,15 @@ describe('WorkflowReviewCard', () => {
         if (machineReachable) expect(text).not.toContain('waitBodyUntilOffline');
     });
 
+    it('shows a read-only viewer the authored Wait without asking them to continue', async () => {
+        const { screen } = await mount({ waitForYou: true, readOnly: true, contract: undefined,
+            progress: progress({ blockKind: 'wait', result: undefined }),
+            waitIdentity: { prompt: 'Check the release notes.' } });
+        expect(screen.findHostByTestId('review-wait-prompt')).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain('workflows.review.waitBody');
+        expect(screen.findAllHostsByTestId('review-use')).toHaveLength(0);
+    });
+
     it('opens the exact wait resource and requires the authored note before accepting the selected choice', async () => {
         const intent = { kind: 'pullRequest', url: 'https://forge.example/acme/repo/pull/42' } as const;
         const onOpenWaitResource = vi.fn(async () => true);
