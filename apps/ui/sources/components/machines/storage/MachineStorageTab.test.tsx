@@ -4297,6 +4297,61 @@ describe('MachineStorageTab', () => {
         expect(mountedRows()).toBeLessThanOrEqual(64);
     });
 
+    it('lists thousands of session folders through one recycler: a window is mounted, a Shift range crosses rows that are not, the last row is reachable', async () => {
+        const TOTAL = 5_000;
+        const name = (index: number) => `f${String(index).padStart(4, '0')}`;
+        const folders = Array.from({ length: TOTAL }, (_, index): StorageItemV1 => ({
+            ...item(name(index), `Folder ${name(index)}`, (TOTAL - index) * 1_000_000, 'safe', 'stopped'), categoryId: 'sessionFolders' }));
+        const ids = folders.map(folder => folder.itemId);
+        const added: string[][] = [];
+        const { screen } = await mount({ id: 'storage', page: 'category', categoryId: 'sessionFolders' }, {}, ({ method, payload }) => {
+            if (method === RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST) return { revision: 1, sizedAt: SUMMARY.sizedAt, categoryId: 'sessionFolders',
+                // Served in another order: the page sorts, biggest first inside each group.
+                items: folders.slice().reverse(),
+                groups: [{ id: 'stopped', olderThanDays: 30, itemIds: ids.slice(0, 4_000).reverse() }, { id: 'recent', itemIds: ids.slice(4_000) }] };
+            if (method === RPC_METHODS.DAEMON_STORAGE_PILE_GET) return { revision: 1, items: [], summary: SUMMARY.pile };
+            if (method === RPC_METHODS.DAEMON_STORAGE_PILE_SET) {
+                const refs = payload?.add as Record<string, unknown>[];
+                added.push(refs.map(ref => String(ref.itemId)));
+                return { revision: 1 + added.length, items: refs.map(resolved), summary: { ...SUMMARY.pile, count: refs.length } };
+            }
+            return undefined;
+        });
+        const mountedRows = () => collectRenderedTestIds(screen.tree.toJSON()).filter(testID => /^machine-storage-item-f\d{4}$/.test(testID)).length;
+        const box = (index: number) => screen.findByTestId(`machine-storage-item-${name(index)}-collect`)!.props as {
+            accessibilityState?: { checked?: unknown }; onPress: (event: unknown) => void };
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.getTextContent()).toContain('Folder f0000'); });
+        expect(screen.getTextContent()).toContain('Stopped over 30 days ago');
+        expect(mountedRows()).toBeGreaterThan(0);
+        expect(mountedRows()).toBeLessThanOrEqual(64);
+        expect(screen.getTextContent()).not.toContain('Folder f3999');
+
+        await act(async () => { box(1).onPress({}); });
+        await vi.waitFor(() => expect(added).toEqual([['f0001']]));
+        // Scrolled to where the second group starts: the row the range began at is long gone from the screen.
+        const entries = Number(screen.findHostByTestId('machine-storage-page-list')?.props['data-entries']);
+        await act(async () => { viewport.scrollTo(Math.ceil(4_000 / 12) - 1); });
+        expect(screen.findByTestId('machine-storage-item-f0001')).toBeNull();
+        expect(screen.getTextContent()).toContain('Recent or running');
+        await act(async () => { box(3_999).onPress({ shiftKey: true }); });
+        await vi.waitFor(() => expect(added).toHaveLength(2));
+        expect(added[1]).toEqual(ids.slice(2, 4_000));
+        await vi.waitFor(async () => { await act(async () => {}); expect(box(3_999).accessibilityState?.checked).toBe(true); });
+
+        await act(async () => { viewport.scrollTo(entries - 3); });
+        expect(screen.getTextContent()).toContain('Folder f4999');
+        expect(mountedRows()).toBeLessThanOrEqual(64);
+        // Shift with an arrow goes on from the row before, as a press does.
+        await act(async () => { box(4_990).onPress({}); });
+        await vi.waitFor(() => expect(added).toHaveLength(3));
+        await act(async () => {
+            const [pressable] = screen.findAll(node => node.props.testID === `machine-storage-item-${name(4_990)}-collect` && typeof node.props.onKeyDown === 'function');
+            (pressable!.props.onKeyDown as (key: string, event: unknown) => boolean)('ArrowDown', { shiftKey: true });
+        });
+        await vi.waitFor(() => expect(added).toHaveLength(4));
+        expect(added.slice(2)).toEqual([['f4990'], ['f4991']]);
+    });
+
     it('lets the Suggestions list shade the pane header as it scrolls and be the scroller popovers follow, as every page list is', async () => {
         const { View, StyleSheet } = await import('react-native');
         const { PaneHeader } = await import('@/components/appShell/panes/PaneHeader');
@@ -4325,17 +4380,25 @@ describe('MachineStorageTab', () => {
         expect(source?.getScrollableNode?.()).toBe(viewport.scrollNode);
     });
 
-    it('leads the Suggestions list with the machine page\u2019s own header and tabs, so the page keeps one scroller and one set of tabs', async () => {
+    it.each([
+        ['Suggestions', { id: 'storage', page: 'suggestions' }, 'machine-storage-suggestions-list', 'Only cache'],
+        ['a kind\u2019s page', { id: 'storage', page: 'category', categoryId: 'caches' }, 'machine-storage-page-list', 'pnpm store'],
+    ] as const)('leads %s with the machine page\u2019s own header and tabs, so the page keeps one scroller and one set of tabs', async (_name, params, list, row) => {
         const { View } = await import('react-native');
-        const { screen } = await mount({ id: 'storage', page: 'suggestions' }, {}, ({ method, payload }) => {
+        const { screen } = await mount(params, {}, ({ method, payload }) => {
             if (method === RPC_METHODS.DAEMON_STORAGE_SUGGESTIONS_LIST) return { revision: 1, items: payload?.group === 'can-be-rebuilt' ? [item('only', 'Only cache', GB, 'safe', 'downloads_again')] : [] };
             return undefined;
         }, false, { chrome: <View testID="machine-page-chrome" />, refreshControl: <View testID="machine-page-refresh" /> });
-        await vi.waitFor(async () => { await act(async () => {}); expect(screen.getTextContent()).toContain('Only cache'); });
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.getTextContent()).toContain(row); });
         const ids = collectRenderedTestIds(screen.tree.toJSON());
         expect(ids.filter(id => id === 'machine-page-chrome')).toHaveLength(1);
+        // The machine page gives its scroll to exactly the pages that draw this list.
+        const { resolveMachinePageTab } = await import('@/components/machines/page/machinePageTabs');
+        const { ownsScroll } = resolveMachinePageTab({ tab: 'storage' }).entry;
+        expect(ownsScroll?.(params)).toBe(true);
+        expect(ownsScroll?.({ id: 'storage', page: 'category', categoryId: 'agentSessions' })).toBe(false);
         // The chrome is inside the list the page scrolls, ahead of the page's own head.
-        expect(ids.indexOf('machine-page-chrome')).toBeGreaterThan(ids.indexOf('machine-storage-suggestions-list'));
+        expect(ids.indexOf('machine-page-chrome')).toBeGreaterThan(ids.indexOf(list));
         expect(ids.indexOf('machine-page-chrome')).toBeLessThan(ids.indexOf('machine-storage-page-back'));
     });
 });

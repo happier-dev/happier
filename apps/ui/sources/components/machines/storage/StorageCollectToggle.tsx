@@ -173,7 +173,8 @@ export function useStorageCollect(
       const modifiers = readHappierPointerModifiers(event);
       const from = rows.findIndex((entry) => entry.itemId === (cursor.current ?? row.itemId));
       const intent = resolveHappierListMultiSelectionKeyboardIntent({ key, ...modifiers, platform: resolveHappierPointerPlatform(Platform.OS),
-        entries: rows.map((entry) => ({ disabled: describeStorageCollect(entry, items) === 'none' })),
+        // Answered only for the rows the key walks over, never for the whole page.
+        entries: rows.map((entry) => ({ get disabled() { return describeStorageCollect(entry, items) === 'none'; } })),
         currentIndex: from >= 0 ? from : rows.findIndex((entry) => entry.itemId === row.itemId), rtl: false });
       if (intent?.kind === 'toggleFocused') { toggle(row); return true; }
       if (intent?.kind === 'extendRange') {

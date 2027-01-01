@@ -328,13 +328,18 @@ function describeTrashEmptyOutcomes(stayed: readonly TrashEmptyResultV1['outcome
  */
 export function resolveStorageCollectRange(input: Readonly<{ rows: readonly StorageCollectable[]; pile: StoragePileMembership;
   anchorKey: string | null; targetKey: string }>): StoragePileDelta | null {
-  const eligible = new Set(input.rows.filter((row) => describeStorageSweepItem(row, input.pile) !== null).map((row) => row.itemId));
-  const keys = new Set(resolveHappierListMultiSelectionRange({ visibleOrderedKeys: input.rows.map((row) => row.itemId),
+  // Only the rows between the two ends are asked: a page can hold many thousands.
+  const target = input.rows.findIndex((row) => row.itemId === input.targetKey);
+  if (target < 0) return null;
+  const anchor = input.anchorKey === null ? -1 : input.rows.findIndex((row) => row.itemId === input.anchorKey);
+  const rows = anchor < 0 ? [input.rows[target]!] : input.rows.slice(Math.min(anchor, target), Math.max(anchor, target) + 1);
+  const eligible = new Set(rows.filter((row) => describeStorageSweepItem(row, input.pile) !== null).map((row) => row.itemId));
+  const keys = new Set(resolveHappierListMultiSelectionRange({ visibleOrderedKeys: rows.map((row) => row.itemId),
     anchorKey: input.anchorKey, targetKey: input.targetKey, eligibleKeys: eligible }));
   if (keys.size === 0) return null;
-  const inRange = input.rows.filter((row) => keys.has(row.itemId));
-  const target = inRange.find((row) => row.itemId === input.targetKey)!;
-  if (pileEntryFor(target, input.pile)) {
+  const inRange = rows.filter((row) => keys.has(row.itemId));
+  const pressed = inRange.find((row) => row.itemId === input.targetKey)!;
+  if (pileEntryFor(pressed, input.pile)) {
     return { remove: inRange.map((row) => pileEntryFor(row, input.pile)?.itemId).filter((id): id is string => !!id) };
   }
   const add = inRange.filter((row) => describeStorageCollect(row, input.pile) === 'available').map(toStorageItemRef);

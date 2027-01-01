@@ -332,6 +332,14 @@ describe('collecting a range (Shift, through the Collection range resolver)', ()
     expect(resolveStorageCollectRange({ rows, pile: [], anchorKey: null, targetKey: 'd' })?.add?.map((entry) => entry.itemId)).toEqual(['d']);
     expect(resolveStorageCollectRange({ rows, pile: [], anchorKey: 'a', targetKey: 'k' })).toBeNull();
   });
+  it('asks only the rows between the two ends, however long the page is', () => {
+    let asked = 0;
+    const page = Array.from({ length: 5_000 }, (_, index): StorageItemV1 => ({ ...item(`r${index}`, `/r/${index}`, 'safe'),
+      get verdict() { asked += 1; return 'safe' as const; } }));
+    const delta = resolveStorageCollectRange({ rows: page, pile: [], anchorKey: 'r4000', targetKey: 'r4009' });
+    expect(delta?.add).toHaveLength(10);
+    expect(asked).toBeLessThanOrEqual(100);
+  });
 });
 
 describe('reading a row against a large pile', () => {
