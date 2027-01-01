@@ -260,6 +260,7 @@ export async function insertLayout1SessionRowInTx(
         });
         if (originAccess.status !== "allowed") throw new SessionCreationOriginError();
     }
+    let originSessionId = prepared.originSessionId;
     let workflowManagerSessionId: string | undefined;
     if (prepared.originRunId !== undefined) {
         const run = await tx.automationRun.findFirst({
@@ -267,6 +268,10 @@ export async function insertLayout1SessionRowInTx(
             select: workflowResultRecipientSelect,
         });
         if (!run) throw new SessionCreationOriginError();
+        if (scopedStepBirth && prepared.manager) {
+            if (prepared.manager.sessionId !== run.originSessionId) throw new SessionCreationOriginError();
+            originSessionId = run.originSessionId;
+        }
         if (prepared.originKind === "run_step" && prepared.manager?.sessionId === run.originSessionId) {
             // A step born during handover may keep the old manager and can be handed over from its chat.
             workflowManagerSessionId = workflowResultRecipient(run) ?? undefined;
@@ -390,7 +395,7 @@ export async function insertLayout1SessionRowInTx(
             createdByApiTokenId,
             launchProfileDigest: birthMachineId ? prepared.launch?.profileDigest : undefined,
             originKind: prepared.originKind ?? "none",
-            originSessionId: prepared.originSessionId ?? null,
+            originSessionId: originSessionId ?? null,
             originRunId: prepared.originRunId ?? null,
             originDiscussionId: prepared.discussionParticipant?.discussionId ?? null,
             originDiscussionParticipantSlotId: prepared.discussionParticipant?.participantSlotId ?? null,

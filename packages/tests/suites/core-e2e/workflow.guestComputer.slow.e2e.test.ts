@@ -288,6 +288,21 @@ it.each(modes.flatMap(mode => (['full', 'restricted', 'own'] as const).map(acces
         expect(settled, JSON.stringify(settled)).toMatchObject({ observation: 'terminal', run: { id: runId, state: 'succeeded' } });
         const { run, acceptedContext } = await readRun();
         expect(run.origin).toMatchObject({ kind: 'direct', originSessionId: sessionId });
+        if (mode === 'encrypted' && access === 'full') {
+          const { invocationDetails } = WorkflowInvocationListResultV1Schema.parse(await read(
+            'workflow.run.invocations.list', { runId, includeContent: true },
+          ));
+          const execution = invocationDetails?.find(row => row.progress.invocationPath.blockId === 'answer')?.progress.execution;
+          if (execution?.kind !== 'session') throw new Error('Workflow did not start a Session');
+          const database = new DatabaseSync(join(fixture.server.dataDir, 'happier-server-light.sqlite'), { readOnly: true });
+          try {
+            const step = database.prepare(`SELECT Session.accountId, Session.originRunId,
+              SessionFollowEdge.destinationSessionId AS managerSessionId FROM Session
+              LEFT JOIN SessionFollowEdge ON SessionFollowEdge.managerSourceSessionId = Session.id
+              WHERE Session.id = ?`).get(execution.sessionId);
+            expect(step).toEqual({ accountId: accountIdOf(guest), originRunId: runId, managerSessionId: sessionId });
+          } finally { database.close(); }
+        }
         // The persisted acknowledgement starts at zero only when admission selected origin delivery.
         expect.soft(run.originDeliveryAckRevision).not.toBeNull();
         expect.soft(acceptedContext.startedBy).toBe('agent');
