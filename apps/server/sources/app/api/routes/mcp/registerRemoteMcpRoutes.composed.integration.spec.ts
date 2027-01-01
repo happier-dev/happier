@@ -8,7 +8,11 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 import { remoteMcpTestRequest } from "./remoteMcpTestWire";
 
 import { API_TOKEN_FULL_GRANT_V1, decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
-import { ACCOUNT_PLAN_GET_ACTION_ID, WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { ACCOUNT_PLAN_GET_ACTION_ID, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { ACTION_EXECUTE_TOOL_NAME } from "@happier-dev/protocol/actions/actionInvokeInput";
+import { ActionsSettingsV1Schema } from "@happier-dev/protocol/actions/actionSettings";
+import { RPC_METHODS } from "@happier-dev/protocol/rpc/methods";
+import { buildSessionPermissionRespondRpcParamsV1 } from "@happier-dev/protocol/sessions/permissions/respondRpcParamsV1";
 import { DISCUSSION_HTTP_PATHS_V1 } from "@happier-dev/protocol/discussions/api";
 import { APPROVAL_ARTIFACT_KINDS_V1 } from "@happier-dev/protocol/approvals/approvalArtifactKindV1";
 import { ApiTokenGrantV1Schema, isActionWithheldFromApiTokensV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
@@ -16,7 +20,7 @@ import { normalizeAccountFollowNotificationChoiceV1 } from "@happier-dev/protoco
 import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID, PluginAvailabilityActionHttpPathsV1 } from "@happier-dev/protocol/plugins/availability/actions";
 import { getActionSpec, listActionSpecMcpToolBindings, listDefaultDirectMcpToolActionIds, PublicActionIdSchema } from "@happier-dev/protocol/actions/actionSpecs";
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
-import { createWorkflowDefinitionActions, ExternalActionDaemonDispatchRequestSchema, normalizeWorkflowActionThrownError, prepareExternalActionResponseEnvelopeV1, type WorkflowDefinitionArtifactOperations } from "@happier-dev/protocol/actions";
+import { createActionExecutor, createWorkflowDefinitionActions, ExternalActionDaemonDispatchRequestSchema, normalizeWorkflowActionThrownError, prepareExternalActionResponseEnvelopeV1, type WorkflowDefinitionArtifactOperations } from "@happier-dev/protocol/actions";
 import { WorkflowDefinitionCreateRequestV1Schema } from "@happier-dev/protocol/workflows/actionsV1";
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from "@happier-dev/protocol/socketRpc";
 import {
@@ -29,6 +33,8 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/ar
 import { prepareReviewVerdictTransportInputV1, ReviewHumanActionStateV1Schema, ReviewHumanStateV1Schema } from "@happier-dev/protocol/reviews/reviewHumanV1";
 
 import { encodeBase64 as encodeCliBase64, encryptWithDataKey } from "../../../../../../cli/src/api/encryption";
+import { BasePermissionHandler } from "../../../../../../cli/src/agent/permissions/BasePermissionHandler";
+import { createMutableApiSessionClientFixture } from "../../../../../../cli/src/testkit/backends/sessionFixtures";
 import { setArtifactAccessGrantInTx } from "@/app/artifacts/artifactAccessService";
 import { registerReviewHumanRoutes } from "@/app/reviews/reviewHumanRoutes";
 import { inTx } from "@/storage/inTx";
@@ -914,6 +920,91 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 expect(listedNames.has(excludedName), excludedName).toBe(false);
             }
         } finally {
+            await app.close();
+        }
+    });
+
+    it("answers a pending Session permission request through action_execute", async () => {
+        const actionId = SESSION_PERMISSION_RESPOND_ACTION_ID_V1;
+        const requestId = "pending-edit";
+        const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ["mcp"] } });
+        const account = await db.account.create({ data: {
+            encryptionMode: "plain",
+            settings: JSON.stringify({ t: "plain", v: { actionsSettingsV1: settings } }),
+        } });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadata: "{}", active: true,
+        } });
+        const pat = await auth.createApiToken({
+            accountId: account.id,
+            tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Session permissions"),
+            grant: ApiTokenGrantV1Schema.parse({
+                ...API_TOKEN_FULL_GRANT_V1,
+                actions: { families: [], ids: [actionId] },
+                targets: { sessions: [session.id], machines: [] },
+                approve: true,
+            }),
+        });
+
+        const host = createMutableApiSessionClientFixture({ sessionId: session.id });
+        class PermissionHost extends BasePermissionHandler {
+            protected getLogPrefix(): string { return "[Session permission test]"; }
+            request() { return this.requestPermissionDecision(requestId, "Edit", { file_path: "/fixture.txt" }); }
+        }
+        const permissionHost = new PermissionHost(host);
+        const dispatch: ExternalActionDaemonDispatcher = async ({ actionId: dispatchedAction, envelope, principal }) => {
+            if (dispatchedAction !== actionId || envelope.v !== 1) {
+                throw new Error("Expected a plain Session permission Action request");
+            }
+            expect(envelope.target).toEqual({ kind: "session", sessionId: session.id });
+            // The Machine is in process. Deliver the admitted request to the registered Session RPC.
+            const executor = createActionExecutor({
+                sessionPermissionRespond: async ({ sessionId, requestId, turnId, requestCreatedAt, decision }) => {
+                    const result: unknown = await host.rpcHandlerManager.handleRequest({
+                        method: `${sessionId}:${RPC_METHODS.SESSION_PERMISSION_RESPOND}`,
+                        params: buildSessionPermissionRespondRpcParamsV1({
+                            id: requestId ?? "", ...(turnId ? { turnId } : {}),
+                            ...(requestCreatedAt === undefined ? {} : { requestCreatedAt }), decision,
+                        }),
+                        callerAuthority: principal.authority,
+                        authorization: { kind: actionId, sessionId,
+                            actor: { kind: "accountUser", accountId: principal.accountId, relationship: "owner" } },
+                    }, undefined, "authenticated_home_socket");
+                    return result ?? { ok: true };
+                },
+            });
+            const execution = await executor.execute(dispatchedAction, envelope.input, {
+                surface: "mcp", authority: principal.authority, runtimeAccountId: principal.accountId, actionsSettings: settings,
+            });
+            return { kind: "response", prepared: prepareExternalActionResponseEnvelopeV1({
+                v: 1, actionId: dispatchedAction, requestId: envelope.requestId, execution,
+            }) };
+        };
+        const app = createTestApp(dispatch);
+        const pending = permissionHost.request();
+        const settled = Promise.allSettled([pending]);
+        try {
+            const readPending = () => host.getAgentStateSnapshot()?.requests?.[requestId];
+            await expect.poll(readPending).toBeDefined();
+            const request = readPending()!;
+            const response = await app.inject(remoteMcpTestRequest({
+                method: "POST", url: "/mcp", headers: { authorization: `Bearer ${pat.token}` },
+                payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+                    name: ACTION_EXECUTE_TOOL_NAME,
+                    arguments: { actionId, input: { sessionId: session.id, requestId, requestCreatedAt: request.createdAt, decision: "deny" } },
+                } },
+            }));
+            expect(response.statusCode).toBe(200);
+            const { result } = response.json();
+            expect(JSON.parse(result.content[0].text)).toEqual({ ok: true });
+            await expect(pending).resolves.toMatchObject({ decision: "denied" });
+            expect(readPending()).toBeUndefined();
+            expect(host.getAgentStateSnapshot()?.completedRequests?.[requestId]).toMatchObject({ status: "denied" });
+        } finally {
+            await permissionHost.abortPendingRequestsAndFlush();
+            await settled;
+            await host.close();
             await app.close();
         }
     });

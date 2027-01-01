@@ -11,7 +11,7 @@ Every tool runs a Happier Action. The tool name is the Action id with underscore
 | Wait without sending | `session.wait.idle` |
 | Start a Session | `session.spawn_new`, after `machines.list` and `projects.list` when you need a computer or folder |
 | Answer a question | `session.user_action.answer` |
-| Respond to a native permission request | `session.permission.respond` |
+| Respond to a native permission request | `session.permission.respond` via `action_execute` |
 | Stop a Session, only when asked | `session.stop` |
 | Give an Agent one bounded job and get its result | `execution.run.start`, then `execution.run.wait` |
 | See what waits for approval | `approval.request.list` |

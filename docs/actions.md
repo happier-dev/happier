@@ -11452,7 +11452,8 @@ requirement merely because it matters. Adding one is a product decision, not a s
 ### Session permission answers
 
 In 0.3 development, Agent and MCP callers use the existing host Action
-`session.permission.respond`. The default requires approval before the answer
+`session.permission.respond`. On Home MCP, call `action_execute` with that
+Action ID. The default requires approval before the answer
 is delivered; an explicit waiver in shared Action settings allows direct
 delivery. The Session permission RPC owner still checks authenticated access,
 the current request and turn, and the answers/grants that request offers.
