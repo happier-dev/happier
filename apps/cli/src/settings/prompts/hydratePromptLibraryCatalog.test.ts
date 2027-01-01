@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -14,7 +15,8 @@ import { createDeferred } from '@/testkit/async/deferred';
 import { prepareActiveAccountRoleOverrides, prepareActivePromptLibraryRecord, readActiveMachineSkillInstallArtifactIds, refreshActivePromptLibraryCatalog } from './hydratePromptLibraryCatalog';
 import { getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createCliPromptLibraryStore } from './promptLibraryStore';
-import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
+import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
+import { createForwardedSavedSecretOperationContext } from '@/settings/secrets/forwardedSavedSecretOperationContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -258,6 +260,42 @@ describe('CLI prompt catalog acknowledged mutation publication', () => {
         scopeKey: snapshot.scopeKey!, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() }))
         .resolves.toEqual({ status: 'unavailable', reason: 'scope-retired' });
     } finally { rows.resolve(); await Promise.allSettled([preparation, coding]); }
+  });
+  it('fills every concurrent invocation behind one reused reader and still refuses a retired or foreign one', async () => {
+    const credentials = seedAccount('shared-reader-owner');
+    const foreign = { ...credentials, token: `e30.${Buffer.from(JSON.stringify({ sub: 'someone-else' })).toString('base64url')}.signature` };
+    const { promptLibraryCatalog: _unread, ...snapshot } = getActiveAccountSettingsSnapshot()!;
+    const retired = new Set<string>();
+    const createOwner = (name: string, signIn: persistence.StoredCredentials = credentials) => createInvocationSavedSecretOperationContextV1({
+      credentials: signIn, snapshot: { ...snapshot, scopeKey: resolveAccountSettingsScopeKey(signIn) },
+      serverHttpBaseUrl: 'https://shared-reader.test', isCurrent: async () => !retired.has(name) });
+    const ownerStorage = new AsyncLocalStorage<SavedSecretOperationContextV1>();
+    const operationContext = createForwardedSavedSecretOperationContext(() => ownerStorage.getStore());
+    const rowsAsked = createDeferred<void>();
+    const rows = createDeferred<void>();
+    vi.spyOn(axios, 'get').mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+        mode: 'plain', version: 1, settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      expect(path).toBe('/v1/account/entity-rows/prompt-library');
+      rowsAsked.resolve();
+      await rows.promise;
+      return { status: 200, data: listed(1) };
+    });
+    const { signal } = new AbortController();
+    const open = (owner: SavedSecretOperationContextV1) => ownerStorage.run(owner, () => prepareActiveAccountRoleOverrides({
+      credentials, operationContext, signal, scopeKey: snapshot.scopeKey!, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() }));
+    retired.add('already-retired');
+    const reads = Promise.all([open(createOwner('first')), open(createOwner('second')), open(createOwner('third')),
+      open(createOwner('retired-while-reading')), open(createOwner('already-retired')), open(createOwner('foreign', foreign))]);
+    try {
+      await rowsAsked.promise;
+      retired.add('retired-while-reading');
+      rows.resolve();
+      const ready = { status: 'ready', overrides: { builder: { roleId: 'builder', workspaceWrites: 'allow' } } };
+      const refused = { status: 'unavailable', reason: 'scope-retired' };
+      expect(await reads).toEqual([ready, ready, ready, refused, refused, refused]);
+    } finally { rows.resolve(); await Promise.allSettled([reads]); }
   });
   it('sends current private-resource proofs only for a token-bearing registry row',async()=>{
     const base='https://registry-proof-home.example.invalid';

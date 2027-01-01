@@ -11,6 +11,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { beginActivePromptLibraryCatalogRefresh, commitActivePromptLibraryCatalog, getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken, readActiveAccountRoleOverrides, readAccountRoleOverridesFromSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import { captureSavedSecretOperationContext } from '@/settings/secrets/forwardedSavedSecretOperationContext';
 import type { PromptLibraryCatalogKeyV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { createCliPromptLibraryStore } from './promptLibraryStore';
 
@@ -56,7 +57,8 @@ function catalogReadFailure(error: unknown, aborted: boolean, current: boolean):
 /** One existing-loader demand for a real key in the caller's captured Account lifetime. */
 async function demandActivePromptLibraryRecord(input: ActivePromptLibraryDemand): Promise<ActivePromptLibraryRecordRead> {
   input.signal?.throwIfAborted();
-  const operation = input.operationContext;
+  // Steps of one Workflow Run share a forwarding context. Each has its own snapshot, so only its own read can fill it.
+  const operation = input.operationContext && captureSavedSecretOperationContext(input.operationContext);
   if (operation) {
     if (operation.credentials.token !== input.credentials.token || !await operation.isCurrent()
       || operation.readSnapshot()?.scopeKey !== input.scopeKey) return { status: 'unavailable', reason: 'scope-retired' };
@@ -93,7 +95,7 @@ async function demandActivePromptLibraryRecord(input: ActivePromptLibraryDemand)
       })();
       owned.completion = (async () => {
         let catalog: PromptLibraryCatalogSnapshotV1;
-        try { catalog = await createCliPromptLibraryStore(input).readPromptLibraryCatalog(publish, { maintainSource: false }); }
+        try { catalog = await createCliPromptLibraryStore({ ...input, operationContext: operation }).readPromptLibraryCatalog(publish, { maintainSource: false }); }
         catch (error) {
           input.signal?.throwIfAborted();
           const current = await operation.isCurrent() && operation.readSnapshot()?.scopeKey === input.scopeKey;
