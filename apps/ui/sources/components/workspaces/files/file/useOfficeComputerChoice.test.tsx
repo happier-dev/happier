@@ -69,9 +69,8 @@ it('leaves out a computer where Office files are switched off, and offers it onc
         const materializations = [{ serverIdentityId: 'home', machineId: 'laptop', materializationId: 'previews', pluginId: DOCUMENT_PREVIEWS_PLUGIN_ID,
             version: '1.0.0', sourceClass: 'bundledFirstParty' as const, portableRelease: false, uiArtifacts: [], enabled,
             trustState: enabled ? 'trusted' as const : 'untrusted' as const, observedAt: activeAt }];
-        const revision = enabled ? 2 : 1;
-        replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: revision, intentReads: [], materializations,
-            snapshots: [{ serverIdentityId: 'home', machineId: 'laptop', revision, materializations }] } });
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: enabled ? 2 : 1, intentReads: [], materializations,
+            snapshots: [{ serverIdentityId: 'home', machineId: 'laptop', materializations }] } });
     };
     await act(async () => report(false));
     const hook = await renderHook(() => useOfficeComputerChoice({ scope, away: 'away' }));

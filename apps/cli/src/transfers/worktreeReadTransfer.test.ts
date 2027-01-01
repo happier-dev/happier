@@ -175,9 +175,9 @@ it.each([
         } satisfies {
             fs: Pick<PluginServices['fs'], 'getPluginDataDirectory'>;
             logger: Pick<PluginServices['logger'], 'warn'>;
-            worktreeEnvironment: WorktreeEnvironmentServiceV1;
+            worktreeEnvironment: Pick<WorktreeEnvironmentServiceV1, 'admitCheckout'>;
         };
-        return { requesterAccount: { accountId: 'requester' }, surface: 'ui', signal, services } as PluginInvocationContext;
+        return { requesterAccount: { accountId: 'requester' }, surface: 'ui', signal, services } as unknown as PluginInvocationContext; // The Office owner reads only these services.
     }
 
     const writer = await admitWorkspaceOfficeDocument(context(), source, digest(initial));
