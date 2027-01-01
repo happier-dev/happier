@@ -79,6 +79,24 @@ async function loadLastVoiceConversation(
         }
         return last?.address;
     };
+    const memorySnapshot = remember ? await readVoiceConversationMemory(lifetime, signal).catch(() => undefined) : undefined;
+    signal.throwIfAborted();
+    if (memorySnapshot) {
+        const key = typeof target === 'string'
+            ? voiceConversationMemoryKey({ kind: 'voice_home' }, target)
+            : voiceConversationMemoryKey({ kind: 'session_root', sessionRootId: target.sessionId });
+        const id = key ? memorySnapshot.memory.lastConversationIds?.[key] : undefined;
+        if (id) {
+            let remembered = readLast(id);
+            if (!remembered) {
+                const result = await hydrate(id).catch(() => undefined);
+                signal.throwIfAborted();
+                if (result?.kind === 'available') remembered = readLast(id);
+            }
+            if (remembered) return { address: remembered.address, memorySnapshot };
+        }
+    }
+
     const loadedAddress = await readLoaded();
     if (loadedAddress) return { address: loadedAddress };
     await fetchSessionListQueryPageForHome(serverId, {
@@ -86,20 +104,7 @@ async function loadLastVoiceConversation(
     });
     signal.throwIfAborted();
     const listedAddress = await readLoaded();
-    if (listedAddress) return { address: listedAddress };
-    if (!remember) return {};
-
-    const memorySnapshot = await readVoiceConversationMemory(lifetime, signal).catch(() => undefined);
-    signal.throwIfAborted();
-    if (!memorySnapshot) return {};
-    const key = typeof target === 'string'
-        ? voiceConversationMemoryKey({ kind: 'voice_home' }, target)
-        : voiceConversationMemoryKey({ kind: 'session_root', sessionRootId: target.sessionId });
-    const id = key ? memorySnapshot.memory.lastConversationIds?.[key] : undefined;
-    if (!id || hydration.has(id)) return { memorySnapshot };
-    const result = await hydrate(id).catch(() => undefined);
-    signal.throwIfAborted();
-    return { memorySnapshot, address: result?.kind === 'available' ? readLast(id)?.address : undefined };
+    return listedAddress ? { address: listedAddress } : { memorySnapshot };
 }
 
 /** One policy owner for ordinary binding and provider-owned Global acquisition. */
