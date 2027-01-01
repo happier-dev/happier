@@ -282,7 +282,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
     textTail?: string; textFinishReason?: 'length'; cutoffToolArguments?: string; holdToolSpeech?: boolean;
     partialUsageEnd?: 'provider error' | 'provider EOF' | 'client disconnect';
     streamTurns?: boolean; stallSttUpgrade?: boolean; emptyReplies?: number; emptyReplyEnd?: Record<string, string>;
-    mediaModel?: bridgeModule.Llm; toolAnswer?: 'complete' | 'interrupted' | 'empty' } = {}) {
+    sttTranscripts?: readonly string[]; mediaModel?: bridgeModule.Llm; toolAnswer?: 'complete' | 'interrupted' | 'empty' } = {}) {
   const requests: Array<{ messages: unknown[]; tools?: unknown[]; max_tokens?: number }> = [];
   const synthesis: string[] = [];
   const closed = { llm: false, tts: false };
@@ -305,10 +305,11 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
         res.end();
         return;
       }
-      res.write(Buffer.alloc(4800));
+      const optionalSpeechPending = options.holdToolSpeech && body.input !== 'control' && synthesis.length === 1;
+      res.write(Buffer.alloc(optionalSpeechPending ? 480 : 4800));
       if ((mode === 'interrupt' && body.input.startsWith('Second')) ||
           (options.toolAnswer === 'interrupted' && body.input === 'Next sentence.') ||
-          (options.holdToolSpeech && body.input !== 'control' && synthesis.length === 1)) {
+          optionalSpeechPending) {
         res.on('close', () => { closed.tts = true; });
       } else res.end();
       return;
@@ -377,6 +378,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
   });
   const stt = new WebSocketServer({ noServer: true });
   let audioFrames = 0;
+  let finalizedTurns = 0;
   upstream.on('upgrade', (request, socket, head) => {
     if (request.url === '/cartesia' && options.ttsFailure?.transport === 'cartesia_upgrade') {
       socket.end(`HTTP/1.1 ${options.ttsFailure.status} Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
@@ -462,7 +464,9 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
           return;
         }
         socket.send(JSON.stringify({
-          type: 'Results', is_final: true, from_finalize: true, channel: { alternatives: [{ transcript: 'check vitest' }] },
+          type: 'Results', is_final: true, from_finalize: true, channel: { alternatives: [{
+            transcript: options.sttTranscripts?.[finalizedTurns++] ?? 'check vitest',
+          }] },
         }));
       }
     });
@@ -1022,7 +1026,7 @@ it('speaks no reply while the session asks for text, and speaks again once it do
   expect(f.synthesis.length).toBeGreaterThan(0);
 });
 
-it('delivers the complete tool group while optional speech is still pending', async () => {
+it('delivers the complete tool group without recording unfinished optional speech', async () => {
   const f = await fixture(10_000, false, {}, false, { maxTokens: 10_000 }, undefined, false, {
     holdToolSpeech: true,
   });
@@ -1035,11 +1039,12 @@ it('delivers the complete tool group while optional speech is still pending', as
   client.send(user);
   client.send(create);
   const audio = await client.event('response.output_audio.delta');
+  expect(Buffer.from(audio.delta, 'base64')).toHaveLength(480); // 10 ms of 24 kHz mono PCM16.
   expect(f.closed.tts).toBe(false);
 
   f.release();
   const first = await client.event('response.done', event => event.response.id === audio.response_id);
-  expect(first.response.output[0]?.content?.[0]?.transcript).toBe('I can check.');
+  expect(first.response.output[0]?.content?.[0]?.transcript).toBe('');
   expect(first.response).toMatchObject({
     status: 'completed',
     output: [
@@ -1049,7 +1054,7 @@ it('delivers the complete tool group while optional speech is still pending', as
     ],
   });
   const transcript = await client.event('response.output_audio_transcript.done', event => event.response_id === audio.response_id);
-  expect(transcript.transcript).toBe('I can check.');
+  expect(transcript.transcript).toBe('');
   expect(f.synthesis).toEqual(['I can check.']);
   await vi.waitFor(() => expect(f.closed.tts).toBe(true));
   for (const call_id of ['a', 'b']) client.send({
@@ -1061,7 +1066,7 @@ it('delivers the complete tool group while optional speech is still pending', as
   await client.event('response.done', event => event.response.id !== audio.response_id);
   expect(f.requests).toHaveLength(2);
   expect(f.requests[1]?.messages).toEqual(expect.arrayContaining([
-    expect.objectContaining({ role: 'assistant', content: 'I can check.' }),
+    expect.objectContaining({ role: 'assistant', content: '', tool_calls: expect.any(Array) }),
     { role: 'tool', tool_call_id: 'a', content: 'ok-a' },
     { role: 'tool', tool_call_id: 'b', content: 'ok-b' },
   ]));
@@ -1504,6 +1509,82 @@ const picture = { type: 'input_image', image_url: 'data:image/png;base64,AA==' }
 const mediaPrices = { inputPerMillionTokens: 1_000, cachedInputPerMillionTokens: 1_000,
   outputPerMillionTokens: 0, sttPerMinute: 0, ttsPerMillionCharacters: 0 };
 const createText = { type: 'response.create', response: { output_modalities: ['text'] } };
+
+it.each(['spoken', 'typed'] as const)('keeps the %s question and both pictures together at the context limit', async kind => {
+  const questions = ['Do not click Save. Read the red warning only.', 'Which button is next to that warning?'];
+  const image = {
+    type: 'image' as const, mimeType: 'image/png',
+    data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0TcAAAAASUVORK5CYII=',
+  };
+  const sharedPicture = { type: 'input_image', image_url: `data:${image.mimeType};base64,${image.data}` };
+  const call = { id: 'look', type: 'function' as const, function: { name: 'lookup', arguments: '{}' } };
+  const tool = { role: 'tool' as const, tool_call_id: call.id, content: 'Warning read', name: call.function.name, image };
+  const called = { role: 'assistant' as const, content: '', tool_calls: [call] };
+  const tools = [{ type: 'function' as const, function: { name: call.function.name, parameters: {} } }];
+  const maxContextBytes = 256 * 1024;
+  const requests: bridgeModule.Message[][] = [];
+  const f = await fixture(10_000, false, { maxContextBytes }, false, undefined, undefined, false, {
+    sttTranscripts: questions,
+    async *mediaModel(messages) {
+      requests.push(structuredClone(messages));
+      if (requests.length === 2 || requests.length === 4) yield { calls: [call] };
+      else yield { text: 'I read the warning.' };
+      yield { usage: { input: 20, output: 5, cached: 0 } };
+    },
+  });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send(user);
+  client.send(createText);
+  await client.event('response.done');
+
+  for (const [index, question] of questions.entries()) {
+    const person = { role: 'user' as const, content: question };
+    const opening: bridgeModule.Message[] = kind === 'spoken'
+      ? [person, { role: 'user', content: '', parts: [image] }]
+      : [{ ...person, parts: [{ type: 'text', text: question }, image] }];
+    const system = { role: 'system' as const, content: '' };
+    const emptySize = Buffer.byteLength(JSON.stringify({ messages: [system, ...opening, called, tool], tools }));
+    system.content = 'i'.repeat(maxContextBytes - emptySize + index);
+    client.send({ type: 'session.update', session: { instructions: system.content, turn_detection: null,
+      tools: [{ type: 'function', name: call.function.name }] } });
+
+    if (kind === 'spoken') {
+      client.send(append);
+      client.send(commit);
+      await client.event('conversation.item.input_audio_transcription.completed', event => event.transcript === question);
+    }
+    const eventId = `happier-image-${index + 1}`;
+    client.send({ ...user, event_id: eventId, item: { ...user.item, content: [
+      ...(kind === 'typed' ? [{ type: 'input_text', text: question }] : []), sharedPicture,
+    ] } });
+    await client.event('conversation.item.created', event => event.client_event_id === eventId);
+    const replies = client.events.filter(event => event.type === 'response.done');
+    client.send(createText);
+    const last = await client.event('response.done', event => !replies.includes(event));
+    expect(last.response.output).toContainEqual(expect.objectContaining({ call_id: call.id }));
+    expect(requests[2 * index + 1]?.slice(-opening.length)).toEqual(opening);
+    client.send({ type: 'conversation.item.create', item: {
+      type: 'function_call_output', call_id: call.id, output: tool.content, image: sharedPicture,
+    } });
+    client.send(createText);
+    const count = index === 0 ? 3 : 4;
+    await vi.waitFor(() => {
+      const error = client.events.find(event => event.type === 'error');
+      const startedContinuation = requests.length === 2 * index + 3;
+      expect(error !== undefined || startedContinuation).toBe(true);
+    });
+    if (index === 0) {
+      expect(requests[2]).toEqual([system, ...opening, called, tool]);
+      await client.event('response.done', event => !replies.includes(event) && event !== last);
+      // The next tool reply needs its own question even when it uses the same picture.
+    } else {
+      expect(client.events.find(event => event.type === 'error')?.error.code).toBe('voice_context_limit');
+      expect(await client.closed).toBe(1008);
+    }
+    expect(requests).toHaveLength(count);
+  }
+});
 
 it('sends picture failure context only on the affected Hosted turn', async () => {
   const f = await fixture();

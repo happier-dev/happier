@@ -18,6 +18,10 @@ type TurnMedia = Map<Message, { bytes: number; attachedTextBytes: number; imageT
 type Output = { id: string; message: Extract<Message, { role: 'assistant' }>; segments: { endMs?: number; text: string }[] };
 type Send = (type: string, fields?: object) => void;
 
+function completedSpeechSegments(segments: Output['segments'], playedEndMs = Infinity): Output['segments'] {
+  return segments.filter(segment => segment.endMs !== undefined && segment.endMs <= playedEndMs);
+}
+
 // Stay below the OpenAI speech fallback's 4,096-character request limit.
 const synthesisInputLimits = { maxInputCharacters: 4000 };
 
@@ -151,6 +155,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   let pendingHistoryStart = 0; // First queued history item charged to pendingContextBytes.
   let turnMedia: TurnMedia = new Map();
   let latestPersonQuestion: Message | undefined;
+  const personQuestions = new WeakSet<Message>();
   const admitMessage = createIngressBudget(limits.maxMessagesPerSecond, limits);
   const admitAudio = createIngressBudget(limits.maxAudioBytesPerSecond, limits);
 
@@ -158,7 +163,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     let start = 0;
     while (!fits()) {
       let next = start + 1;
-      while (next < history.length && history[next]!.role !== 'user') next++;
+      // Visual context and tool continuations belong to the question that preceded them.
+      while (next < history.length && !personQuestions.has(history[next]!)) next++;
       if (next >= history.length || next > firstProtectedIndex) return false;
       for (let i = start; i < next; i++) discard(i);
       start = next;
@@ -226,6 +232,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       releaseTurnMedia();
     }
     latestPersonQuestion = message;
+    personQuestions.add(message);
   }
 
   function hasPersonQuestionAfter(anchorIndex: number): boolean {
@@ -567,7 +574,9 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         if (signal.aborted || active !== turn) return;
         if (bytes === 0 && !incomplete && !finishedSilently()) throw new Error('voice_upstream_failed');
       }
-      if (!textOnly) message.content = exact?.text ?? segments.map(segment => segment.text).join('');
+      if (!textOnly) {
+        message.content = exact?.text ?? completedSpeechSegments(segments).map(segment => segment.text).join('');
+      }
       messageBytesCache.delete(message);
       const content = textOnly
         ? (message.content ? { type: 'output_text', text: message.content } : null)
@@ -876,7 +885,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           const endMs = event.audio_end_ms;
           if (!output || typeof endMs !== 'number' || !Number.isInteger(endMs) || endMs < 0 || event.content_index !== 0) throw new Error();
           if (active?.id === output.id) cancel(output.id);
-          output.segments = output.segments.filter(segment => segment.endMs !== undefined && segment.endMs <= endMs);
+          output.segments = completedSpeechSegments(output.segments, endMs);
           output.message.content = output.segments.map(segment => segment.text).join('');
           messageBytesCache.delete(output.message);
           send('conversation.item.truncated', {
