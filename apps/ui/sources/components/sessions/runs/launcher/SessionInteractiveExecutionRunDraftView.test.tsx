@@ -145,6 +145,10 @@ import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/
 import { parseQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS, BUNDLED_CANONICAL_AGENTS_CORE, BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 
+declare module 'vitest' {
+    interface TaskMeta { encryptedAccount?: boolean }
+}
+
 // Platform, credentials, local persistence, HTTP and RPC are the boundaries. The composer,
 // capture/coordinator, draft repository, launcher options, role catalog, capability/feature
 // decisions, default Action executor and sync.submitMessage all run for real.
