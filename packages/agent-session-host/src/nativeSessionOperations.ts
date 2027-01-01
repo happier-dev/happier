@@ -610,6 +610,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         readonly mutation: AgentSessionGoalMutation | null;
         readonly setter?: NativeSessionGoalOptions['setter'];
         readonly checkCurrentGoal?: NativeSessionGoalOptions['checkCurrentGoal'];
+        readonly callingTurn?: NativeSessionGoalOptions['callingTurn'];
         ended?: 'replaced' | 'turn-stopped';
     };
     // Goals accepted during a turn, applied when it ends.
@@ -1514,7 +1515,18 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             waitingGoals.add(goal);
             onWaitsForTurn?.();
         };
-        if (readRunningHostTurn()) waitForTurn();
+        if (readRunningHostTurn()) {
+            const { callingTurn, checkCurrentGoal } = goal;
+            if (checkCurrentGoal && onWaitsForTurn && callingTurn?.sessionId === expectedSessionId
+                && callingTurn.turnId === (invariant.read().activeTurnId ?? readPendingNewTurnId())) {
+                // Guarded writes keep their own revision and run in dispatch order.
+                const refusal = checkCurrentGoal();
+                if (refusal) return { status: 'rejected', diagnostic: { code: refusal, severity: 'error' }, retryable: false };
+                onWaitsForTurn();
+            } else {
+                waitForTurn();
+            }
+        }
         try {
             return await inputDispatch.inLock(async (): Promise<AgentSessionGoalMutationResult> => {
                 // Join the incumbent host turn's completion, including its ordered
@@ -1835,7 +1847,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                             });
                         }
                         const result = await runGoalMutation({ mutation, setter: options?.setter,
-                            checkCurrentGoal: options?.checkCurrentGoal }, options?.onWaitsForTurn, async (goal, context) => {
+                            checkCurrentGoal: options?.checkCurrentGoal, callingTurn: options?.callingTurn },
+                        options?.onWaitsForTurn, async (goal, context) => {
                             const confirmSetter = directFacets.goalTurnAuthority?.beginWrite(goal.setter);
                             const endEdit = options?.goalEdit && directFacets.goalTurnAuthority?.beginEdit?.(options.goalEdit);
                             try {

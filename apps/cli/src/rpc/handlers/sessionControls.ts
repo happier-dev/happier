@@ -614,7 +614,12 @@ export function registerSessionControlHandlers(
           onCommitted: result => { completion.committed ??= result; },
           readCommitted: () => completion.committed,
         } } : {}),
-        ...(expectedRevision === undefined ? {} : { checkCurrentGoal }),
+        ...(expectedRevision === undefined ? {} : {
+          checkCurrentGoal,
+          ...(origin?.caller.kind === 'session' && origin.sourceTurnId ? { callingTurn: {
+            sessionId: origin.caller.sessionId, turnId: origin.sourceTurnId,
+          } } : {}),
+        }),
         ...(parsed.data.status ? { status: parsed.data.status } : {}),
         ...(setterAccountId ? { setter: {
           accountId: setterAccountId,

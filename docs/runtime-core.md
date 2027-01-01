@@ -5062,6 +5062,13 @@ turn while the Goal and input match uses those same Agent rights, until the
 next input changes the attribution. Person-only Actions and approval
 requirements still apply.
 
+In 0.3 development source, when an Agent requests a native Goal change from
+its own running turn with an expected revision, the host checks the revision
+before replying with `appliesAfterTurn`. It checks again at the write boundary
+after the turn. If that check refuses the change, the host reports the failure
+in the Session. Guarded requests from a person or from outside the target
+turn receive the confirmed result.
+
 In 0.3 development source, the Session metadata publication owner and the
 inactive daemon's work-state delivery compare the effective Goal before and after
 the successful work-state commit, including a clear. Both use the same effective-Goal

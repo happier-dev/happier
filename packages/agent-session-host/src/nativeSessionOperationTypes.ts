@@ -86,6 +86,8 @@ export type NativeSessionGoalOptions = Readonly<{
     onWaitsForTurn?: () => void;
     /** Return a typed refusal at the write boundary after any incumbent turn settles. */
     checkCurrentGoal?: () => string | undefined;
+    /** Origin of a guarded Goal request from an Agent turn. */
+    callingTurn?: Readonly<{ sessionId: string; turnId: string }>;
     goalEdit?: NativeSessionGoalEdit;
     /** A person finished this Goal: the Agent ends its own, and Happier's finished Goal stays. */
     keepsFinishedGoal?: boolean;

@@ -193,6 +193,7 @@ import { createPluginTerminalHostService } from '@/plugins/runtime/context/termi
 import type { SessionClientPort } from '@/api/session/sessionClientPort';
 import { ApiSessionClient } from '@/api/session/sessionClient';
 import { answerGoalDuringTurn } from '@/session/goalControls/answerGoalDuringTurn';
+import { resolveSessionRoleRpcOrigin } from '@/session/actions/sessionRoleRpcOrigin';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import { resolveCurrentSessionUiBinding } from '@/session/presentation/currentSessionUiBindings';
 import {
@@ -6475,16 +6476,17 @@ describe('native Agent session host adapter', () => {
         }
     });
 
-    it.each(['dispatch', 'retire', 'cancel', 'readiness-failed', 'own-finish'] as const)('queues an external plugin native Goal between the active turn and the next queued input (%s)', async nextDisposition => {
+    it.each(['dispatch', 'retire', 'cancel', 'readiness-failed', 'own-finish', 'own-finish-revision', 'own-edit-revision', 'other-turn-revision', 'person-revision'] as const)('queues an external plugin native Goal between the active turn and the next queued input (%s)', async nextDisposition => {
         const agentId = 'acme-queued-goal-agent';
         const contributions = createExternalContributionFixtures(agentId);
         // Codex sets its own Goal to complete. This is what it declares.
         const codex = await import('../../../../../../../packages/plugins/codex/src/manifest');
         const codexGoals = PluginAgentContributionV2Schema.parse(codex.PLUGIN_MANIFEST.contributes.agents?.[0]).capabilities.sessions?.goals?.active?.set;
+        const guarded = nextDisposition.endsWith('-revision');
         const agent: ResolvedAgentContribution = { ...contributions.agent, richDefinition: {
             ...contributions.agent.richDefinition, definition: { ...contributions.agent.richDefinition.definition,
                 capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: false,
-                    goals: { active: { get: true, clear: true, set: nextDisposition === 'own-finish' ? codexGoals! : { fields: ['objective'] } }, source: 'goals' },
+                    goals: { active: { get: true, clear: true, set: (guarded || nextDisposition === 'own-finish') ? codexGoals! : { fields: ['objective'] } }, source: 'goals' },
                     workStateSources: [{ id: 'goals', itemKinds: ['goal'] }],
                 } },
             },
@@ -6492,6 +6494,8 @@ describe('native Agent session host adapter', () => {
         const order: string[] = [];
         let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
         let sequence = 0;
+        let goalSequence = 0;
+        let nativeObjective = 'External native objective';
         let releaseGoal!: () => void;
         const goalEvidence = new Promise<void>(resolve => { releaseGoal = resolve; });
         let nativeGoalBusy = false;
@@ -6505,9 +6509,10 @@ describe('native Agent session host adapter', () => {
                     order.push('goal');
                     nativeGoalBusy = true;
                     await goalEvidence;
-                    const publication = await context.goalSource.publish({ sourceSequence: 1, observedAtMs: 1,
+                    nativeObjective = mutation.objective ?? nativeObjective;
+                    const publication = await context.goalSource.publish({ sourceSequence: ++goalSequence, observedAtMs: goalSequence,
                         items: [{ localId: 'native-goal', kind: 'goal', origin: 'vendor', status: mutation.status ?? 'active',
-                            title: mutation.objective ?? 'External native objective', updatedAtMs: 1 }],
+                            title: nativeObjective, updatedAtMs: goalSequence }],
                     });
                     if (publication.status !== 'applied') throw new Error('Native Goal publication unavailable');
                     return { status: 'applied', revision: publication.revision };
@@ -6572,9 +6577,66 @@ describe('native Agent session host adapter', () => {
         });
         const controls: SessionRuntimeControls = {};
         applySessionRuntimeControls(controls, created.nativeRuntime ?? null);
-        registerSessionControlHandlers(session.rpcHandlerManager, { sessionRuntimeControls: controls,
+        const lateGoalFailures = vi.fn();
+        const nativeSet = controls.setGoal!;
+        if (guarded) controls.setGoal = (objective, options) => answerGoalDuringTurn(
+            onWaitsForTurn => nativeSet(objective, { ...options, onWaitsForTurn }), lateGoalFailures);
+        registerSessionControlHandlers(session.rpcHandlerManager, { sessionId: session.sessionId, sessionRuntimeControls: controls,
             getSessionMetadata: () => session.getMetadataSnapshot() });
         try {
+            if (guarded) {
+                releaseGoal();
+                const baseline = SessionWorkStateGetResponseV1Schema.parse(await session.rpcHandlerManager.invokeLocal(
+                    SESSION_RPC_METHODS.SESSION_GOAL_SET, { objective: 'Already active' }));
+                const goal = readSessionWorkStatePrimaryGoalV1(baseline.workState);
+                expect(goal?.revision).toEqual(expect.any(String));
+                nativeGoalBusy = false;
+                order.length = 0;
+                await created.operations.sendTurnPrompt('first', { localId: 'first-input', turnId: 'first-turn' });
+                const ownTurn = nextDisposition.startsWith('own-');
+                const witness = created.operations.readActiveTurnPermissionWitness?.();
+                if (!witness) throw new Error('Expected the admitted turn');
+                const origin = resolveSessionRoleRpcOrigin({
+                    actionRequestId: 'guarded-set', callerPermissionMode: 'default',
+                    actionCaller: { kind: 'session', sessionId: session.sessionId, starterDepth: 0, turnDepth: 0 },
+                    sessionInputSource: { sourceSessionId: session.sessionId, sourceTurnId: ownTurn ? witness.turnId : 'previous-turn', via: 'mcp' },
+                });
+                const change = (mutation: { status: 'complete' } | { objective: string }) =>
+                    session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT,
+                        { ...mutation, expectedRevision: goal!.revision },
+                        nextDisposition === 'person-revision' ? { verifiedPeerAuthority: 'present_user' }
+                            : { rpcContext: { callerAuthority: 'account_automation', sessionActionOrigin: origin } });
+                let answer: unknown;
+                const changeGoal = nextDisposition === 'own-edit-revision' ? { objective: 'Revised objective' } : { status: 'complete' as const };
+                const result = change(changeGoal).then(value => { answer = value; return value; });
+                await new Promise<void>(resolve => setImmediate(resolve));
+                if (ownTurn) {
+                    expect.soft(SessionWorkStateGetResponseV1Schema.safeParse(answer).success).toBe(true);
+                    expect.soft(answer).toMatchObject({ appliesAfterTurn: true, workState: baseline.workState });
+                } else expect(answer).toBeUndefined();
+                const stale = nextDisposition === 'own-edit-revision' ? change({ status: 'complete' }) : null;
+                if (stale) {
+                    const beforeTurnEnd = await Promise.race([stale, new Promise(resolve => setImmediate(resolve))]);
+                    expect.soft(beforeTurnEnd).toMatchObject({ appliesAfterTurn: true });
+                }
+                expect(order).toEqual(['send:first']);
+                listener?.({ kind: 'turn-complete', sessionId: session.sessionId, turnId: 'first-turn', emittedAtMs: 2, sequence: ++sequence });
+                await result;
+                await stale;
+                const expected = 'objective' in changeGoal ? { title: changeGoal.objective, status: 'active' } : { title: 'Already active', status: 'complete' };
+                await vi.waitFor(() => expect(readSessionWorkStatePrimaryGoalV1(SessionWorkStateGetResponseV1Schema.parse({
+                    workState: session.getMetadataSnapshot()?.sessionWorkStateV1 ?? null,
+                }).workState)).toMatchObject(expected));
+                if (!ownTurn) {
+                    expect(answer).toMatchObject({ workState: { items: [expect.objectContaining(expected)] } });
+                    expect(answer).not.toHaveProperty('appliesAfterTurn');
+                }
+                if (stale) await vi.waitFor(() => expect(lateGoalFailures).toHaveBeenCalledWith(
+                    expect.stringContaining('did not take effect (goal_revision_conflict)')));
+                else expect(lateGoalFailures).not.toHaveBeenCalled();
+                expect(order).toEqual(['send:first', 'goal']);
+                return;
+            }
             await created.operations.sendTurnPrompt('first', { localId: 'first-input', turnId: 'first-turn' });
             if (nextDisposition === 'own-finish') {
                 const finish = session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_SET, { status: 'complete' });
