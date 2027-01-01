@@ -5,6 +5,11 @@ import { DeploymentBackupHistoryResultSchema } from '@happier-dev/protocol/deplo
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import type { BackupNoticeHost } from '../deploymentSettlementNotices';
+import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
+import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { publishBackupFreshnessNotices } from './freshness';
 
 /** Called by existing Automation assignment/change/reconnect wakes, never by a timer. */
@@ -15,6 +20,14 @@ export function createBackupFreshnessObserver(
     }>,
     executor: Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'>,
 ) {
+    // The Action answers with the Environment's header only; its name is in its content.
+    const readContent = async (environment: DeploymentEnvironmentDetailV1['environment']) => {
+        if (!hasDeploymentArtifactContentV1(environment)) return null;
+        const read = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () =>
+            createCredentialedAccountArtifactStore(host.credentials).read(environment.contentArtifactId, { signal: host.signal }))
+            .then(opened => readDeploymentEnvironmentArtifactV1(environment, opened), () => null);
+        return read?.ok ? read.content : null;
+    };
     return async (automationId: string): Promise<void> => {
         const homeId = host.homeServerIdentityId ?? host.serverId;
         const context = { surface: 'cli' as const, authority: 'account_automation' as const,
@@ -28,7 +41,7 @@ export function createBackupFreshnessObserver(
             if (!result.ok) throw createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode });
             const current = DeploymentEnvironmentGetResultV1Schema.parse(result.result);
             if (!current.ok) throw createActionExecuteFailureError({ ok: false, errorCode: current.error, error: current.error });
-            return { environment: current.environment, backupTarget: current.backupTarget };
+            return { environment: current.environment, content: await readContent(current.environment), backupTarget: current.backupTarget };
         }, async readBackupHistory(target) {
             const history = await executor.execute(DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1, target, context);
             if (!history.ok) throw createActionExecuteFailureError({ ok: false, errorCode: history.errorCode, error: history.errorCode });

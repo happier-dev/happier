@@ -1028,6 +1028,8 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             serverHttpBaseUrl }, environment, new AbortController().signal);
         try {
             expect(await read()).toBe(`Field Guide ${environment.content!.name}`);
+            expect(await readDeploymentNoticeSubject({ credentials: { token }, serverHttpBaseUrl },
+                { ...environment, content: null }, new AbortController().signal)).toBe('Field Guide');
             http.project.name = environment.content!.name.toUpperCase();
             expect(await read()).toBe(environment.content!.name);
             const warn = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});

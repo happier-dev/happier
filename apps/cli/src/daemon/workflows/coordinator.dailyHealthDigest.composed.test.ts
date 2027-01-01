@@ -333,6 +333,7 @@ describe('Daily health digest scheduled child execution', () => {
         subject: { kind: 'backup', environmentId: environment.id, check: 'run' } } });
       if (!artifact || !notice || notice.kind !== ACCOUNT_NOTICE_ARTIFACT_KIND_V1) throw new Error('Missed backup notice was unreadable');
       expect(notice.title).toMatch(/backup missed/i);
+      expect(notice.title).not.toContain(environment.id);
       expect(projectAccountNoticeInboxItemV1({ artifactId, serverId, header: notice,
         createdAt: artifact.createdAt, pageRoute: '/environment' })).toMatchObject({ view: 'updates', read: false });
       await observe(missed.automationId);
