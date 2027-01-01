@@ -627,16 +627,16 @@ globalThis.fetch = (input, init) => external(input) ? originalUndiciFetch(input,
       'manual', {}, { identity: bbIdentity, token: tokens.bitbucket });
     const forgeCases = [
       { pluginId: GITLAB_PLUGIN_ID, sourceId: GITLAB_TRIAGE_CONTRIBUTION_LOCAL_ID, actions: GITLAB_TRIAGE_ACTION_IDS,
-        purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE, account: gl, host: 'gitlab.com', authorization: tokens.gitlab,
+        purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE, account: gl, host: 'gitlab.com', accountCheckPath: '/api/v4/user', authorization: tokens.gitlab,
         repository: { kind: 'gitlab', deployment: 'https://gitlab.com', repository: 'example-group/example-subgroup/example-project' },
         expectedRef: { kindId: 'merge-request', collisionScope: 'gitlab:aHR0cHM6Ly9naXRsYWIuY29t:3', entryId: '7' }, title: gitlabMergeRequests[0]!.title },
       { pluginId: BITBUCKET_PLUGIN_ID, sourceId: BITBUCKET_TRIAGE_CONTRIBUTION_ID, actions: BITBUCKET_TRIAGE_ACTION_IDS,
-        purpose: BITBUCKET_CONNECTED_ACCOUNT_PURPOSE, account: bb, host: 'api.bitbucket.org',
+        purpose: BITBUCKET_CONNECTED_ACCOUNT_PURPOSE, account: bb, host: 'api.bitbucket.org', accountCheckPath: '/2.0/user',
         authorization: `Basic ${Buffer.from(`${bbIdentity}:${tokens.bitbucket}`).toString('base64')}`,
         repository: { kind: 'bitbucket', deployment: 'https://bitbucket.org', repository: bitbucketPullRequest.destination.repository.full_name },
         expectedRef: { kindId: 'pull-request', collisionScope: 'bitbucket:{1a2b3c4d-5e6f-4071-8293-a4b5c6d7e8f9}', entryId: '42' }, title: bitbucketPullRequest.title },
       { pluginId: AZURE_DEVOPS_PLUGIN_ID, sourceId: AZURE_DEVOPS_TRIAGE_CONTRIBUTION_ID, actions: AZURE_DEVOPS_TRIAGE_ACTION_IDS,
-        purpose: AZURE_DEVOPS_TRIAGE_PURPOSE, account: azure, host: 'dev.azure.com', authorization: encodeAzureDevOpsPatAuthorization(tokens.azure),
+        purpose: AZURE_DEVOPS_TRIAGE_PURPOSE, account: azure, host: 'dev.azure.com', accountCheckPath: '/exampleorg/_apis/connectionData', authorization: encodeAzureDevOpsPatAuthorization(tokens.azure),
         repository: { kind: 'azure-devops', deployment: 'https://dev.azure.com/exampleorg', repository: 'exampleorg/Payments/gateway' },
         expectedRef: { kindId: 'pull-request', collisionScope: 'azure-devops:aHR0cHM6Ly9kZXYuYXp1cmUuY29tL2V4YW1wbGVvcmc:5febef5a-833d-4e14-b9c0-14cb638f91e6', entryId: '22' }, title: azurePullRequests.value[0]!.title },
     ];
@@ -679,8 +679,14 @@ globalThis.fetch = (input, init) => external(input) ? originalUndiciFetch(input,
       forgeIdentityMismatch = null;
       expect(TriageGetResultV1Schema.parse(await invoke(sourceCase.pluginId, sourceCase.actions.get, input)))
         .toMatchObject({ kind: 'present', localRef: sourceCase.expectedRef, repository: sourceCase.repository });
-      expect(new Set(proxy.entries().map(row => row.authorizationFingerprint))).toEqual(new Set([fingerprint(sourceCase.authorization)]));
-      expect(new Set(proxy.entries().map(row => row.connectTarget))).toEqual(new Set([`${sourceCase.host}:443`]));
+      // The daemon checks a connected account on its own time, so another source's check can fall into this read.
+      // Each key still goes to its own provider only.
+      const own = proxy.entries().filter(row => row.connectTarget === `${sourceCase.host}:443`);
+      expect(new Set(own.map(row => row.authorizationFingerprint))).toEqual(new Set([fingerprint(sourceCase.authorization)]));
+      const accountChecks = forgeCases.map(other => `GET ${other.host}:443${other.accountCheckPath} ${fingerprint(other.authorization)}`);
+      for (const row of proxy.entries().filter(row => row.connectTarget !== `${sourceCase.host}:443`)) {
+        expect(accountChecks).toContain(`${row.method} ${row.connectTarget}${row.path.split('?')[0]} ${row.authorizationFingerprint}`);
+      }
     }
     const mixed = TriageListEntriesResultV1Schema.parse(await invoke('happier.triage', TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1,
       { v: 1, sources: { kind: 'allConfigured' }, limit: 20, order: 'newest' }));
