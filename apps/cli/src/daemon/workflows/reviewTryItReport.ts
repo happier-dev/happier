@@ -99,8 +99,7 @@ export function joinReviewTryItReport(input: Readonly<{
     const timelineEntryIds: string[] = [];
     const missing: string[] = [];
     let ambiguous = false;
-    let check: BrowserAutomationReviewCheck | undefined;
-    let pageUrl: string | undefined;
+    const checks: Array<Readonly<{ check: BrowserAutomationReviewCheck; action: ReviewTryItActionV1; pageUrl?: string }>> = [];
     for (const id of requestIds) {
       const fact = visibleActions?.get(id);
       // A look at the page does nothing to it, so several steps may cite the same one.
@@ -119,21 +118,22 @@ export function joinReviewTryItReport(input: Readonly<{
       if (timelineEntryId) timelineEntryIds.push(timelineEntryId);
       if (refusedBeforeExecution) continue;
       actions.push(action);
-      if (checkedPageUrl) {
-        if (pageUrl && pageUrl !== checkedPageUrl) ambiguous = true;
-        pageUrl = checkedPageUrl;
-      }
-      if (observedCheck) {
-        if (check) ambiguous = true;
-        check = observedCheck;
-      }
+      if (observedCheck) checks.push({ check: observedCheck, action, ...(checkedPageUrl ? { pageUrl: checkedPageUrl } : {}) });
     }
+    // Several checks can stand for one step. A failed one decides; it never turns into a pass because another one was met.
+    const unmet = checks.find(({ check }) => !check.met);
+    const met = checks.filter(({ check }) => check.met);
+    if (unmet && met.length > 0 && step.verdict !== 'failed') ambiguous = true;
+    const deciding = unmet ?? met.at(-1);
+    const { check, pageUrl } = deciding ?? {};
     if (ambiguous) {
       steps.push({ ...address, title: redactTranscriptSecrets(step.title), verdict: 'could_not_do', verification: 'unavailable',
         reason: 'The Browser evidence could not be matched to this step uniquely.', actions: [], moments: [] });
       continue;
     }
     linkableAddresses.add(key);
+    // What the page rightly or wrongly showed beside a failure is no expectation of this step, so a test saved from it leaves it out.
+    const stepActions = unmet ? actions.filter(action => !met.some(entry => entry.action === action)) : actions;
     const reason = [step.reason, check?.kind ? check.reason : undefined, ...(missing.length ? [`Browser evidence unavailable for request IDs: ${missing.join(', ')}.`] : [])]
       .filter(Boolean).join(' ');
     const moments = (recordingsByTarget.get(address.targetId) ?? []).flatMap(({ recordingId, chapters }) =>
@@ -152,7 +152,7 @@ export function joinReviewTryItReport(input: Readonly<{
       ...(expected === undefined ? {} : { expected }), ...(observed === undefined ? {} : { observed }),
       ...(reason ? { reason } : {}) }),
       verdict: check ? (check.met ? 'passed' : 'failed') : step.verdict,
-      verification: check ? 'checked' : 'self_reported', ...(pageUrl ? { pageUrl } : {}), actions, moments });
+      verification: check ? 'checked' : 'self_reported', ...(pageUrl ? { pageUrl } : {}), actions: stepActions, moments });
   }
   const recordings = viewRecordings.map(recording => ({
     ...recording, chapters: recording.chapters.filter(chapter => linkedChapters.get(recording.recordingId)?.has(chapter.chapterId)),

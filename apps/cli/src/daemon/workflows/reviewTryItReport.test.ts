@@ -322,6 +322,24 @@ describe('Try it report', () => {
     expect([...evidence.keys()]).toEqual(['checked']);
   });
 
+  it.each([
+    { scenario: 'every check failed', claimed: 'failed', met: [false, false], verdict: 'failed', observed: 'seen 0', actions: ['reload', 'check-0', 'check-1'] },
+    { scenario: 'one failed and one only confirmed what the page shows instead', claimed: 'failed', met: [true, false], verdict: 'failed', observed: 'seen 1', actions: ['reload', 'check-1'] },
+    { scenario: 'every check passed', claimed: 'passed', met: [true, true], verdict: 'passed', observed: 'seen 1', actions: ['reload', 'check-0', 'check-1'] },
+    { scenario: 'every check failed although the tester says it passed', claimed: 'passed', met: [false, false], verdict: 'failed', observed: 'seen 0', actions: ['reload', 'check-0', 'check-1'] },
+  ])('decides a step by several checks when $scenario', ({ claimed, met, verdict, observed, actions }) => {
+    const { tryIt: report, evidence } = joinReviewTryItReport({ round, reviewerId, machineId: 'machine', tryIt,
+      views: new Map([['desktop', { actions: [{ requestId: 'reload', actionId: 'browser.automation.reload', status: 'succeeded' },
+        ...met.map((value, index) => ({ requestId: `check-${index}`, actionId: 'browser.automation.check' as const, status: 'succeeded' as const,
+          check: { met: value, expected: `wanted ${index}`, observed: `seen ${index}` } }))], recordings: [] }]]),
+      answer: { findings: [{ id: 'lost', tryItStep: { scenarioId: 'filter', stepId: 'reload', targetId: 'desktop' } }],
+        tryIt: { notCovered: [], scenarios: [{ scenarioId: 'filter', title: 'Saved filter survives a reload', steps: [
+          { stepId: 'reload', targetId: 'desktop', title: 'Reload', verdict: claimed, requestIds: ['reload', 'check-0', 'check-1'] }] }] } } });
+    expect(ReviewTryItReportV1Schema.parse(report).steps).toMatchObject([{ verdict, verification: 'checked', observed }]);
+    expect(report.steps[0]?.actions.map(action => action.requestId)).toEqual(actions);
+    expect(evidence.get('lost')).toMatchObject({ stepId: 'reload' });
+  });
+
   it('keeps a failed step and its finding when another expectation cites the same look at the page', () => {
     const { tryIt: report, evidence } = joinReviewTryItReport({ round, reviewerId, machineId: 'machine', tryIt, views: new Map([['desktop', {
       actions: [{ requestId: 'reload-page', actionId: 'browser.automation.reload', status: 'succeeded', timelineEntryId: 'reloaded' },
