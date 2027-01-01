@@ -175,6 +175,11 @@ async function withStorageFixture(run: (fixture: Readonly<{
                                     Health: { Status: 'healthy' } }, NetworkSettings: { Ports: {} } }))) };
                         if (args[0] === 'ps') return { exitCode: 0, stdout: activated ? 'c'.repeat(64)
                             : binds.map((_bind, index) => (index === 0 ? 'c' : 'd').repeat(64)).join('\n') };
+                        if (args[0] === 'volume' && args[1] === 'ls') {
+                            const names = options.restoredVolumes?.map(({ physicalName }) => physicalName)
+                                ?? (options.retainNamedVolumes ? [`${activeProjectName}_data`] : []);
+                            return { exitCode: 0, stdout: names.join('\n') };
+                        }
                         if (args.includes('config')) {
                             const stdout = args.includes('--no-interpolate') ? JSON.stringify(model)
                                 : nativeConfiguration(request, args);
