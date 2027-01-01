@@ -493,4 +493,11 @@ it('opens the started Run once, and only for somebody still on that crossing', a
     await act(async () => answers[2]!({ kind: 'blocked', reason: 'noEnabledAssignment' }));
     expect(page.text('number-check.crossing-refusal')?.match(/No computer to run on/gu)).toHaveLength(1);
     expect(page.text('number-check.crossing-refusal')).toContain('You can start it when Studio Mac is on.');
+
+    // The Home has nothing left to start it from: it says so, and offers no second press that can't work either.
+    const { AutomationApiError } = await import('@/sync/api/automations/automationApiError');
+    startResponse.mockRejectedValueOnce(new AutomationApiError({ code: 'automation_trigger_not_found', status: 404 }));
+    await page.press('number-check.start-response');
+    await vi.waitFor(() => expect(page.text('number-check.crossing-refusal')).toContain('This one can’t be started any more'));
+    expect(page.find('number-check.start-response')).toBeNull();
 });

@@ -86,6 +86,7 @@ export const viewChecks = createViewCheckTranslations({
     lookPromptHome: ({ name }) => `${name} ha passat el límit. Esbrina per què i digues què va canviar en aquell moment. No canviïs res.`,
     startsWhenOn: ({ computer }) => `Comença quan ${computer} està encès`,
     startOnceOn: ({ computer }) => `Ho pots iniciar quan ${computer} estigui encès.`,
+    startGone: 'Aquesta ja no es pot iniciar. La propera s’iniciarà com sempre.',
     needsAgent: 'Tria l’agent que ho esbrina',
     noNumber: 'Quan no arriba cap número',
     noNumberLine: 'Avisa’m també d’això',

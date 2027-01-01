@@ -34,6 +34,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/workflowReferenceOptions';
 import { formatTriggerDispositionTitle } from '@/components/workflows/triggers/WorkflowTriggerRunHistory';
+import { AutomationApiError } from '@/sync/api/automations/automationApiError';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { resolveTriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
@@ -230,7 +231,9 @@ export function NumberCheckDetail(props: Readonly<{
             // Somebody who went on meanwhile stays where they are.
             if (shownCrossing.current === startedAt) props.onOpenLook(result.route);
         } catch (error) {
-            say({ title: resolveWorkflowProblemPresentation(error).message });
+            // The Home keeps no reading for it any more, for example since the Account's encryption was changed.
+            say(error instanceof AutomationApiError && error.status === 404 ? { title: t('viewChecks.startGone'), gone: true }
+                : { title: resolveWorkflowProblemPresentation(error).message });
         }
     };
     const now = useMetricCheckNow(metric);
@@ -348,7 +351,7 @@ export function NumberCheckDetail(props: Readonly<{
             title={(responseComputer?.on === false ? null : refusedStart?.failed?.title) ?? formatTriggerDispositionTitle(crossingRefusal)}
             announce={refusedStart?.failed ? 'alert' : undefined}
             description={startResponse && responseComputer?.on === false ? sayStartOnceOn(responseComputer.name) : refusedStart?.failed?.description}
-            action={startResponse && responseComputer?.on ? { testID: 'number-check.start-response', label: t('common.start'),
+            action={startResponse && responseComputer?.on && !refusedStart?.failed?.gone ? { testID: 'number-check.start-response', label: t('common.start'),
                 loading: refusedStart?.failed === null, onPress: () => void startNow(crossingRefusal, startResponse) } : null} /> : null}
         {noLook ? <ItemGroup surface="none"><View style={styles.aligned}><SurfaceStateCard testID="number-check.no-look" kind="error" size="line" title={noLook} /></View></ItemGroup> : null}
         {paused || (stopped && !readyToSaveAgain) ? <PageNotice testID={`number-check.${kind}`} tone="neutral" iconName={paused ? 'pause-circle' : 'stop-circle'}
@@ -463,7 +466,7 @@ function sayPast(value: string, { at, period }: MetricCheckReading, unit: CheckU
 const sayStartOnceOn = (name: string | null) => sayWithComputer(name ?? t('viewChecks.thisComputer'), computer => t('viewChecks.startOnceOn', { computer }));
 
 /** What a notice says instead once its button was refused: another reason is its title, the same one only says when it can start. */
-type StartRefusal = Readonly<{ title?: string; description?: string }>;
+type StartRefusal = Readonly<{ title?: string; description?: string; gone?: true }>;
 
 /** Why the Home still couldn't start it. */
 function describeStartRefusal(refusal: AutomationTriggerDispositionEntryV1, result: Exclude<Awaited<ReturnType<StartMetricCheckResponse>>, { kind: 'run' }>, computer: string | null): StartRefusal {

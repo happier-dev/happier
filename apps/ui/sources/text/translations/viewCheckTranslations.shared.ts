@@ -112,6 +112,8 @@ export type ViewCheckCopy = Readonly<{
     startsWhenOn: (params: Readonly<{ computer: string }>) => string;
     /** Under a crossing whose work had no computer: the person starts it, it doesn't start by itself. */
     startOnceOn: (params: Readonly<{ computer: string }>) => string;
+    /** Its button was pressed and the Home has nothing left to start it from. */
+    startGone: string;
     needsAgent: string;
     /** The setting's row, with its line below. */
     noNumber: string;

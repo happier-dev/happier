@@ -88,6 +88,7 @@ export const viewChecks = createViewCheckTranslations({
     lookPromptHome: ({ name }) => `${name}: granica przekroczona. Sprawdź, dlaczego, i napisz, co się wtedy zmieniło. Niczego nie zmieniaj.`,
     startsWhenOn: ({ computer }) => `Zaczyna, gdy ${computer} jest włączony`,
     startOnceOn: ({ computer }) => `Możesz to uruchomić, gdy ${computer} będzie włączony.`,
+    startGone: 'Tego nie można już uruchomić. Następne uruchomi się jak zwykle.',
     needsAgent: 'Wybierz agenta, który to sprawdzi',
     noNumber: 'Gdy nie przychodzi żadna liczba',
     noNumberLine: 'Powiedz mi także o tym',

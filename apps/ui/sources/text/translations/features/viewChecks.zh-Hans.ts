@@ -86,6 +86,7 @@ export const viewChecks = createViewCheckTranslations({
     lookPromptHome: ({ name }) => `${name} 越过了限值。请查明原因，并说明那段时间发生了什么变化。不要做任何更改。`,
     startsWhenOn: ({ computer }) => `在 ${computer} 开机时开始`,
     startOnceOn: ({ computer }) => `${computer} 开机后即可开始。`,
+    startGone: '这一次已无法开始。下一次会照常开始。',
     needsAgent: '选择负责查明原因的智能体',
     noNumber: '没有收到数字时',
     noNumberLine: '也告诉我',
