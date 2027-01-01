@@ -1,6 +1,7 @@
 import type { BackendTargetKeyV2, PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import type { AiLaunchProfile } from '../../profiles/read.js';
+import type { AuthoredAgentParticipantSelectionV1 } from '../../discussions/executableParticipants.js';
 import type { ResolvedRoleV1 } from '../../prompts/roles/rolesV1.js';
 import { isManagedSessionStartChoiceSourceV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
 import { getProfileDefaultBackendTarget } from '../../profiles/profileCompatibility.js';
@@ -20,6 +21,7 @@ import { readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '
 
 export type SessionStartDocumentsV1 = Readonly<{
   preset?: AiLaunchProfile;
+  presetEngineFallback?: AuthoredAgentParticipantSelectionV1['presetEngineFallback'];
   projectCheckout?: ReturnType<typeof import('./resolveSessionStartV1.js').readProjectLocalCheckoutChoiceV1> | null;
   accountCheckout?: ReturnType<typeof import('./resolveSessionStartV1.js').readAccountLocalCheckoutChoiceV1> | null;
   presetSource?: 'project' | 'personal-project';
@@ -102,6 +104,13 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
     return { ok: false as const, refusal: { code: 'target_unavailable' as const, reason: 'selection_unavailable' as const } };
   }
   const preset = opened && projectSessionStartPresetV1(opened);
+  const fallback = facts.documents?.presetEngineFallback;
+  const fallbackTarget = fallback && routeTarget(parseBackendTargetKeyV2(fallback.agentTargetKey));
+  if (fallback && !fallbackTarget) {
+    return { ok: false as const, refusal: { code: 'target_unavailable' as const, reason: 'selection_unavailable' as const } };
+  }
+  const fallbackConfiguration = fallback?.configuration;
+  const unset = { value: null, updatedAtMs: fallbackConfiguration?.mode.updatedAtMs ?? 0 };
   const place = input.discussionPlacementFallback;
   const prepared = prepareSessionStartV1({
     composer: {
@@ -126,9 +135,13 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
     composerSources: facts.composerSources,
     row,
     role: role && { ok: true, selection: role },
-    parent: parent && { target: parent.agentTarget && routeTarget(parent.agentTarget), modelSelection: parent.modelSelection, executionTarget: parent.executionTarget, directory: parent.directory,
-      approvalProfileId: parent.approvalProfileId, approvalProfileTeamOrGroupDerived: parent.approvalProfileTeamOrGroupDerived,
-      permissionCeiling: parent.permissionMode,
+    parent: (parent || fallbackTarget) && {
+      target: fallbackTarget ?? (parent?.agentTarget && routeTarget(parent.agentTarget)),
+      modelSelection: fallback ? fallback.modelSelection : parent?.modelSelection,
+      configuration: fallbackConfiguration && { ...fallbackConfiguration, model: unset, permissionIntent: unset },
+      executionTarget: parent?.executionTarget, directory: parent?.directory,
+      approvalProfileId: parent?.approvalProfileId, approvalProfileTeamOrGroupDerived: parent?.approvalProfileTeamOrGroupDerived,
+      permissionCeiling: parent?.permissionMode,
     },
     managed: facts.managed,
     nearerSettings: facts.nearerSettings,

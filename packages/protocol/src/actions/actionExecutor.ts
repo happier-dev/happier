@@ -4167,6 +4167,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ctx = { ...ctx, agentStartContext: start };
       } else if (preset) startDocuments = { preset };
     }
+    if (startDocuments && startOperand.presetEngineFallback) {
+      startDocuments = { ...startDocuments, presetEngineFallback: startOperand.presetEngineFallback };
+    }
     // Replay and host children spend the Session selection that their parent admitted.
     let nestedStart: ApprovedLaunchProfileV1['nested'];
     // An accepted step normally reads current defaults for unset choices. A scoped Workflow Session

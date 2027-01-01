@@ -975,18 +975,22 @@ describe('Second opinion canonical Action composition', () => {
       expect(readDiscussionSecondOpinionModelChildV1(ask, 'machine', { ...birth, ...change })).toBeNull();
     }
   });
-  it.each(['an added Agent with a Preset', 'a saved Preset'] as const)('starts %s read-only on the model it was asked with', async kind => {
+  it.each(['an added Agent with a Preset', 'a saved Preset', 'a saved Preset that leaves the engine open'] as const)('starts %s read-only on the model it was asked with', async kind => {
     const executionTarget = { serverId: 'home', machineId: 'machine' };
     const agentTarget = { kind: 'agent', identity: { pluginId: 'acme.agents', localId: 'reviewer' } } as const;
     const targetKey = buildBackendTargetKeyV2(agentTarget);
     const model = (modelId: string) => ({ source: 'native' as const, agentTargetKey: targetKey, modelId });
     const placement = { executionTarget, directory: { kind: 'path' as const, path: '/work' } };
-    const reviewer: DiscussionSecondOpinionReviewerV1 = { participantSlotId: 'opinion-reviewer-slot', selection: kind === 'a saved Preset'
-      ? { kind: 'agent', choice: { kind: 'preset', presetId: 'writer', presetName: 'Writer' }, placement }
+    const usesFallback = kind === 'a saved Preset that leaves the engine open';
+    const presetIsSelected = kind !== 'an added Agent with a Preset';
+    const fallbackModel = { v: 2, updatedAt: 1, ref: model('fallback-model') } as const;
+    const reviewer: DiscussionSecondOpinionReviewerV1 = { participantSlotId: 'opinion-reviewer-slot', selection: presetIsSelected
+      ? { kind: 'agent', choice: { kind: 'preset', presetId: 'writer', presetName: 'Writer' }, placement,
+        presetEngineFallback: { agentTargetKey: targetKey, modelSelection: fallbackModel } }
       : { kind: 'model', launch: { ...placement, agentTarget, profileId: 'writer', modelSelection: { v: 2, updatedAt: 1, ref: model('asked-for') } } } };
     const record = ProfileRecordV1Schema.parse({ v: 1, id: 'writer', enabled: true, secretBindings: {},
-      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'writer', name: 'Writer', createdAt: 1, updatedAt: 1, preferredAgentTargetKey: targetKey,
-        preferredModelSelection: { v: 2, updatedAt: 1, ref: model('preset-model') }, defaultPermissionModeByTargetKey: { [targetKey]: 'yolo' } } } });
+      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'writer', name: 'Writer', createdAt: 1, updatedAt: 1, ...(!usesFallback ? { preferredAgentTargetKey: targetKey,
+          preferredModelSelection: { v: 2, updatedAt: 1, ref: model('preset-model') } } : {}), defaultPermissionModeByTargetKey: { [targetKey]: 'yolo' } } } });
     const f = fixture({ reviewer, deps: {
       profileActionExecute: createProfileActionExecuteV1({ operations: createProfileOperations({
         readCatalog: () => ({ status: 'ready', records: [{ record, revision: 1 }], diagnostics: [], referenceGuardRevision: 1, source: 'destination', authority: 'active', controlRevision: 1,
@@ -1001,7 +1005,7 @@ describe('Second opinion canonical Action composition', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'asked' } });
     const { participant } = DiscussionInviteInputV1Schema.parse(f.invites[0]);
     if (participant.kind !== 'model') throw new Error('The slot stores a concrete launch');
-    expect(participant.launch).toMatchObject({ profileId: 'writer', permissionMode: 'read-only', modelSelection: { ref: { modelId: kind === 'a saved Preset' ? 'preset-model' : 'asked-for' } } });
+    expect(participant.launch).toMatchObject({ profileId: 'writer', agentTarget, permissionMode: 'read-only', modelSelection: { ref: { modelId: usesFallback ? 'fallback-model' : presetIsSelected ? 'preset-model' : 'asked-for' } } });
     const birth = JSON.parse(JSON.stringify(f.births[0]?.admittedInput)) as Record<string, unknown>;
     const child = readDiscussionSecondOpinionModelChildV1(ask, 'machine', birth);
     expect(child?.spawn, JSON.stringify(birth)).toMatchObject({ creationKey: 'opinion-reviewer-slot', permissionMode: 'read-only' });

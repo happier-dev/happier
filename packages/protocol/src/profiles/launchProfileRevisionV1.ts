@@ -1,6 +1,7 @@
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
 import { readRecord } from '../inputs/inputRecords.js';
+import { AuthoredAgentParticipantSelectionV1Schema, type AuthoredAgentParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import { isDiscussionCrewParticipantLaunch } from '../discussions/modelParticipantLaunch.js';
 import { SessionSpawnNewInputV2BaseSchema, type SessionSpawnNewInputV2 } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import type { SessionSpawnNewSelectionV2 } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
@@ -92,6 +93,7 @@ export function projectApprovedLaunchProfileReceiptV1({ profileId, revision }: A
 
 type SessionStartOperandV1 = Readonly<{
   input: Readonly<Record<string, unknown>>;
+  presetEngineFallback?: AuthoredAgentParticipantSelectionV1['presetEngineFallback'];
   withInput(input: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>>;
 }>;
 
@@ -114,7 +116,9 @@ export function readSessionStartOperandV1(actionId: string, input: unknown): Ses
     }
     if (participant.kind === 'agent') {
       const choice = readRecord(participant.choice);
+      const fallback = AuthoredAgentParticipantSelectionV1Schema.shape.presetEngineFallback.safeParse(participant.presetEngineFallback);
       return {
+        ...(fallback.success && fallback.data ? { presetEngineFallback: fallback.data } : {}),
         input: { ...readRecord(participant.placement), permissionMode: DISCUSSION_INVITED_SESSION_PERMISSION_MODE_V1,
           ...(choice.kind === 'preset' ? { profileId: choice.presetId } : { roleId: choice.roleId }) },
         withInput: launch => ({ ...action, participant: { kind: 'model', participantSlotId: participant.participantSlotId, launch } }),
