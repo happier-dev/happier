@@ -140,7 +140,7 @@ import { verifyCurrentExternalActionPrincipal, verifyCurrentExternalActionPrinci
     verifyWorkflowExternalActionRequesterAuthorization,
     projectExternalActionMachineAdmissionRefusalCause, refuseExternalActionExecutionRequest,
     projectExternalActionMintInput, admitReviewApplyTask, type WorkflowExternalActionAdmission } from '@/app/auth/externalActionExecutionAuthorization';
-import { projectExternalActionHttpFailureV1, projectExternalActionMachineReachDeniedV1, type ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { isExternalActionMachineKeyRefusalCode, projectExternalActionHttpFailureV1, projectExternalActionMachineReachDeniedV1, type ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionAuthorizationRefusalPhase';
 import { readExternalActionMachineReachTargetV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { endsMachineProcessesActionV1 } from '@happier-dev/protocol/actions/specs/machineProcessesActionIdsV1';
@@ -2567,7 +2567,7 @@ export function registerExternalActionRoutes(
                         ok: false,
                         errorCode: result.code,
                         error: failure.error,
-                        ...(result.code === 'target_unavailable' && failure.effectAttempted === false
+                        ...((result.code === 'target_unavailable' || isExternalActionMachineKeyRefusalCode(result.code)) && failure.effectAttempted === false
                             ? { effectAttempted: false } : {}),
                         ...(result.machineAvailabilityDiagnostic ? { details: result.machineAvailabilityDiagnostic } : {}),
                         ...(result.failureCause === undefined ? {} : { failureCause: result.failureCause }),

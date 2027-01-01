@@ -250,7 +250,7 @@ import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { admitSessionCreateReceiptMode, openSessionEncryptionContextFromCredentials, tryDecryptSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SessionStoredContentError } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
-import { readCliInstalledActiveAccountKeys } from './client/accountModeAdmission';
+import { reactivateKeptAccountKeys, readCliInstalledActiveAccountKeys } from './client/accountModeAdmission';
 import {
   buildSessionMetadataEnvelopeFields,
   SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE,
@@ -1667,7 +1667,7 @@ export class ApiClient {
     type Opened = Awaited<ReturnType<ApiClient['decodePublishedMachine']>>
       | Readonly<{ encryptionMode: 'e2ee'; decodeHistorical: (ciphertext: string) => unknown }>;
     try {
-      const homeId = options?.request ? options.serverIdentityId : await resolveServerProfileHomeIdentityId(profileId);
+      const homeId = options?.serverIdentityId ?? (options?.request ? undefined : await resolveServerProfileHomeIdentityId(profileId));
       const prepared = await prepareMachineContentKeyV1<Opened>({ machineId,
         ...(homeId ? { accountRecipient: { homeId, read: async (signal?: AbortSignal) => {
           const response = await request('GET', `/v1/machines/${encodeURIComponent(machineId)}/content-key/transition`, undefined, signal);
@@ -2192,10 +2192,11 @@ export class ApiClient {
       if (registered.encryptionMode !== 'e2ee' || !registered.historical
         || !ownAccountId || !opts.publishInstallationKeySelfBinding) return registered;
       const moveKeyToCurrentRecipient = async (): Promise<Machine> => {
-        if (!await this.confirmOwnAccountKey(opts.machineId, registrationServerId, registrationServerUrl, registrationCredentials)) {
+        const transitionHomeId = homeId ?? await this.readRegistrationHomeId(registrationServerId, registrationServerUrl, registrationCredentials.token);
+        if (!transitionHomeId || !await this.confirmOwnAccountKey(opts.machineId, registrationServerId, registrationServerUrl, transitionHomeId, registrationCredentials)) {
           throw new AccountEncryptionMaterialUnavailableError();
         }
-        return await this.prepareMachineContentKey(opts.machineId, { history, onKeyProposed: key => proposeInstalledMachineKey({
+        return await this.prepareMachineContentKey(opts.machineId, { history, serverIdentityId: transitionHomeId, onKeyProposed: key => proposeInstalledMachineKey({
           activeServerDir: registrationServerDir, accountId: ownAccountId, machineId: opts.machineId, key }) });
       };
       return await moveKeyToCurrentRecipient().catch((error: unknown) => {
@@ -2609,14 +2610,13 @@ export class ApiClient {
    * so that goes first.
    */
   private async confirmOwnAccountKey(machineId: string, serverId: string, serverHttpBaseUrl: string,
-    credentials: StoredCredentials): Promise<boolean> {
+    homeId: string, credentials: StoredCredentials): Promise<boolean> {
     const [{ readCurrentMachineInstallation }, { upgradeOwnMachineContentRoot }] = await Promise.all([
       import('@/daemon/identity/currentMachineInstallation'),
       import('@/daemon/identity/upgradeMachineContentRoot'),
     ]);
     const installation = await readCurrentMachineInstallation();
-    const homeId = await this.readRegistrationHomeId(serverId, serverHttpBaseUrl, credentials.token);
-    if (installation?.machineId !== machineId || !homeId) return false;
+    if (installation?.machineId !== machineId) return false;
     return await upgradeOwnMachineContentRoot({
       installation, homeId, serverId, serverHttpBaseUrl, credentials, signal: new AbortController().signal,
     });
@@ -2625,14 +2625,29 @@ export class ApiClient {
   private async replaceInstalledMachineKey(machineId: string, serverId: string, onKeyProposed: (key: Uint8Array) => Promise<void>): Promise<Machine> {
     const serverBaseUrl = resolveServerHttpBaseUrl();
     const isCurrent = () => configuration.activeServerId === serverId && resolveServerHttpBaseUrl() === serverBaseUrl;
-    const credential = this.credential;
-    if (!resolveCliAccountScopedCryptoMaterial(credential, 'exclude')?.contentRoot) throw new PairingContentRelinkRequiredError();
+    const token = this.credential.token;
+    let currentness: Awaited<ReturnType<typeof fetchAccountSealEncryptionCurrentness>> | undefined;
     try {
-      await this.confirmOwnAccountKey(machineId, serverId, serverBaseUrl, credential);
-      return await (await this.forCredentials(credential)).prepareMachineContentKey(machineId, { replaceKey: true, isCurrent, onKeyProposed });
+      let credential = await readCliInstalledActiveAccountKeys(this.credential);
+      if (!credential) {
+        // The converted Machine row can arrive before the Account update.
+        currentness = await fetchAccountSealEncryptionCurrentness({ token, serverBaseUrl });
+        if (!isCurrent()) throw new MachineContentKeyUnavailableError(machineId);
+        await reactivateKeptAccountKeys(currentness, token);
+        credential = await readCliInstalledActiveAccountKeys(this.credential);
+      }
+      if (!credential || !resolveCliAccountScopedCryptoMaterial(credential, 'exclude')?.contentRoot) {
+        throw new PairingContentRelinkRequiredError();
+      }
+      const homeId = await this.readRegistrationHomeId(serverId, serverBaseUrl, token);
+      if (!homeId) throw new AccountEncryptionMaterialUnavailableError();
+      await this.confirmOwnAccountKey(machineId, serverId, serverBaseUrl, homeId, credential);
+      return await (await this.forCredentials(credential)).prepareMachineContentKey(machineId, {
+        replaceKey: true, serverIdentityId: homeId, isCurrent, onKeyProposed,
+      });
     } catch (error) {
       if (!(error instanceof AccountEncryptionMaterialUnavailableError) || !isCurrent()) throw error;
-      const currentness = await fetchAccountSealEncryptionCurrentness({ token: credential.token, serverBaseUrl }).catch(() => null);
+      currentness ??= await fetchAccountSealEncryptionCurrentness({ token, serverBaseUrl }).catch(() => undefined);
       if (currentness?.recipientEnvelopeReadiness?.status === 'unavailable'
         && currentness.recipientEnvelopeReadiness.reason === 'encryption_setup_required') {
         throw new AccountRecipientKeyUnavailableError('encryption_setup_required');

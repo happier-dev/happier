@@ -12,6 +12,14 @@ vi.mock('react-native', async () => {
 });
 
 describe('isolation refusal on a member’s session start (UI-LOGIC-R8, B-LAUNCH2)', () => {
+  it('shows how to recover from a refused computer key in New Session', async () => {
+    await preloadTranslations('en');
+    const message = resolveSessionSpawnNewActionFailureMessage({
+      ok: false, errorCode: 'machine_key_unconfirmed', error: 'machine_key_unconfirmed', effectAttempted: false,
+    }, 'details');
+    expect(message).toBe(t('errors.ownMachineKeysOutdated'));
+  });
+
   it('retains the redacted launch refusal inside a signed Action error envelope', async () => {
     await preloadTranslations('en');
     const refusal = { type: 'error', code: 'spawn_failed', retryable: false,

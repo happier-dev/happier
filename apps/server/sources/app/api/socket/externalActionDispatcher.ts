@@ -1,7 +1,8 @@
 import { isExactApiTokenSessionSnapshotV1, readForeignRetainedSessionTranscriptTargetV1, readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { randomUUID } from "node:crypto";
 import { ActionExecuteFailureSchema, ClientActionRpcFailureCodeV1Schema, ActionFailureCauseV1Schema, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ExternalActionPreOpenFailureCodeSchema, type ExternalActionPreOpenFailureCode } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { ACCOUNT_RECIPIENT_KEY_UNAVAILABLE } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { ExternalActionPreOpenFailureCodeSchema, isExternalActionMachineKeyRefusalCode, type ExternalActionPreOpenFailureCode } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import { MACHINE_MANAGE_REQUIRED, MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING, readMachineAvailabilityDiagnosticV1, type MachineAdmission, type MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -1455,11 +1456,18 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         }
         const rpcFailure = !result && forwarded.value.result && typeof forwarded.value.result === 'object'
             ? forwarded.value.result : null;
-        const ownRefusal = ([MACHINE_SHARE_SYNC_PENDING, MACHINE_OWNER_SHARE_REQUIRED, ACCOUNT_MODE_DOWNGRADE_UNVERIFIED] as const)
-            .find(code => rpcFailure && Reflect.get(rpcFailure, 'errorCode') === code);
+        const rpcFailureCode: unknown = rpcFailure && Reflect.get(rpcFailure, 'errorCode');
+        const ownRefusal = isExternalActionMachineKeyRefusalCode(rpcFailureCode) ? rpcFailureCode
+            : ([MACHINE_SHARE_SYNC_PENDING, MACHINE_OWNER_SHARE_REQUIRED, ACCOUNT_MODE_DOWNGRADE_UNVERIFIED] as const)
+                .find(code => code === rpcFailureCode);
         if (ownRefusal && rpcFailure && Reflect.get(rpcFailure, 'effectAttempted') === false) {
+            const details: unknown = Reflect.get(rpcFailure, 'details');
+            const failureCause: ActionFailureCauseV1 | undefined = ownRefusal === ACCOUNT_RECIPIENT_KEY_UNAVAILABLE
+                && details && typeof details === 'object' && 'reason' in details && details.reason === 'encryption_setup_required'
+                ? { phase: 'dispatch', errorClass: 'RpcError', httpStatus: null,
+                    errorCode: ownRefusal, nativeErrorReason: details.reason } : undefined;
             return createPlacementError({ code: ownRefusal, refusalBranch: 'daemon_authorization_refused',
-                requestId: request.envelope.requestId, machineId });
+                requestId: request.envelope.requestId, machineId, failureCause });
         }
         const rpcRefusal = rpcFailure
             ? ExternalActionSubmittedUnknownCauseV1Schema.safeParse({ reason: 'daemon_rpc_refused',

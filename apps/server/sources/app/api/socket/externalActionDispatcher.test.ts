@@ -22,6 +22,9 @@ import {
     type ExternalActionRequestEnvelopeV1,
 } from "@happier-dev/protocol/actions";
 import { RPC_METHODS } from "@happier-dev/protocol/rpc/methods";
+import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { RPC_ERROR_CODES } from "@happier-dev/protocol/rpc/errors";
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
 import { auth } from "@/app/auth/auth";
@@ -146,6 +149,29 @@ describe("createExternalActionDaemonDispatcher", () => {
                 payload: { t: 'encrypted', c: 'private-envelope' } }
                 : { v, requestId: 'request-unconfirmed', target: { kind: 'machine', machineId: 'machine-1' }, input: {} },
         })).resolves.toEqual({ kind: 'placement_error', code: 'account_mode_downgrade_unverified' });
+    });
+
+    const encryptionSetupRequired = new AccountRecipientKeyUnavailableError('encryption_setup_required');
+    it.each([
+        { code: RPC_ERROR_CODES.MACHINE_KEY_UNCONFIRMED },
+        { code: PAIRING_CONTENT_RELINK_REQUIRED },
+        { code: encryptionSetupRequired.code, reason: encryptionSetupRequired.reason },
+    ])('settles an encrypted New Session request if the computer refused before starting it ($code)', async ({ code, reason }) => {
+        const dispatch = createExternalActionDaemonDispatcher({ io: {} as never,
+            resolveMachine: async () => 'available',
+            forwardRpc: async () => ({ ok: true, result: { error: code, errorCode: code, effectAttempted: false,
+                ...(reason === undefined ? {} : { details: { reason } }) } }),
+        });
+        const result = await dispatch({ actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, principal,
+            envelope: { v: 2, requestId: 'request-machine-key-unconfirmed',
+                target: { kind: 'machine', machineId: 'machine-1' },
+                payload: { t: 'encrypted', c: 'private-envelope' } },
+        });
+        expect(result).toMatchObject({ kind: 'placement_error', code });
+        if (reason !== undefined) {
+            expect(ActionFailureCauseV1Schema.parse('failureCause' in result ? result.failureCause : undefined))
+                .toMatchObject({ errorCode: code, nativeErrorReason: reason });
+        }
     });
 
     it('does not copy unvalidated daemon refusal details into the credential scope response', async () => {

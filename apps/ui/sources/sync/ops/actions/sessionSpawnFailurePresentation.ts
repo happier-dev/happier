@@ -1,6 +1,8 @@
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { SessionRuntimeTeamCredentialDenialDetailsV1Schema, type SessionRuntimeTeamCredentialDenialDetailsV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { PendingDeliveryFailureV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { isExternalActionMachineKeyRefusalCode } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { ACCOUNT_RECIPIENT_KEY_UNAVAILABLE } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { CLOUD_SESSION_START_SETTINGS_UNSUPPORTED, SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH, SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1, type SessionSpawnNewIncompatibleTargetV1, type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
@@ -400,6 +402,9 @@ export function presentSavedCheckoutRefusal(code: string): string | null {
 }
 
 function presentSessionCreationRefusal(code: string, cause?: ActionFailureCauseV1): string | null {
+    if (code === ACCOUNT_RECIPIENT_KEY_UNAVAILABLE && cause && !('kind' in cause)
+        && cause.nativeErrorReason === 'encryption_setup_required') return t('settingsAccount.firstKeyRecovery.title');
+    if (isExternalActionMachineKeyRefusalCode(code) && code !== ACCOUNT_RECIPIENT_KEY_UNAVAILABLE) return t('errors.ownMachineKeysOutdated');
     const known = presentUnreadableAccountPluginIntent(cause) ?? describeCrewRowStartRefusal(code) ?? presentCancelledStart(code) ?? presentSavedCheckoutRefusal(code);
     if (known) return known;
     switch (code) {

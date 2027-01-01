@@ -21,7 +21,7 @@ function readMachineKeyRefusal(cause: unknown): MachineKeyRefusal {
     return { error: `Finish encryption setup on a signed-in device, or use your recovery key with \`${readCliToolName()} auth recovery-key login\`.`,
       errorCode: cause.code, details: { reason: cause.reason } };
   }
-  return { error: `Happier on ${hostname()} lost its secure connection. Restart Happier there to connect again.`,
+  return { error: `Happier on ${hostname()} could not confirm its secure connection. Pair this computer again from a signed-in device.`,
     errorCode: RPC_ERROR_CODES.MACHINE_KEY_UNCONFIRMED };
 }
 
@@ -101,7 +101,11 @@ export function createInstalledMachineKeyAdmission(input: RecordScope & Readonly
   const admit = async (machine: Machine): Promise<Machine> => {
     // This computer's own row belongs to its stored sign-in; only then did the reader check the Account's mode.
     if (machine.access && machine.access.custodian.accountId !== input.accountId) throw new MachineKeyUnconfirmedError();
-    if (machine.encryptionMode === 'plain') return machine;
+    if (machine.encryptionMode === 'plain') {
+      // Account admission has verified the off transition. The next enable has a new Machine key.
+      replacement = null;
+      return machine;
+    }
     const { current, next } = await record.read();
     const key = fingerprint(machine.encryptionKey);
     if (key === current) return machine;
