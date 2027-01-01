@@ -545,6 +545,7 @@ test('a worker runs a patch on a commit, without the open edits of the checkout 
 test('a run that names its test files does not wait for a large one', { skip }, async t => {
   const { start, run, write, repo } = checkout(t);
   write('a.test.js', 'console.log(process.cwd())');
+  write('apps/cli/scripts/typesOfFiles.mjs', 'console.log(process.cwd())');
   const plain = run('--target=w', '--cwd=packages/b', '--', 'node', '../../a.test.js', '--config', 'vitest.integration.config.ts');
   assert.match(plain.stdout, /\/runs\/small-1\//, plain.stderr);
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'all'], { cwd: repo });
@@ -566,6 +567,8 @@ test('a run that names its test files does not wait for a large one', { skip }, 
   // A journey starts a Server, a daemon and an Agent.
   const journey = run('--target=w', '--base=HEAD', '--', 'node', '-p', 'process.cwd()', 'suites/a.slow.e2e.test.ts');
   assert.match(journey.stdout, /\/runs\/large-1(?:\.own)?\n/, journey.stderr);
+  const files = run('--target=w', '--large', '--', 'node', 'apps/cli/scripts/typesOfFiles.mjs', 'src/a.slow.e2e.test.ts');
+  assert.match(files.stdout, /\/runs\/small-1(?:\.own)?\n/, files.stderr);
   const marker = 300_000 + process.pid;
   const large = start('--target=w', '--', 'sh', '-c', `echo started; sleep ${marker}`);
   await new Promise(resolve => large.stdout.once('data', resolve));

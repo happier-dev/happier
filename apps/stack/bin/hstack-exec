@@ -773,6 +773,8 @@ run_there() {
   fi
   size=large brief=''; [ -z "$base" ] || size=small
   case "$folder $*" in
+    # Take 5 GB at most, whatever files they name.
+    "$folder node apps/cli/scripts/typesOfFiles.mjs "*|"$folder pnpm exec oxlint "*|"$folder node_modules/.bin/oxlint "*) size=small large='' ;;
     # Starts a Server, a daemon and an Agent.
     *.slow.e2e.test.*) size=large ;;
     *.test.[cmjt]*|*.spec.[cmjt]*)
