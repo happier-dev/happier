@@ -24,7 +24,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { deriveSessionCreationTagV1, SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { buildManagedSessionDefaultsContext, ManagedSessionDefaultsV1Schema } from '@happier-dev/protocol/teams/managedDefaults';
+import { buildManagedSessionDefaultsContext, ManagedSessionDefaultsV1Schema, projectSessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
@@ -145,14 +145,15 @@ describe('Session spawn defaults at admission', () => {
       const { context, ...args } = birth;
       const defaults = await resolveSessionSpawnManagedDefaults(birth, { agentId: 'codex', accountSettings: null,
         organizationPolicy: { status: 'absent' }, admittedInput: birth.admittedInput, startContext: context });
-      const metadata = buildCommittedLaunchMetadata({ options: { ...defaults, modelSelection: undefined, connectedServices: undefined,
-        permissionMode: defaults.permissionMode, startProvenance: projected.provenance } });
+      const metadata = buildCommittedLaunchMetadata({ options: { ...defaults,
+        sessionMessageCollect: projectSessionMessageCollectBirthV1(defaults.sessionMessageCollect),
+        modelSelection: undefined, connectedServices: undefined, permissionMode: defaults.permissionMode, startProvenance: projected.provenance } });
       bytes = JSON.stringify({ input: projected.input, args, metadata });
       return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
     } }).execute('session.spawn_new', projected.input, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home' });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     // The bytes v0.3 sent and wrote down before anybody could choose a level.
-    expect(bytes).toBe(String.raw`{"input":{"creationKey":"nobody-chose","agentTarget":{"kind":"agent","identity":{"pluginId":"happier.agent.codex","localId":"codex"}},"executionTarget":{"serverId":"home","machineId":"machine"},"directory":{"kind":"path","path":"/tmp"},"sessionPlacement":{"kind":"machine","target":{"serverId":"home","machineId":"machine"}}},"args":{"executionTarget":{"serverId":"home","machineId":"machine"},"directory":{"kind":"path","path":"/tmp"},"agentTarget":{"kind":"agent","identity":{"pluginId":"happier.agent.codex","localId":"codex"}},"creationKey":"nobody-chose","sessionPlacement":{"kind":"machine","target":{"serverId":"home","machineId":"machine"}},"sessionCreationTag":"create:v1:Ur6uroNTKo7Hl9bVbtFiY-acPJfo-yAp4O6oOkrtHOE","actionCaller":{"kind":"host"},"callerSurface":"cli","admittedInput":{"executionTarget":{"serverId":"home","machineId":"machine"},"directory":{"kind":"path","path":"/tmp"},"agentTarget":{"kind":"agent","identity":{"pluginId":"happier.agent.codex","localId":"codex"}},"creationKey":"nobody-chose","sessionPlacement":{"kind":"machine","target":{"serverId":"home","machineId":"machine"}}}},"metadata":{"sessionMessageCollect":{"status":"available","value":{"afterMinutes":2},"source":"default","lock":null,"groupConflict":false},"approvalProfileId":null,"approvalProfileTeamOrGroupDerived":false,"work":{"sessionStartProvenanceV1":{"target":"composer","model":"none","permission":"none","approval":"none","placement":"composer","directory":"composer"},"sessionStartSettingsV1":{"[\"happier.agent.codex\",\"codex\",\"codexReasoningSummaries\"]":{"value":"default","source":"member","agent":{"identity":{"pluginId":"happier.agent.codex","localId":"codex"},"fieldId":"codexReasoningSummaries","decision":{"status":"unavailable","source":"member","lock":null,"groupConflict":false,"failure":{"ok":false,"errorCode":"requester_account_material_unavailable","error":"requester_account_material_unavailable","effectAttempted":false,"details":{"requirement":"requester_account_settings"},"failureCause":{"phase":"requester.settings","errorClass":"Error","errorCode":"requester_account_material_unavailable","nativeErrorReason":"requester_account_settings","httpStatus":null}}}}}},"memoryEnabled":false}}}`);
+    expect(bytes).toBe(String.raw`{"input":{"creationKey":"nobody-chose","agentTarget":{"kind":"agent","identity":{"pluginId":"happier.agent.codex","localId":"codex"}},"executionTarget":{"serverId":"home","machineId":"machine"},"directory":{"kind":"path","path":"/tmp"},"sessionPlacement":{"kind":"machine","target":{"serverId":"home","machineId":"machine"}}},"args":{"executionTarget":{"serverId":"home","machineId":"machine"},"directory":{"kind":"path","path":"/tmp"},"agentTarget":{"kind":"agent","identity":{"pluginId":"happier.agent.codex","localId":"codex"}},"creationKey":"nobody-chose","sessionPlacement":{"kind":"machine","target":{"serverId":"home","machineId":"machine"}},"sessionCreationTag":"create:v1:Ur6uroNTKo7Hl9bVbtFiY-acPJfo-yAp4O6oOkrtHOE","actionCaller":{"kind":"host"},"callerSurface":"cli","admittedInput":{"executionTarget":{"serverId":"home","machineId":"machine"},"directory":{"kind":"path","path":"/tmp"},"agentTarget":{"kind":"agent","identity":{"pluginId":"happier.agent.codex","localId":"codex"}},"creationKey":"nobody-chose","sessionPlacement":{"kind":"machine","target":{"serverId":"home","machineId":"machine"}}}},"metadata":{"sessionMessageCollect":{"afterMinutes":2},"approvalProfileId":null,"approvalProfileTeamOrGroupDerived":false,"work":{"sessionStartProvenanceV1":{"target":"composer","model":"none","permission":"none","approval":"none","placement":"composer","directory":"composer"},"sessionStartSettingsV1":{"[\"happier.agent.codex\",\"codex\",\"codexReasoningSummaries\"]":{"value":"default","source":"member","agent":{"identity":{"pluginId":"happier.agent.codex","localId":"codex"},"fieldId":"codexReasoningSummaries","decision":{"status":"unavailable","source":"member","lock":null,"groupConflict":false,"failure":{"ok":false,"errorCode":"requester_account_material_unavailable","error":"requester_account_material_unavailable","effectAttempted":false,"details":{"requirement":"requester_account_settings"},"failureCause":{"phase":"requester.settings","errorClass":"Error","errorCode":"requester_account_material_unavailable","nativeErrorReason":"requester_account_settings","httpStatus":null}}}}}},"memoryEnabled":false}}}`);
   });
 
   it.each([['ask', 'default'], ['imp', 'default'], ['own', 'safe-yolo']] as const)(
@@ -1115,7 +1116,7 @@ describe('Session spawn defaults at admission', () => {
         resolveAgentStartContext: async () => agentStartContext,
         readSessionStartAgentRouting: key => [target, claude].map(target => ({ key: buildBackendTargetKeyV2(target), target })).find(row => row.key === key),
         readPersonSessionCrewStart: async sessionId => ({
-          roles: { v: 1, crew: { source: { kind: 'session_edit', sessionId }, rows: [
+          roles: { v: 1, overrides: {}, sessionRoles: {}, notes: '', crew: { source: { kind: 'session_edit', sessionId }, rows: [
             { rowId: 'review', label: 'Review', as: 'session', job: 'Read the diff', setup: { kind: 'preset', presetId: 'my-review', presetName: 'Review' } },
           ] } }, parent: { agentTarget: target, approvalProfileId: leadProfile, approvalProfileTeamOrGroupDerived: Boolean(leadProfile) },
         }),
@@ -1144,7 +1145,7 @@ describe('Session spawn defaults at admission', () => {
         causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
         sessionInputSource: { sourceSessionId: caller.sessionId, sourceTurnId: 'turn', via: 'action' },
         sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
-        approvalRequired: replay, actionsSettings: normalizeActionsSettingsV1(replay ? undefined : { v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['agent'] } }),
+        ...(replay ? { approvalRequired: true as const } : {}), actionsSettings: normalizeActionsSettingsV1(replay ? undefined : { v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['agent'] } }),
       });
       if (replay) expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
       const settled = replay ? await sender.execute('approval.request.decide', { artifactId: 'review', decision: 'approve' },
