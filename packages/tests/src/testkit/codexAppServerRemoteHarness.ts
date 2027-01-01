@@ -105,6 +105,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
   persistThreadRollouts?: boolean;
   /** Optional provider-boundary fixture, reread on each model/list request. */
   modelListStatePath?: string;
+  collaborationModes?: readonly Readonly<{ name: string; mode: string; model?: string; reasoning_effort: string | null }>[];
   /**
    * Test-only strict resume boundary. When set, the fake app-server must reject
    * a `thread/resume` request that names any other native thread.
@@ -198,6 +199,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '};',
     'let threadStarts = 0;',
     `const captureTerminalEnvironment = ${params.captureTerminalEnvironment === true};`,
+    `const collaborationModes = ${JSON.stringify(params.collaborationModes ?? [{ name: 'Default', mode: 'default', reasoning_effort: null }])};`,
     `const assistantReply = ${JSON.stringify(params.assistantReply ?? null)};`,
     `const turnResponseUsage = ${JSON.stringify(params.turnResponseUsage ?? null)};`,
     `const refuseModelForPrompt = ${JSON.stringify(params.refuseModelForPrompt ?? null)};`,
@@ -459,7 +461,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '    return;',
     '  }',
     '  if (msg.method === "collaborationMode/list") {',
-    '    write(JSON.stringify({ id: msg.id, result: [{ name: "Default", mode: "default", reasoning_effort: null }] }) + "\\n");',
+    '    write(JSON.stringify({ id: msg.id, result: collaborationModes }) + "\\n");',
     '    return;',
     '  }',
     '  if (msg.method === "model/list") {',

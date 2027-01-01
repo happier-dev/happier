@@ -81,12 +81,7 @@ async function clickFirstMachineMatch(page: Page, machineId: string): Promise<Ma
     await clickTarget.click({ timeout: 5_000 });
     return 'clicked';
   } catch {
-    try {
-      await clickTarget.click({ timeout: 5_000, force: true });
-      return 'clicked';
-    } catch {
-      return 'present_not_actionable';
-    }
+    return 'present_not_actionable';
   }
 }
 
@@ -201,24 +196,18 @@ export async function openNewSessionPathSelection(
   await expect(pathInput).toHaveCount(1, { timeout: routeFallbackWaitMs });
 }
 
-export async function createSessionFromNewSessionComposer(
-  params: CreateSessionFromNewSessionComposerParams,
-): Promise<CreatedSessionFromNewSessionComposer> {
-  const { page, uiBaseUrl, machineId, prompt, exactOrigin } = params;
-
-  if (params.newSessionUrl) {
-    // Desktop docks this composer on Home, so the mounted control proves readiness, not the pathname.
-    await page.goto(params.newSessionUrl, { waitUntil: 'load', timeout: 120_000 });
-    await expect(visibleNewSessionComposer(page)).toHaveCount(1, { timeout: 120_000 });
-  } else {
-    await gotoDomContentLoadedWithPathFallback(page, `${uiBaseUrl}/new`, '/new', undefined, params);
-  }
-  const machineSelectionResult = await openNewSessionMachineSelection({ page, uiBaseUrl, ...(exactOrigin && { exactOrigin }) });
+export async function selectNewSessionMachine(
+  params: NavigationOptions & Readonly<{ page: Page; uiBaseUrl: string; machineId: string }>,
+): Promise<void> {
+  const { page, machineId } = params;
+  const machineSelectionResult = await openNewSessionMachineSelection(params);
   const pickDeadlineMs = Date.now() + 120_000;
   while (true) {
     const clickResult = await clickFirstMachineMatch(page, machineId);
     if (clickResult === 'clicked') {
-      break;
+      const openMachinePopover = page.locator('[data-happy-popover-portal-host] [data-testid="new-session-machine-list"]:visible');
+      await expect(openMachinePopover).toHaveCount(0, { timeout: 5_000 });
+      return;
     }
 
     if (machineSelectionResult === 'returned_to_new' && clickResult === 'absent') {
@@ -238,6 +227,21 @@ export async function createSessionFromNewSessionComposer(
 
     await page.waitForTimeout(250);
   }
+}
+
+export async function createSessionFromNewSessionComposer(
+  params: CreateSessionFromNewSessionComposerParams,
+): Promise<CreatedSessionFromNewSessionComposer> {
+  const { page, uiBaseUrl } = params;
+
+  if (params.newSessionUrl) {
+    // Desktop docks this composer on Home, so the mounted control proves readiness, not the pathname.
+    await page.goto(params.newSessionUrl, { waitUntil: 'load', timeout: 120_000 });
+    await expect(visibleNewSessionComposer(page)).toHaveCount(1, { timeout: 120_000 });
+  } else {
+    await gotoDomContentLoadedWithPathFallback(page, `${uiBaseUrl}/new`, '/new', undefined, params);
+  }
+  await selectNewSessionMachine(params);
 
   // The selected Machine can return to the docked composer on its host screen.
   const newSessionComposer = visibleNewSessionComposer(page);
@@ -245,9 +249,17 @@ export async function createSessionFromNewSessionComposer(
   await selectCurrentPathCheckoutIfPresent(page);
   if (params.agentId) await selectNewSessionAgent({ page, agentId: params.agentId });
 
-  await newSessionComposer.fill(prompt);
-  await expect(page.getByTestId('new-session-composer-send')).toHaveCount(1, { timeout: 60_000 });
-  await page.getByTestId('new-session-composer-send').click();
+  return sendFromNewSessionComposer(params);
+}
+
+export async function sendFromNewSessionComposer(
+  params: Pick<CreateSessionFromNewSessionComposerParams, 'page' | 'prompt' | 'confirmStart' | 'readiness'>,
+): Promise<CreatedSessionFromNewSessionComposer> {
+  const { page, prompt } = params;
+  await visibleNewSessionComposer(page).fill(prompt);
+  const send = page.getByTestId('new-session-composer-send');
+  await expect(send).toBeEnabled({ timeout: 60_000 });
+  await send.click();
   await params.confirmStart?.();
 
   const sessionComposer = page.getByTestId('session-composer-input').filter({ visible: true });

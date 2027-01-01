@@ -435,10 +435,10 @@ test.describe('ui e2e: auth + terminal connect', () => {
     let cliLogin: StartedCliTerminalConnect | null = null;
     let stage = 'preparing the fresh browser for recovery';
     try {
-      if (!accountSecretKeyFormatted) {
-        await ensureAuthenticatedAccount(page, uiBaseUrl);
-        if (!accountSecretKeyFormatted) throw new Error('missing account recovery key');
-      }
+      // An existing selected computer keeps its own label while another joins.
+      await gotoDomContentLoadedWithRetries(page, uiBaseUrl);
+      await ensureAccountReadyForConnect({ page });
+      const recoveryKey = await readAccountSecretKeyFromSettings(page, uiBaseUrl);
       ctx = await browser.newContext();
       const loggedOutPage = await ctx.newPage();
       const connectRequests: string[] = [];
@@ -471,7 +471,7 @@ test.describe('ui e2e: auth + terminal connect', () => {
       await loggedOutPage.goto(connectUrl, { waitUntil: 'domcontentloaded' });
 
       stage = 'signing in from the terminal link';
-      await signInFromTerminalLink(loggedOutPage, accountSecretKeyFormatted);
+      await signInFromTerminalLink(loggedOutPage, recoveryKey);
 
       stage = 'returning to the terminal question';
       const approve = loggedOutPage.getByTestId('terminal-connect-approve');
@@ -487,7 +487,8 @@ test.describe('ui e2e: auth + terminal connect', () => {
       stage = 'answering the request once';
       expect(connectRequests).toEqual(['GET /v1/auth/request/status', 'POST /v1/auth/response']);
       stage = 'naming the joining computer on Home';
-      await expect(loggedOutPage.getByText('Joining', { exact: true }).filter({ visible: true }).first()).toBeVisible({ timeout: 30_000 });
+      await expect(loggedOutPage.getByTestId('agent-input-machine-chip').filter({ visible: true }))
+        .toHaveAccessibleName('Joining', { timeout: 30_000 });
 
       stage = 'opening the used link again';
       await gotoDomContentLoadedWithRetries(loggedOutPage, connectUrl, 120_000);
