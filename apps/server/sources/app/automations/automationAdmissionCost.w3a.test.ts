@@ -6,11 +6,13 @@ import {
     buildAutomationPluginEventOccurrenceEvidenceV1,
     deriveAutomationManualOccurrenceKeyV1,
     deriveAutomationOccurrenceKeyV1,
+    normalizePluginReleaseFactsV1,
     sealAccountScopedBlobCiphertext,
     sealAutomationTriggerDefinitionStoredEnvelopeV1,
     serializeAutomationStoredWorkflowDefinitionRecipeV2,
 } from "@happier-dev/protocol";
 import { automationSubjectKeyV1 } from "@happier-dev/protocol/automations/automationSubjectV1";
+import { createPluginEventAutomationSetupResultV1JsonSchema } from "@happier-dev/protocol/automations/event-setup-result";
 import type { Tx } from "@/storage/inTx";
 import { createMachineAdmissionPersistenceBoundary } from "@/app/api/testkit/machineAdmissionPersistenceBoundary";
 
@@ -24,8 +26,6 @@ const mockState = vi.hoisted(() => ({
     invalidateSessionReviewProjectionForRunInTx: vi.fn(async () => {}),
     emitAutomationRunTransition: vi.fn(),
     emitAutomationRunUpdatedToMachineOnly: vi.fn(),
-    resolveCurrentAutomationEventContributionTx: vi.fn(),
-    assertCurrentAutomationEventCallerMaterializationTx: vi.fn(),
     acquireAccountEncryptionTransitionFenceInTx: vi.fn(),
 }));
 
@@ -34,6 +34,12 @@ vi.mock("@/storage/db", () => ({
         $transaction: async <T>(fn: (tx: Tx) => Promise<T>) => await fn(mockState.currentTx),
     },
 }));
+
+// The transaction fixture replaces database initialization; keep using Prisma's real SQL objects.
+vi.mock("@/storage/prisma", async (importOriginal) => {
+    const prisma = await importOriginal<typeof import("@/storage/prisma")>();
+    return { ...prisma, getActivePrismaRuntime: () => prisma.prismaRuntime };
+});
 
 vi.mock("@/app/workflows/workflowRunService", async (importOriginal) => ({
     ...await importOriginal<typeof import("@/app/workflows/workflowRunService")>(),
@@ -60,15 +66,6 @@ vi.mock("./sessionReviewProjectionInvalidation", () => ({
     getSessionReviewProjectionIdForRun: () => null,
     invalidateSessionReviewProjectionForRunInTx: mockState.invalidateSessionReviewProjectionForRunInTx,
 }));
-
-vi.mock("./automationEventCurrentness", async (importOriginal) => {
-    const actual = await importOriginal<typeof import("./automationEventCurrentness")>();
-    return {
-        ...actual,
-        assertCurrentAutomationEventCallerMaterializationTx: mockState.assertCurrentAutomationEventCallerMaterializationTx,
-        resolveCurrentAutomationEventContributionTx: mockState.resolveCurrentAutomationEventContributionTx,
-    };
-});
 
 vi.mock("@/app/encryption/accountEncryptionTransition", () => ({
     acquireAccountEncryptionTransitionFenceInTx: mockState.acquireAccountEncryptionTransitionFenceInTx,
@@ -126,6 +123,102 @@ function makeWorkflowTemplateCiphertext(): string {
     });
     if (serialized.kind !== "available") throw new Error("Failed to build test workflow recipe");
     return serialized.serialized;
+}
+
+function createEventCallerPersistenceBoundary(pluginId: string, eventLocalId: string) {
+    const version = "1.0.0";
+    const sourceConfigSchema = { type: "object" } as const;
+    const setupActionId = "setup-repository-source";
+    const release = normalizePluginReleaseFactsV1({
+        ref: { pluginId, version },
+        archiveDigestSha256: `sha256:${"a".repeat(64)}`,
+        normalizedManifest: {
+            schemaVersion: 2,
+            id: pluginId,
+            version,
+            displayName: "Event admission cost fixture",
+            engines: { happier: "^1.0.0" },
+            runtime: { apiVersion: 1 },
+            entrypoints: { daemon: "./dist/index.js" },
+            contributes: {
+                actions: [{
+                    id: setupActionId,
+                    title: "Set up repository source",
+                    scopes: ["global"],
+                    surfaces: ["plugin"],
+                    dangerLevel: "safe",
+                    execution: { target: "daemon" },
+                    inputSchema: sourceConfigSchema,
+                    resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(1, sourceConfigSchema),
+                }],
+                events: [{
+                    kind: "event",
+                    id: eventLocalId,
+                    title: "Repository event",
+                    payloadSchema: { type: "object" },
+                    automation: {
+                        v: 1,
+                        eligible: true,
+                        source: {
+                            sourceContractVersion: 1,
+                            supportedObservationTransports: ["checkpointedPull"],
+                            sourceConfigSchema,
+                            setupActionRef: { pluginId, localId: setupActionId },
+                        },
+                    },
+                }],
+            },
+        },
+        collectionContracts: [],
+        uiSlots: [],
+        packageAssetArchive: {
+            archiveDigestSha256: `sha256:${"d".repeat(64)}`,
+            resources: [],
+        },
+    });
+    const releaseRow = {
+        pluginId,
+        version,
+        archiveDigestSha256: release.archiveDigestSha256,
+        normalizedManifest: release.normalizedManifest,
+        uiSlots: release.uiSlots,
+    };
+    return {
+        $queryRaw: vi.fn(async (query: TemplateStringsArray | { sql: string }) => {
+            const sql = "sql" in query ? query.sql : query.join("");
+            if (sql === "SHOW statement_timeout") return [{ statement_timeout: "0" }];
+            if (sql.includes('FROM "PluginMachineMaterialization"')) {
+                return [{
+                    serverIdentityId: "srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    machineId: "m-watch",
+                    materializationId: "mat-1",
+                    pluginId,
+                    version,
+                    sourceClass: "registryPackage",
+                    portableRelease: true,
+                    archiveDigestSha256: release.archiveDigestSha256,
+                    uiArtifacts: [],
+                    enabled: true,
+                    trustState: "trusted",
+                    observedAt: new Date(0),
+                    installationId: "inst-1",
+                    pluginMaterializationRevision: 1n,
+                    operationProtocolCapabilities: null,
+                    operationProtocolCapabilitiesRevision: 0,
+                    revokedAt: null,
+                    replacedByMachineId: null,
+                }];
+            }
+            if (sql.includes('FROM "AccountPluginIntent"')) {
+                return [{ pluginId, enabled: true, desiredVersion: version, releaseLessDeclaration: null }];
+            }
+            throw new Error("Unexpected Event admission database query");
+        }),
+        accountPluginRelease: {
+            findUnique: vi.fn(async () => releaseRow),
+            findMany: vi.fn(async () => [releaseRow]),
+        },
+    };
 }
 
 function makeInsertedRunRow(data: Record<string, unknown>, id = "run-admitted-1") {
@@ -242,22 +335,6 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
             occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: filteredTriggerId, evidence }),
         });
 
-        mockState.assertCurrentAutomationEventCallerMaterializationTx.mockResolvedValue({
-            version: "1.0.0",
-            eventDeclarationRelease: { pluginId, version: "1.0.0", releaseHash: "a".repeat(64) },
-        });
-        mockState.resolveCurrentAutomationEventContributionTx.mockResolvedValue({
-            payloadSchema: { type: "object" },
-            automation: {
-                source: {
-                    sourceContractVersion: 1,
-                    supportedObservationTransports: ["checkpointedPull"],
-                },
-                subjects: [],
-            },
-            subjectKinds: [],
-        });
-
         let publicationAutomationReads = 0;
         let triggerFindManyCalls = 0;
         let runOccurrenceReads = 0;
@@ -267,8 +344,9 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
         ));
         const machineBoundary = createMachineAdmissionPersistenceBoundary("acc-1");
 
+        const eventCaller = createEventCallerPersistenceBoundary(pluginId, eventLocalId);
         const tx = {
-            $queryRaw: vi.fn(async () => [{ statement_timeout: "0" }]),
+            ...eventCaller,
             $executeRaw: vi.fn(async () => 0),
             $executeRawUnsafe: vi.fn(async () => 0),
             $queryRawUnsafe: vi.fn(async (sql: string) => (
@@ -748,11 +826,6 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
         });
         const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
 
-        mockState.assertCurrentAutomationEventCallerMaterializationTx.mockResolvedValue({
-            version: "1.0.0",
-            pluginMaterializationRevision: 1n,
-            eventDeclarationRelease: { release: { pluginId, version: "1.0.0" }, archiveDigestSha256: `sha256:${"a".repeat(64)}` },
-        });
         mockState.acquireAccountEncryptionTransitionFenceInTx.mockResolvedValue({
             status: "ready",
             account: { currentness: { encryptionMode: "plain" }, version: 1, contentKeyFingerprint: null },
@@ -762,8 +835,9 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
         let triggerFindManyCalls = 0;
         let runFindManyCalls = 0;
 
+        const eventCaller = createEventCallerPersistenceBoundary(pluginId, eventLocalId);
         mockState.currentTx = {
-            $queryRaw: vi.fn(async () => [{ statement_timeout: "0" }]),
+            ...eventCaller,
             $executeRawUnsafe: vi.fn(async () => 0),
             $queryRawUnsafe: vi.fn(async () => []),
             automation: {
@@ -837,7 +911,7 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
         expect(result.results).toEqual([{ kind: "rejoined", runId: "run-ev-dup-plain", checkpointSafe: true }]);
         expect(publicationAutomationReads).toBe(0);
         expect(mockState.acquireAccountEncryptionTransitionFenceInTx).not.toHaveBeenCalled();
-        expect(mockState.resolveCurrentAutomationEventContributionTx).not.toHaveBeenCalled();
+        expect(eventCaller.accountPluginRelease.findMany).not.toHaveBeenCalled();
         expect(triggerFindManyCalls).toBe(0);
         expect(runFindManyCalls).toBe(1);
     });
@@ -869,11 +943,6 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
         const triggerEvidenceEnvelope = { t: "encrypted" as const, c: encryptedCiphertext };
         const equalityTag = "A".repeat(43);
 
-        mockState.assertCurrentAutomationEventCallerMaterializationTx.mockResolvedValue({
-            version: "1.0.0",
-            pluginMaterializationRevision: 1n,
-            eventDeclarationRelease: { release: { pluginId, version: "1.0.0" }, archiveDigestSha256: `sha256:${"a".repeat(64)}` },
-        });
         mockState.acquireAccountEncryptionTransitionFenceInTx.mockResolvedValue({
             status: "ready",
             account: { currentness: { encryptionMode: "e2ee" }, version: 1, contentKeyFingerprint: "aemk1_content_key" },
@@ -883,8 +952,9 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
         let triggerFindManyCalls = 0;
         let runFindManyCalls = 0;
 
+        const eventCaller = createEventCallerPersistenceBoundary(pluginId, eventLocalId);
         mockState.currentTx = {
-            $queryRaw: vi.fn(async () => [{ statement_timeout: "0" }]),
+            ...eventCaller,
             $executeRawUnsafe: vi.fn(async () => 0),
             $queryRawUnsafe: vi.fn(async () => []),
             automation: {
@@ -966,7 +1036,7 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
         expect(result.results).toEqual([{ kind: "rejoined", runId: "run-ev-dup-encrypted", checkpointSafe: true }]);
         expect(publicationAutomationReads).toBe(0);
         expect(mockState.acquireAccountEncryptionTransitionFenceInTx).not.toHaveBeenCalled();
-        expect(mockState.resolveCurrentAutomationEventContributionTx).not.toHaveBeenCalled();
+        expect(eventCaller.accountPluginRelease.findMany).not.toHaveBeenCalled();
         expect(triggerFindManyCalls).toBe(0);
         expect(runFindManyCalls).toBe(1);
     });
