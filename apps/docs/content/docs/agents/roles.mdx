@@ -24,7 +24,7 @@ To pair a role with saved startup configuration, set the role under **Starts as*
 in a [Preset](/agents/profiles#what-a-preset-contains). Then select that
 profile when you start a session.
 
-Built-in roles give you starting points such as Orchestrator, Builder and
+Built-in roles give you starting points such as Lead, Builder and
 Reviewer. Editing their defaults saves your own override; **Reset to default** removes
 that override. Your own roles are saved documents. A plugin role keeps its
 plugin-owned source read-only, but you can override it for yourself. A shared
@@ -78,7 +78,7 @@ for supported starts.
 ## Hands-off and second opinions
 
 The role popover's **Hands-off** switch forbids workspace writes while keeping
-reads and coordination available. The Orchestrator role starts hands-off.
+reads and coordination available. The Lead role starts hands-off.
 An agent can tighten this restriction, including on its own session, but only
 a present user can relax it. This restriction also covers Happier Actions
 that write the workspace; it does not change the session's permission mode or
@@ -103,10 +103,10 @@ session with full access.
 
 In Settings → Roles, **Can start other sessions** includes the available
 roles and their start Actions in the role's instructions and prompt preview.
-It starts on for Orchestrator and off for roles that do not declare it. You
+It starts on for the Lead role and off for roles that do not declare it. You
 can enable it for a custom role or turn it off through a personal override.
 It does not grant access or permission to start work. A custom role keeps its
-session or background-run choice; Orchestrator still runs in the current session.
+session or background-run choice; Lead still runs in the current session.
 
 ## Roles for this run
 
@@ -188,7 +188,7 @@ and target-access checks still apply.
 
 ## Related
 
-- [Orchestrator sessions](/sessions/orchestrator)
+- [Lead sessions](/sessions/orchestrator)
 - [Work](/sessions/work)
 - [Session presets](/agents/profiles)
 - [Contribute plugin roles](/plugins/guides/roles)

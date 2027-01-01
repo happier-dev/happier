@@ -33,7 +33,7 @@ export const english = {
         agents: 'providers, agents, models, llm',
         providers: 'providers, models, openrouter, ollama, lm studio',
         subAgent: 'subagents, agents, delegation, rules',
-        roles: 'roles, orchestrator, builder, reviewer, instructions',
+        roles: 'roles, lead, orchestrator, coordinator, builder, reviewer, instructions',
         profiles: 'profiles, personas',
         connectedServices: 'connected services, oauth, accounts',
         mcp: 'mcp, tools, servers, plugins',

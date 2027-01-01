@@ -771,9 +771,9 @@ describe('SessionItem outer row accessible semantics', () => {
             const session = createRowSession(facts, id);
             const screen = await renderScreen(<SessionItem session={session} rowViewModel={createSessionItemRowViewModel({ session })} />);
             const marks = screen.findAll((node) => String(node.props?.testID ?? '').endsWith('-coordinator-mark'));
-            expect([JSON.stringify(facts), marks.some(node => node.props.accessibilityLabel === 'Coordinator')])
+            expect([JSON.stringify(facts), marks.some(node => node.props.accessibilityLabel === en.sessionWork.list.coordinator)])
                 .toEqual([JSON.stringify(facts), expected]);
-            expect(String(readOuterRow(screen, id).props.accessibilityLabel ?? '').includes('Coordinator')).toBe(expected);
+            expect(String(readOuterRow(screen, id).props.accessibilityLabel ?? '').includes(en.sessionWork.list.coordinator)).toBe(expected);
             standardCleanup();
         }
     });

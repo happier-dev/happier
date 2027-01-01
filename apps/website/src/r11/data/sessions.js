@@ -1033,7 +1033,7 @@ export default {
         ['Blocking questions', 'When a worker hits a choice it should not guess on, it pauses its turn and raises a structured question: single choice, multiple choice or free text. It shows up in the composer tray and under Work › Needs you.'],
         ['Asynchronous questions', 'When a worker has a sensible default, it states its assumption and keeps working. Under the Important follow level these stay quiet until you inspect Work or step in to steer.'],
         ['Grouped Send', 'When several parallel workers wait at once, fill in your answers in Work › Needs you and send them together in one gesture. Each answer routes back to its asking worker.'],
-      ])}<p class="ed-more"><a href="/features/agents#orchestrate">See how an orchestrator routes questions <span aria-hidden="true">→</span></a></p>`,
+      ])}<p class="ed-more"><a href="/features/agents#orchestrate">See how a lead routes questions <span aria-hidden="true">→</span></a></p>`,
       mount: trail.mount,
       bleed: true,
     },
@@ -1275,7 +1275,7 @@ export default {
       title: 'Everything else a session can&nbsp;do.',
       items: [
         { icon: 'subagents', href: '/features/agents#subagents-vs-sessions', title: 'Subagents on any engine', text: 'Run a Codex or Antigravity review inside a Claude Code session and steer it live from Work.' },
-        { icon: 'plan', href: '/features/agents#orchestrate', title: 'Orchestrator sessions', text: 'One session plans the work, runs workers in their own worktrees and asks you only what matters.' },
+        { icon: 'plan', href: '/features/agents#orchestrate', title: 'Lead sessions', text: 'One session plans the work, runs workers in their own worktrees and asks you only what matters.' },
         { icon: 'lock', href: '/features/agents#session-tools', title: 'Permission modes', text: 'Read-only, Default, Auto or YOLO per session, plus Plan mode and an AI approval reviewer.' },
         { icon: 'inbox', href: '/features/decisions', title: 'Decisions inbox', text: 'Every question and approval in one place. Answer several in one go, from your desk, notch or phone.' },
         { icon: 'clock', href: '/features/agents#undo', title: 'Rewind and rollback', text: 'Rewind to any earlier turn from the app or MCP, roll code back, or discard one hunk.' },

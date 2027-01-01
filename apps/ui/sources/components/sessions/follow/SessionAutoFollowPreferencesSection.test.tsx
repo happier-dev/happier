@@ -123,7 +123,7 @@ it('settles a failed coordinator Role catalog read as failure and recovers throu
     act(() => failure()!.props.action.onPress());
     await vi.waitFor(() => expect(failure()).toBeUndefined());
     // The chosen Role by its name again.
-    expect(shown()).toContain('Orchestrator');
+    expect(shown()).toContain(t('roles.builtInNames.orchestrator'));
     await screen.unmount();
 });
 

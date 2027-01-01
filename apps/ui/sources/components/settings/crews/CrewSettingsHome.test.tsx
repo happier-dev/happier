@@ -482,7 +482,7 @@ it('opens a starter as an unsaved crew of your own, and writes its Roles and the
     expect(writes()).toBe(before);
     // Its Roles exist only in the draft, and the rows still carry their names instead of a missing-Role line.
     const rows = draft.findAllByType(CrewRosterRow);
-    expect(rows.map(row => row.props.role?.role.name)).toEqual(['Orchestrator', 'Builder', 'Reviewer']);
+    expect(rows.map(row => row.props.role?.role.name)).toEqual(['Lead', 'Builder', 'Reviewer']);
     expect(rows.map(row => row.props.roleProblem)).toEqual([null, null, null]);
     await vi.waitFor(() => expect(draft.findAllByType(CrewRosterRow)[0]!.props.rolesStatus).toBe('ready'));
     const leadRow = 'crew.row.' + rows[0]!.props.row.rowId;
@@ -508,7 +508,7 @@ it('opens a starter as an unsaved crew of your own, and writes its Roles and the
     const page = await renderScreen(<CrewDetailScreen serverId={serverId} crewId={crewId} />);
     await vi.waitFor(() => expect(page.findAllByType(CrewRosterRow)).toHaveLength(3));
     expect(page.findAllByType(CrewRosterRow).map(row => row.props.roleProblem)).toEqual([null, null, null]);
-    expect(page.findAllByType(CrewRosterRow).map(row => row.props.role?.role.name)).toEqual(['Orchestrator', 'Builder', 'Reviewer']);
+    expect(page.findAllByType(CrewRosterRow).map(row => row.props.role?.role.name)).toEqual(['Lead', 'Builder', 'Reviewer']);
     await page.pressByTestIdAsync(leadRow);
     await page.pressByTestIdAsync(roleLink);
     expect(navigation.push).toHaveBeenLastCalledWith('/settings/roles/' + saved.lead!.roleId);

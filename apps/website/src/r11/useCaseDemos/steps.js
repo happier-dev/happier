@@ -42,14 +42,14 @@ const check = `<span class="aui-row__meta">${icon('check', 15)}</span>`;
 /* ── Orchestration: Ship Channels v2 ──────────────────────────────────────────────────────────────────────────────── */
 
 const ORCH_MAKE = plain(
-  'The Ship Channels v2 session header with its menu open: Rename, Put under, Make coordinator (highlighted), Share and Archive.',
+  'The Ship Channels v2 session header with its menu open: Rename, Put under, Make lead (highlighted), Share and Archive.',
   `${head({ mark: 'm:claude', title: 'Ship Channels v2', sub: 'channels-web · MacBook Pro', pill: { tone: 'work', text: 'Working' } })}
   ${pop([
     { g: 'pencil', label: 'Rename' },
     { g: 'branch', label: 'Put under…' },
     {
       g: 'workflow',
-      label: 'Make coordinator',
+      label: 'Make lead',
       on: true,
       meta: 'Project or Home',
     },
@@ -60,8 +60,8 @@ const ORCH_MAKE = plain(
 );
 
 const ORCH_SCOPE = sheet(
-  'Make coordinator for Ship Channels v2: Project scope selected, two suggested Follow rules on, and Answer worker questions on, with Make coordinator as the one primary action.',
-  'Make coordinator',
+  'Make lead for Ship Channels v2: Project scope selected, two suggested Follow rules on, and Answer worker questions on, with Make lead as the one primary action.',
+  'Make lead',
   'Ship Channels v2 · Claude Code',
   `${group({ rows: [row({ title: 'Scope', sub: 'Follows work in channels-web', right: seg(['Project', 'Home'], 0) })] })}
   ${group({
@@ -72,7 +72,7 @@ const ORCH_SCOPE = sheet(
     ],
   })}
   ${group({ rows: [row({ title: 'Answer worker questions', sub: 'Routine ones. Decisions and approvals stay yours.', right: toggle(true) })] })}
-  ${acts(btn('Cancel'), btn('Make coordinator', 'primary'))}`,
+  ${acts(btn('Cancel'), btn('Make lead', 'primary'))}`,
 );
 
 const ORCH_PUT_UNDER = sheet(
@@ -82,10 +82,10 @@ const ORCH_PUT_UNDER = sheet(
   `${choices([
     {
       label: 'Ship Channels v2',
-      sub: 'Coordinator · channels-web · 3 workers',
+      sub: 'Lead · channels-web · 3 workers',
       on: true,
     },
-    { label: 'Billing cleanup', sub: 'Coordinator · billing-api · 1 worker' },
+    { label: 'Billing cleanup', sub: 'Lead · billing-api · 1 worker' },
   ])}
   ${group({
     title: 'Role and notes',

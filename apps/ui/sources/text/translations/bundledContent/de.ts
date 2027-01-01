@@ -1389,7 +1389,7 @@ export const bundledContentDe = {
         "If this is a bug": "Wenn es ein Fehler ist",
         "Fix the bug": "Fehler beheben",
         "Draft a reply": "Antwort entwerfen",
-        "Read the selected leads": "Ausgewählte leitende Sessions lesen",
+        "Read the selected leads": "Ausgewählte Leitungen lesen",
         "Read lead state": "Status der Leitung lesen",
         "Read lead changes": "Änderungen der Leitung lesen",
         "Read lead helpers": "Helfer der Leitung lesen",

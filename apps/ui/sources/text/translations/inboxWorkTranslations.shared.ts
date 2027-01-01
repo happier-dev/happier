@@ -202,7 +202,7 @@ export const en = {
     },
     empty: {
         title: 'Nothing needs you',
-        description: 'Permission requests, reviews and anything a Coordinator or Workflow waits on land here.',
+        description: 'Permission requests, reviews and anything a lead or workflow waits on land here.',
     },
     updatesEmpty: {
         title: 'No updates',

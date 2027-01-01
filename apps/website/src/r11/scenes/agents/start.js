@@ -15,13 +15,13 @@ const CHOICES = [
   { key: 'Reasoning', icon: 'think', options: ['Low', 'Medium', 'High'] },
   { key: 'Machine', icon: 'machine', options: ['MacBook Pro', 'build-01', 'vps-1'] },
   { key: 'Permissions', icon: 'lock', options: ['Read-only', 'Default', 'Auto'] },
-  { key: 'Role', icon: 'role', options: ['Reviewer', 'Builder', 'Orchestrator'] },
+  { key: 'Role', icon: 'role', options: ['Reviewer', 'Builder', 'Lead'] },
 ];
 const LOGO = { 'Claude Code': 'claude', Codex: 'codex', OpenCode: 'opencode', Antigravity: 'antigravity' };
 const PRESETS = [
   { name: 'Review on build-01', is: ['Codex', 'High', 'build-01', 'Read-only', 'Reviewer'], ask: 'Read the new checkout before I merge it' },
   { name: 'Fix it at my desk', is: ['Claude Code', 'Medium', 'MacBook Pro', 'Default', 'Builder'], ask: 'The basket forgets the candles. Find out why' },
-  { name: 'Overnight on the VPS', is: ['OpenCode', 'High', 'vps-1', 'Auto', 'Orchestrator'], ask: 'Move all 40 pages to the new menu' },
+  { name: 'Overnight on the VPS', is: ['OpenCode', 'High', 'vps-1', 'Auto', 'Lead'], ask: 'Move all 40 pages to the new menu' },
 ];
 const SAYS = { none: 'Five choices, every time you start.', hand: (n) => `By hand: ${n} of 5.`, all: 'One press. All five are set, and it is ready to send.', once: (preset, was) => `Changed for this session only. “${preset}” keeps ${was}.`, own: 'Ready to send. Save it as a Session preset, and next time it is one press.', sent: (where) => `Sent. The session starts on ${where}.` };
 const sign = (k, value) => (k ? ICON[CHOICES[k].icon] : value ? mark(LOGO[value]) : ICON.role);

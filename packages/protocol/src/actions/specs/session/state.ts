@@ -180,7 +180,7 @@ function createSessionStateActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.coordinator.enable', approvalPolicy: { uiConfirmation: 'direct' }, approval: { result: 'optional', flow: 'deferred' },
-    title: 'Make coordinator',
+    title: 'Make lead',
     description: 'Configure this session through existing role, list pin, manager and Important Follow rule Actions; returns each effect separately.',
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     safety: 'danger', sideEffectClass: 'danger', changesAccount: true, executionPlacement: 'account', placements: [],

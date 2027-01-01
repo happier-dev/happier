@@ -1856,7 +1856,7 @@ export const ru = {
     discussion_access_grants_set: "Поделиться обсуждением",
     discussion_access_grants_remove: "Отозвать общий доступ к обсуждению",
     session_approval_profile_set: "Задать профиль подтверждений для сессии",
-    session_coordinator_enable: "Назначить координатором",
+    session_coordinator_enable: "Сделать руководителем",
     session_status_set_reason: "Объяснить состояние сессии",
     session_status_set_progress: "Задать ход выполнения работы в сессии",
     session_status_clear: "Очистить статус",

@@ -12,7 +12,7 @@ const SESSIONS = [
   { id: 'opencode', name: 'docs-search', sub: 'build-01, working' }, { id: 'antigravity', name: 'signup-tests', sub: 'build-01, idle', on: true }, { id: 'codex', name: 'shop-front', sub: 'Another project', else: true },
 ];
 const SAYS = {
-  start: 'A session you already have. Make it the coordinator.', made: 'release-train leads. Put a session under it.', home: 'shop-front is in another project, so the lead’s scope went from Project to Home.',
+  start: 'A session you already have. Choose Make lead.', made: 'release-train leads. Put a session under it.', home: 'shop-front is in another project, so the lead’s scope went from Project to Home.',
   under: (n) => `${n} session${n > 1 ? 's' : ''} under release-train. ${n > 1 ? 'They keep their machines and transcripts.' : 'It keeps its machine and transcript.'}`,
   routine: 'Which date goes in the changelog? The lead knows. It’s in the brief.', yours: 'Ship without the Slack part? That one is yours, so it comes to you.',
 };
@@ -43,7 +43,7 @@ export function mount(host) {
   }
   const put = (i, on) => { const has = order.includes(i); if (on === has) return; quiet = 0; order = on ? [...order, i] : order.filter((k) => k !== i); swing += (on ? 1 : -0.6) * (order.length % 2 ? 1.4 : -1.4); keys[i].setAttribute('aria-pressed', String(on)); say(order.length ? SAYS.under(order.length) : SAYS.made); };
   const lead = () => { up = true; say(SAYS.made); set(make, 'Start again'); el.toggleAttribute('data-up', true); };
-  const reset = () => { up = false; el.removeAttribute('data-home'); order = []; asks = null; quiet = 0; keys.forEach((k) => k.setAttribute('aria-pressed', 'false')); set(make, 'Make coordinator'); el.toggleAttribute('data-up', false); say(SAYS.start); clock = 0; };
+  const reset = () => { up = false; el.removeAttribute('data-home'); order = []; asks = null; quiet = 0; keys.forEach((k) => k.setAttribute('aria-pressed', 'false')); set(make, 'Make lead'); el.toggleAttribute('data-up', false); say(SAYS.start); clock = 0; };
   const ask = () => { if (!order.length) return; const routine = count++ % 2 === 0; asks = { i: order[order.length - 1], t: 0, top: !routine }; say(routine ? SAYS.routine : SAYS.yours); };
   const frame = (_, dt) => {
     const box = area.clientWidth; if (box !== W || !dt) { W = box; H = area.clientHeight; small = innerWidth < 820; svg.setAttribute('viewBox', `0 0 ${W} ${H}`); }
@@ -62,7 +62,7 @@ export function mount(host) {
       if (asks.t > 5.6) { asks = null; quiet = 0; }
     } else bubble.style.opacity = 0;
   };
-  if (!STILL) { keys.forEach((k) => k.setAttribute('aria-pressed', 'false')); set(make, 'Make coordinator'); say(SAYS.start); } else el.toggleAttribute('data-up', true);
+  if (!STILL) { keys.forEach((k) => k.setAttribute('aria-pressed', 'false')); set(make, 'Make lead'); say(SAYS.start); } else el.toggleAttribute('data-up', true);
   const scene = timeline({ el, frame }), mine = () => { auto = false; };
   make.onclick = () => { mine(); if (up) reset(); else lead(); scene.redraw(); };
   keys.forEach((k, i) => { k.onclick = () => { mine(); if (!up) lead(); put(i, !order.includes(i)); if (SESSIONS[i].else) { const home = order.includes(i); el.toggleAttribute('data-home', home); if (home) say(SAYS.home); } scene.redraw(); }; });

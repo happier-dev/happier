@@ -22,7 +22,7 @@ export const bundledCrewContributions: Record<string, { copy: PortableCrewV1 }> 
             ],
         },
         roles: [
-            sessionRole('Orchestrator', 'Agree on the outcome, then ask Builder to implement and Reviewer to check the result.', 'allow'),
+            sessionRole('Lead', 'Agree on the outcome, then ask Builder to implement and Reviewer to check the result.', 'allow'),
             sessionRole('Builder', 'Make the smallest coherent change and report how you verified it.', 'allow'),
             sessionRole('Reviewer', 'Look for correctness regressions. Report evidence and keep the workspace read-only.', 'deny'),
         ],
@@ -51,7 +51,7 @@ export const bundledCrewContributions: Record<string, { copy: PortableCrewV1 }> 
             ],
         },
         roles: [
-            sessionRole('Orchestrator', 'Ask Scout for a reproduction and have Builder verify the fix against it.', 'deny'),
+            sessionRole('Lead', 'Ask Scout for a reproduction and have Builder verify the fix against it.', 'deny'),
             sessionRole('Scout', 'Reproduce the bug and report the inputs, expected result, and observed result.', 'deny'),
             sessionRole('Builder', 'Make the regression test fail for the reproduced bug, then fix the cause and run the test again.', 'allow'),
         ],
@@ -69,7 +69,7 @@ export const bundledCrewContributions: Record<string, { copy: PortableCrewV1 }> 
             ],
         },
         roles: [
-            sessionRole('Orchestrator', 'Ask Scout for evidence and Reviewer to check the claims. Write a brief that explains the tradeoffs.', 'deny'),
+            sessionRole('Lead', 'Ask Scout for evidence and Reviewer to check the claims. Write a brief that explains the tradeoffs.', 'deny'),
             sessionRole('Scout', 'Find primary sources for each option and record where the evidence is limited.', 'deny'),
             sessionRole('Reviewer', 'Check that the sources support the claims and flag any open questions.', 'deny'),
         ],

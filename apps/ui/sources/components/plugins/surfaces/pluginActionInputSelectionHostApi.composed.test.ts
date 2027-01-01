@@ -760,6 +760,9 @@ describe('New Task participant selection through the App Host API', () => {
         const wholeCrew = await open();
         const wholeCrewId = 'task-participant-crew:' + crewId;
         await vi.waitFor(() => expect(wholeCrew.screen.findByTestId(wholeCrewId), wholeCrew.screen.getTextContent()).toBeTruthy());
+        // A lead named “Lead” says it once.
+        const crewRow = wholeCrew.screen.findByTestId('selection-list:task-participant:option-wrapper:crew:' + crewId)!;
+        expect(wholeCrew.screen.getTextContent(crewRow).match(/Lead/gu)).toHaveLength(1);
         await wholeCrew.screen.pressByTestIdAsync(wholeCrewId);
         await expect(wholeCrew.pending).resolves.toEqual({
             kind: 'taskParticipant', choice: { kind: 'crew', crewId, label: 'Delivery' },

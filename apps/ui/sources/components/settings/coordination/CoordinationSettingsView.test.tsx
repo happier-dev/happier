@@ -120,7 +120,7 @@ it('says a coordinator’s Role by its name, a gone one as gone, and rounds a ne
         expect(page.row('keep')).toContain('Top of your list');
 
         await chooseDropdownMenuItem(page.screen, 'settings-coordination-role', 'orchestrator');
-        await waitForHomeGovernance(() => expect(page.row('role')).toContain('Orchestrator'));
+        await waitForHomeGovernance(() => expect(page.row('role')).toContain(t('roles.builtInNames.orchestrator')));
         await chooseDropdownMenuItem(page.screen, 'settings-coordination-fix-rounds', '1');
         await waitForHomeGovernance(() => expect(page.row('fix-rounds')).toContain('One round'));
         await waitForHomeGovernance(() => expect(page.saved()).toMatchObject({ coordinationCoordinatorRoleId: 'orchestrator', automaticFixRounds: { maxRounds: 1 } }));

@@ -38,7 +38,7 @@ const EXTRAS = [
   more('/features/workflows', 'Workflows that start on repo events', 'Issue labelled, PR opened, Sentry issue.', 'workflow'),
   more('/features/software-factory', 'Ready lists and agent queues', 'Take, Ready for review, complete on merge.', 'factory'),
   more('/features/channels', 'Talk through GitHub comments', 'Steer an agent from the issue thread.', 'channels'),
-  more('/features/agents#orchestrate', 'Orchestrator sessions', 'Plan with a panel, then Approve and start.', 'subagents'),
+  more('/features/agents#orchestrate', 'Lead sessions', 'Plan with a panel, then Approve and start.', 'subagents'),
   more('/features/agents#session-tools', 'PRs from your sessions', 'Create, check out and link PRs.', 'branch'),
   more('/features/files', 'GitHub PR files and Viewed marks', 'Review long PRs in Happier.', 'file'),
   more('#sources-wall', 'Write your own source', 'A plugin adds any tracker.', 'cube'),
@@ -327,7 +327,7 @@ export default {
         { icon: 'agent', href: '#handoff', title: 'One press to the right agent', text: 'Ask, Fix, Investigate, Review or Explain, with the evidence attached.' },
         { icon: 'subagents', href: '#bulk', title: 'Many entries at once', text: 'One session for all, a session each, or one draft with all of them.' },
         { icon: 'layers', href: '#organise', title: 'Many issues, one organised job', text: 'Issues about the same thing go to one agent, and questions get an answer.' },
-        { icon: 'plan', href: '#handoff', title: 'Orchestrate a big issue', text: 'An Orchestrator plans it and splits it across agents.' },
+        { icon: 'plan', href: '#handoff', title: 'Orchestrate a big issue', text: 'A lead plans it and splits it across agents.' },
         { icon: 'target', href: '#explain-evidence', title: 'Choose the evidence', text: 'Add the occurrence you pick; personal data never reaches the agent.' },
         { icon: 'workflow', href: '#custom-actions', title: 'Your own Actions', text: 'Saved prompts on your agent and profile, run on many entries at once.' },
         // Decide

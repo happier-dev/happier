@@ -1856,7 +1856,7 @@ export const de = {
     discussion_access_grants_set: "Diskussion teilen",
     discussion_access_grants_remove: "Diskussionsfreigabe aufheben",
     session_approval_profile_set: "Freigabeprofil der Session festlegen",
-    session_coordinator_enable: "Zum Koordinator machen",
+    session_coordinator_enable: "Zur Leitung machen",
     session_status_set_reason: "Session-Status erläutern",
     session_status_set_progress: "Session-Fortschritt festlegen",
     session_status_clear: "Status löschen",

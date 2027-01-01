@@ -888,7 +888,7 @@ export const discussionControlsCopy = {
     crewInviterFirst: 'このエージェントはまだ開始していません。最初の質問は招待した人が行う必要があります。',
     crewCannotAnswer: {
       setup_is_a_crew: 'それ自体がクルーです',
-      background: 'リードのためにバックグラウンドで動作します',
+      background: 'リーダーのためにバックグラウンドで動作します',
       no_setup: 'ディスカッションで回答する設定になっていません',
       role_target_unavailable: 'ロールを利用できません',
       role_runs_as_mismatch: 'このロールはバックグラウンドでのみ動作します',
@@ -1274,7 +1274,7 @@ export const discussionControlsCopy = {
     crewInviterFirst: 'Этот агент ещё не запущен. Первый вопрос должен задать тот, кто его пригласил.',
     crewCannotAnswer: {
       setup_is_a_crew: 'Сам является командой',
-      background: 'Работает в фоне для ведущего',
+      background: 'Работает в фоне для руководителя',
       no_setup: 'Не настроен отвечать в обсуждении',
       role_target_unavailable: 'Его роль недоступна',
       role_runs_as_mismatch: 'Его роль работает только в фоне',

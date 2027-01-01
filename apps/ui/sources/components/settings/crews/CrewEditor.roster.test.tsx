@@ -239,7 +239,7 @@ it.each(['phone', 'tablet'] as const)('gives an open row\u2019s name the line on
     const heading = view.findAllByType(Item).find(item => item.props.testID === 'crew.row.lead')!.props;
     expect([heading.subtitle, heading.detail, heading.titleMeta]).toEqual([undefined, undefined, undefined]);
     // Without a name of its own the Role's stands in the empty field.
-    expect(view.findHostByTestId('crew.row.lead.label')?.props).toMatchObject({ placeholder: 'Orchestrator', value: '' });
+    expect(view.findHostByTestId('crew.row.lead.label')?.props).toMatchObject({ placeholder: t('roles.builtInNames.orchestrator'), value: '' });
 });
 
 it('says a refused save in plain words and tries it again', async () => {
@@ -453,7 +453,7 @@ it('says which Role is gone or turned off, and only the lead’s own stops Start
     expect(loading.findByTestId('crew.row.writer.roleProblem')).toBeNull();
     expect(startDisabled(loading)).toBe(false);
     // Happier's own Role names itself before the list answers; any other says it is loading, not that it is unavailable.
-    expect(loading.getTextContent()).toContain('Orchestrator');
+    expect(loading.findAllByType(Item).find(item => item.props.testID === 'crew.row.lead')?.props.title).toBe(t('roles.builtInNames.orchestrator'));
     expect(loading.getTextContent()).toContain(t('common.loading'));
     expect(loading.getTextContent()).not.toContain(presentArtifactGone().hint);
 });

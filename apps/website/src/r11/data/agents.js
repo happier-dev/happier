@@ -386,7 +386,7 @@ export default {
       type: 'custom',
       id: 'parallel',
       title: 'You approve the plan.<br>They build it side by side.',
-      lede: 'Give one session the Orchestrator role and a job that splits. The lead hands out the work, and each worker reports back to it.',
+      lede: 'Give one session the Lead role and a job that splits. The lead hands out the work, and each worker reports back to it.',
       html: `${build.html}${facts([
         ['The order is part of the plan', 'What can start, starts at once. What builds on something else waits for it.'],
         ['Nobody gets in the way', 'Every worker can have <a href="/features/projects#worktrees">a branch and a Git worktree of its own</a>. Or they share one folder: <a href="/features/parallel-agents#choose">you choose</a>.'],
@@ -427,11 +427,11 @@ export default {
       type: 'custom',
       id: 'orchestrate',
       title: 'From a plan to a report, in&nbsp;five&nbsp;steps.',
-      lede: 'Orchestrator sessions work the way you would: approve the plan first, let subagents build in parallel, then review the result. For crews inside crews, see <a href="/features/agent-swarms">Agent swarms →</a>',
+      lede: 'Lead sessions work the way you would: approve the plan first, let subagents build in parallel, then review the result. For crews inside crews, see <a href="/features/agent-swarms">Agent swarms →</a>',
       html: `${fold.html}${facts([
         ['It waits where you want', 'Set any step to wait for you, and nothing goes on before you say so.'],
         ['Worktrees, or one folder', 'Independent changes get their own Git worktrees, or let workers share a folder.'],
-        ['With sessions you already have', 'Make coordinator and Put under organize existing sessions into one work tree. <a href="/use-cases/orchestration">See the orchestration walkthrough</a>'],
+        ['With sessions you already have', 'Make lead and Put under organize existing sessions into one work tree. <a href="/use-cases/orchestration">See the orchestration walkthrough</a>'],
       ])}`,
       mount: fold.mount,
       bleed: true,
@@ -441,7 +441,7 @@ export default {
       type: 'custom',
       id: 'orchestration-setup',
       title: 'Turn a session you already have into the&nbsp;lead.',
-      lede: 'Choose <b>Make coordinator</b> on any session, pick Project or Home scope, then <b>Put under</b> the sessions it should run. They keep their machine and transcript.',
+      lede: 'Choose <b>Make lead</b> on any session, pick Project or Home scope, then <b>Put under</b> the sessions it should run. They keep their machine and transcript.',
       html: `<article id="make-coordinator">${hang.html}${facts([
         ['Routine answers stay with the lead', 'Turn on Answer worker questions, and it replies to what the brief settles. Your decisions still come to you.'],
         ['One tree', 'Open <b>Work</b> to see every worker under its lead, as a list, a board or a map, on desktop and phone.'],
@@ -715,7 +715,7 @@ export default {
         { icon: 'subagents', href: '/features/agent-swarms', title: 'Agent swarms', text: 'One lead with crews below it, across agents, accounts and computers, and one report back.' },
         { icon: 'branch', href: '#subagents-vs-sessions', title: 'Cross-engine subagents', text: 'Claude Code runs a Codex, Antigravity or OpenCode subagent inside the same session.' },
         { icon: 'subagents', href: '#own-helpers', title: 'Your agent’s own subagents', text: 'See each one with its job, its transcript and what it’s doing.' },
-        { icon: 'person', href: '#roles', title: 'Roles', text: 'Builder, Scout, Reviewer, Orchestrator or your own: instructions, an agent and a model, used again.' },
+        { icon: 'person', href: '#roles', title: 'Roles', text: 'Builder, Scout, Reviewer, Lead or your own: instructions, an agent and a model, used again.' },
         { icon: 'terminal', href: '/features/plugins#code-mode', title: 'Code Mode', text: 'Your agent chains MCP tools and Happier Actions in one script instead of many round-trips.' },
         { icon: 'machines', href: '/features/remote-workspaces#worker-pool', title: 'Workspace sync & remote command pools', text: 'Sync your repo across machines and offload heavy tests, typechecks, builds, and searches to a pool of worker machines.' },
         { icon: 'plan', href: '#orchestrate', title: 'Approve the plan first', text: 'Nothing runs until you approve the task list.' },
@@ -878,7 +878,7 @@ export default {
 
   close: {
     title: 'Bring every coding agent into one&nbsp;workspace.',
-    text: `Join the 0.3 alpha list for agent switching, orchestrator sessions and ${NAMED_AGENTS.length} bundled coding agents, plus an invite to #0-3-alpha on Discord.`,
+    text: `Join the 0.3 alpha list for agent switching, lead sessions and ${NAMED_AGENTS.length} bundled coding agents, plus an invite to #0-3-alpha on Discord.`,
     gaTitle: 'Bring every coding agent into one&nbsp;workspace.',
     gaText: 'Open-source app, running Claude Code, Codex, Antigravity, OpenCode, Cursor, 40+ agents with the ACP Registry and any ACP CLI on machines you control.',
   },

@@ -1,9 +1,9 @@
 ---
-title: Orchestrator sessions
+title: Lead sessions
 description: Lead several sessions and runs from one conversation and receive their outcomes without polling.
 ---
 
-Use an Orchestrator session to lead a piece of work across other sessions,
+Use a lead session to run a piece of work across other sessions,
 background runs and workflows. Keep decisions in the lead conversation and
 give each worker a brief it can execute independently.
 
@@ -15,10 +15,10 @@ a reachable machine and a ready Agent. Workflow launches additionally need
 the Home's workflow/automation features. Access to a session remains separate
 from whether it reports to your lead.
 
-## Make a session an orchestrator
+## Make a session a lead
 
-Open the session's **Work** tab, open **Role**, and choose **Orchestrator**.
-The session menu also offers **Make this an orchestrator**. Review **Hands-off**
+Open the session's **Work** tab, open **Role**, and choose **Lead**.
+The session menu also offers **Make lead…**. Review **Hands-off**
 in the role popover: this role coordinates and reads while workspace writes
 are denied by default. A person can change that setting; an agent cannot
 relax it. See [Roles](/agents/roles).
@@ -120,7 +120,7 @@ owners. This entry describes current 0.3 development source.
 
 ## The same tasks through Actions
 
-`session.role.set` with `roleId: "orchestrator"` backs the role choice.
+`session.role.set` with `roleId: "orchestrator"` backs the **Lead** role choice.
 Starts use `session.spawn_new`, `execution.run.start`, `review.start`,
 `subagents.plan.start`, `subagents.delegate.start` or `workflow.run.start`.
 The start policy and available role determine what can run; callers cannot

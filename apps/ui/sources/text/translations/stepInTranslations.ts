@@ -621,8 +621,8 @@ export const stepInTranslations = {
     endSelecting: 'Dejar de elegir',
     coverage: ({ what, applies, total }) => `${what}: ${applies} de ${total}`,
     getMessage: ({ count }) => count === 1 ? '1 recibe tu mensaje' : `${count} reciben tu mensaje`,
-    takesNoMessages: ({ name }) => `${name} no recibe mensajes. Quien dirige puede transmitirlo.`,
-    writeToLead: 'Escribir a quien dirige',
+    takesNoMessages: ({ name }) => `${name} no recibe mensajes. Su líder puede transmitirlo.`,
+    writeToLead: 'Escribir al líder',
   },
   fr: {
     event: {
@@ -1027,8 +1027,8 @@ export const stepInTranslations = {
     endSelecting: 'Smetti di scegliere',
     coverage: ({ what, applies, total }) => `${what}: ${applies} su ${total}`,
     getMessage: ({ count }) => count === 1 ? '1 riceve il tuo messaggio' : `${count} ricevono il tuo messaggio`,
-    takesNoMessages: ({ name }) => `${name} non riceve messaggi. Chi guida può passarlo.`,
-    writeToLead: 'Scrivi a chi guida',
+    takesNoMessages: ({ name }) => `${name} non riceve messaggi. Il suo responsabile può passarlo.`,
+    writeToLead: 'Scrivi al responsabile',
   },
   pt: {
     event: {
@@ -1230,8 +1230,8 @@ export const stepInTranslations = {
     endSelecting: 'Parar de escolher',
     coverage: ({ what, applies, total }) => `${what}: ${applies} de ${total}`,
     getMessage: ({ count }) => count === 1 ? '1 recebe sua mensagem' : `${count} recebem sua mensagem`,
-    takesNoMessages: ({ name }) => `${name} não recebe mensagens. Quem lidera pode repassar.`,
-    writeToLead: 'Escrever para quem lidera',
+    takesNoMessages: ({ name }) => `${name} não recebe mensagens. O líder pode repassar.`,
+    writeToLead: 'Escrever para o líder',
   },
   ca: {
     event: {
@@ -1433,8 +1433,8 @@ export const stepInTranslations = {
     endSelecting: 'Deixa de triar',
     coverage: ({ what, applies, total }) => `${what}: ${applies} de ${total}`,
     getMessage: ({ count }) => count === 1 ? '1 rep el teu missatge' : `${count} reben el teu missatge`,
-    takesNoMessages: ({ name }) => `${name} no rep missatges. Qui dirigeix el pot transmetre.`,
-    writeToLead: 'Escriu a qui dirigeix',
+    takesNoMessages: ({ name }) => `${name} no rep missatges. El seu líder el pot transmetre.`,
+    writeToLead: 'Escriu al líder',
   },
   pl: {
     event: {
@@ -1636,8 +1636,8 @@ export const stepInTranslations = {
     endSelecting: 'Zakończ wybieranie',
     coverage: ({ what, applies, total }) => `${what}: ${applies} z ${total}`,
     getMessage: ({ count }) => `Twoją wiadomość dostanie: ${count}`,
-    takesNoMessages: ({ name }) => `${name} nie przyjmuje wiadomości. Prowadzący może ją przekazać.`,
-    writeToLead: 'Napisz do prowadzącego',
+    takesNoMessages: ({ name }) => `${name} nie przyjmuje wiadomości. Lider może ją przekazać.`,
+    writeToLead: 'Napisz do lidera',
   },
   ru: {
     event: {
@@ -1839,8 +1839,8 @@ export const stepInTranslations = {
     endSelecting: 'Завершить выбор',
     coverage: ({ what, applies, total }) => `${what}: ${applies} из ${total}`,
     getMessage: ({ count }) => `Ваше сообщение получат: ${count}`,
-    takesNoMessages: ({ name }) => `${name} не принимает сообщения. Ведущий может передать.`,
-    writeToLead: 'Написать ведущему',
+    takesNoMessages: ({ name }) => `${name} не принимает сообщения. Руководитель может передать.`,
+    writeToLead: 'Написать руководителю',
   },
   ja: {
     event: {

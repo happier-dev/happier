@@ -1856,7 +1856,7 @@ export const it = {
     discussion_access_grants_set: "Condividi la discussione",
     discussion_access_grants_remove: "Revoca la condivisione di una discussione",
     session_approval_profile_set: "Imposta il profilo di approvazione della sessione",
-    session_coordinator_enable: "Imposta la sessione come coordinatore",
+    session_coordinator_enable: "Rendi responsabile",
     session_status_set_reason: "Spiega lo stato della sessione",
     session_status_set_progress: "Imposta l’avanzamento della sessione",
     session_status_clear: "Cancella lo stato",

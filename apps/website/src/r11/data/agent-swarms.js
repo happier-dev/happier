@@ -377,7 +377,7 @@ export default {
       id: 'more',
       title: 'And everything around it.',
       items: [
-        { icon: 'team', title: 'Roles', text: 'Orchestrator, Builder, Reviewer or one of your own: instructions, an agent and a model you can use again.' },
+        { icon: 'team', title: 'Roles', text: 'Lead, Builder, Reviewer or one of your own: instructions, an agent and a model you can use again.' },
         { icon: 'lock', title: 'A lead that keeps its hands off', text: 'With Hands-off, the lead reads and coordinates, and leaves changing files to its workers.' },
         { icon: 'folder', title: 'Notes for everybody', text: 'Write down what the whole swarm should know. Workers get the lead’s notes when they start.' },
         { icon: 'subagents', title: 'Put a session under a lead', text: 'Drag a running session into the tree, or take it out again. Its files, access and history stay as they are.' },
@@ -406,7 +406,7 @@ export default {
         ['Can workers use different agents, models and accounts?', 'Yes. Each one can have its own agent, model, account and computer, so a Claude Code lead can hand the build to Codex on another machine. <a href="/features/agents">See which agents work with Happier</a>.'],
         ['Who answers when a worker has a question?', 'Its lead, for the routine questions you let it answer. Anything it can’t settle goes up to the next lead and then to you. Lasting decisions always come to you, and tool approvals follow <a href="/features/actions">your approval settings</a>.'],
         ['Can I stop one branch and keep the rest running?', 'Yes. Beside Stop you read what ends and what goes on. One press, no second question, and then you see which agents have really stopped. You can also hold new work and let the current work finish. A teammate’s session is theirs to stop, so there you ask.'],
-        ['Can a session I already have become the lead?', 'Yes. Make it the coordinator and put other sessions under it. Nothing restarts, and every worker keeps its computer and its conversation. <a href="/use-cases/orchestration">See the steps</a>.'],
+        ['Can a session I already have become the lead?', 'Yes. Choose Make lead and put other sessions under it. Nothing restarts, and every worker keeps its computer and its conversation. <a href="/use-cases/orchestration">See the steps</a>.'],
         ['Can I give a running job to somebody else?', 'Yes. Choose another agent in the same chat, another session or a person. Helpers go along unless you leave one out, a question stays where it was asked, and what comes back goes to the new lead. A person is asked first, and until they accept, the present lead goes on.'],
         ['What if a helper hangs?', 'Its lead is told once and looks into it. The helper isn’t stopped. You choose after how long, or never.'],
         ['What happens when a member of a crew can’t start?', 'The crew says who and why, for example because a role was turned off or a preset is no longer shared with you. The others start as planned. Only a problem with the lead stops the whole crew.'],

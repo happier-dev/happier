@@ -93,7 +93,7 @@ describe('session header role chip', () => {
         const props = resolveSessionViewHeaderProps(current);
         expect(props.titleAccessory).toBeDefined();
         const screen = await renderScreen(<>{props.titleAccessory}</>);
-        expect(screen.getTextContent()).toContain('Orchestrator');
+        expect(screen.getTextContent()).toContain(t('roles.builtInNames.orchestrator'));
         expect(catalogReads()).toBe(0);
         expect(screen.findByTestId('session-role-popover')).toBeNull();
         await screen.pressByTestIdAsync('session-header-role-chip');

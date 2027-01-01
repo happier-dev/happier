@@ -8068,6 +8068,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     selectWorkingDirectoryTitle: '選擇資料夾',
     wizardSection: { startAs: "啟動身分" },
     startAs: {
+      crewsDescription: '一個負責人及與其合作的代理',
       permission: '權限',
       startsWith: '啟動設定',
       startedWith: '啟動時的設定',
@@ -8146,7 +8147,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       talkToLead: ({ lead }: { lead: string }) => `你與 ${lead} 對話。它會在需要時啟動其他代理程式。`,
       keepRunningAsBot: "以機器人身分繼續執行",
       wholeHomeFolder: ({ count }: { count: number }) => `${count} 個代理程式將在你的整個主資料夾中工作。`,
-      botDescription: "領隊將以有名字和頭像的機器人身分保持執行",
+      botDescription: "負責人將以有名字和頭像的機器人身分保持執行",
       useCrew: "使用小隊",
       project: "此專案",
       projectDefault: "專案預設",
@@ -8961,7 +8962,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               requester_session_bootstrap_not_current: "你在這台機器上對此工作階段的存取權已失效。請繼續工作階段以更新它。",
               connected_account_not_lent: "此工作階段中的執行只能使用你啟動時選擇的自己的 AI 帳號，不能使用團隊憑證或帳號池。請選擇其中一個帳號，或使用其他帳號啟動新的工作階段。",
               lent_accounts_session_restart_required: "Happier 已在這台電腦上重新啟動。請停止此工作階段，然後傳送一則訊息以繼續。之後其中的執行即可恢復正常。",
-              context_source_unavailable: "主工作階段的上下文無法使用，因此未能啟動新的工作階段。",
+              context_source_unavailable: "負責人工作階段的上下文無法使用，因此未能啟動新的工作階段。",
               unreadableAccountPluginIntent: "你的 Home 已回應，但這台電腦無法讀取此外掛的資訊。請在這台電腦上更新 Happier，然後再試一次。",
               mention_reference_unresolved: "此訊息提及的某項內容無法使用。請變更或移除該提及，然後再試一次。",
               database_transaction_timeout: "伺服器在建立此工作階段時逾時。請嘗試重新啟動工作階段。",
@@ -10320,7 +10321,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             usage: '用量',
             folder: '資料夾',
             folderShownInTree: '在樹狀結構中顯示',
-            folderWithLead: ({ path }: { path: string }) => `隨主要工作階段顯示 · ${path}`,
+            folderWithLead: ({ path }: { path: string }) => `隨負責人顯示 · ${path}`,
             sectionsAndFolders: '區段和資料夾',
             groupNone: '無',
             pageDescription: '查看你可以在所有機器上開啟的工作階段。',
@@ -11196,8 +11197,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             withdrawnHelperStopped: '這個助手已被停止',
             notePlaceholder: '新增備註（選填）',
             tellLeadAsk: ({ name }: { name: string }) => `也要告訴 ${name} 嗎？`,
-            tellLeadAction: '告訴負責工作階段',
-            tellLeadNoteLabel: '給負責工作階段的留言',
+            tellLeadAction: '告訴負責人',
+            tellLeadNoteLabel: '給負責人的留言',
             tellLeadNote: ({ question, answer }: { question: string; answer: string }) => `我對「${question}」的回答：${answer}。`,
             tellLeadSend: ({ name }: { name: string }) => `傳送給 ${name}`,
             tellLeadSent: ({ name }: { name: string }) => `已傳送給 ${name}`,
@@ -19573,7 +19574,40 @@ settingsSession: {
       accessibility: {
           skipToContent: '跳至內容',
       },
-    },};
+    },
+  sessionCoordinator: {
+      make: {
+          title: '將此工作階段設為負責人',
+          managedByChoose: '這個 Home 有多個負責人工作階段。選擇一個，或保持「無」。',
+          submit: '設為負責人',
+          failed: '無法設為負責人。沒有任何變更。',
+          done: ({ name }: { name: string }) => `${name} 現在是負責人`,
+          doneNoRule: ({ name }: { name: string }) => `${name} 已就緒。給它一個工作階段或一條規則，即可開始帶領。`,
+      },
+      menu: {
+          make: '設為負責人…',
+          makeAlready: '已經是負責人',
+          stop: '不再擔任負責人',
+          stopOnlyManages: '它只管理工作階段；分離它們才能停止',
+          stopped: ({ name }: { name: string }) => `${name} 不再是負責人`,
+      },
+  },
+  settingsCoordination: {
+      newCoordinatorDefaults: '新負責人的預設設定',
+      newCoordinatorRole: '新負責人的角色',
+      newCoordinatorKeep: '新負責人的放置位置',
+      showCoordinators: '顯示負責人',
+      newCoordinatorsDescription: '「設為負責人」的建議。之後它就是一般工作階段：在「資訊」中變更角色，在「人員」中變更它關注的內容。',
+      roleDescription: '新負責人起初使用的角色',
+      keepDescription: '「設為負責人」所選的位置。你仍可為每個負責人單獨變更。',
+      keepSuggestDescription: '整個 Home 的負責人以機器人形式放在左側欄，專案負責人放在清單頂端。',
+      keepAlways: '或一律這樣放置新負責人',
+      previewCoordinator: '每日負責人',
+      keywords: '協調者, 管理者, 負責人, 編排者, 關注, 規則, 確認, 暫停, 機器人, 側欄, 級別, 晨間簡報',
+      levelUnderLead: '將工作階段歸到負責人之下',
+      levelUnderLeadDescription: '負責人能收到多少相關資訊',
+  },
+};
 
 
 export function createZhHant(base: TranslationStructure): TranslationStructure {

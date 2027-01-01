@@ -347,7 +347,7 @@ describe('SessionListIdentity', () => {
 
         for (const display of ['agentLogo', 'avatar', 'project', 'projectWithAgent'] as const) {
             const on = await render(display, true);
-            expect(marks(on).map(node => node.props.accessibilityLabel)).toContain('Coordinator');
+            expect(marks(on).map(node => node.props.accessibilityLabel)).toContain('Lead');
             await on.unmount();
             for (const coordinator of [false, undefined]) {
                 const off = await render(display, coordinator);

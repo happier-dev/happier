@@ -54,7 +54,7 @@ function CrewLineup({ crew, agentIds, roles }: Readonly<{
         const role = roles.entries.find(entry => entry.roleId === mark.roleId);
         const name = crewRowTitle(mark, role, roles.status);
         const roleName = mark.roleId === undefined ? null : findRoleDisplayName(mark.roleId, undefined, role);
-        const part = index === 0 ? t('crews.lead') : roleName !== name ? roleName : null;
+        const part = index === 0 ? name === t('crews.lead') ? null : t('crews.lead') : roleName !== name ? roleName : null;
         return <View key={index} style={styles.member}>
             <View style={styles.face}><AgentIcon agentId={agentIds[index] ?? null} size={ICON_SIZE.md} /></View>
             <Text variant="meta" emphasis="semiBold" numberOfLines={1}>{name}</Text>

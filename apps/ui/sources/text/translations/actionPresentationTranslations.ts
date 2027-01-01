@@ -1876,7 +1876,7 @@ const en = {
         discussion_access_grants_set: "Share Discussion",
         discussion_access_grants_remove: "Remove discussion sharing",
         session_approval_profile_set: "Set Session approval profile",
-        session_coordinator_enable: "Make coordinator",
+        session_coordinator_enable: "Make lead",
         session_status_set_reason: "Explain Session status",
         session_status_set_progress: "Set Session progress",
         session_status_clear: "Clear status",

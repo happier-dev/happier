@@ -1133,7 +1133,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     size: [2880, 1960],
                     crop: [1330, 100, 1530, 1030],
                     phone: [{ id: 'team-first-day/phone-crew', height: 490 }],
-                    alt: 'The Release crew, owned by Acme: an orchestrator that leads a planner, a builder, a reviewer and a writer, with two subagents.',
+                    alt: 'The Release crew, owned by Acme: a lead with a planner, a builder, a reviewer and a writer, with two subagents.',
                 },
             },
             {
@@ -2446,8 +2446,8 @@ export const USE_CASES: UseCaseRecord[] = [
     {
         slug: 'orchestration',
         label: 'Project coordinator',
-        hint: 'Make a session the coordinator, put workers under it, keep decisions yours',
-        summary: 'Turn a session you already have into the coordinator, put workers under it, and keep questions and approvals in view.',
+        hint: 'Make a session the lead, put workers under it, keep decisions yours',
+        summary: 'Turn a session you already have into the lead, put workers under it, and keep questions and approvals in view.',
         icon: 'subagents',
         mood: 'ember',
         palette: 'orchid',
@@ -2477,11 +2477,11 @@ export const USE_CASES: UseCaseRecord[] = [
         metaTitle: 'Multi-agent orchestration with a project lead · Happier',
         metaDescription: 'Give a running session workers to coordinate, open their sessions as they work, and decide what needs to reach you.',
         ogTitle: 'Turn a running session into your agent lead',
-        ogDescription: 'Make coordinator, Put under and roles: the lead answers routine worker questions while decisions and tool approvals stay with you.',
+        ogDescription: 'Make lead, Put under and roles: the lead answers routine worker questions while decisions and tool approvals stay with you.',
         steps: [
             {
-                title: 'Open a running session and choose Make coordinator',
-                detail: 'Pick the session that already knows the work, here Ship Channels v2. Open its “…” menu and choose Make coordinator. It keeps its machine, folder and transcript, so nothing restarts.',
+                title: 'Open a running session and choose Make lead',
+                detail: 'Pick the session that already knows the work, here Ship Channels v2. Open its “…” menu and choose Make lead. It keeps its machine, folder and transcript, so nothing restarts.',
                 featureSlug: '/features/agents',
                 featureLabel: 'Agents & subagents',
                 shot: {
@@ -2489,7 +2489,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     id: 'orch/make',
                     ar: 0.95,
                     w: 420,
-                    alt: 'The Ship Channels v2 session menu with Make coordinator highlighted.',
+                    alt: 'The Ship Channels v2 session menu with Make lead highlighted.',
                 },
             },
             {
@@ -2502,12 +2502,12 @@ export const USE_CASES: UseCaseRecord[] = [
                     id: 'orch/scope',
                     ar: 1,
                     w: 460,
-                    alt: 'Make coordinator with Project scope, suggested Follow rules and Answer worker questions on.',
+                    alt: 'Make lead with Project scope, suggested Follow rules and Answer worker questions on.',
                 },
             },
             {
                 title: 'Put workers under it and give them roles',
-                detail: 'On any running session, choose Put under and pick the coordinator from the eligible leads in the same Home. Set a role and notes in the lead, then choose Apply to reports so workers that already started receive them too.',
+                detail: 'On any running session, choose Put under and pick yours from the eligible leads in the same Home. Set a role and notes in the lead, then choose Apply to reports so workers that already started receive them too.',
                 featureSlug: '/features/sessions',
                 featureLabel: 'Sessions',
                 shot: {
@@ -2533,7 +2533,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Approve tool requests yourself',
-                detail: 'Tool approvals are separate from questions. The coordinator never approves for you: each request shows what will run and waits for your Approve or Deny under your Action policy. For routine permissions you can opt in to an Approval reviewer and still decide everything outside its scope.',
+                detail: 'Tool approvals are separate from questions. The lead never approves for you: each request shows what will run and waits for your Approve or Deny under your Action policy. For routine permissions you can opt in to an Approval reviewer and still decide everything outside its scope.',
                 featureSlug: '/features/actions',
                 featureLabel: 'Actions',
                 shot: {
@@ -2614,7 +2614,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
         ],
         setupDocHref: 'https://docs.happier.dev/sessions/orchestrator',
-        setupDocLabel: 'Set up an Orchestrator session',
+        setupDocLabel: 'Set up a lead session',
         faq: [
             {
                 q: 'Can a Crew contain another Crew?',
@@ -2625,7 +2625,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 a: 'No. A Claude Code lead can coordinate Codex or OpenCode workers, each with its own model and account. They all report to the same lead.',
             },
             {
-                q: 'Does the coordinator approve tool requests for me?',
+                q: 'Does the lead approve tool requests for me?',
                 a: 'No. It answers routine worker questions when you turn that on. Tool approvals follow your Action policy and wait for you, or for an Approval reviewer you opt in to for eligible requests.',
             },
             {
