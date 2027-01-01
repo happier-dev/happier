@@ -227,7 +227,7 @@ export async function materializeEphemeralRunner(params: Readonly<{
 
             // The endpoint proves non-inference readiness before this transaction,
             // while the canonical Lane 10 owner revalidates every durable fact at
-            // the effect boundary. Retaining the exact dual-signed request inside
+            // the effect boundary. Retaining the exact signed request inside
             // the readiness proof lets this check reject stale resources, grants,
             // sources, Machines and endpoint identities without another receipt or
             // a network call while database locks are held.

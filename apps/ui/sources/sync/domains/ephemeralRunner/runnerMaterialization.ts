@@ -315,7 +315,6 @@ export async function prepareRunnerActivationReviewV1(input: Readonly<{
         authoringCommitment: expectedBinding.authoringCommitment,
         launchManifestCommitment,
         endpointFactsProof: {
-            activationSignature: projection.endpointFacts.facts.activationSignature,
             installationSignature: projection.endpointFacts.facts.installationSignature,
         },
         agentTargetKey: deriveRunnerLaunchManifestAgentTargetKeyV1(launchManifest),
@@ -344,7 +343,6 @@ export async function prepareAndStoreRunnerActivationReviewV1(input: Parameters<
         && exactJson(candidate.review.displayFacts, input.displayFacts)
         && exactJson(candidate.launchManifest.reviewedProviderModel, input.reviewedProviderModel)
         && exactJson(candidate.review.endpointFactsProof, {
-            activationSignature: projection.endpointFacts.facts.activationSignature,
             installationSignature: projection.endpointFacts.facts.installationSignature,
         })
         ? candidate

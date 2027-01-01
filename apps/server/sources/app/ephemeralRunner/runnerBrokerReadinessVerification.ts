@@ -142,7 +142,7 @@ export function verifyRunnerBrokerReadinessForCurrentActivation(
             activationId: row.id,
             launchManifestCommitment: review.data.launchManifestCommitment,
             resourceId: review.data.credentialSelectionBinding.resourceId,
-            // The creator-reviewed target is the authority. A correctly dual-signed
+            // The creator-reviewed target is the authority. A correctly signed
             // Runner request must not be able to substitute another installed Agent.
             agentTargetKey: review.data.agentTargetKey,
             modelId: storedSelection.data.request.selection.modelId,

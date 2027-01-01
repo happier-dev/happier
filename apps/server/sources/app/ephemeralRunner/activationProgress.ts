@@ -78,7 +78,6 @@ async function reviewMatchesCanonicalCredentialSelectionInTx(
 ): Promise<boolean> {
     const endpointFacts = RunnerEndpointFactsV1Schema.safeParse(row.endpointFacts);
     if (!endpointFacts.success || !pluginJsonValuesEqual(review.endpointFactsProof, {
-        activationSignature: endpointFacts.data.activationSignature,
         installationSignature: endpointFacts.data.installationSignature,
     })) return false;
     const stored = StoredRunnerCredentialSelectionV1Schema.safeParse(row.credentialSelection);
@@ -122,7 +121,7 @@ async function withCurrentClaimedActivation<T>(
     return result === null ? null : result.value;
 }
 
-function verifyProgressUpdateForRow(row: Pick<ActivationRow, "id" | "sessionId" | "machineId" | "creatorTokenEpoch" | "activationSigningPublicKey" | "claim">, update: unknown): RunnerActivationProgressUpdateV1 | null {
+function verifyProgressUpdateForRow(row: Pick<ActivationRow, "id" | "sessionId" | "machineId" | "creatorTokenEpoch" | "claim">, update: unknown): RunnerActivationProgressUpdateV1 | null {
     const claim = RunnerClaimV1Schema.safeParse(row.claim);
     if (!claim.success) return null;
     const parsed = RunnerActivationProgressUpdateV1Schema.safeParse(update);
@@ -138,7 +137,6 @@ function verifyProgressUpdateForRow(row: Pick<ActivationRow, "id" | "sessionId" 
             creatorTokenEpoch: row.creatorTokenEpoch,
             phase: parsed.data.payload.phase,
         },
-        activationSigningPublicKey: row.activationSigningPublicKey,
         installationPublicKey: claim.data.payload.installation.publicKey,
     });
 }
@@ -150,7 +148,7 @@ export async function storeRunnerActivationPhase(params: Readonly<{
 }>): Promise<StoreRunnerActivationProgressResult<RunnerActivationProgressPhaseV1>> {
     const preflight = await db.ephemeralRunnerActivation.findUnique({
         where: { id: params.activationId },
-        select: { id: true, sessionId: true, machineId: true, creatorTokenEpoch: true, activationSigningPublicKey: true, claim: true, state: true },
+        select: { id: true, sessionId: true, machineId: true, creatorTokenEpoch: true, claim: true, state: true },
     });
     if (!preflight || preflight.claim === null || preflight.state === "pending"
         || preflight.state === "closed" || preflight.state === "materialized") return { status: "unavailable" };
@@ -238,7 +236,7 @@ export async function storeRunnerActivationReview(params: Readonly<{
     return result ?? { status: "unavailable" };
 }
 
-/** Stores affirmative dual-key consent for exactly the frozen review. */
+/** Stores the claimed installation's affirmative consent for exactly the frozen review. */
 export async function storeRunnerActivationConsent(params: Readonly<{
     activationId: string;
     consent: unknown;

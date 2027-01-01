@@ -21,20 +21,17 @@ export const RunnerEndpointProjectionProofPayloadV1Schema = z.strictObject({
 
 export const RunnerEndpointProjectionRequestV1Schema = z.strictObject({
   payload: RunnerEndpointProjectionProofPayloadV1Schema,
-  activationSignature: RunnerSignatureSchema,
   installationSignature: RunnerSignatureSchema,
 });
 export type RunnerEndpointProjectionRequestV1 = z.infer<typeof RunnerEndpointProjectionRequestV1Schema>;
 
 export function signRunnerEndpointProjectionProofV1(params: Readonly<{
   payload: z.input<typeof RunnerEndpointProjectionProofPayloadV1Schema>;
-  activationSecretKey: Uint8Array;
   installationSecretKey: Uint8Array;
 }>): RunnerEndpointProjectionRequestV1 {
   const payload = RunnerEndpointProjectionProofPayloadV1Schema.parse(params.payload);
   const bytes = new TextEncoder().encode(createCanonicalJsonSigningInput(payload));
   return { payload,
-    activationSignature: encodeBase64(tweetnacl.sign.detached(bytes, params.activationSecretKey), 'base64url'),
     installationSignature: encodeBase64(tweetnacl.sign.detached(bytes, params.installationSecretKey), 'base64url'),
   };
 }
@@ -42,24 +39,17 @@ export function signRunnerEndpointProjectionProofV1(params: Readonly<{
 export function verifyRunnerEndpointProjectionProofV1(params: Readonly<{
   request: unknown;
   expectedPayload: unknown;
-  activationSigningPublicKey: z.input<typeof RunnerPublicKeySchema>;
   installationPublicKey: z.input<typeof RunnerPublicKeySchema>;
 }>): RunnerEndpointProjectionRequestV1 | null {
   const request = RunnerEndpointProjectionRequestV1Schema.safeParse(params.request);
   const expected = RunnerEndpointProjectionProofPayloadV1Schema.safeParse(params.expectedPayload);
-  const activationKey = RunnerPublicKeySchema.safeParse(params.activationSigningPublicKey);
   const installationKey = RunnerPublicKeySchema.safeParse(params.installationPublicKey);
-  if (!request.success || !expected.success || !activationKey.success || !installationKey.success
+  if (!request.success || !expected.success || !installationKey.success
     || createCanonicalJsonSigningInput(request.data.payload) !== createCanonicalJsonSigningInput(expected.data)) return null;
   const bytes = new TextEncoder().encode(createCanonicalJsonSigningInput(request.data.payload));
-  for (const [encodedSignature, encodedKey] of [
-    [request.data.activationSignature, activationKey.data],
-    [request.data.installationSignature, installationKey.data],
-  ] as const) {
-    const signature = decodeCanonicalBase64UrlFixedLength(encodedSignature, 64);
-    const key = decodeCanonicalBase64UrlFixedLength(encodedKey, 32);
-    if (!signature || !key || !verifyEd25519Signature(bytes, signature, key)) return null;
-  }
+  const signature = decodeCanonicalBase64UrlFixedLength(request.data.installationSignature, 64);
+  const publicKey = decodeCanonicalBase64UrlFixedLength(installationKey.data, 32);
+  if (!signature || !publicKey || !verifyEd25519Signature(bytes, signature, publicKey)) return null;
   return request.data;
 }
 

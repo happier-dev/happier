@@ -113,7 +113,6 @@ const reviewedActivation: NonNullable<RunnerActivationProjectionV1['review']> = 
     authoringCommitment: AUTHORING_COMMITMENT,
     launchManifestCommitment: LAUNCH_MANIFEST_COMMITMENT,
     endpointFactsProof: {
-        activationSignature: activationClaim.signature,
         installationSignature: activationClaim.signature,
     },
     agentTargetKey: 'agent:happier.agent.codex/codex',
@@ -162,11 +161,9 @@ const reviewedReadiness: NonNullable<RunnerActivationProjectionV1['readiness']> 
                 target: { machineId: credentialSelectionBinding.brokerMachineId, endpointId: 'b'.repeat(64) },
             },
             claim: activationClaim,
-            activationSecretKey: activationKey.secretKey,
             installationSecretKey: installationKey.secretKey,
         }),
     },
-    activationSecretKey: activationKey.secretKey,
     installationSecretKey: installationKey.secretKey,
 });
 
@@ -792,7 +789,7 @@ describe('useTemporaryComputerLaunch', () => {
         const consent = signRunnerConsentV1({
             payload: { v: 1, purpose: 'happier.ephemeral-session-runner.consent', allow: true,
                 claim: activationClaim.payload, launchManifestCommitment: LAUNCH_MANIFEST_COMMITMENT },
-            activationSecretKey: activationKey.secretKey, installationSecretKey: installationKey.secretKey,
+            installationSecretKey: installationKey.secretKey,
         });
         const original = { ...projection('consented', { reviewed: true, ready: true }), consent };
         const activationId = '00000000-0000-4000-8000-000000000002';

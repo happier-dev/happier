@@ -152,6 +152,7 @@ describe('ephemeral Runner endpoint control plane', () => {
     const h = harness();
     const claims: Array<ReturnType<typeof RunnerClaimV1Schema.parse>> = [];
     const consents: unknown[] = [];
+    let activationKeyBytesAtClaim: number[] = [];
     let projectionReads = 0;
     let facts: RunnerEndpointFactsV1 | undefined;
     const agentTargetKey = 'agent:happier.agent.codex/codex';
@@ -169,6 +170,7 @@ describe('ephemeral Runner endpoint control plane', () => {
         if (path.endsWith('/claim')) {
           const claim = RunnerClaimV1Schema.parse(body);
           claims.push(claim);
+          activationKeyBytesAtClaim = [...f.activationSecretKey];
           return { claim };
         }
         if (path.endsWith('/facts')) facts = RunnerEndpointFactsV1Schema.parse(body);
@@ -186,7 +188,7 @@ describe('ephemeral Runner endpoint control plane', () => {
           return { status: 'pending', activation: { review: {
             ...sidecars, sealedLaunchManifest, authoringCommitment: f.binding.authoringCommitment,
             launchManifestCommitment: h.review.launchManifestCommitment, agentTargetKey,
-            endpointFactsProof: { activationSignature: facts.activationSignature, installationSignature: facts.installationSignature },
+            endpointFactsProof: { installationSignature: facts.installationSignature },
           } } };
         }
         return { status: init.method === 'DELETE' ? 'declined' : 'stored' };
@@ -202,6 +204,8 @@ describe('ephemeral Runner endpoint control plane', () => {
 
     h.settleTerminal({ status: 'completed' });
     await expect(controller.run()).resolves.toEqual({ status: 'completed' });
+    // Every statement after the claim is signed by the installation alone.
+    expect(activationKeyBytesAtClaim).toEqual(new Array(64).fill(0));
     expect(projectionReads).toBe(2);
     expect(claims).toHaveLength(1);
     expect(h.ui.reviewAndRequestConsent).toHaveBeenCalledOnce();

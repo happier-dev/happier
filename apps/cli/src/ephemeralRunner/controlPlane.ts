@@ -176,7 +176,6 @@ export type EphemeralRunnerDependencies<Manifest, Materialized, Preparation> = R
     /** Activation-local home; auth transport identity must never fall back to persistent CLI state. */
     homeDirectory: string;
     binding: RunnerActivationBindingV1;
-    activationSecretKey: Uint8Array;
     installation: MachineInstallationIdentityV1;
     signal: AbortSignal;
   }>): Promise<EphemeralRunnerControlPlaneConnection<Manifest>>;
@@ -206,8 +205,7 @@ export type EphemeralRunnerDependencies<Manifest, Materialized, Preparation> = R
     manifest: Manifest;
     launchManifestCommitment: string;
     refreshProjection: boolean;
-    /** Process-local signing custody; the callee must not retain either key. */
-    activationSecretKey: Uint8Array;
+    /** Process-local signing custody; the callee must not retain the key. */
     installationSecretKey: Uint8Array;
     homeDirectory: string;
     preparation: Preparation;
@@ -579,7 +577,6 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
           home: input.home,
           homeDirectory: input.localState.homeDirectory,
           binding: input.activation.binding,
-          activationSecretKey: input.activation.activationSecretKey,
           installation: input.installation,
           signal: lifetime.signal,
         });
@@ -615,6 +612,9 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
           },
           activationSecretKey: input.activation.activationSecretKey,
         });
+        // The activation key signs the claim only. Every later statement is signed
+        // by the installation the claim names.
+        input.activation.activationSecretKey.fill(0);
         // A claim request can commit at the Home even when its response is lost.
         // Retain the exact locally signed claim before crossing that boundary so
         // Stop can race it through the canonical activation close operation.
@@ -700,7 +700,6 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
               claim: claim.payload,
               content,
             },
-            activationSecretKey: input.activation.activationSecretKey,
             installationSecretKey: installationPrivateKey,
           });
         } finally {
@@ -808,7 +807,6 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
               claim: claim.payload,
               launchManifestCommitment: review.launchManifestCommitment,
             },
-            activationSecretKey: input.activation.activationSecretKey,
             installationSecretKey: consentInstallationKey,
           });
         } finally {
@@ -907,7 +905,6 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
                 manifest: review.manifest,
                 launchManifestCommitment: review.launchManifestCommitment,
                 refreshProjection,
-                activationSecretKey: input.activation.activationSecretKey,
                 installationSecretKey: readinessInstallationKey,
                 homeDirectory: input.localState.homeDirectory,
                 preparation,

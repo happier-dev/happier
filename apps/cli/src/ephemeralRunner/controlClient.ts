@@ -115,7 +115,6 @@ export function createEphemeralRunnerHttpControlConnection<Manifest = RunnerLaun
   let reviewedLaunchManifestCommitment: string | null = null;
   let readinessProjection: RunnerBrokerReadinessProjectionV1 | null = null;
   let submittedEndpointFactsProof: Readonly<{
-    activationSignature: string;
     installationSignature: string;
   }> | null = null;
   let submittedEndpointFactsContent: RunnerEndpointFactsContentV1 | null = null;
@@ -203,7 +202,6 @@ export function createEphemeralRunnerHttpControlConnection<Manifest = RunnerLaun
     }) {
       await callIdempotent('facts', 'PUT', endpointFacts, signal);
       submittedEndpointFactsProof = {
-        activationSignature: endpointFacts.activationSignature,
         installationSignature: endpointFacts.installationSignature,
       };
       submittedEndpointFactsContent = endpointFactsContent;

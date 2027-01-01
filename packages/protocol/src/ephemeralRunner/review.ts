@@ -55,12 +55,11 @@ export const RunnerConsentDisplayFactsV1Schema = lazyZodSchema(() => z.strictObj
 export type RunnerConsentDisplayFactsV1 = z.infer<typeof RunnerConsentDisplayFactsV1Schema>;
 
 /**
- * Identifies the exact already dual-signed endpoint-facts singleton used to
+ * Identifies the exact already signed endpoint-facts singleton used to
  * prepare the sealed review. This reuses the incumbent facts proof instead of
  * introducing another content commitment or facts copy.
  */
 export const RunnerEndpointFactsProofV1Schema = lazyZodSchema(() => z.strictObject({
-  activationSignature: RunnerSignatureSchema,
   installationSignature: RunnerSignatureSchema,
 }));
 export type RunnerEndpointFactsProofV1 = z.infer<typeof RunnerEndpointFactsProofV1Schema>;

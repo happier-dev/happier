@@ -1112,7 +1112,6 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       modelId: 'gpt-5',
       initiator: { installationId: 'installation-1', endpointId: 'a'.repeat(64) },
       target: { machineId: 'broker-machine', endpointId: 'b'.repeat(64) },
-      activationSignature: 'A'.repeat(86),
       installationSignature: 'A'.repeat(86),
     };
     const authorization = {

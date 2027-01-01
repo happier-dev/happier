@@ -2534,6 +2534,13 @@ without an installation key requires re-pairing.
   That key is in the claim, which the activation key signs, so the Home can't name
   another one. The box context is the whole claim payload and the step, so neither packet
   opens for another activation, installation or step. There is no classical form.
+- The activation key signs three things: the claim, and for an E2EE Account the creator's
+  content-key binding and recipient proof. The claim also carries the installation's own
+  proof. The Runner clears its copy of the activation key after signing the claim. The
+  claimed installation alone signs everything later: endpoint facts, consent, readiness,
+  the Broker request, projection reads, decline and progress. Every one of these names its
+  activation in the signed bytes, and each reader checks it with the installation key
+  from the stored claim.
 - Runner endpoint facts are sealed to the creating Account's signed current X-Wing
   recipient, which the immutable activation binding names. There is no classical
   form. The X-Wing context is the exact activation binding. Home admits the

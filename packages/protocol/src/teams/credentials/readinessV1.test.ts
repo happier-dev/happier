@@ -76,7 +76,6 @@ function fixture() {
   const request = signRunnerBrokerReadinessRequestV1({
     facts,
     claim,
-    activationSecretKey: activationKey.secretKey,
     installationSecretKey: installationKey.secretKey,
   });
   return { activationKey, binding, claim, facts, installationKey, request };
@@ -113,7 +112,7 @@ describe('Runner broker readiness protocol', () => {
       { ...request, url: 'http://127.0.0.1:1234' },
       { ...request, initiator: { ...request.initiator, accountId: 'caller-chosen' } },
       { ...request, target: { ...request.target, port: 1234 } },
-      { ...request, activationSignature: `${request.activationSignature}=` },
+      { ...request, installationSignature: `${request.installationSignature}=` },
     ]) expect(RunnerBrokerReadinessRequestV1Schema.safeParse(changed).success).toBe(false);
     expect(RunnerBrokerReadinessRequestV1Schema.safeParse({ ...request, kind: 'provider_broker' }).success).toBe(false);
     const signingInput = createRunnerBrokerReadinessSigningInputV1(request);
@@ -124,8 +123,8 @@ describe('Runner broker readiness protocol', () => {
     }));
   });
 
-  it('verifies both claim-derived keys and every expected request fact', () => {
-    const { binding, claim, facts, request } = fixture();
+  it('verifies the claimed installation key and every expected request fact', () => {
+    const { activationKey, binding, claim, facts, request } = fixture();
     const verify = (candidate: unknown, expectedFacts: unknown = facts, expectedBinding: unknown = binding) => (
       verifyRunnerBrokerReadinessRequestV1({
         request: candidate,
@@ -147,8 +146,7 @@ describe('Runner broker readiness protocol', () => {
       { initiator: { ...request.initiator, endpointId: 'c'.repeat(64) } },
       { target: { ...request.target, machineId: 'other-broker' } },
     ]) expect(verify({ ...request, ...patch })).toBeNull();
-    expect(verify({ ...request, activationSignature: request.installationSignature })).toBeNull();
-    expect(verify({ ...request, installationSignature: request.activationSignature })).toBeNull();
+    expect(verify(signRunnerBrokerReadinessRequestV1({ facts, claim, installationSecretKey: activationKey.secretKey }))).toBeNull();
     expect(verify(request, { ...facts, target: { ...facts.target, endpointId: 'c'.repeat(64) } })).toBeNull();
     expect(verify(request, facts, { ...binding, creatorTokenEpoch: 4 })).toBeNull();
     expect(verify(request, facts, { ...binding, sessionId: 'other-reserved-session' })).toBeNull();

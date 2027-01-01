@@ -89,7 +89,6 @@ describe('Runner activation custody presentation', () => {
             authoringCommitment: binding.authoringCommitment,
             launchManifestCommitment: encodeBase64(new Uint8Array(32).fill(7), 'base64url'),
             endpointFactsProof: {
-                activationSignature: claim.signature,
                 installationSignature: claim.signature,
             },
             agentTargetKey: 'agent:happier.agent.codex/codex',

@@ -84,12 +84,12 @@ function createReadinessFacts() {
       },
       activationSecretKey: activation.secretKey,
     });
-    return { activation, installation, binding, claim };
+    return { installation, binding, claim };
 }
 
 describe('production Runner broker readiness', () => {
-  it('derives the exact reviewed target and unique Provider protocol, dual-signs the carrier request, signs content-free readiness, and retains broker failure causes', async () => {
-    const { activation, installation, binding, claim } = createReadinessFacts();
+  it('derives the exact reviewed target and unique Provider protocol, signs the carrier request, signs content-free readiness, and retains broker failure causes', async () => {
+    const { installation, binding, claim } = createReadinessFacts();
     const selection = { v: 1 as const, resourceId: 'resource-1', brokerMachineId: 'broker-machine', revision: 9,
       application: { agentTargetKey: 'agent:happier.agent.codex/codex', implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' }, endpointTemplateId: 'responses', protocol: 'openai-responses' },
       sourceRevision: 'source-revision-9' };
@@ -129,7 +129,6 @@ describe('production Runner broker readiness', () => {
         },
       } as never,
       launchManifestCommitment: encodeBase64(new Uint8Array(32).fill(89), 'base64url'),
-      activationSecretKey: activation.secretKey,
       installationSecretKey: installation.secretKey,
       preparation: {
         managed: { resolution: { source: 'managed', command: '/managed/codex' } },
@@ -385,14 +384,14 @@ describe('production Runner broker readiness', () => {
         resolveEligibility: services.resolveTeamCredentialBrokerEligibility,
       });
       expect(await currentness()).toEqual({ kind: 'available' });
-      const { activation, installation, binding, claim } = createReadinessFacts();
+      const { installation, binding, claim } = createReadinessFacts();
       const checkInput = {
         binding, claim,
         // Unrelated authoring fields have already crossed the sealed-manifest
         // boundary; this fixture exercises the real readiness/registry corridor.
         manifest: { preparedAuthoring: { authoring: { agentTarget } }, credentialSelectionBinding: selection, reviewedProviderModel: { selection: { modelId: row.descriptor.id }, descriptor: row.descriptor } } as never,
         launchManifestCommitment: encodeBase64(new Uint8Array(32).fill(89), 'base64url'),
-        activationSecretKey: activation.secretKey, installationSecretKey: installation.secretKey,
+        installationSecretKey: installation.secretKey,
         preparation: { managed: { resolution: { command: '/managed/codex' } }, pluginRuntime: runner },
         // Home projects the executable application, not the separate source
         // Provider. Team Provider Connections use the canonical broker gateway.

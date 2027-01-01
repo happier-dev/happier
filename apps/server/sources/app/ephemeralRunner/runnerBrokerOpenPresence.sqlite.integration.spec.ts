@@ -96,7 +96,6 @@ it('opens a reviewed Team provider when the exact Runner machine-runtime socket 
                 launchManifestCommitment: fixture.review.launchManifestCommitment,
                 creatorTokenEpoch: fixture.account.tokenEpoch,
             },
-            activationSecretKey: fixture.activationKey.secretKey,
             installationSecretKey: fixture.installationKey.secretKey,
         }),
     });

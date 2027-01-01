@@ -340,7 +340,6 @@ describe("protected SDK Session-targeted transport dispatch to a restricted Runn
             createProjectionProof: (commitment: string | null) => signRunnerEndpointProjectionProofV1({
                 payload: { v: 1, purpose: "happier.ephemeral-session-runner.endpoint-projection", activationId, sessionId, machineId,
                     launchManifestCommitment: commitment, creatorTokenEpoch: activation.creatorTokenEpoch },
-                activationSecretKey: fixture.activationKey.secretKey,
                 installationSecretKey: installationPrivateKey,
             }),
         });

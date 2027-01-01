@@ -33,7 +33,6 @@ export const RunnerBrokerReadinessFactsV1Schema = lazyZodSchema(() => z.strictOb
 export type RunnerBrokerReadinessFactsV1 = z.infer<typeof RunnerBrokerReadinessFactsV1Schema>;
 
 export const RunnerBrokerReadinessRequestV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(RunnerBrokerReadinessFactsV1Schema, {
-  activationSignature: RunnerSignatureSchema,
   installationSignature: RunnerSignatureSchema,
 })));
 export type RunnerBrokerReadinessRequestV1 = z.infer<typeof RunnerBrokerReadinessRequestV1Schema>;
@@ -72,7 +71,6 @@ export function createRunnerBrokerReadinessSigningInputV1(facts: RunnerBrokerRea
 export function signRunnerBrokerReadinessRequestV1(input: Readonly<{
   facts: RunnerBrokerReadinessFactsV1;
   claim: z.input<typeof RunnerClaimV1Schema>;
-  activationSecretKey: Uint8Array;
   installationSecretKey: Uint8Array;
 }>): RunnerBrokerReadinessRequestV1 {
   const facts = RunnerBrokerReadinessFactsV1Schema.parse(input.facts);
@@ -85,7 +83,6 @@ export function signRunnerBrokerReadinessRequestV1(input: Readonly<{
   const bytes = signingBytes(facts);
   return RunnerBrokerReadinessRequestV1Schema.parse({
     ...facts,
-    activationSignature: encodeBase64(signEd25519Message(bytes, input.activationSecretKey), 'base64url'),
     installationSignature: encodeBase64(signEd25519Message(bytes, input.installationSecretKey), 'base64url'),
   });
 }
@@ -107,14 +104,8 @@ export function verifyRunnerBrokerReadinessRequestV1(input: Readonly<{
     || facts.homeServerIdentityId !== claim.payload.binding.homeServerIdentityId
     || facts.initiator.installationId !== claim.payload.installation.installationId
   ) return null;
-  const bytes = signingBytes(facts);
-  for (const [signature, publicKey] of [
-    [request.data.activationSignature, claim.payload.binding.activationSigningPublicKey],
-    [request.data.installationSignature, claim.payload.installation.publicKey],
-  ] as const) {
-    const signatureBytes = decodeCanonicalBase64UrlFixedLength(signature, 64);
-    const publicKeyBytes = decodeCanonicalBase64UrlFixedLength(publicKey, 32);
-    if (!signatureBytes || !publicKeyBytes || !verifyEd25519Signature(bytes, signatureBytes, publicKeyBytes)) return null;
-  }
+  const signature = decodeCanonicalBase64UrlFixedLength(request.data.installationSignature, 64);
+  const publicKey = decodeCanonicalBase64UrlFixedLength(claim.payload.installation.publicKey, 32);
+  if (!signature || !publicKey || !verifyEd25519Signature(signingBytes(facts), signature, publicKey)) return null;
   return request.data;
 }

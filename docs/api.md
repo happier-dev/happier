@@ -3124,7 +3124,7 @@ establish completed review/consent, Session materialization, or Runner runtime
 support. Their implementation lives in `apps/server/sources/app/ephemeralRunner`.
 
 `PUT .../:activationId/endpoint/facts` publishes a folder selection signed by
-both the activation key and the winning installation key. It accepts explicit
+the installation named in the stored claim. It accepts explicit
 Plain content for Plain Accounts and a sealed box for E2EE Accounts, bound to
 the creator recipient captured at activation. Exact retries are idempotent;
 the claimed endpoint can correct facts before consent. The eventual review

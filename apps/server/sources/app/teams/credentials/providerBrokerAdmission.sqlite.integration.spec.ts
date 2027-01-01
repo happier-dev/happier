@@ -3863,7 +3863,6 @@ describe('Team credential Provider broker admission', () => {
                 authoringCommitment: Buffer.alloc(32, 12).toString('base64url'),
                 launchManifestCommitment: Buffer.alloc(32, 13).toString('base64url'),
                 endpointFactsProof: {
-                    activationSignature: Buffer.alloc(64, 14).toString('base64url'),
                     installationSignature: Buffer.alloc(64, 15).toString('base64url'),
                 },
                 agentTargetKey: application.agentTargetKey,

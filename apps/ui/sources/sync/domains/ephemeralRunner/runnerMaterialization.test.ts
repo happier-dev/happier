@@ -54,6 +54,7 @@ import {
     resetRunnerCreatorMachineContentKeyTrustProjectionForTests,
 } from './runnerCreatorMachineContentKeyTrust';
 import {
+    assertRunnerMaterializationCurrentnessV1,
     buildRunnerMaterializationRequestV1,
     prepareRunnerActivationReviewV1,
     prepareAndStoreRunnerActivationReviewV1,
@@ -165,7 +166,7 @@ function claimedFixture(
                 purpose: 'runner-endpoint-facts', context: new TextEncoder().encode(createCanonicalJsonSigningInput(binding)),
                 kem, randomBytes: tweetnacl.randomBytes,
             }), 'base64url') } },
-        activationSecretKey: activationKey.secretKey, installationSecretKey: installationKey.secretKey,
+        installationSecretKey: installationKey.secretKey,
     });
     return { activationKey, installationKey, binding, claim, projection: {
         ...binding, draftId: 'draft-a', state: 'claimed' as const, closeReason: null, progressPhase: null,
@@ -200,7 +201,6 @@ function brokerReadinessRequest(
             },
         },
         claim: fixture.claim,
-        activationSecretKey: fixture.activationKey.secretKey,
         installationSecretKey: fixture.installationKey.secretKey,
     });
 }
@@ -270,7 +270,7 @@ describe('creator Runner review and materialization', () => {
         await expect(prepareRunnerActivationReviewV1({
             accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', { token: 'token', secret: encodeBase64(accountSecret, 'base64url') }),
             projection: { ...fixture.projection, endpointFacts: { ...fixture.projection.endpointFacts,
-                facts: { ...fixture.projection.endpointFacts.facts, activationSignature: 'A'.repeat(86) } } },
+                facts: { ...fixture.projection.endpointFacts.facts, installationSignature: 'A'.repeat(86) } } },
             expectedBinding: fixture.binding, preparedAuthoring,
             credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials: { token: 'token', secret: encodeBase64(accountSecret, 'base64url') }, encryption,
@@ -292,7 +292,6 @@ describe('creator Runner review and materialization', () => {
                 credentials: { token: 'token' }, encryption: null,
             });
             expect(prepared.review.endpointFactsProof).toEqual({
-                activationSignature: fixture.projection.endpointFacts.facts.activationSignature,
                 installationSignature: fixture.projection.endpointFacts.facts.installationSignature,
             });
             expect(prepared.review.authoringCommitment).toBe(fixture.binding.authoringCommitment);
@@ -391,7 +390,7 @@ describe('creator Runner review and materialization', () => {
         const consent = signRunnerConsentV1({
             payload: { v: 1, purpose: 'happier.ephemeral-session-runner.consent', allow: true, claim: fixture.claim.payload,
                 launchManifestCommitment: prepared.review.launchManifestCommitment },
-            activationSecretKey: fixture.activationKey.secretKey, installationSecretKey: fixture.installationKey.secretKey,
+            installationSecretKey: fixture.installationKey.secretKey,
         });
         const readiness = signRunnerReadinessV1({
             payload: {
@@ -400,7 +399,7 @@ describe('creator Runner review and materialization', () => {
                 installation: { agentTarget: preparedAuthoring.authoring.agentTarget!, agentRuntimeId: 'codex', executablePath: '/runner/agent', authoritativeVersion: null },
                 credentialSelectionBinding: prepared.review.credentialSelectionBinding,
                 brokerReadinessRequest: brokerReadinessRequest(fixture, prepared.review, reviewedProviderModel.selection.modelId),
-            }, activationSecretKey: fixture.activationKey.secretKey, installationSecretKey: fixture.installationKey.secretKey,
+            }, installationSecretKey: fixture.installationKey.secretKey,
         });
         const request = await buildRunnerMaterializationRequestV1({
             projection: { ...fixture.projection, state: 'consented', review: prepared.review, consent, readiness },
@@ -469,7 +468,7 @@ describe('creator Runner review and materialization', () => {
             state: 'consented',
             consent: signRunnerConsentV1({
                 payload: { v: 1, purpose: 'happier.ephemeral-session-runner.consent', allow: true, claim: fixture.claim.payload, launchManifestCommitment: prepared.review.launchManifestCommitment },
-                activationSecretKey: fixture.activationKey.secretKey, installationSecretKey: fixture.installationKey.secretKey,
+                installationSecretKey: fixture.installationKey.secretKey,
             }),
             readiness: signRunnerReadinessV1({
                 payload: {
@@ -479,7 +478,7 @@ describe('creator Runner review and materialization', () => {
                     credentialSelectionBinding: prepared.review.credentialSelectionBinding,
                     brokerReadinessRequest: brokerReadinessRequest(fixture, prepared.review, reviewedProviderModel.selection.modelId),
                 },
-                activationSecretKey: fixture.activationKey.secretKey, installationSecretKey: fixture.installationKey.secretKey,
+                installationSecretKey: fixture.installationKey.secretKey,
             }),
         };
         await act(async () => { await hook.getCurrent().refresh(); });
@@ -521,7 +520,7 @@ describe('creator Runner review and materialization', () => {
         expect(prepared.review.machineContentKeyBinding).toEqual(prepared.custody.launchManifest.machineContentKeyBinding);
         const consent = signRunnerConsentV1({
             payload: { v: 1, purpose: 'happier.ephemeral-session-runner.consent', allow: true, claim: fixture.claim.payload, launchManifestCommitment: prepared.review.launchManifestCommitment },
-            activationSecretKey: fixture.activationKey.secretKey, installationSecretKey: fixture.installationKey.secretKey,
+            installationSecretKey: fixture.installationKey.secretKey,
         });
         const readiness = signRunnerReadinessV1({
             payload: {
@@ -534,7 +533,7 @@ describe('creator Runner review and materialization', () => {
                     prepared.review,
                     prepared.custody.launchManifest.reviewedProviderModel.selection.modelId,
                 ),
-            }, activationSecretKey: fixture.activationKey.secretKey, installationSecretKey: fixture.installationKey.secretKey,
+            }, installationSecretKey: fixture.installationKey.secretKey,
         });
         const reader = await makeSignedAccountResourceRecipient({
             homeId: fixture.binding.homeServerIdentityId, accountId: 'ready-reader',
@@ -740,6 +739,56 @@ describe('creator Runner review and materialization', () => {
         })).rejects.toMatchObject({ code: 'runner_activation_signing_custody_unavailable' });
     });
 
+    it('accepts endpoint statements only from the claimed installation and for this activation', async () => {
+        const fixture = claimedFixture();
+        const review = (endpointFacts: typeof fixture.projection.endpointFacts.facts) => prepareRunnerActivationReviewV1({
+            projection: { ...fixture.projection, endpointFacts: { status: 'available', facts: endpointFacts } },
+            expectedBinding: fixture.binding, preparedAuthoring,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts,
+            credentials: { token: 'token' }, encryption: null,
+        });
+        const prepared = await review(fixture.projection.endpointFacts.facts);
+        const { launchManifestCommitment } = prepared.review;
+        const statements = (installationSecretKey: Uint8Array, activationId = fixture.binding.activationId) => {
+            const claim = { ...fixture.claim.payload, binding: { ...fixture.claim.payload.binding, activationId } };
+            return {
+                facts: signRunnerEndpointFactsV1({
+                    payload: { ...fixture.projection.endpointFacts.facts.payload, claim }, installationSecretKey,
+                }),
+                consent: signRunnerConsentV1({
+                    payload: { v: 1, purpose: 'happier.ephemeral-session-runner.consent', allow: true, claim, launchManifestCommitment },
+                    installationSecretKey,
+                }),
+                readiness: signRunnerReadinessV1({
+                    payload: {
+                        v: 1, purpose: 'happier.ephemeral-session-runner.readiness', claim, launchManifestCommitment,
+                        installation: { agentTarget: preparedAuthoring.authoring.agentTarget!, agentRuntimeId: 'codex', executablePath: '/runner/agent', authoritativeVersion: null },
+                        credentialSelectionBinding: prepared.review.credentialSelectionBinding,
+                        brokerReadinessRequest: brokerReadinessRequest(fixture, prepared.review,
+                            prepared.custody.launchManifest.reviewedProviderModel.selection.modelId),
+                    },
+                    installationSecretKey,
+                }),
+            };
+        };
+        const accept = (consent: ReturnType<typeof statements>['consent'], readiness: ReturnType<typeof statements>['readiness']) =>
+            assertRunnerMaterializationCurrentnessV1({
+                projection: { ...fixture.projection, state: 'consented', review: prepared.review, consent, readiness },
+                custody: prepared.custody,
+            });
+        const own = statements(fixture.installationKey.secretKey);
+        expect(accept(own.consent, own.readiness)).toMatchObject({ consent: own.consent, readiness: own.readiness });
+        for (const other of [
+            // Signed with the activation key instead of the installation key.
+            statements(fixture.activationKey.secretKey),
+            statements(fixture.installationKey.secretKey, '00000000-0000-4000-8000-000000000008'),
+        ]) {
+            await expect(review(other.facts)).rejects.toMatchObject({ code: 'runner_endpoint_facts_unavailable' });
+            expect(() => accept(other.consent, own.readiness)).toThrow('runner_review_mismatch');
+            expect(() => accept(own.consent, other.readiness)).toThrow('runner_review_mismatch');
+        }
+    });
+
     it('rejects readiness for an Agent other than the reviewed launch Agent', async () => {
         const fixture = claimedFixture();
         const prepared = await prepareRunnerActivationReviewV1({
@@ -758,7 +807,6 @@ describe('creator Runner review and materialization', () => {
                 claim: fixture.claim.payload,
                 launchManifestCommitment: prepared.review.launchManifestCommitment,
             },
-            activationSecretKey: fixture.activationKey.secretKey,
             installationSecretKey: fixture.installationKey.secretKey,
         });
         const readiness = signRunnerReadinessV1({
@@ -780,7 +828,6 @@ describe('creator Runner review and materialization', () => {
                     prepared.custody.launchManifest.reviewedProviderModel.selection.modelId,
                 ),
             },
-            activationSecretKey: fixture.activationKey.secretKey,
             installationSecretKey: fixture.installationKey.secretKey,
         });
 
@@ -815,7 +862,6 @@ describe('creator Runner review and materialization', () => {
                 claim: fixture.claim.payload,
                 launchManifestCommitment: prepared.review.launchManifestCommitment,
             },
-            activationSecretKey: fixture.activationKey.secretKey,
             installationSecretKey: fixture.installationKey.secretKey,
         });
         const readiness = signRunnerReadinessV1({
@@ -837,7 +883,6 @@ describe('creator Runner review and materialization', () => {
                     prepared.custody.launchManifest.reviewedProviderModel.selection.modelId,
                 ),
             },
-            activationSecretKey: fixture.activationKey.secretKey,
             installationSecretKey: fixture.installationKey.secretKey,
         });
         await expect(buildRunnerMaterializationRequestV1({
@@ -903,7 +948,7 @@ describe('creator Runner review and materialization', () => {
 
         const consent = signRunnerConsentV1({
             payload: { v: 1, purpose: 'happier.ephemeral-session-runner.consent', allow: true, claim: fixture.claim.payload, launchManifestCommitment: prepared.review.launchManifestCommitment },
-            activationSecretKey: fixture.activationKey.secretKey, installationSecretKey: fixture.installationKey.secretKey,
+            installationSecretKey: fixture.installationKey.secretKey,
         });
         const readiness = signRunnerReadinessV1({
             payload: {
@@ -916,7 +961,7 @@ describe('creator Runner review and materialization', () => {
                     prepared.review,
                     prepared.custody.launchManifest.reviewedProviderModel.selection.modelId,
                 ),
-            }, activationSecretKey: fixture.activationKey.secretKey, installationSecretKey: fixture.installationKey.secretKey,
+            }, installationSecretKey: fixture.installationKey.secretKey,
         });
         const prepareRecipient = vi.fn(async () => {
             throw new Error('Plain materialization must not request recipient key material');

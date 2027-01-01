@@ -15,7 +15,7 @@ const request = {
   modelId: 'gpt-5',
   initiator: { installationId: 'installation-1', endpointId: sourceEndpoint },
   target: { machineId: 'machine-b', endpointId: targetEndpoint },
-  activationSignature: 'A'.repeat(86), installationSignature: 'A'.repeat(86),
+  installationSignature: 'A'.repeat(86),
 };
 
 function createApp(resolve: NonNullable<NonNullable<Parameters<typeof createPeerMediationLoopbackApp>[0]['irohMachineAdmission']>['resolveRunnerBrokerReadinessApplicationTarget']>) {

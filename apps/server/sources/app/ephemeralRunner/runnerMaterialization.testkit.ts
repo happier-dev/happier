@@ -362,7 +362,6 @@ export async function materializationFixture(
                 ? await sealEndpointFactsFixture(claim.payload.binding, enrolledCreator.xWing.publicKey, endpointFactsContent)
                 : { t: 'plain', v: endpointFactsContent },
         },
-        activationSecretKey: activationKey.secretKey,
         installationSecretKey: installationKey.secretKey,
     });
     expect(await storeRunnerEndpointFacts(
@@ -397,7 +396,6 @@ export async function materializationFixture(
         authoringCommitment: activationRequest.authoringCommitment,
         launchManifestCommitment: encodeBase64(new Uint8Array(32).fill(61), 'base64url'),
         endpointFactsProof: {
-            activationSignature: endpointFacts.activationSignature,
             installationSignature: endpointFacts.installationSignature,
         },
         agentTargetKey: 'agent:happier.agent.codex/codex',
@@ -491,7 +489,6 @@ export async function materializationFixture(
     expect(await storeReview(review)).toMatchObject({ status: 'stored' });
     const consent = signRunnerConsentV1({
         payload: { v: 1, purpose: 'happier.ephemeral-session-runner.consent', allow: true, claim: claim.payload, launchManifestCommitment: review.launchManifestCommitment },
-        activationSecretKey: activationKey.secretKey,
         installationSecretKey: installationKey.secretKey,
     });
     expect(await storeRunnerActivationConsent({ activationId: activationRequest.activationId, consent })).toMatchObject({ status: 'stored' });
@@ -523,11 +520,9 @@ export async function materializationFixture(
                     },
                 },
                 claim,
-                activationSecretKey: activationKey.secretKey,
                 installationSecretKey: installationKey.secretKey,
             }),
         },
-        activationSecretKey: activationKey.secretKey,
         installationSecretKey: installationKey.secretKey,
     });
     expect(await storeRunnerActivationReadiness({ activationId: activationRequest.activationId, readiness })).toMatchObject({ status: 'stored' });

@@ -304,7 +304,7 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
   let activeConnection: ReturnType<typeof createEphemeralRunnerHttpControlConnection> | null = null;
   let activeRuntimeOrigin: string | null = null;
   const dependencies: EphemeralRunnerDependencies<RunnerLaunchManifestV1, Materialized, Preparation> = {
-    createConnection: async ({ home, binding, activationSecretKey, installation, signal }) => {
+    createConnection: async ({ home, binding, installation, signal }) => {
       const routeProfile = input.homeRouteProfile;
       const target = routeProfile && resolveHomeTargetFromDescriptor({ descriptor: home, authority: 'trusted_enrollment' });
       const acquired = routeProfile && target
@@ -330,7 +330,6 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
               launchManifestCommitment,
               creatorTokenEpoch: binding.creatorTokenEpoch,
             },
-            activationSecretKey,
             installationSecretKey,
           }),
           createProgressProof: (phase) => signRunnerActivationProgressUpdateV1({
@@ -343,7 +342,6 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
               creatorTokenEpoch: binding.creatorTokenEpoch,
               phase,
             },
-            activationSecretKey,
             installationSecretKey,
           }),
           closeTransport: async () => {
@@ -399,7 +397,6 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
       claim,
       manifest,
       launchManifestCommitment,
-      activationSecretKey,
       installationSecretKey,
       homeDirectory,
       preparation,
@@ -413,7 +410,6 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
         claim,
         manifest,
         launchManifestCommitment,
-        activationSecretKey,
         installationSecretKey,
         preparation,
         projection,

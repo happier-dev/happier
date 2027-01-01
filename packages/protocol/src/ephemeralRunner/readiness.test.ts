@@ -80,14 +80,13 @@ function fixture() {
       },
     },
     claim,
-    activationSecretKey: activationKey.secretKey,
     installationSecretKey: installationKey.secretKey,
   });
   return { claim: claim.payload, brokerReadinessRequest };
 }
 
 describe('Runner readiness', () => {
-  it('freezes the exact dual-signed Lane 10 broker readiness request in the endpoint report', () => {
+  it('freezes the exact signed broker readiness request in the endpoint report', () => {
     const { claim, brokerReadinessRequest } = fixture();
 
     const parsed = RunnerReadinessPayloadV1Schema.safeParse({

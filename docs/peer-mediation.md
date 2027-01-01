@@ -1732,10 +1732,10 @@ composed exact-Machine request, cancellation, recovery, and live UI gates before
 path may be described as available.
 
 The current Temporary-computer readiness carrier is a distinct
-`provider_broker_readiness` arm of the strict `happier/machine/1` admission union. Its dual-signed
-request is the exact broker-open witness: it binds the Home and activation, sealed launch-manifest
-commitment, resource, Agent target and protocol, Runner installation plus native initiator EndpointId,
-and broker Machine plus native target EndpointId. Native Iroh supplies the authenticated remote
+`provider_broker_readiness` arm of the strict `happier/machine/1` admission union. The claimed
+installation signs this request, which is the exact broker-open witness: it binds the Home and
+activation, sealed launch-manifest commitment, resource, Agent target and protocol, Runner
+installation plus native initiator EndpointId, and broker Machine plus native target EndpointId. Native Iroh supplies the authenticated remote
 EndpointId independently; target admission compares that observed identity and its own current
 EndpointId with the signed witness before selecting the fixed readiness application. The readiness
 arm cannot be passed to the inference handler.

@@ -106,9 +106,9 @@ describe('Provider broker Home admission request lifetime', () => {
       protocol: 'openai-responses', modelId: 'gpt-5',
       initiator: { installationId: 'installation-1', endpointId: 'a'.repeat(64) },
       target: { machineId: 'broker-machine', endpointId: 'b'.repeat(64) },
-      activationSignature: 'A'.repeat(86), installationSignature: 'A'.repeat(86),
+      installationSignature: 'A'.repeat(86),
     });
-    const { v: _v, kind: _kind, activationSignature: _activation, installationSignature: _installation, ...binding } = request;
+    const { v: _v, kind: _kind, installationSignature: _installation, ...binding } = request;
     const authorization = RunnerBrokerReadinessResponseV1Schema.parse({
       v: 1, binding,
       credentialSelectionBinding: {

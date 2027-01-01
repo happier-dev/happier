@@ -191,7 +191,6 @@ describe("W74-NETWORK-WIRE-STORAGE-P3: Server fat-model DB wire & storage projec
                 launchManifestCommitment: null,
                 creatorTokenEpoch: 1,
             },
-            activationSignature: fakeSig,
             installationSignature: fakeSig,
         };
 

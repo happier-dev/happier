@@ -436,7 +436,6 @@ describe('shipped Happier Runner composition', () => {
       },
       homeDirectory: activationHome,
       binding,
-      activationSecretKey: activationKey.secretKey,
       installation: {
         version: 1,
         installationId: 'installation-runner',

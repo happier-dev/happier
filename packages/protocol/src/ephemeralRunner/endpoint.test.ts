@@ -92,7 +92,7 @@ describe('Runner claim verification', () => {
     expect(RunnerEndpointFactsContentV1Schema.safeParse({ v: 1, directory: '/work/project', machine: { ...machine, injected: true } }).success).toBe(false);
   });
   it('authenticates stored facts against the exact claim and rejects purpose, content and Home substitutions', () => {
-    const { binding, payload, claim, activationKey, installationKey } = claimFixture();
+    const { binding, payload, sign, claim, installationKey } = claimFixture();
     const facts = signRunnerEndpointFactsV1({ payload: {
       v: 1, purpose: 'happier.ephemeral-session-runner.endpoint-facts',
       claim: RunnerClaimPayloadV1Schema.parse(payload),
@@ -100,19 +100,19 @@ describe('Runner claim verification', () => {
         host: 'runner.example.test', platform: 'linux', happyCliVersion: '0.3.0',
         happyHomeDir: '/runner/home', homeDir: '/runner/home',
       } } },
-    }, activationSecretKey: activationKey.secretKey, installationSecretKey: installationKey.secretKey });
+    }, installationSecretKey: installationKey.secretKey });
     const verify = (endpointFacts: unknown) => verifyRunnerEndpointFactsV1({ endpointFacts, claim, expectedBinding: binding });
     expect(verify(facts)).toEqual(facts);
     const changedHome = signRunnerEndpointFactsV1({ payload: { ...facts.payload,
       claim: { ...facts.payload.claim, binding: { ...facts.payload.claim.binding, homeServerIdentityId: 'srv_substituted_home' } },
-    }, activationSecretKey: activationKey.secretKey, installationSecretKey: installationKey.secretKey });
+    }, installationSecretKey: installationKey.secretKey });
     expect(verify(changedHome)).toBeNull();
     for (const changed of [
       { ...facts, payload: { ...facts.payload, purpose: 'happier.ephemeral-session-runner.consent' } },
       { ...facts, payload: { ...facts.payload, content: { t: 'plain', v: { ...facts.payload.content.v, directory: '/work/substituted' } } } },
       { ...facts, payload: { ...facts.payload, unknown: true } },
       { ...facts, installationSignature: `${facts.installationSignature}=` },
-      { ...facts, activationSignature: claim.signature },
+      { ...facts, installationSignature: sign(facts.payload) },
     ]) expect(verify(changed)).toBeNull();
   });
   it('accepts the signed exact creator binding and rejects substituted Home, keys and installation custody', () => {

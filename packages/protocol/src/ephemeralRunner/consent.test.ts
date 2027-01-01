@@ -10,7 +10,7 @@ import { verifyRunnerConsentV1 } from './consent.js';
 const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
 
 describe('Runner consent verification', () => {
-  it('requires both keys to consent to the same reviewed commitment and exact authenticated claim', () => {
+  it('requires the claimed installation to consent to the same reviewed commitment and exact authenticated claim', () => {
     const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
     const installationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(12));
     const claimPayload = {
@@ -56,7 +56,6 @@ describe('Runner consent verification', () => {
     }
     const consent = {
       payload,
-      activationSignature: sign(payload, activationKey.secretKey),
       installationSignature: sign(payload, installationKey.secretKey),
     };
     const expected = {
@@ -74,18 +73,17 @@ describe('Runner consent verification', () => {
       { ...payload, purpose: 'happier.ephemeral-session-runner.projection' },
       { ...payload, launchManifestCommitment: changedCommitment },
       { ...payload, claim: { ...claim.payload, binding: { ...claim.payload.binding, machineId: 'another-machine' } } },
+      { ...payload, claim: { ...claim.payload, binding: { ...claim.payload.binding, activationId: '00000000-0000-4000-8000-000000000012' } } },
     ]) {
       expect(verifyRunnerConsentV1({
         ...expected,
         consent: {
           payload: changedPayload,
-          activationSignature: sign(changedPayload, activationKey.secretKey),
           installationSignature: sign(changedPayload, installationKey.secretKey),
         },
       })).toBeNull();
     }
-    expect(verifyRunnerConsentV1({ ...expected, consent: { ...consent, installationSignature: consent.activationSignature } })).toBeNull();
-    expect(verifyRunnerConsentV1({ ...expected, consent: { ...consent, activationSignature: consent.installationSignature } })).toBeNull();
+    expect(verifyRunnerConsentV1({ ...expected, consent: { ...consent, installationSignature: sign(payload, activationKey.secretKey) } })).toBeNull();
     expect(verifyRunnerConsentV1({ ...expected, consent: { ...consent, installationSignature: `${consent.installationSignature}=` } })).toBeNull();
   });
 });

@@ -173,25 +173,22 @@ export type RunnerEndpointFactsPayloadV1 = z.infer<typeof RunnerEndpointFactsPay
 
 export const RunnerEndpointFactsV1Schema = lazyZodSchema(() => z.strictObject({
   payload: RunnerEndpointFactsPayloadV1Schema,
-  activationSignature: RunnerSignatureSchema,
   installationSignature: RunnerSignatureSchema,
 }));
 export type RunnerEndpointFactsV1 = z.infer<typeof RunnerEndpointFactsV1Schema>;
 
 export function signRunnerEndpointFactsV1(params: Readonly<{
   payload: RunnerEndpointFactsPayloadV1;
-  activationSecretKey: Uint8Array;
   installationSecretKey: Uint8Array;
 }>): RunnerEndpointFactsV1 {
   const payload = RunnerEndpointFactsPayloadV1Schema.parse(params.payload);
   const bytes = new TextEncoder().encode(createCanonicalJsonSigningInput(payload));
   return { payload,
-    activationSignature: encodeBase64(signEd25519Message(bytes, params.activationSecretKey), 'base64url'),
     installationSignature: encodeBase64(signEd25519Message(bytes, params.installationSecretKey), 'base64url'),
   };
 }
 
-/** A second package holder cannot rewrite the winning installation's facts. */
+/** The payload names the whole claim; only the installation in that claim can sign its facts. */
 export function verifyRunnerEndpointFactsV1(params: Readonly<{
   endpointFacts: unknown;
   claim: unknown;
@@ -202,14 +199,8 @@ export function verifyRunnerEndpointFactsV1(params: Readonly<{
   if (!facts.success || !claim) return null;
   if (createCanonicalJsonSigningInput(facts.data.payload.claim) !== createCanonicalJsonSigningInput(claim.payload)) return null;
   const bytes = new TextEncoder().encode(createCanonicalJsonSigningInput(facts.data.payload));
-  const signatures = [
-    [facts.data.activationSignature, claim.payload.binding.activationSigningPublicKey],
-    [facts.data.installationSignature, claim.payload.installation.publicKey],
-  ] as const;
-  for (const [signature, publicKey] of signatures) {
-    const signatureBytes = decodeCanonicalBase64UrlFixedLength(signature, 64);
-    const publicKeyBytes = decodeCanonicalBase64UrlFixedLength(publicKey, 32);
-    if (!signatureBytes || !publicKeyBytes || !verifyEd25519Signature(bytes, signatureBytes, publicKeyBytes)) return null;
-  }
+  const signature = decodeCanonicalBase64UrlFixedLength(facts.data.installationSignature, 64);
+  const publicKey = decodeCanonicalBase64UrlFixedLength(claim.payload.installation.publicKey, 32);
+  if (!signature || !publicKey || !verifyEd25519Signature(bytes, signature, publicKey)) return null;
   return facts.data;
 }

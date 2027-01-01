@@ -23,7 +23,6 @@ describe('Runner activation progress', () => {
 
   it('rejects unknown phases and unknown proof fields', () => {
     expect(RunnerActivationProgressPhaseV1Schema.safeParse('preparing_session').success).toBe(false);
-    const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
     const installationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(14));
     const update = signRunnerActivationProgressUpdateV1({
       payload: {
@@ -35,7 +34,6 @@ describe('Runner activation progress', () => {
         creatorTokenEpoch: 1,
         phase: 'checking_ai_access',
       },
-      activationSecretKey: activationKey.secretKey,
       installationSecretKey: installationKey.secretKey,
     });
     expect(RunnerActivationProgressUpdateV1Schema.safeParse(update).success).toBe(true);
@@ -45,8 +43,7 @@ describe('Runner activation progress', () => {
     }).success).toBe(false);
   });
 
-  it('binds the phase and current activation identity to both endpoint keys', () => {
-    const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+  it('binds the phase and current activation identity to the claimed installation', () => {
     const installationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(14));
     const payload = {
       v: 1 as const,
@@ -59,13 +56,11 @@ describe('Runner activation progress', () => {
     };
     const update = signRunnerActivationProgressUpdateV1({
       payload,
-      activationSecretKey: activationKey.secretKey,
       installationSecretKey: installationKey.secretKey,
     });
     const verification = {
       update,
       expectedPayload: payload,
-      activationSigningPublicKey: encodeBase64(activationKey.publicKey, 'base64url'),
       installationPublicKey: encodeBase64(installationKey.publicKey, 'base64url'),
     };
     const verify = (expectedPayload: unknown) => verifyRunnerActivationProgressUpdateV1({
@@ -78,11 +73,8 @@ describe('Runner activation progress', () => {
     const changedIdentity = { ...payload, machineId: 'machine-other' };
     expect(RunnerActivationProgressUpdateV1Schema.safeParse({ ...update, payload: changedIdentity }).success).toBe(true);
     expect(verify(changedIdentity)).toBeNull();
+    expect(verify({ ...payload, activationId: '00000000-0000-4000-8000-000000000014' })).toBeNull();
     const otherKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(15));
-    expect(verifyRunnerActivationProgressUpdateV1({
-      ...verification,
-      activationSigningPublicKey: encodeBase64(otherKey.publicKey, 'base64url'),
-    })).toBeNull();
     expect(verifyRunnerActivationProgressUpdateV1({
       ...verification,
       installationPublicKey: encodeBase64(otherKey.publicKey, 'base64url'),

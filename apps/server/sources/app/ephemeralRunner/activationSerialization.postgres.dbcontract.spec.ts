@@ -132,7 +132,7 @@ describe('Activation resource serialization (PostgreSQL)', () => {
             payload: { v: 1, purpose: 'happier.ephemeral-session-runner.activation-progress', activationId: seeded.row.id,
                 sessionId: seeded.row.sessionId, machineId: seeded.row.machineId, creatorTokenEpoch: seeded.row.creatorTokenEpoch,
                 phase: 'checking_ai_access' },
-            activationSecretKey: seeded.activationKey.secretKey, installationSecretKey: endpoint.installationKey.secretKey,
+            installationSecretKey: endpoint.installationKey.secretKey,
         });
         const results = await whileActivationLocked(seeded, () => [storeRunnerActivationPhase({ activationId: seeded.row.id, update })],
             tx => closeDraftEphemeralRunnerActivationsInTx(tx, { creatorAccountId: seeded.account.id, draftId: seeded.row.draftId }));

@@ -265,7 +265,6 @@ describe('EphemeralRunnerActivation PostgreSQL TOAST detoast avoidance & envelop
                     },
                 },
             },
-            activationSecretKey: activationKey.secretKey,
             installationSecretKey: installationKey.secretKey,
         });
 
@@ -313,7 +312,6 @@ describe('EphemeralRunnerActivation PostgreSQL TOAST detoast avoidance & envelop
             authoringCommitment,
             launchManifestCommitment,
             endpointFactsProof: {
-                activationSignature: endpointFacts.activationSignature,
                 installationSignature: endpointFacts.installationSignature,
             },
             agentTargetKey: AGENT_TARGET_KEY,
@@ -336,7 +334,6 @@ describe('EphemeralRunnerActivation PostgreSQL TOAST detoast avoidance & envelop
                 claim: claim.payload,
                 launchManifestCommitment,
             },
-            activationSecretKey: activationKey.secretKey,
             installationSecretKey: installationKey.secretKey,
         });
         const brokerReadinessRequest = signRunnerBrokerReadinessRequestV1({
@@ -360,7 +357,6 @@ describe('EphemeralRunnerActivation PostgreSQL TOAST detoast avoidance & envelop
                 },
             },
             claim,
-            activationSecretKey: activationKey.secretKey,
             installationSecretKey: installationKey.secretKey,
         });
         const readiness = signRunnerReadinessV1({
@@ -378,7 +374,6 @@ describe('EphemeralRunnerActivation PostgreSQL TOAST detoast avoidance & envelop
                 },
                 brokerReadinessRequest,
             },
-            activationSecretKey: activationKey.secretKey,
             installationSecretKey: installationKey.secretKey,
         });
 
@@ -489,7 +484,6 @@ describe('EphemeralRunnerActivation PostgreSQL TOAST detoast avoidance & envelop
                     launchManifestCommitment: commitment,
                     creatorTokenEpoch: owner.tokenEpoch,
                 },
-                activationSecretKey: activationKey.secretKey,
                 installationSecretKey: installationKey.secretKey,
             });
 

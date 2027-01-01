@@ -720,7 +720,6 @@ describe("W70-SERVER-P10 Scale-to-500k SQL N+1, Set-Wise CASE/INSERT, P2029 Clif
                 claim: claim.payload,
                 launchManifestCommitment,
             },
-            activationSecretKey: activationKey.secretKey,
             installationSecretKey: installationKey.secretKey,
         });
         const agentTarget = { kind: "agent" as const, identity: { pluginId: "happier.agent.codex", localId: "codex" } };
@@ -770,11 +769,9 @@ describe("W70-SERVER-P10 Scale-to-500k SQL N+1, Set-Wise CASE/INSERT, P2029 Clif
                         },
                     },
                     claim,
-                    activationSecretKey: activationKey.secretKey,
                     installationSecretKey: installationKey.secretKey,
                 }),
             },
-            activationSecretKey: activationKey.secretKey,
             installationSecretKey: installationKey.secretKey,
         });
 

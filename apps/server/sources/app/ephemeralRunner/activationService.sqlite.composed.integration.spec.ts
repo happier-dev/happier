@@ -31,7 +31,7 @@ import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { runnerActivationProjectionBindingV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
 import { AutomationDefinitionCreateRequestSchema, projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1Sync } from '@happier-dev/protocol';
-import { createRunnerEndpointFactsBoxContextV1, signRunnerClaimV1, signRunnerEndpointFactsV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
+import { createRunnerEndpointFactsBoxContextV1, RunnerEndpointFactsV1Schema, signRunnerClaimV1, signRunnerEndpointFactsV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import { signRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
 import { signRunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/readiness';
 import { RunnerCredentialSelectionResolutionResponseV1Schema } from '@happier-dev/protocol/teams/credentials/runnerSelectionV1';
@@ -69,6 +69,7 @@ import { createSessionPublisherPresence, expireSessionPublisherCandidates } from
 import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
 import { resolveRunnerCredentialSelection } from './credentialSelection';
 import { readEphemeralRunnerEndpointProjection } from './endpointProjection';
+import { declineEphemeralRunnerActivationByEndpoint } from './endpointDecline';
 import { storeRunnerEndpointFacts } from './activationFacts';
 import { runnerArtifactPublicationSnapshots } from './runnerArtifactAvailability';
 import { revokeMaterializedEphemeralRunnerBindingInTx } from './materializedTeardown';
@@ -421,7 +422,7 @@ describe('Runner activation and draft lifecycle', () => {
                     host: 'runner.example.test', platform: 'linux', happyCliVersion: '0.3.0',
                     happyHomeDir: '/runner/home', homeDir: '/runner/home',
                 } } } },
-            activationSecretKey: fixture.activationKey.secretKey, installationSecretKey: installationKey.secretKey,
+            installationSecretKey: installationKey.secretKey,
         }) }, fixture.options)).toMatchObject({ status: 'stored' });
 
         const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [implementationIdentity.pluginId] } });
@@ -523,7 +524,6 @@ describe('Runner activation and draft lifecycle', () => {
                     happyHomeDir: '/runner/home', homeDir: '/runner/home',
                 } } },
             },
-            activationSecretKey: fixture.activationKey.secretKey,
             installationSecretKey: installationKey.secretKey,
         });
         await db.ephemeralRunnerActivation.update({
@@ -662,7 +662,6 @@ describe('Runner activation and draft lifecycle', () => {
                     happyHomeDir: '/runner/home', homeDir: '/runner/home',
                 } } },
             },
-            activationSecretKey: fixture.activationKey.secretKey,
             installationSecretKey: installationKey.secretKey,
         });
         await db.ephemeralRunnerActivation.update({
@@ -818,7 +817,6 @@ describe('Runner activation and draft lifecycle', () => {
                             happyHomeDir: '/runner/home', homeDir: '/runner/home',
                         } } },
                     },
-                    activationSecretKey: fixture.activationKey.secretKey,
                     installationSecretKey: installationKey.secretKey,
                 }),
             },
@@ -919,7 +917,7 @@ describe('Runner activation and draft lifecycle', () => {
         })).resolves.toEqual({ state: 'consented' });
     });
 
-    it('rejects dual-signed broker readiness facts that differ from the creator-reviewed application or model', async () => {
+    it('rejects signed broker readiness facts that differ from the creator-reviewed application or model', async () => {
         const fixture = await materializationFixture();
         const facts = {
                 v: 1,
@@ -943,7 +941,6 @@ describe('Runner activation and draft lifecycle', () => {
         const request = signRunnerBrokerReadinessRequestV1({
             facts,
             claim: fixture.claim,
-            activationSecretKey: fixture.activationKey.secretKey,
             installationSecretKey: fixture.installationKey.secretKey,
         });
 
@@ -956,7 +953,6 @@ describe('Runner activation and draft lifecycle', () => {
                 protocol: 'openai-chat',
             },
             claim: fixture.claim,
-            activationSecretKey: fixture.activationKey.secretKey,
             installationSecretKey: fixture.installationKey.secretKey,
         });
         await expect(inReadSnapshot(tx => readVerifiedRunnerBrokerReadinessInTx(tx, wrongProtocol))).resolves.toBeNull();
@@ -968,7 +964,6 @@ describe('Runner activation and draft lifecycle', () => {
                 modelId: 'substituted-model',
             },
             claim: fixture.claim,
-            activationSecretKey: fixture.activationKey.secretKey,
             installationSecretKey: fixture.installationKey.secretKey,
         });
         await expect(inReadSnapshot(tx => readVerifiedRunnerBrokerReadinessInTx(tx, wrongModel))).resolves.toBeNull();
@@ -1096,7 +1091,6 @@ describe('Runner activation and draft lifecycle', () => {
                     activationId, sessionId, machineId, creatorTokenEpoch: fixture.account.tokenEpoch,
                     launchManifestCommitment: fixture.review.launchManifestCommitment,
                 },
-                activationSecretKey: fixture.activationKey.secretKey,
                 installationSecretKey: fixture.installationKey.secretKey,
             }),
         });
@@ -1220,7 +1214,6 @@ describe('Runner activation and draft lifecycle', () => {
                     creatorTokenEpoch: fixture.account.tokenEpoch,
                     launchManifestCommitment: fixture.review.launchManifestCommitment,
                 },
-                activationSecretKey: fixture.activationKey.secretKey,
                 installationSecretKey: fixture.installationKey.secretKey,
             }),
             // HTTP delivery is the boundary: all schemas, signatures, routes,
@@ -1260,7 +1253,6 @@ describe('Runner activation and draft lifecycle', () => {
                     ...fixture.readiness.payload,
                     installation: { ...fixture.readiness.payload.installation, agentRuntimeId: 'different-runtime' },
                 },
-                activationSecretKey: fixture.activationKey.secretKey,
                 installationSecretKey: fixture.installationKey.secretKey,
             });
             await expect(storeRunnerActivationReadiness({ activationId, readiness: differentReadiness }))
@@ -1382,7 +1374,7 @@ describe('Runner activation and draft lifecycle', () => {
         const endpointFacts = signRunnerEndpointFactsV1({
             payload: { v: 1, purpose: 'happier.ephemeral-session-runner.endpoint-facts', claim: claim.payload,
                 content: { t: 'encrypted', c: encodeBase64(envelope, 'base64url') } },
-            activationSecretKey: fixture.activationKey.secretKey, installationSecretKey: installation.secretKey,
+            installationSecretKey: installation.secretKey,
         });
         expect(await storeRunnerEndpointFacts({ activationId: request.activationId, endpointFacts }, options)).toMatchObject({ status: 'stored' });
         const projected = await readEphemeralRunnerActivation({ creatorAccountId: rotated.accountId, activationId: request.activationId });
@@ -1643,7 +1635,6 @@ describe('Runner activation and draft lifecycle', () => {
                 launchManifestCommitment,
                 creatorTokenEpoch: fixture.account.tokenEpoch,
             },
-            activationSecretKey: fixture.activationKey.secretKey,
             installationSecretKey: fixture.installationKey.secretKey,
         });
 
@@ -1701,7 +1692,6 @@ describe('Runner activation and draft lifecycle', () => {
                     launchManifestCommitment: authorized.review.launchManifestCommitment,
                     creatorTokenEpoch: authorized.account.tokenEpoch,
                 },
-                activationSecretKey: authorized.activationKey.secretKey,
                 installationSecretKey: authorized.installationKey.secretKey,
             }),
         });
@@ -1737,7 +1727,6 @@ describe('Runner activation and draft lifecycle', () => {
                     launchManifestCommitment: authorized.review.launchManifestCommitment,
                     creatorTokenEpoch: authorized.account.tokenEpoch,
                 },
-                activationSecretKey: authorized.activationKey.secretKey,
                 installationSecretKey: authorized.installationKey.secretKey,
             }),
         });
@@ -2078,7 +2067,7 @@ describe('Runner activation and draft lifecycle', () => {
     it.each([
         ['consent', 'consent_required', (request: ReturnType<typeof materializationRequest>) => ({
             ...request,
-            consent: { ...request.consent, activationSignature: encodeBase64(new Uint8Array(64).fill(9), 'base64url') },
+            consent: { ...request.consent, installationSignature: encodeBase64(new Uint8Array(64).fill(9), 'base64url') },
         })],
         ['readiness', 'readiness_required', (request: ReturnType<typeof materializationRequest>) => ({
             ...request,
@@ -2113,7 +2102,6 @@ describe('Runner activation and draft lifecycle', () => {
                     },
                 },
             },
-            activationSecretKey: fixture.activationKey.secretKey,
             installationSecretKey: fixture.installationKey.secretKey,
         });
         await db.ephemeralRunnerActivation.update({
@@ -2175,6 +2163,55 @@ describe('Runner activation and draft lifecycle', () => {
         await expect(db.accessKey.count({ where: { accountId: fixture.account.id } })).resolves.toBe(0);
     });
 
+    it('accepts every statement after the claim only from the claimed installation and for its own activation', async () => {
+        const fixture = await materializationFixture();
+        const { activationId, sessionId, machineId, creatorTokenEpoch } = fixture.created.activation;
+        const row = await db.ephemeralRunnerActivation.findUniqueOrThrow({ where: { id: activationId }, select: { endpointFacts: true } });
+        const facts = RunnerEndpointFactsV1Schema.parse(row.endpointFacts);
+        const { installationSignature: _signature, ...brokerFacts } = fixture.readiness.payload.brokerReadinessRequest;
+        const submit = async (installationSecretKey: Uint8Array, statedActivationId: string) => {
+            const claim = { ...fixture.claim, payload: { ...fixture.claim.payload,
+                binding: { ...fixture.claim.payload.binding, activationId: statedActivationId } } };
+            const brokerReadinessRequest = signRunnerBrokerReadinessRequestV1({
+                facts: { ...brokerFacts, activationId: statedActivationId }, claim, installationSecretKey,
+            });
+            const identity = { v: 1 as const, activationId: statedActivationId, sessionId, machineId, creatorTokenEpoch };
+            const projectionProof = signRunnerEndpointProjectionProofV1({
+                payload: { ...identity, purpose: 'happier.ephemeral-session-runner.endpoint-projection',
+                    launchManifestCommitment: fixture.review.launchManifestCommitment },
+                installationSecretKey,
+            });
+            const broker = await inReadSnapshot(tx => readVerifiedRunnerBrokerReadinessInTx(tx, brokerReadinessRequest));
+            return {
+                facts: (await storeRunnerEndpointFacts({ activationId, endpointFacts: signRunnerEndpointFactsV1({
+                    payload: { ...facts.payload, claim: claim.payload }, installationSecretKey,
+                }) }, { homeServerIdentityId: fixture.activationRequest.homeServerIdentityId })).status,
+                consent: (await storeRunnerActivationConsent({ activationId, consent: signRunnerConsentV1({
+                    payload: { ...fixture.consent.payload, claim: claim.payload }, installationSecretKey,
+                }) })).status,
+                broker: broker === null ? 'refused' : 'verified',
+                readiness: (await storeRunnerActivationReadiness({ activationId, readiness: signRunnerReadinessV1({
+                    payload: { ...fixture.readiness.payload, claim: claim.payload, brokerReadinessRequest }, installationSecretKey,
+                }) })).status,
+                progress: (await storeRunnerActivationPhase({ activationId, update: signRunnerActivationProgressUpdateV1({
+                    payload: { ...identity, purpose: 'happier.ephemeral-session-runner.activation-progress', phase: 'checking_ai_access' },
+                    installationSecretKey,
+                }) })).status,
+                projection: (await readEphemeralRunnerEndpointProjection({ activationId, request: projectionProof })).status,
+                decline: (await declineEphemeralRunnerActivationByEndpoint({ activationId, request: projectionProof })).status,
+            };
+        };
+        const refused = { facts: 'unavailable', consent: 'invalid_proof', broker: 'refused', readiness: 'invalid_proof',
+            progress: 'invalid_proof', projection: 'conflict', decline: 'conflict' };
+        // Signed with the activation key instead of the installation key.
+        await expect(submit(fixture.activationKey.secretKey, activationId)).resolves.toEqual(refused);
+        await expect(submit(fixture.installationKey.secretKey, randomUUID())).resolves.toEqual(refused);
+        await expect(submit(fixture.installationKey.secretKey, activationId)).resolves.toEqual({
+            facts: 'stored', consent: 'stored', broker: 'verified', readiness: 'stored', progress: 'stored',
+            projection: 'pending', decline: 'declined',
+        });
+    });
+
     it('projects the one endpoint-reported phase and refuses substituted or terminal updates', async () => {
         const fixture = await materializationFixture();
         const update = (phase: RunnerActivationProgressPhaseV1) =>
@@ -2188,7 +2225,6 @@ describe('Runner activation and draft lifecycle', () => {
                     creatorTokenEpoch: fixture.created.activation.creatorTokenEpoch,
                     phase,
                 },
-                activationSecretKey: fixture.activationKey.secretKey,
                 installationSecretKey: fixture.installationKey.secretKey,
             });
 
@@ -2296,7 +2332,7 @@ describe('Runner activation and draft lifecycle', () => {
         const content = await createContent('/work/selected-project');
         const facts = signRunnerEndpointFactsV1({
             payload: { v: 1, purpose: 'happier.ephemeral-session-runner.endpoint-facts', claim: claim.payload, content },
-            activationSecretKey: activationKey.secretKey, installationSecretKey: installationKey.secretKey,
+            installationSecretKey: installationKey.secretKey,
         });
         const payload = facts.payload;
         const application = { agentTargetKey: 'agent:happier.agent.codex/codex', implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' }, endpointTemplateId: 'responses', protocol: 'openai-responses' as const };
@@ -2322,18 +2358,18 @@ describe('Runner activation and draft lifecycle', () => {
                     context: createRunnerEndpointFactsBoxContextV1(claim.payload.binding) });
                 expect(opened && JSON.parse(new TextDecoder().decode(opened))).toEqual(factsContent('/work/selected-project'));
             }
-            expect((await app.inject({ method: 'PUT', url: factsUrl, payload: { ...facts, installationSignature: facts.activationSignature } })).statusCode).toBe(404);
+            expect((await app.inject({ method: 'PUT', url: factsUrl, payload: { ...facts, installationSignature: claim.signature } })).statusCode).toBe(404);
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: { ...facts, payload: { ...payload, content: { t: 'plain', v: factsContent('/work/substituted') } } } })).statusCode).toBe(404);
             const loser = signRunnerEndpointFactsV1({ payload: { ...payload, content: await createContent('/work/loser-package') },
-                activationSecretKey: activationKey.secretKey, installationSecretKey: tweetnacl.sign.keyPair().secretKey });
+                installationSecretKey: tweetnacl.sign.keyPair().secretKey });
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: loser })).statusCode).toBe(404);
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: { ...facts, payload: { ...payload, unexpected: true } } })).statusCode).toBe(400);
             const wrongMode = signRunnerEndpointFactsV1({ payload: { ...payload, content: mode === 'plain'
                 ? { t: 'encrypted', c: encodeBase64(tweetnacl.randomBytes(1500), 'base64url') }
-                : { t: 'plain', v: factsContent('/work/plain-leak') } }, activationSecretKey: activationKey.secretKey, installationSecretKey: installationKey.secretKey });
+                : { t: 'plain', v: factsContent('/work/plain-leak') } }, installationSecretKey: installationKey.secretKey });
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: wrongMode })).statusCode).toBe(400);
             const corrected = signRunnerEndpointFactsV1({ payload: { ...payload, content: await createContent('/work/corrected-before-review') },
-                activationSecretKey: activationKey.secretKey, installationSecretKey: installationKey.secretKey });
+                installationSecretKey: installationKey.secretKey });
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: corrected })).json()).toEqual({ status: 'stored', endpointFacts: corrected });
             const lender = personal
                 ? await db.account.create({ data: { encryptionMode: 'plain', name: 'Morgan Lender' } })
@@ -2374,7 +2410,6 @@ describe('Runner activation and draft lifecycle', () => {
                 authoringCommitment: request.authoringCommitment,
                 launchManifestCommitment: encodeBase64(new Uint8Array(32).fill(43), 'base64url'),
                 endpointFactsProof: {
-                    activationSignature: corrected.activationSignature,
                     installationSignature: corrected.installationSignature,
                 },
                 agentTargetKey: 'agent:happier.agent.codex/codex',
@@ -2437,7 +2472,6 @@ describe('Runner activation and draft lifecycle', () => {
                 }, outsider.options)).toMatchObject({ status: 'claimed' });
                 const outsideFacts = signRunnerEndpointFactsV1({
                     payload: { ...facts.payload, claim: outsideClaim.payload, content: { t: 'plain', v: factsContent('/work/outside') } },
-                    activationSecretKey: outsider.activationKey.secretKey,
                     installationSecretKey: outsideInstallation.secretKey,
                 });
                 const outsideUrl = `/v1/ephemeral-runners/activations/${outsider.request.activationId}`;
@@ -2507,7 +2541,6 @@ describe('Runner activation and draft lifecycle', () => {
                 review: {
                     ...review,
                     endpointFactsProof: {
-                        activationSignature: facts.activationSignature,
                         installationSignature: facts.installationSignature,
                     },
                 },
@@ -2576,7 +2609,7 @@ describe('Runner activation and draft lifecycle', () => {
                 .toEqual({ status: 'stored', review });
             const consent = signRunnerConsentV1({ payload: { v: 1, purpose: 'happier.ephemeral-session-runner.consent', allow: true,
                 claim: claim.payload, launchManifestCommitment: review.launchManifestCommitment },
-                activationSecretKey: activationKey.secretKey, installationSecretKey: installationKey.secretKey });
+                installationSecretKey: installationKey.secretKey });
             expect((await app.inject({ method: 'PUT', url: `/v1/ephemeral-runners/activations/${request.activationId}/endpoint/consent`, payload: consent })).json())
                 .toEqual({ status: 'stored', consent });
             const readiness = signRunnerReadinessV1({ payload: { v: 1, purpose: 'happier.ephemeral-session-runner.readiness',
@@ -2605,10 +2638,9 @@ describe('Runner activation and draft lifecycle', () => {
                         },
                     },
                     claim,
-                    activationSecretKey: activationKey.secretKey,
                     installationSecretKey: installationKey.secretKey,
                 }) },
-                activationSecretKey: activationKey.secretKey, installationSecretKey: installationKey.secretKey });
+                installationSecretKey: installationKey.secretKey });
             expect((await app.inject({ method: 'PUT', url: `/v1/ephemeral-runners/activations/${request.activationId}/endpoint/readiness`, payload: readiness })).json())
                 .toEqual({ status: 'stored', readiness });
             if (personal) {
@@ -2680,7 +2712,7 @@ describe('Runner activation and draft lifecycle', () => {
                     v: 1, purpose: 'happier.ephemeral-session-runner.endpoint-projection', activationId: request.activationId,
                     sessionId: created.activation.sessionId, machineId: created.activation.machineId,
                     launchManifestCommitment: review.launchManifestCommitment, creatorTokenEpoch: account.tokenEpoch,
-                }, activationSecretKey: activationKey.secretKey, installationSecretKey: installationKey.secretKey });
+                }, installationSecretKey: installationKey.secretKey });
                 const endpointProjectionUrl = `/v1/ephemeral-runners/activations/${request.activationId}/endpoint/projection`;
                 const signInsBeforeProjection = await db.accountSignIn.count({ where: { accountId: account.id } });
                 const endpointProjection = await app.inject({ method: 'POST', url: endpointProjectionUrl, payload: projectionProof });
@@ -2695,7 +2727,7 @@ describe('Runner activation and draft lifecycle', () => {
                 expect(runtimeCredential?.signIn).toBeUndefined();
                 expect(await db.accountSignIn.count({ where: { accountId: account.id } })).toBe(signInsBeforeProjection);
                 expect((await app.inject({ method: 'POST', url: endpointProjectionUrl,
-                    payload: { ...projectionProof, installationSignature: projectionProof.activationSignature } })).json())
+                    payload: signRunnerEndpointProjectionProofV1({ payload: projectionProof.payload, installationSecretKey: activationKey.secretKey }) })).json())
                     .toEqual({ status: 'conflict', reason: 'proof_mismatch' });
                 expect((await app.inject({ method: 'POST',
                     url: `/v1/ephemeral-runners/activations/${request.activationId}/endpoint/teardown`,

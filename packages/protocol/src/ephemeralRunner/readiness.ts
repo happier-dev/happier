@@ -33,16 +33,14 @@ export type RunnerReadinessPayloadV1 = z.infer<typeof RunnerReadinessPayloadV1Sc
 
 export const RunnerReadinessV1Schema = lazyZodSchema(() => z.strictObject({
   payload: RunnerReadinessPayloadV1Schema,
-  activationSignature: RunnerSignatureSchema,
   installationSignature: RunnerSignatureSchema,
 }));
 export type RunnerReadinessV1 = z.infer<typeof RunnerReadinessV1Schema>;
 
-export function signRunnerReadinessV1(params: Readonly<{ payload: RunnerReadinessPayloadV1; activationSecretKey: Uint8Array; installationSecretKey: Uint8Array }>): RunnerReadinessV1 {
+export function signRunnerReadinessV1(params: Readonly<{ payload: RunnerReadinessPayloadV1; installationSecretKey: Uint8Array }>): RunnerReadinessV1 {
   const payload = RunnerReadinessPayloadV1Schema.parse(params.payload);
   const bytes = new TextEncoder().encode(createCanonicalJsonSigningInput(payload));
   return { payload,
-    activationSignature: encodeBase64(signEd25519Message(bytes, params.activationSecretKey), 'base64url'),
     installationSignature: encodeBase64(signEd25519Message(bytes, params.installationSecretKey), 'base64url'),
   };
 }
@@ -61,13 +59,8 @@ export function verifyRunnerReadinessV1(params: Readonly<{ readiness: unknown; c
     || broker.resourceId !== selection.resourceId
     || broker.target.machineId !== selection.brokerMachineId) return null;
   const bytes = new TextEncoder().encode(createCanonicalJsonSigningInput(readiness.data.payload));
-  for (const [encodedSignature, encodedKey] of [
-    [readiness.data.activationSignature, claim.payload.binding.activationSigningPublicKey],
-    [readiness.data.installationSignature, claim.payload.installation.publicKey],
-  ] as const) {
-    const signature = decodeCanonicalBase64UrlFixedLength(encodedSignature, 64);
-    const key = decodeCanonicalBase64UrlFixedLength(encodedKey, 32);
-    if (!signature || !key || !verifyEd25519Signature(bytes, signature, key)) return null;
-  }
+  const signature = decodeCanonicalBase64UrlFixedLength(readiness.data.installationSignature, 64);
+  const publicKey = decodeCanonicalBase64UrlFixedLength(claim.payload.installation.publicKey, 32);
+  if (!signature || !publicKey || !verifyEd25519Signature(bytes, signature, publicKey)) return null;
   return readiness.data;
 }

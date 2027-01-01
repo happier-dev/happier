@@ -28,7 +28,7 @@ const RUNNER_READINESS_HANDSHAKE = RunnerBrokerReadinessRequestV1Schema.parse({
   resourceId: 'resource-1', agentTargetKey: 'agent:happier.agent.codex/codex', protocol: 'openai-responses', modelId: 'gpt-5',
   initiator: { installationId: 'installation-1', endpointId: 'a'.repeat(64) },
   target: { machineId: 'broker-machine', endpointId: 'b'.repeat(64) },
-  activationSignature: 'A'.repeat(86), installationSignature: 'A'.repeat(86),
+  installationSignature: 'A'.repeat(86),
 });
 
 function nativeHarness(overrides: Record<string, unknown> = {}) {

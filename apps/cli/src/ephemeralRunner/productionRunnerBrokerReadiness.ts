@@ -28,7 +28,6 @@ export async function checkProductionRunnerBrokerReadiness(input: Readonly<{
   claim: RunnerClaimV1;
   manifest: RunnerLaunchManifestV1;
   launchManifestCommitment: string;
-  activationSecretKey: Uint8Array;
   installationSecretKey: Uint8Array;
   preparation: ProductionReadinessPreparation;
   projection: RunnerBrokerReadinessProjectionV1;
@@ -111,7 +110,6 @@ export async function checkProductionRunnerBrokerReadiness(input: Readonly<{
           },
         },
         claim: input.claim,
-        activationSecretKey: input.activationSecretKey,
         installationSecretKey: input.installationSecretKey,
       });
       return brokerReadinessRequest;
@@ -148,7 +146,6 @@ export async function checkProductionRunnerBrokerReadiness(input: Readonly<{
         credentialSelectionBinding: selection,
         brokerReadinessRequest,
       },
-      activationSecretKey: input.activationSecretKey,
       installationSecretKey: input.installationSecretKey,
     }),
   };

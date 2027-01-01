@@ -115,7 +115,6 @@ describe('runner activation client', () => {
             authoringCommitment: encodeBase64(new Uint8Array(32).fill(7), 'base64url'),
             launchManifestCommitment: 'A'.repeat(43),
             endpointFactsProof: {
-                activationSignature: encodeBase64(new Uint8Array(64).fill(8), 'base64url'),
                 installationSignature: encodeBase64(new Uint8Array(64).fill(9), 'base64url'),
             },
             agentTargetKey: 'agent:happier.agent.codex/codex',
