@@ -10,16 +10,27 @@ export type ImagePreviewCacheValue =
         status: 'loaded';
         uri: string;
         svgXml?: string | null;
+        sizeBytes?: number;
         cacheSizeBytes?: number | null;
         cleanup?: (() => void | Promise<void>) | null;
     }>
     // `failedOnConnection` is the connection a read failed on: a newer one may read it again.
-    // It is absent when reading again cannot help.
-    | Readonly<{ status: 'error'; error: string; failedOnConnection?: number | null }>;
+    // A size rejection instead records the budget that rejected it.
+    | Readonly<{ status: 'error'; error: string; failedOnConnection?: number | null; rejectedAtMaxBytes?: number }>;
 
 type ImagePreviewReadResult =
     | Extract<ImagePreviewCacheValue, { status: 'loaded' }>
-    | Readonly<{ status: 'error'; error: string; retryOnReconnect: boolean }>;
+    | Readonly<{ status: 'error'; error: string; reason: 'connection' | 'size_limit' }>;
+
+type PreviewReadLimits = Readonly<{ connectedAt: number | null; maxBytes: number | null }>;
+
+function allowsLargerPreview(current: number | null, previous: number | null): boolean {
+    return previous !== null && (current === null || current > previous);
+}
+
+function isNewerConnection(current: number | null, previous: number | null): boolean {
+    return current !== null && (previous === null || current > previous);
+}
 
 export type ImagePreviewCacheEntry = Readonly<{
     value: ImagePreviewCacheValue;
@@ -39,7 +50,7 @@ export type ImagePreviewCacheOptions = Readonly<{
 export class ImagePreviewCache {
     private readonly entries = new Map<string, ImagePreviewCacheEntry>();
     private readonly readers = new Map<string, Set<() => void>>();
-    private readonly pending = new Map<string, { controller: AbortController; connectedAt: number | null }>();
+    private readonly pending = new Map<string, { controller: AbortController; limits: PreviewReadLimits }>();
     private totalBytes = 0;
     private maxEntries: number;
     private maxTotalBytes: number;
@@ -72,39 +83,50 @@ export class ImagePreviewCache {
 
     load(
         key: ImagePreviewCacheKey,
-        connectedAt: number | null,
-        read: (signal: AbortSignal) => Promise<ImagePreviewReadResult>,
+        limits: PreviewReadLimits,
+        read: (signal: AbortSignal, maxBytes: number | null) => Promise<ImagePreviewReadResult>,
     ): void {
-        const cached = this.get(key);
-        if (cached && (cached.status === 'loaded' || cached.failedOnConnection === undefined
-            || cached.failedOnConnection === connectedAt)) return;
-
         const storageKey = this.toStorageKey(key);
         const pending = this.pending.get(storageKey);
         if (pending) {
-            if (connectedAt !== null && (pending.connectedAt === null || connectedAt > pending.connectedAt)) {
-                pending.connectedAt = connectedAt;
-            }
+            pending.limits = {
+                connectedAt: isNewerConnection(limits.connectedAt, pending.limits.connectedAt)
+                    ? limits.connectedAt
+                    : pending.limits.connectedAt,
+                maxBytes: limits.maxBytes,
+            };
             return;
         }
+        const cached = this.get(key);
+        if (cached?.status === 'loaded') return;
+        if (cached?.status === 'error') {
+            const retryAfterBudgetIncrease = cached.rejectedAtMaxBytes !== undefined
+                && allowsLargerPreview(limits.maxBytes, cached.rejectedAtMaxBytes);
+            const retryAfterReconnect = cached.failedOnConnection !== undefined
+                && isNewerConnection(limits.connectedAt, cached.failedOnConnection);
+            if (!retryAfterBudgetIncrease && !retryAfterReconnect) return;
+        }
         const controller = new AbortController();
-        const fill = { controller, connectedAt };
+        const fill = { controller, limits };
         this.pending.set(storageKey, fill);
         void (async () => {
             try {
                 while (!controller.signal.aborted) {
-                    const startedOnConnection = fill.connectedAt;
-                    const value = await read(controller.signal);
+                    const started = fill.limits;
+                    const value = await read(controller.signal, started.maxBytes);
                     if (controller.signal.aborted) {
                         this.cleanupValue(value);
                         return;
                     }
-                    if (value.status === 'error' && value.retryOnReconnect) {
-                        // A read can report the outage after the next connection is already live.
-                        if (fill.connectedAt !== startedOnConnection) continue;
-                        this.set(key, { status: 'error', error: value.error, failedOnConnection: startedOnConnection });
-                    } else {
+                    if (value.status === 'loaded') {
                         this.set(key, value);
+                    } else if (value.reason === 'size_limit' && started.maxBytes !== null) {
+                        if (allowsLargerPreview(fill.limits.maxBytes, started.maxBytes)) continue;
+                        this.set(key, { status: 'error', error: value.error, rejectedAtMaxBytes: started.maxBytes });
+                    } else {
+                        // A read can report the outage after the next connection is already live.
+                        if (isNewerConnection(fill.limits.connectedAt, started.connectedAt)) continue;
+                        this.set(key, { status: 'error', error: value.error, failedOnConnection: started.connectedAt });
                     }
                     return;
                 }

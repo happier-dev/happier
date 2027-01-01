@@ -10,6 +10,7 @@ import {
     areServerProfileIdentifiersEquivalent,
     listServerProfiles,
     resolveServerProfileScopeId,
+    resolveServerProfileScopeIdForIdentifier,
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import {
@@ -80,6 +81,29 @@ function readRefreshIntervalMs(): number {
 }
 
 const managedServers = new Map<string, ManagedConcurrentServer>();
+const socketListeners = new Map<string, Set<() => void>>();
+
+/** Undefined means this Home has no supervised concurrent socket. */
+export function peekConcurrentHomeSocketConnectedAt(serverId: string): number | null | undefined {
+    const entry = managedServers.get(resolveServerProfileScopeIdForIdentifier(serverId));
+    if (!entry) return undefined;
+    return entry.socketSupervisor?.getState().lastConnectedAt ?? null;
+}
+
+export function subscribeConcurrentHomeSocket(serverId: string, listener: () => void): () => void {
+    const id = resolveServerProfileScopeIdForIdentifier(serverId);
+    const listeners = socketListeners.get(id) ?? new Set();
+    listeners.add(listener);
+    socketListeners.set(id, listeners);
+    return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) socketListeners.delete(id);
+    };
+}
+
+function notifySocketListeners(serverId: string): void {
+    for (const listener of socketListeners.get(serverId) ?? []) listener();
+}
 
 function areAuthCredentialsEquivalent(a: AuthCredentials, b: AuthCredentials): boolean {
     return resolveAuthCredentialsScopeKey(a) === resolveAuthCredentialsScopeKey(b);
@@ -361,6 +385,7 @@ function stopManagedServer(serverId: string): void {
     void entry.socketSupervisor?.stop();
     entry.socketSupervisor = null;
     managedServers.delete(serverId);
+    notifySocketListeners(serverId);
 }
 
 function createManagedServer(target: ConcurrentTarget, credentials: AuthCredentials): ManagedConcurrentServer {
@@ -395,6 +420,7 @@ function createManagedServer(target: ConcurrentTarget, credentials: AuthCredenti
 
     // A subscription can synchronously deliver an already-online verdict.
     managedServers.set(target.id, entry);
+    notifySocketListeners(target.id);
     entry.reachabilityUnsubscribe = subscribeServerReachabilityState(normalizedServerUrl, (state) => {
         if (!isManagedServerActive(entry)) return;
         entry.reachabilityState = state;
@@ -403,6 +429,7 @@ function createManagedServer(target: ConcurrentTarget, credentials: AuthCredenti
             const supervisor = entry.socketSupervisor;
             entry.socketSupervisor = null;
             void supervisor?.stop();
+            if (supervisor) notifySocketListeners(entry.id);
             if (state.phase === 'auth_failed') {
                 updateConcurrentSessionListCache(entry.id, null);
                 updateConcurrentMachineListCache({ serverId: entry.id, machines: null, status: 'signedOut' });
@@ -415,7 +442,11 @@ function createManagedServer(target: ConcurrentTarget, credentials: AuthCredenti
                 createTransport: () => createConcurrentServerSocketTransport({
                     serverUrl: normalizedServerUrl, token: credentials.token,
                 }).transport,
-                onConnected: () => queueRefresh(entry),
+                onConnected: () => {
+                    if (!isManagedServerActive(entry)) return;
+                    notifySocketListeners(entry.id);
+                    queueRefresh(entry);
+                },
             });
         }
 

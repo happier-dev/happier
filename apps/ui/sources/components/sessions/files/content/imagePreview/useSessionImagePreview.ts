@@ -12,6 +12,7 @@ import {
     peekServerReachabilityState,
     subscribeServerReachabilityState,
 } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { peekConcurrentHomeSocketConnectedAt, subscribeConcurrentHomeSocket } from '@/sync/runtime/orchestration/concurrentSessionCache';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
 import { t } from '@/text';
 
@@ -45,13 +46,22 @@ function useSessionPreviewConnection(serverId: string | null, enabled: boolean):
         ? getServerProfileById(serverId)?.serverUrl
         : null;
 
-    // A non-active Home acquires its RPC socket on demand after its endpoint becomes reachable.
-    const subscribe = React.useCallback((listener: () => void) => scopedServerUrl
-        ? subscribeServerReachabilityState(scopedServerUrl, listener)
-        : () => {}, [scopedServerUrl]);
-    const getSnapshot = React.useCallback(() => scopedServerUrl
-        ? peekServerReachabilityState(scopedServerUrl)?.lastConnectedAt ?? null
-        : null, [scopedServerUrl]);
+    const subscribe = React.useCallback((listener: () => void) => {
+        if (!serverId || !scopedServerUrl) return () => {};
+        const stopSocket = subscribeConcurrentHomeSocket(serverId, listener);
+        const stopReachability = subscribeServerReachabilityState(scopedServerUrl, () => {
+            if (peekConcurrentHomeSocketConnectedAt(serverId) === undefined) listener();
+        });
+        return () => { stopSocket(); stopReachability(); };
+    }, [scopedServerUrl, serverId]);
+    const getSnapshot = React.useCallback(() => {
+        if (!serverId || !scopedServerUrl) return null;
+        const connectedAt = peekConcurrentHomeSocketConnectedAt(serverId);
+        // Homes outside the concurrent selection acquire their RPC socket on demand.
+        return connectedAt === undefined
+            ? peekServerReachabilityState(scopedServerUrl)?.lastConnectedAt ?? null
+            : connectedAt;
+    }, [scopedServerUrl, serverId]);
     const scopedConnectedAt = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     return usesActiveSocket ? activeConnectedAt : scopedConnectedAt;
 }
@@ -78,7 +88,6 @@ export function useSessionImagePreview(input: Readonly<{
     const tooLarge = maxPreviewBytes !== null && typeof sizeBytes === 'number'
         && Number.isFinite(sizeBytes) && sizeBytes > maxPreviewBytes;
     const admitted = !!(enabled && mime && sessionId && filePath && !tooLarge);
-    const connectedAt = useSessionPreviewConnection(serverId, admitted);
 
     React.useEffect(() => {
         imagePreviewCache.setLimits({ maxEntries, maxTotalBytes });
@@ -87,44 +96,49 @@ export function useSessionImagePreview(input: Readonly<{
     const key = React.useMemo<ImagePreviewCacheKey | null>(() => admitted ? {
         sessionId,
         filePath,
-        signature: JSON.stringify([serverId, accountId, mime, maxPreviewBytes, revision, revision ? null : acquisition]),
+        signature: JSON.stringify([serverId, accountId, mime, revision, revision ? null : acquisition]),
         transient: revision === null,
-    } : null, [accountId, acquisition, admitted, filePath, maxPreviewBytes, mime, revision, serverId, sessionId]);
+    } : null, [accountId, acquisition, admitted, filePath, mime, revision, serverId, sessionId]);
     const subscribe = React.useCallback((listener: () => void) => key
         ? imagePreviewCache.subscribe(key, listener)
         : () => {}, [key]);
     const getSnapshot = React.useCallback(() => key ? imagePreviewCache.peek(key) : null, [key]);
     const value = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+    const needsConnection = value === null || (value.status === 'error' && value.failedOnConnection !== undefined);
+    const connectedAt = useSessionPreviewConnection(serverId, admitted && needsConnection);
 
     React.useEffect(() => {
         if (!key || !mime) return;
-        imagePreviewCache.load(key, connectedAt, async (signal) => {
+        imagePreviewCache.load(key, { connectedAt, maxBytes: maxPreviewBytes }, async (signal, maxBytes) => {
             try {
                 const result = await createSessionFilePreviewSource({
                     sessionId,
                     filePath,
                     mimeType: mime,
-                    maxBytes: maxPreviewBytes,
+                    maxBytes,
                     signal,
                 });
                 if (result.ok) return { status: 'loaded', ...result.source };
                 return {
                     status: 'error',
                     error: result.error.trim() || t('files.fileReadFailed'),
-                    retryOnReconnect: result.reason !== 'size_limit',
+                    reason: result.reason ?? 'connection',
                 };
             } catch (error) {
                 return {
                     status: 'error',
                     error: error instanceof Error ? error.message : t('files.fileReadFailed'),
-                    retryOnReconnect: true,
+                    reason: 'connection',
                 };
             }
         });
     }, [connectedAt, filePath, key, maxPreviewBytes, mime, sessionId]);
 
     if (!enabled || !mime) return DISABLED;
-    if (tooLarge) return { status: 'error', uri: null, error: t('files.imagePreviewTooLarge') };
+    if (tooLarge || (value?.status === 'loaded' && maxPreviewBytes !== null
+        && value.sizeBytes !== undefined && value.sizeBytes > maxPreviewBytes)) {
+        return { status: 'error', uri: null, error: t('files.imagePreviewTooLarge') };
+    }
     if (value?.status === 'loaded') return { status: 'loaded', uri: value.uri, svgXml: value.svgXml ?? null, error: null };
     if (value?.status === 'error') return { status: 'error', uri: null, error: value.error };
     return LOADING;

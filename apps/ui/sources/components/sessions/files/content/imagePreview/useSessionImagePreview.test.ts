@@ -291,6 +291,28 @@ describe('useSessionImagePreview', () => {
         await vi.waitFor(() => expect(hook.getCurrent().status).toBe('loaded'));
     });
 
+    it('keeps a loaded image across budget changes when its actual size still fits', async () => {
+        createObjectURL.mockReturnValueOnce('blob:loaded-before-budget-change');
+        downloadDaemonSessionFileToDestination.mockImplementationOnce(completeDownload);
+        const hook = await renderPhotoPreview('budget-change.jpg', null);
+        await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'loaded', uri: 'blob:loaded-before-budget-change' }));
+
+        downloadDaemonSessionFileToDestination.mockResolvedValue(CUT_OFF);
+        settings.maxPreviewBytes *= 2;
+        await hook.rerender();
+        expect(hook.getCurrent()).toMatchObject({ status: 'loaded', uri: 'blob:loaded-before-budget-change' });
+        expect(revokeObjectURL).not.toHaveBeenCalledWith('blob:loaded-before-budget-change');
+
+        settings.maxPreviewBytes = 2;
+        await hook.rerender();
+        expect(hook.getCurrent()).toMatchObject({ status: 'error', error: 'files.imagePreviewTooLarge' });
+
+        settings.maxPreviewBytes = 3;
+        await hook.rerender();
+        expect(hook.getCurrent()).toMatchObject({ status: 'loaded', uri: 'blob:loaded-before-budget-change' });
+        expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledOnce();
+    });
+
     it('shows progress for another picture opened at the moment the failed one is read again', async () => {
         Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
         vi.stubGlobal('URL', { createObjectURL, revokeObjectURL });

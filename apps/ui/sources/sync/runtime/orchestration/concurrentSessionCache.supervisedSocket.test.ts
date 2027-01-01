@@ -223,7 +223,7 @@ describe('concurrent session cache supervised sockets', () => {
         stopConcurrentSessionCacheSync();
     });
 
-    it('opens non-active server sockets with server-scoped credentials', async () => {
+    it('reports the scoped socket recovery while its Home remains reachable', async () => {
         runtimeFetchSpy.mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200, headers: new Headers() }));
         const fakeSocket = createSocketStub();
         ioSpy.mockReturnValue(fakeSocket);
@@ -248,6 +248,7 @@ describe('concurrent session cache supervised sockets', () => {
         await configureConcurrentSelection();
 
         const { stopConcurrentSessionCacheSync } = await startConcurrentCacheAndWaitForReconcile();
+        const { subscribeConcurrentHomeSocket, peekConcurrentHomeSocketConnectedAt } = await import('./concurrentSessionCache');
 
 	        expect(ioSpy).toHaveBeenCalledTimes(1);
 	        expect(ioSpy).toHaveBeenCalledWith(
@@ -264,7 +265,23 @@ describe('concurrent session cache supervised sockets', () => {
         );
         expect(fakeSocket.connect).toHaveBeenCalledTimes(1);
 
-        stopConcurrentSessionCacheSync();
+        const listener = vi.fn();
+        const otherHome = vi.fn();
+        const stop = subscribeConcurrentHomeSocket('server-b', listener);
+        const stopOther = subscribeConcurrentHomeSocket('server-a', otherHome);
+        try {
+            const first = peekConcurrentHomeSocketConnectedAt('server-b');
+            expect(first).toEqual(expect.any(Number));
+            fakeSocket.disconnect();
+            expect(peekConcurrentHomeSocketConnectedAt('server-b')).toBe(first);
+            await vi.waitFor(() => expect(peekConcurrentHomeSocketConnectedAt('server-b')).toBeGreaterThan(first!));
+            expect(listener).toHaveBeenCalledOnce();
+            expect(otherHome).not.toHaveBeenCalled();
+        } finally {
+            stop();
+            stopOther();
+            stopConcurrentSessionCacheSync();
+        }
     });
 
     it('does not subscribe to socket.onAny or socket update events', async () => {
