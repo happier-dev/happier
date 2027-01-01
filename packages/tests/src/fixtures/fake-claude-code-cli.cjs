@@ -67,7 +67,22 @@ const invocationId =
   process.env.HAPPIER_E2E_FAKE_CLAUDE_INVOCATION_ID ||
   process.env.HAPPY_E2E_FAKE_CLAUDE_INVOCATION_ID ||
   `fake-claude-${randomUUID()}`;
-const resumeSessionId = findArgValue(argv, '--resume');
+const scenario = process.env.HAPPIER_E2E_FAKE_CLAUDE_SCENARIO || process.env.HAPPY_E2E_FAKE_CLAUDE_SCENARIO || '';
+let resumeSessionId = findArgValue(argv, '--resume');
+if (scenario === 'terminal-resume' && argv.includes('--continue')) {
+  const projectDir = resolveClaudeProjectDirForCwd(process.cwd());
+  const transcripts = fs.existsSync(projectDir)
+    ? fs.readdirSync(projectDir, { withFileTypes: true })
+      .filter(entry => entry.isFile() && entry.name.endsWith('.jsonl'))
+      .map(entry => ({ name: entry.name, modifiedAt: fs.statSync(path.join(projectDir, entry.name)).mtimeMs }))
+    : [];
+  transcripts.sort((left, right) => right.modifiedAt - left.modifiedAt);
+  if (!transcripts[0]) {
+    process.stderr.write('No conversation found to continue\n');
+    process.exit(1);
+  }
+  resumeSessionId = path.basename(transcripts[0].name, '.jsonl');
+}
 const sessionId =
   process.env.HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID ||
   process.env.HAPPY_E2E_FAKE_CLAUDE_SESSION_ID ||
@@ -97,7 +112,6 @@ function captureEnvironmentAttestation() {
   }));
 }
 
-const scenario = process.env.HAPPIER_E2E_FAKE_CLAUDE_SCENARIO || process.env.HAPPY_E2E_FAKE_CLAUDE_SCENARIO || '';
 const echoesAndDrivesSessionMcp = scenario === 'echo-user-text-with-session-mcp';
 const drivesSessionMcp = scenario === 'session-mcp-tool' || echoesAndDrivesSessionMcp;
 const hostedAskTool = scenario === 'permission-prompt-mcp' ? process.env.HAPPIER_E2E_FAKE_CLAUDE_ASK_TOOL : undefined;

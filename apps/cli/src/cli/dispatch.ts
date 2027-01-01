@@ -270,12 +270,13 @@ async function reportUnavailableCommand(
   args: readonly string[],
   error: Readonly<{ code: string; command: string | null; suggestedCommand?: string }>,
   message: string,
+  terminalDetails?: readonly string[],
 ): Promise<void> {
   if (wantsJson(args)) {
     await printJsonEnvelope({ ok: false, kind: 'cli_dispatch', error: { ...error, message } }, { exitCode: 1 });
     return;
   }
-  console.error(errorFrame(message));
+  console.error(errorFrame(message, terminalDetails));
   process.exitCode = 1;
 }
 
@@ -700,10 +701,22 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
       && !subcommand.startsWith('-') && /^\S+$/u.test(subcommand.trim());
     // An installed Agent can be withheld, for example while the Home can't be reached. That isn't an unknown command.
     const withheldAgent = subcommand ? standaloneAgentCatalog?.unavailableAgentPluginsByBackendId?.[subcommand] : undefined;
-    if (withheldAgent && !isHelpOrVersionRequest) {
-      const { describeUnavailableAgentPlugin } = await import('@/plugins/projection/registry/builtIn/enablement');
-      await reportUnavailableCommand(globalOptionArgs, { code: withheldAgent.code, command: subcommand! },
-        describeUnavailableAgentPlugin(withheldAgent, 'This Agent plugin is disabled. Re-enable it in Plugins before starting a Session.'));
+    if (subcommand && withheldAgent && !isHelpOrVersionRequest) {
+      const { describeUnavailableAgentPlugin, isPluginCensusHomeUnreachable } = await import('@/plugins/projection/registry/builtIn/enablement');
+      const startedBy = readStartedByArg(globalOptionArgs);
+      const agent = interactiveTerminal && !sessionStart && (!startedBy.present || startedBy.value === 'terminal')
+        && isPlainTerminalCommand(args) && isPluginCensusHomeUnreachable(withheldAgent)
+        ? (await import('@happier-dev/agents/manifest')).getAgentCore(subcommand)
+        : null;
+      const recovery = agent?.resume.terminalRecovery;
+      const terminalDetails = agent && recovery ? [
+        `To work now, run: ${agent.detectKey}`,
+        `When your Home is back, continue it in Happier from the same folder: ${readCliToolName()} ${agent.cliSubcommand} ${recovery.arguments}`,
+      ] : undefined;
+      await reportUnavailableCommand(globalOptionArgs, { code: withheldAgent.code, command: subcommand },
+        recovery ? `Couldn't reach your Home, so Happier can't start ${recovery.agentName} yet.`
+          : describeUnavailableAgentPlugin(withheldAgent, 'This Agent plugin is disabled. Re-enable it in Plugins before starting a Session.'),
+        terminalDetails);
       return;
     }
     const releasedAgent = await resolveReleasedRegistryAgentCommand(subcommand, signal);

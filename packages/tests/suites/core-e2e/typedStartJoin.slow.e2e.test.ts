@@ -272,6 +272,7 @@ async function startTerminal(params: {
   terminal.stdin.write(typed + '\r');
   return {
     diagnostics,
+    output: () => stripVTControlCharacters(display).replaceAll('\r\n', '\n'),
     shows,
     isRunning() { return terminal.exitCode === null && terminal.signalCode === null; },
     send(line: string) { terminal.stdin.write(line); },
@@ -1034,34 +1035,75 @@ describe.runIf(process.platform === 'linux')('a typed Agent joins its Home from 
     expect((await sessions(person)).map(session => session.id)).toEqual([sessionId]);
   });
 
-  it('publishes a typed native resume once after slow Home creation', async () => {
-    const { testDir, person, agent, machine } = await enroll('late-native-resume');
+  it.each([
+    { name: 'publishes a typed native resume once after slow Home creation', outage: false },
+    { name: 'names a tested native recovery after restarting the service while Home is away', outage: true },
+  ])('$name', async ({ outage }) => {
+    const { testDir, person, agent, machine } = await enroll(outage ? 'away-native-resume' : 'late-native-resume');
     const nativeId = randomUUID();
     const oldTurns = ['first native turn ' + randomUUID(), 'second native turn ' + randomUUID()];
-    // Create the conversation through the vendor process before it has a Happier Session.
-    const native = spawn(process.execPath, [agent.executablePath], {
-      cwd: machine.workspaceDir,
-      env: { ...process.env, CLAUDE_CONFIG_DIR: agent.configDir, HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID: nativeId },
-      stdio: ['pipe', 'pipe', 'inherit'],
-    });
-    onTestFinished(() => { if (native.exitCode === null && native.signalCode === null) native.kill(); });
-    let nativeOutput = '';
-    native.stdout.setEncoding('utf8').on('data', chunk => { nativeOutput += chunk; });
-    const nativeClosed = once(native, 'close');
-    native.stdin.end([...oldTurns, '/exit', ''].join('\n'));
-    expect(await nativeClosed).toEqual([0, null]);
-    for (const text of oldTurns) {
-      expect(nativeOutput).toContain(fakeClaudeEchoResponseText(text));
-      expect(await nativeInputs(agent, text)).toHaveLength(1);
+    async function runNativeClaude() {
+      const command = join(testDir, 'claude');
+      await writeFile(command, '#!/bin/sh\nexec ' + [process.execPath, agent.executablePath].map(quote).join(' ') + ' "$@"\n', { mode: 0o755 });
+      const native = spawn('claude', [], {
+        cwd: machine.workspaceDir,
+        env: {
+          ...machine.cliEnv, PATH: testDir + delimiter + process.env.PATH,
+          CLAUDE_CONFIG_DIR: agent.configDir, HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID: nativeId,
+        },
+        stdio: ['pipe', 'pipe', 'inherit'],
+      });
+      onTestFinished(() => { if (native.exitCode === null && native.signalCode === null) native.kill(); });
+      let nativeOutput = '';
+      native.stdout.setEncoding('utf8').on('data', chunk => { nativeOutput += chunk; });
+      const nativeClosed = once(native, 'close');
+      native.stdin.end([...oldTurns, '/exit', ''].join('\n'));
+      expect(await nativeClosed).toEqual([0, null]);
+      for (const text of oldTurns) {
+        expect(nativeOutput).toContain(fakeClaudeEchoResponseText(text));
+        expect(await nativeInputs(agent, text)).toHaveLength(1);
+      }
+    }
+
+    if (outage) {
+      await fixture.restartHome(async () => {
+        const originalDaemon = machine.daemon;
+        const daemon = await replaceTestDaemonWithoutStoppingSessions({
+          testDir, happyHomeDir: machine.homeDir, env: machine.cliEnv, originalDaemon,
+          shutdown: 'graceful', acceptStartupLocalControl: true,
+        });
+        onTestFinished(() => daemon.stop());
+        expect(daemon.state.pid).not.toBe(originalDaemon.state.pid);
+
+        const refused = await startTerminal({ machine, testDir, agent });
+        onTestFinished(() => refused.stop());
+        expect(await refused.exit()).toEqual([1, null]);
+        const output = refused.output();
+        process.stdout.write(output);
+        expect(output).toContain("Couldn't reach your Home, so Happier can't start Claude yet.");
+        expect(output).toContain('To work now, run: claude');
+        expect(output).toContain('When your Home is back, continue it in Happier from the same folder: happier claude --continue');
+        await runNativeClaude();
+      });
+    } else {
+      await runNativeClaude();
     }
     expect(await sessions(person)).toEqual([]);
 
-    const birth = holdBirth();
-    const { hold, pty } = await startCold(machine, testDir, { agent, argv: ['claude', '--resume', nativeId] });
-    hold.release();
-    await waitFor(() => birth.arrivals > 0, { context: 'the resume Session create is held before reaching Home', timeoutMs: gateMs });
-    expect(await sessions(person)).toEqual([]);
-    birth.release();
+    const argv = outage ? ['claude', '--continue'] : ['claude', '--resume', nativeId];
+    let pty: Awaited<ReturnType<typeof startTerminal>>;
+    if (outage) {
+      pty = await startTerminal({ machine, testDir, agent, argv });
+      onTestFinished(() => pty.stop());
+    } else {
+      const birth = holdBirth();
+      const cold = await startCold(machine, testDir, { agent, argv });
+      pty = cold.pty;
+      cold.hold.release();
+      await waitFor(() => birth.arrivals > 0, { context: 'the resume Session create is held before reaching Home', timeoutMs: gateMs });
+      expect(await sessions(person)).toEqual([]);
+      birth.release();
+    }
     await pty.composer('resumed Claude opens after Home creation');
     const text = 'first sentence after native resume ' + randomUUID();
     pty.send(text + '\r');

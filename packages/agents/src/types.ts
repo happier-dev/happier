@@ -131,6 +131,9 @@ export type AgentResumeConfig = Readonly<{
      */
     vendorResumeContinuityProofField?: string | null;
     experimentalResumePolicy?: ExperimentalVendorResumePolicy;
+
+    /** Terminal recovery exercised from a native conversation through the typed Happier command. */
+    terminalRecovery?: Readonly<{ agentName: string; arguments: string }>;
 }>;
 
 export type AgentHandoffConfig = Readonly<{

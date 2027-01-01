@@ -6,11 +6,23 @@ import { getOrganizationPolicyPluginRule, type OrganizationPolicyLoadResult } fr
 import { isDeepStrictEqual } from 'node:util';
 
 import { configuration } from '@/configuration';
+import { isNetworkConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { describeHomeCertificateActionFailure } from '@/server/homeClientCertificateFiles';
 
 const ACCOUNT_PLUGIN_CENSUS_UNAVAILABLE_MESSAGE = "Couldn't check your plugins with your Home. Make sure it is running and reachable, then try again.";
 const UNREADABLE_ACCOUNT_PLUGIN_INTENT_MESSAGE = "Your Home answered, but this computer couldn't read what it says about this plugin. Update Happier on this computer, then try again.";
 export const ORGANIZATION_BLOCKED_PLUGIN_MESSAGE = 'Your organization blocks this plugin on this computer.';
+
+/** Whether this admission failed at the Home transport, where native recovery can help. */
+export function isPluginCensusHomeUnreachable(
+    plugin: Pick<UnavailableAgentPlugin, 'code' | 'unavailableCause'>,
+): boolean {
+    const cause = plugin.unavailableCause;
+    if (plugin.code !== 'plugin_account_census_failed' || !cause) return false;
+    return cause.httpStatus === null
+        ? isNetworkConnectionErrorCode(cause.errorCode)
+        : cause.httpStatus === 408 || cause.httpStatus >= 500;
+}
 
 /** What a person reads when an Agent's plugin is not in use; each entry point words only the switched-off case. */
 export function describeUnavailableAgentPlugin(

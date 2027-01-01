@@ -71,9 +71,14 @@ export async function readCurrentBundledPluginEnablement(params?: Readonly<{
     }
   } catch (error) {
     params?.signal?.throwIfAborted();
-    const [{ projectActionFailureCauseV1, readActionErrorCodeV1 }, { ExternalActionHttpErrorSchema, ExternalActionRequestIdV1Schema }] = await Promise.all([
+    const [
+      { projectActionFailureCauseV1, readActionErrorCodeV1 },
+      { ExternalActionHttpErrorSchema, ExternalActionRequestIdV1Schema },
+      { isNetworkConnectionErrorCode, readNormalizedConnectionErrorCode },
+    ] = await Promise.all([
       import('@happier-dev/protocol/actions/actionExecutionResult'),
       import('@happier-dev/protocol/actions/externalActionHttpError'),
+      import('@/api/client/classifyServerEndpointError'),
     ]);
     // No exception prose, request configuration or payload leaves this boundary.
     // Keep the read failure distinct from an authoritative Account refusal.
@@ -87,9 +92,11 @@ export async function readCurrentBundledPluginEnablement(params?: Readonly<{
     );
     const failureCause = projectActionFailureCauseV1(error, 'plugins.account_census');
     const typedHttpError = ExternalActionHttpErrorSchema.safeParse(data);
+    const transportCode = readNormalizedConnectionErrorCode(error);
     const errorCode = readActionErrorCodeV1(data)
       ?? (typedHttpError.success ? typedHttpError.data.error : null)
-      ?? failureCause.errorCode;
+      ?? failureCause.errorCode
+      ?? (failureCause.httpStatus === null && isNetworkConnectionErrorCode(transportCode) ? transportCode : null);
     accountFailure = Object.freeze({ failureCause: Object.freeze({ ...failureCause, errorCode }),
       ...(requestId.success ? { requestId: requestId.data } : {}),
     });
