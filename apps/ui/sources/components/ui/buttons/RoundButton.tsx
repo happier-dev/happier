@@ -4,6 +4,7 @@ import { useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/p
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import type { SurfaceAddress } from '@happier-dev/plugin-sdk/ui/theme-surfaces';
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_PAGE_METRICS, HAPPIER_TYPE_SCALE, HappierPressable, happierHoverPaintTransitionStyle, happierRaisedEdgeStyle, type HappierPressableProps, type HappierTypeRole } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_BUTTON_METRICS } from '@happier-dev/plugin-ui/presentation/controlMetrics';
 import { HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import * as React from 'react';
 import { Platform, StyleProp, TextStyle, View, type ViewStyle } from 'react-native';
@@ -122,6 +123,8 @@ function resolveRoundButtonTextRole(role: HappierTypeRole, compactInline: boolea
  * text button in the danger ink: a leave or remove action beside the view's primary one (Turn off · Done).
  * `ghost` is the quiet way back beside a primary (a flow sheet footer's Back or Cancel): the button's box and padding
  * with no fill or edge, its words in the secondary ink (deploy-flow-final `.btn.ghost`).
+ * `plain` is the plugin Button's `plain`, for a host button standing among them: its exact box, no fill or edge, the
+ * primary ink and no hover of its own.
  */
 
 const LABEL_INK_ROOM = (theme: Readonly<{ space: Readonly<{ s2: number }> }>) => theme.space.s2;
@@ -202,6 +205,17 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingHorizontal: 0,
         paddingEnd: 0,
         marginEnd: -LABEL_INK_ROOM(theme),
+    },
+    // The plugin Button's own inset (`resolveHappierButtonChrome`), less the pill's one-pixel border.
+    contentContainerPlain: {
+        paddingHorizontal: theme.space.s16 + HAPPIER_BUTTON_METRICS.edgeWidthPx - 1,
+        paddingEnd: theme.space.s16 + HAPPIER_BUTTON_METRICS.edgeWidthPx - 1 - LABEL_INK_ROOM(theme),
+        paddingVertical: HAPPIER_BUTTON_METRICS.paddingVerticalPx,
+    },
+    contentContainerPlainSmall: {
+        paddingHorizontal: theme.space.s12 + HAPPIER_BUTTON_METRICS.edgeWidthPx - 1,
+        paddingEnd: theme.space.s12 + HAPPIER_BUTTON_METRICS.edgeWidthPx - 1 - LABEL_INK_ROOM(theme),
+        paddingVertical: 0,
     },
     // Applied only when a mark is present, so a title-only button keeps the exact
     // single-child layout it has always had.
@@ -532,7 +546,7 @@ export const RoundButton = React.memo((props: {
                             resolveThemeSurfaceFinish(theme, 'primaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled }),
                             clipToPaddingBox,
                         ) : null,
-                        Platform.OS === 'web' && !pillGradient ? happierSurfaceGradientWebStyle(resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' || props.display === 'quietDestructive' || props.display === 'ghost' }), clipToPaddingBox) : null,
+                        Platform.OS === 'web' && !pillGradient ? happierSurfaceGradientWebStyle(resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' || props.display === 'quietDestructive' || props.display === 'ghost' || props.display === 'plain' }), clipToPaddingBox) : null,
                         ownFillOnPicture && Platform.OS === 'web' ? glassThemeInkWebStyle(theme.colors.text) as ViewStyle : null,
                         pressFeedback.animatedStyle,
                         rootSurfaceStyle,
@@ -553,7 +567,7 @@ export const RoundButton = React.memo((props: {
                             style={StyleSheet.absoluteFill}
                         />
                     ) : null}
-                    {!pillGradient ? <HappierSurfaceGradientLayer overrideBackgroundColor={readSurfaceStyleProperty(rootSurfaceStyle, 'backgroundColor')} gradient={resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' || props.display === 'quietDestructive' || props.display === 'ghost' })} borderRadius={props.capsuleHeight !== undefined ? props.capsuleHeight / 2 : pillRadius} /> : null}
+                    {!pillGradient ? <HappierSurfaceGradientLayer overrideBackgroundColor={readSurfaceStyleProperty(rootSurfaceStyle, 'backgroundColor')} gradient={resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' || props.display === 'quietDestructive' || props.display === 'ghost' || props.display === 'plain' })} borderRadius={props.capsuleHeight !== undefined ? props.capsuleHeight / 2 : pillRadius} /> : null}
                     {/* A translucent ink over the fill, mounted so it can fade out: a material plane replaces an opaque inner fill with its own, so a
                         hover painted by swapping that fill would not show on glass, while an authored ink passes through. */}
                     {paint.hoverWash ? <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: pointerOver ? paintColor(paint.hoverWash.color) : 'transparent' }, hoverTransition]} /> : null}
@@ -568,6 +582,7 @@ export const RoundButton = React.memo((props: {
                             props.size === 'mini' ? styles.contentContainerMini : null,
                             props.capsuleHeight !== undefined ? styles.contentContainerInCapsule : null,
                             props.display === 'quietDestructive' || props.display === 'inverted' ? styles.contentContainerQuietText : null,
+                            props.display === 'plain' ? resolvedSize === 'small' ? styles.contentContainerPlainSmall : styles.contentContainerPlain : null,
                         ]}
                     >
                         {state.busy && !busyKeepsWords && (

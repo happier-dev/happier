@@ -43,7 +43,7 @@ import { projectColumn } from '../projections.js';
 import { CellText, presentCell, previewCellText } from './cells.js';
 import { InspectedValue } from './InspectedValue.js';
 import { RowsExportChooser, useRowsExportController } from './RowsExport.js';
-import { ConsoleParameters } from './ConsoleParameters.js';
+import { ConsoleParameters, ConsoleParametersLead } from './ConsoleParameters.js';
 import { ExplainResult } from './ExplainResult.js';
 import { GRID_MIN_TABLE_WIDTH, gridRowKey, isIdentifierColumn, useGridAnatomy, type GridColumn, type GridRow } from './grid.js';
 import { databaseWriteAccessReason } from './databaseAccessCopy.js';
@@ -408,10 +408,12 @@ function DatabaseConsoleParameterFields(props: Readonly<{ targetKey: string; mod
   const sql = useDatabaseConsoleParameters(props.targetKey, props.mode);
   return (
     <>
-      {sql.parameterSlots.map(({ slots, statementIndex }) => (
+      {sql.parameterSlots.length > 1 ? <ContentInset><ConsoleParametersLead /></ContentInset> : null}
+      {sql.parameterSlots.map(({ slots, statementIndex, place }) => (
         <ConsoleParameters
           key={statementIndex}
           slots={slots}
+          statement={place}
           inputs={sql.readStatementInputs(statementIndex, slots)}
           onChange={(inputs) => sql.setStatementInputs(statementIndex, inputs)}
         />

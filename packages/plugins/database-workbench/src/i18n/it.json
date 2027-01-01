@@ -454,6 +454,7 @@
   "plugins.database.console.parameterType": "Tipo di {placeholder}",
   "plugins.database.console.parameterValue": "Valore di {placeholder}",
   "plugins.database.console.parametersLead": "Parametri · inviati separatamente dall’istruzione, senza inserirli nel testo",
+  "plugins.database.console.parametersLine": "Riga {line}",
   "plugins.database.console.partial": "Prime {count} righe",
   "plugins.database.console.read": "Lettura",
   "plugins.database.console.readModeChooseWrite": "Questa istruzione modifica il database. Scegli Scrittura per eseguirla.",

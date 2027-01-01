@@ -103,3 +103,37 @@ export function splitHappierPageTextOperations(
   const rest = take(nodes);
   return { text: text.length === 0 ? null : React.Children.toArray(text), rest: React.Children.count(rest) === 0 ? null : rest };
 }
+
+function hasComponentMark(node: React.ReactElement, mark: 'happierPageMenuRow' | 'happierControlRow'): boolean {
+  const component = node.type as unknown;
+  return typeof component === 'function' && (component as { [key in typeof mark]?: unknown })[mark] === true;
+}
+
+/** A control row of the page, standing in a menu: one control under the other, each as wide as the menu. */
+const MENU_ROWS_STYLE = Object.freeze({ flexDirection: 'column' as const, alignItems: 'stretch' as const, gap: 0 });
+
+/**
+ * Parts what a phone's ⋯ cannot fold into data. A host-drawn control (`Action.Control`) owns a mounted registration, so
+ * it stays an element, in its own context, and becomes a row of the menu; everything else keeps its own look there.
+ * Only layout is looked through: a component that holds such a control in its own way (a popover) stays whole.
+ */
+export function splitHappierPageMenuRows(
+  nodes: React.ReactNode,
+): Readonly<{ rows: React.ReactNode; rest: React.ReactNode }> {
+  /** The wanted part, or `null` where there is none: a layout box never stands empty. */
+  const take = (current: React.ReactNode, wanted: 'rows' | 'rest'): React.ReactNode => {
+    const taken = React.Children.toArray(React.Children.map(current, node => {
+      if (!React.isValidElement<{ children?: React.ReactNode; style?: unknown }>(node)) return wanted === 'rest' ? node : null;
+      const controlRow = hasComponentMark(node, 'happierControlRow');
+      if (node.props.children === undefined || (typeof node.type === 'function' && !controlRow)) {
+        return hasComponentMark(node, 'happierPageMenuRow') === (wanted === 'rows') ? node : null;
+      }
+      const children = take(node.props.children, wanted);
+      if (children === null) return null;
+      return React.cloneElement(node, wanted === 'rows' && controlRow
+        ? { style: [node.props.style, MENU_ROWS_STYLE] } : undefined, children);
+    }));
+    return taken.length === 0 ? null : taken;
+  };
+  return { rows: take(nodes, 'rows'), rest: take(nodes, 'rest') };
+}

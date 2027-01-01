@@ -13,7 +13,7 @@ import {
   type ConsoleParameterInput,
   type ConsoleParameterInputs,
 } from '../consoleParameters.js';
-import type { ConsoleParameterSlot } from '../consoleSelection.js';
+import type { ConsoleParameterSlot, ConsoleStatementPlace } from '../consoleSelection.js';
 
 const TYPES: readonly ConsoleParameterInput['type'][] = [
   'text',
@@ -25,6 +25,22 @@ const TYPES: readonly ConsoleParameterInput['type'][] = [
 
 /** Wide enough for a value, and beside the name it belongs to rather than at the pane's far edge. */
 const VALUE_FIELD = { width: 220, maxWidth: '100%' } as const;
+const STATEMENT_BEGINNING = { flex: 1, minWidth: 0 } as const;
+
+/** What the value fields are for, said once above them. */
+export function ConsoleParametersLead(props: Readonly<{ value?: string }>) {
+  const translate = usePluginTranslation();
+  return (
+    <Text
+      variant="meta"
+      tone="secondary"
+      value={props.value ?? translate(
+        'plugins.database.console.parametersLead',
+        'Parameters · sent separately from the statement, never pasted into it',
+      )}
+    />
+  );
+}
 
 /**
  * Console parameters (D27 #8, D41): one typed field per placeholder the statement holds, in its native bind order,
@@ -38,6 +54,8 @@ export function ConsoleParameters(
     inputs: ConsoleParameterInputs;
     onChange: (inputs: ConsoleParameterInputs) => void;
     lead?: string;
+    /** One of several statements with values: its line and beginning head its fields; the lead stands once above them all. */
+    statement?: ConsoleStatementPlace | undefined;
     /** A field after the slot's value (Save query names the parameter there). */
     renderNameField?: (slot: ConsoleParameterSlot) => React.ReactNode;
   }>,
@@ -52,6 +70,10 @@ export function ConsoleParameters(
     [],
   );
   if (props.slots.length === 0) return null;
+  const line = props.statement === undefined ? undefined
+    : translate('plugins.database.console.parametersLine', 'Line {line}', { line: String(props.statement.line) });
+  // Tabbing from field to field, two statements' `$1` are told apart by their line too.
+  const named = (label: string) => line === undefined ? label : `${label} · ${line}`;
   const inputAt = (slot: ConsoleParameterSlot) => props.inputs[slot.index - 1] ?? slot.defaultInput;
   const replace = (slot: ConsoleParameterSlot, next: ConsoleParameterInput) => {
     const inputs = props.inputs.slice();
@@ -63,14 +85,12 @@ export function ConsoleParameters(
   return (
     // On the text edge of the title and the run bar, not on the framed editor's outer edge.
     <ContentInset><Stack gap="xsmall">
-      <Text
-        variant="meta"
-        tone="secondary"
-        value={props.lead ?? translate(
-          'plugins.database.console.parametersLead',
-          'Parameters · sent separately from the statement, never pasted into it',
-        )}
-      />
+      {props.statement === undefined ? <ConsoleParametersLead value={props.lead} /> : (
+        <Row gap="small" align="center">
+          <Text variant="meta" tone="secondary" value={line} />
+          <Stack style={STATEMENT_BEGINNING}><Text variant="code" numberOfLines={1} value={props.statement.beginning} /></Stack>
+        </Row>
+      )}
       {/* With a name the row can wrap on a phone, so more room keeps one parameter's lines together. */}
       <Stack gap={props.renderNameField ? 'medium' : 'small'}>
         {props.slots.map((slot) => {
@@ -83,7 +103,7 @@ export function ConsoleParameters(
             <Row gap="xsmall" align="center">
               <Text variant="code" tone="secondary" value={slot.placeholder} />
               <SlotType
-                placeholder={slot.placeholder}
+                label={named(translate('plugins.database.console.parameterType', 'Type of {placeholder}', { placeholder: slot.placeholder }))}
                 type={input.type}
                 options={typeOptions}
                 onChange={(type) => replace(slot, { ...input, type })}
@@ -97,9 +117,9 @@ export function ConsoleParameters(
                   {type}
                   {input.type === 'null' ? null : <Stack style={VALUE_FIELD}><TextField
                     presentation="field"
-                    label={translate('plugins.database.console.parameterValue', 'Value of {placeholder}', {
+                    label={named(translate('plugins.database.console.parameterValue', 'Value of {placeholder}', {
                       placeholder: slot.placeholder,
-                    })}
+                    }))}
                     placeholder={translate('plugins.database.console.parameterPlaceholder', 'Value')}
                     value={input.text}
                     onChange={(text) => replace(slot, { ...input, text })}
@@ -130,15 +150,14 @@ export function ConsoleParameters(
  */
 function SlotType(
   props: Readonly<{
-    placeholder: string;
+    label: string;
     type: ConsoleParameterInput['type'];
     options: readonly Readonly<{ value: ConsoleParameterInput['type']; label: string }>[];
     onChange: (type: ConsoleParameterInput['type']) => void;
   }>,
 ) {
-  const translate = usePluginTranslation();
+  const { label } = props;
   const [open, setOpen] = React.useState(false);
-  const label = translate('plugins.database.console.parameterType', 'Type of {placeholder}', { placeholder: props.placeholder });
   const current = props.options.find((option) => option.value === props.type)?.label ?? props.type;
   return (
     <Menu

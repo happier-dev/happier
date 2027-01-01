@@ -454,6 +454,7 @@
   "plugins.database.console.parameterType": "{placeholder} の型",
   "plugins.database.console.parameterValue": "{placeholder} の値",
   "plugins.database.console.parametersLead": "パラメーターはステートメントに埋め込まれず、別に送信されます",
+  "plugins.database.console.parametersLine": "{line} 行目",
   "plugins.database.console.partial": "先頭の {count} 行を表示",
   "plugins.database.console.read": "読み取り",
   "plugins.database.console.readModeChooseWrite": "このステートメントはデータベースを変更します。実行するには「書き込み」を選択してください。",

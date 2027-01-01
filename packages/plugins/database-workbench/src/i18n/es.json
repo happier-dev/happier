@@ -454,6 +454,7 @@
   "plugins.database.console.parameterType": "Tipo de {placeholder}",
   "plugins.database.console.parameterValue": "Valor de {placeholder}",
   "plugins.database.console.parametersLead": "Parámetros · se envían por separado, sin insertarlos en la sentencia",
+  "plugins.database.console.parametersLine": "Línea {line}",
   "plugins.database.console.partial": "Se muestran las primeras {count} filas",
   "plugins.database.console.read": "Lectura",
   "plugins.database.console.readModeChooseWrite": "Esta sentencia modifica la base de datos. Elige Escritura para ejecutarla.",

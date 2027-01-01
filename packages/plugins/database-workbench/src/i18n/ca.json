@@ -454,6 +454,7 @@
   "plugins.database.console.parameterType": "Tipus de {placeholder}",
   "plugins.database.console.parameterValue": "Valor de {placeholder}",
   "plugins.database.console.parametersLead": "Paràmetres · s’envien per separat, sense inserir-los a la sentència",
+  "plugins.database.console.parametersLine": "Línia {line}",
   "plugins.database.console.partial": "Es mostren les primeres {count} files",
   "plugins.database.console.read": "Lectura",
   "plugins.database.console.readModeChooseWrite": "Aquesta sentència modifica la base de dades. Tria Escriptura per executar-la.",

@@ -454,6 +454,7 @@
   "plugins.database.console.parameterType": "Type de {placeholder}",
   "plugins.database.console.parameterValue": "Valeur de {placeholder}",
   "plugins.database.console.parametersLead": "Les paramètres sont envoyés séparément de l’instruction, sans y être insérés.",
+  "plugins.database.console.parametersLine": "Ligne {line}",
   "plugins.database.console.partial": "Les {count} premières lignes sont affichées",
   "plugins.database.console.read": "Lecture",
   "plugins.database.console.readModeChooseWrite": "Cette instruction modifie la base de données. Choisissez Écriture pour l’exécuter.",

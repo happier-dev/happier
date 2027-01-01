@@ -12,6 +12,7 @@ import { resolveRoundButtonPaint, type RoundButtonDisplay } from './roundButtonP
 
 const INK_DISPLAYS = ['secondary', 'destructive', 'ghost'] as const satisfies readonly RoundButtonDisplay[];
 const FILLED_DISPLAYS = ['default', ...INK_DISPLAYS] as const satisfies readonly RoundButtonDisplay[];
+const QUIET_DISPLAYS = ['inverted', 'quietDestructive', 'plain'] as const satisfies readonly RoundButtonDisplay[];
 const BARE_TEXT_DISPLAYS = ['inverted', 'quietDestructive'] as const satisfies readonly RoundButtonDisplay[];
 
 function paintOf(theme: typeof lightTheme, display: RoundButtonDisplay, state: Readonly<{ hovered?: boolean; disabled?: boolean }> = {}) {
@@ -51,8 +52,8 @@ describe('RoundButton hover paint', () => {
             }
         });
 
-        it(`leaves a bare text button's paint alone: it answers hover with its words, ${name}`, () => {
-            for (const display of BARE_TEXT_DISPLAYS) {
+        it(`leaves a button without a fill alone, ${name}`, () => {
+            for (const display of QUIET_DISPLAYS) {
                 expect(paintOf(theme, display, { hovered: true }), display).toEqual(paintOf(theme, display));
             }
         });

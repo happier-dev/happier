@@ -136,3 +136,5 @@ export function ActionControl(props: ActionControlProps): ReactNode {
 
 // The host draws it as a labelled button: in a stretching column it keeps its own width (`isHappierInlineControl`).
 ActionControl.happierInlineControl = true as const;
+// Folded into a phone page's ⋯ it stays mounted and the host draws it as a row of that menu (`splitHappierPageMenuRows`).
+ActionControl.happierPageMenuRow = true as const;

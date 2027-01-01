@@ -26,6 +26,8 @@ function barOf(header: React.ReactElement<{ children: React.ReactNode }>): React
         ? React.Children.toArray((child.props as { children?: React.ReactNode }).children) : [child]);
 }
 const { Button: PluginButton, IconButton: PluginIconButton } = await import('../../../../../../../packages/plugin-ui/src/components/Button');
+const { Action: PluginAction } = await import('../../../../../../../packages/plugin-ui/src/components/Action');
+const { Row: PluginRow } = await import('../../../../../../../packages/plugin-ui/src/components/Layout');
 
 it('folds a page\'s header operations into rows of the one phone menu, in their visible words, destructive last (DESIGN-15 R4, DESIGN-16 D7)', async () => {
     const pause = vi.fn();
@@ -70,6 +72,39 @@ it('folds a page\'s header operations into rows of the one phone menu, in their 
         await menu!.props.actions[0]!.onSelect();
         expect(pause).toHaveBeenCalledTimes(1);
         expect(runAgain).toHaveBeenCalledTimes(1);
+    } finally {
+        await act(async () => root.unmount());
+    }
+});
+
+it('stands a plugin page\'s Action controls as rows after the menu\'s own, and leaves a popover that holds one whole', async () => {
+    const controller = { prepare: () => null, onSettled: () => {} };
+    const Chooser = (_props: { children: React.ReactNode }) => null;
+    const actions = <PluginRow gap="small">
+        <>
+            <PluginAction.Control action="queries/verify" variant="plain" title="Mark Verified" controller={controller} />
+            <PluginButton title="New query" variant="plain" onPress={vi.fn()} />
+            <PluginAction.Control action="queries/delete" variant="plain" title="Delete query" controller={controller} />
+        </>
+        <Chooser><PluginAction.Control action="queries/share" title="Share" controller={controller} /></Chooser>
+    </PluginRow>;
+    function Publisher() {
+        useNavigationHeaderActions({ enabled: true, primary: null, actions });
+        return null;
+    }
+    const titles = (node: React.ReactNode): string[] => React.Children.toArray(node).flatMap(child => {
+        if (!React.isValidElement<{ title?: string; children?: React.ReactNode }>(child)) return [];
+        return child.type === PluginAction.Control ? [child.props.title!] : titles(child.props.children);
+    });
+    const root = createRoot(document.createElement('div'));
+    try {
+        await act(async () => root.render(<Publisher />));
+        const options = navigation.setOptions.mock.calls.at(-1)?.[0] as { headerRight: () => React.ReactElement<{ children: React.ReactNode }> };
+        const menu = React.Children.toArray(barOf(options.headerRight()))
+            .find((child): child is React.ReactElement<React.ComponentProps<typeof PageHeaderMenu>> => React.isValidElement(child) && child.type === PageHeaderMenu)!;
+        expect(menu.props.actions.map(action => action.title)).toEqual(['New query']);
+        expect(titles(menu.props.rows)).toEqual(['Mark Verified', 'Delete query']);
+        expect(titles(menu.props.content)).toEqual(['Share']);
     } finally {
         await act(async () => root.unmount());
     }

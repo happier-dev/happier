@@ -550,6 +550,7 @@ export {
 export {
   normalizeHappierPageOperations,
   readHappierPageOperation,
+  splitHappierPageMenuRows,
   splitHappierPagePrimaryOperation,
   splitHappierPageTextOperations,
   type HappierPageOperation,

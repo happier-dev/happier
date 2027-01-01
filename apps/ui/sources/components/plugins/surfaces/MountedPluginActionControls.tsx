@@ -5,6 +5,10 @@ import { useUnistyles } from 'react-native-unistyles';
 import { RoundButton, RoundButtonSizeScope, type RoundButtonDisplay } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
+import { SelectableRow } from '@/components/ui/lists/SelectableRow';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { PageHeaderMenuRowsContext } from '@/components/ui/layout/pageHeaderMenuRows';
+import { HappierTextActionEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { readActionControlKeyboardCommandId } from '@/keyboard/commands';
 import { usePluginSurfaceFocusEligibilitySignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
@@ -17,7 +21,7 @@ import {
 import { mountedPluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { PluginSurfaceProjectionDemand } from './PluginSurfaceProjectionDemand';
 
-const DISPLAY = { primary: 'default', secondary: 'secondary', plain: 'inverted', destructive: 'destructive' } as const satisfies Record<string, RoundButtonDisplay>;
+const DISPLAY = { primary: 'default', secondary: 'secondary', plain: 'plain', destructive: 'destructive' } as const satisfies Record<string, RoundButtonDisplay>;
 
 /** The one physical host button for a registered control, in the slot or at its declaration. */
 function PluginActionControlButton({ controls, id, contributedPluginId, contributedActionId, presentation, busy, reviewedInput, size = 'normal' }: Readonly<{
@@ -43,6 +47,10 @@ function PluginActionControlButton({ controls, id, contributedPluginId, contribu
     const shortcutCommandId = contributedActionId === undefined ? undefined : readActionControlKeyboardCommandId(contributedActionId);
     const focusEligibility = usePluginSurfaceFocusEligibilitySignal();
     useKeyboardShortcutHandlers(shortcutCommandId === undefined || id === undefined ? {} : { [shortcutCommandId]: onPress }, focusEligibility);
+    const menuRow = React.useContext(PageHeaderMenuRowsContext);
+    // On a section's text edge a plain button's words stand on that edge, as the plugin Button's do.
+    const onTextEdge = React.useContext(HappierTextActionEdgeContext) !== null;
+    const variant = presentation.variant ?? 'secondary';
     // A described control is a row (glyph, title over its line, the disclosure when it leads somewhere): the list
     // row's own anatomy, so it reads like every other row that opens something.
     // The host's button for an author's Action.Control stands at the plugin Button's own default size (`normal`, the page
@@ -53,7 +61,15 @@ function PluginActionControlButton({ controls, id, contributedPluginId, contribu
         {controls.projectionScope && contributedPluginId
             ? <PluginSurfaceProjectionDemand pluginId={contributedPluginId} accountScope={controls.projectionScope}
                 sections={mountedPluginUiSections(contributedPluginId)} /> : null}
-        {presentation.description !== undefined
+        {menuRow
+            ? <SelectableRow presentation="menu" variant="slim" title={presentation.title} subtitle={presentation.description}
+                accessibilityLabel={presentation.accessibilityLabel}
+                destructive={variant === 'destructive'}
+                disabled={disabled}
+                right={busy ? <ActivitySpinner size="small" color={theme.colors.text.secondary} /> : undefined}
+                {...testID}
+                onPress={onPress} />
+            : presentation.description !== undefined
             ? <Item title={presentation.title} subtitle={presentation.description} subtitleLines={0}
                 accessibilityLabel={presentation.accessibilityLabel}
                 icon={presentation.icon ? <Icon name={resolvePluginUiIconName(presentation.icon)} color={theme.colors.text.secondary} /> : undefined}
@@ -65,7 +81,7 @@ function PluginActionControlButton({ controls, id, contributedPluginId, contribu
             // `inline`: one label across primary and secondary, the same the author's own Buttons beside it draw.
             : <RoundButtonSizeScope size={size} presentation="inline"><RoundButton title={presentation.title}
                 accessibilityLabel={presentation.accessibilityLabel}
-                display={DISPLAY[presentation.variant ?? 'secondary']}
+                display={variant === 'plain' && onTextEdge ? 'inverted' : DISPLAY[variant]}
                 leading={presentation.icon
                     ? <Icon name={resolvePluginUiIconName(presentation.icon)} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
                     : undefined}

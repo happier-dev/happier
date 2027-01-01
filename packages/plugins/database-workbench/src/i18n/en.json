@@ -458,6 +458,7 @@
   "plugins.database.console.parameterType": "Type of {placeholder}",
   "plugins.database.console.parameterValue": "Value of {placeholder}",
   "plugins.database.console.parametersLead": "Parameters · sent separately from the statement, never pasted into it",
+  "plugins.database.console.parametersLine": "Line {line}",
   "plugins.database.console.partial": "Showing the first {count} rows",
   "plugins.database.console.read": "Read",
   "plugins.database.console.readModeChooseWrite": "This statement changes the database. Choose Write to run it.",

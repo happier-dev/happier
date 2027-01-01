@@ -454,6 +454,7 @@
   "plugins.database.console.parameterType": "{placeholder} 的类型",
   "plugins.database.console.parameterValue": "{placeholder} 的值",
   "plugins.database.console.parametersLead": "参数 · 与语句分开发送，不会拼接到语句中",
+  "plugins.database.console.parametersLine": "第 {line} 行",
   "plugins.database.console.partial": "显示前 {count} 行",
   "plugins.database.console.read": "读取",
   "plugins.database.console.readModeChooseWrite": "此语句会更改数据库。选择“写入”即可运行。",

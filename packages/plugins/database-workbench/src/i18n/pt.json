@@ -454,6 +454,7 @@
   "plugins.database.console.parameterType": "Tipo de {placeholder}",
   "plugins.database.console.parameterValue": "Valor de {placeholder}",
   "plugins.database.console.parametersLead": "Parâmetros · enviados separadamente, sem inserção direta na instrução",
+  "plugins.database.console.parametersLine": "Linha {line}",
   "plugins.database.console.partial": "Mostrando as primeiras {count} linhas",
   "plugins.database.console.read": "Leitura",
   "plugins.database.console.readModeChooseWrite": "Esta instrução altera o banco de dados. Escolha Gravação para executá-la.",

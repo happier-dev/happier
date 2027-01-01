@@ -454,6 +454,7 @@
   "plugins.database.console.parameterType": "Тип параметра {placeholder}",
   "plugins.database.console.parameterValue": "Значение параметра {placeholder}",
   "plugins.database.console.parametersLead": "Параметры передаются отдельно от текста инструкции",
+  "plugins.database.console.parametersLine": "Строка {line}",
   "plugins.database.console.partial": "Показаны первые строки · всего {count}",
   "plugins.database.console.read": "Чтение",
   "plugins.database.console.readModeChooseWrite": "Эта инструкция изменяет базу данных. Выберите «Запись», чтобы выполнить её.",

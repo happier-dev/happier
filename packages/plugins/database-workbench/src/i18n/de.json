@@ -454,6 +454,7 @@
   "plugins.database.console.parameterType": "Typ von {placeholder}",
   "plugins.database.console.parameterValue": "Wert für {placeholder}",
   "plugins.database.console.parametersLead": "Parameter · werden getrennt von der Anweisung gesendet und nie in sie eingefügt",
+  "plugins.database.console.parametersLine": "Zeile {line}",
   "plugins.database.console.partial": "Die ersten {count} Zeilen werden angezeigt",
   "plugins.database.console.read": "Lesen",
   "plugins.database.console.readModeChooseWrite": "Diese Anweisung ändert die Datenbank. Wähle Schreiben, um sie auszuführen.",

@@ -9,10 +9,11 @@ import { Typography } from '@/constants/Typography';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { HAPPIER_TYPE_SCALE } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_MENU_ROW_METRICS, HAPPIER_TYPE_SCALE } from '@happier-dev/plugin-ui/presentation';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import type { PopoverAnchor } from '@/components/ui/popover/_types';
+import { PageHeaderMenuRowsContext } from './pageHeaderMenuRows';
 
 /** The gap between a header's action controls: their finger frames split it, so neighbours never overlap. */
 export const HEADER_ACTIONS_GAP_PX = 8;
@@ -62,6 +63,8 @@ export const PageHeaderMenu = React.memo(function PageHeaderMenu(props: Readonly
     actions: readonly PageHeaderMenuAction[];
     /** Page context controls folded into the same overflow on a phone. */
     content?: React.ReactNode;
+    /** Folded controls the host draws as rows of this menu, after its own (a plugin's Action controls). */
+    rows?: React.ReactNode;
     testID?: string;
     /** Overrides the trigger's test id (kept for pages with an established one). */
     triggerTestID?: string;
@@ -125,7 +128,8 @@ export const PageHeaderMenu = React.memo(function PageHeaderMenu(props: Readonly
             // Arrow keys still move to the first row.
             allowEmptySelection
             header={content ? <View style={stylesheet.menuContent}>{content}</View> : undefined}
-            emptyLabel={content ? null : undefined}
+            footer={props.rows ? <PageHeaderMenuRowsContext.Provider value><View style={[stylesheet.menuRows, props.actions.length > 0 && stylesheet.menuRowsAfterOwn]}>{props.rows}</View></PageHeaderMenuRowsContext.Provider> : undefined}
+            emptyLabel={content || props.rows ? null : undefined}
             onSelect={(id, selection) => {
                 return props.actions.flatMap((action) => [action, ...(action.children ?? [])])
                     .find((action) => action.id === id)?.onSelect({ ...(altHeld ? { altKey: true } : {}), ...(selection ? { anchor: selection.anchor } : {}) });
@@ -259,6 +263,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         padding: theme.space.s12,
         gap: theme.space.s8,
     },
+    menuRows: { paddingBottom: HAPPIER_MENU_ROW_METRICS.sectionPaddingVerticalPx },
+    // One list with the menu's own rows: they stand in the room that list keeps below its last row.
+    menuRowsAfterOwn: { marginTop: -HAPPIER_MENU_ROW_METRICS.sectionPaddingVerticalPx },
     stateSwitch: {
         flexDirection: 'row',
         alignItems: 'center',

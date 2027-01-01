@@ -26,7 +26,10 @@ import { createCanonicalPluginReactNativeHostApiAdapter } from '@/components/plu
 import { createPluginSurfaceHostApi } from './createPluginSurfaceHostApi';
 import { createPluginSurfaceActionControls } from './pluginSurfaceActionControls';
 import { createMountedPluginUiPresentationHost } from './mountedPluginUiPresentationHost';
-import { MountedPluginActionControls } from './MountedPluginActionControls';
+import { MountedPluginActionControls, PluginInlineActionControl } from './MountedPluginActionControls';
+import { PageHeaderMenuRowsContext } from '@/components/ui/layout/pageHeaderMenuRows';
+import { SelectableRow } from '@/components/ui/lists/SelectableRow';
+import { recordPluginActionControlPlacement, type PluginSurfaceActionControls } from './pluginSurfaceActionControls';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -160,6 +163,23 @@ describe('host Action control placement in a same-realm author tree', () => {
     } finally {
       await screen.unmount(); lifetime.abort(); adapter.dispose?.(); host.dispose?.(); controls.dispose();
     }
+  });
+
+  it('stands as a row of the folded page menu, and the row still asks the control to prepare', async () => {
+    const control = {};
+    recordPluginActionControlPlacement(control, 'delete');
+    const presentation = { title: 'Delete query', variant: 'plain' as const };
+    const snapshot = [{ id: 'delete', presentation, busy: false }];
+    const press = vi.fn(async () => {});
+    const controls = { getSnapshot: () => snapshot, getSlotSnapshot: () => [], placeInline: () => () => {}, subscribe: () => () => {},
+      press, commit: async () => undefined, invalidatePreparations() {}, handleRequest: () => undefined, dispose() {} } as unknown as PluginSurfaceActionControls;
+    const screen = await renderScreen(<PageHeaderMenuRowsContext.Provider value>
+      <PluginInlineActionControl controls={controls} control={control} presentation={presentation} />
+    </PageHeaderMenuRowsContext.Provider>);
+    expect(screen.root.findByType(SelectableRow).props).toMatchObject({ presentation: 'menu', variant: 'slim', title: 'Delete query' });
+    await screen.pressByTestIdAsync('plugin-surface-action-control:delete');
+    expect(press).toHaveBeenCalledExactlyOnceWith('delete', undefined);
+    await screen.unmount();
   });
 
   it('renders the host control inside the presentation that hosts its declaration, and its press prepares', async () => {

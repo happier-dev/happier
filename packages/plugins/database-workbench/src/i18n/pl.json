@@ -454,6 +454,7 @@
   "plugins.database.console.parameterType": "Typ parametru {placeholder}",
   "plugins.database.console.parameterValue": "Wartość parametru {placeholder}",
   "plugins.database.console.parametersLead": "Parametry są wysyłane osobno, bez wstawiania ich do treści instrukcji",
+  "plugins.database.console.parametersLine": "Wiersz {line}",
   "plugins.database.console.partial": "Początkowe wiersze wyniku ({count})",
   "plugins.database.console.read": "Odczyt",
   "plugins.database.console.readModeChooseWrite": "Ta instrukcja zmienia bazę danych. Wybierz Zapis, aby ją wykonać.",
