@@ -8,7 +8,7 @@ import { AUTOMATION_CHECK_NOW_SUBJECT_KIND } from '@happier-dev/protocol/automat
 import { WorkflowCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { BrokerDataViewSealedReadingV1Schema, projectBrokerDataViewReadingV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
-import { executeWorkflowRunOnStop, readWorkflowRunOnStop } from './runs/workflowRunOnStop';
+import { executeWorkflowRunOnStopInTx, readWorkflowRunOnStop } from './runs/workflowRunOnStop';
 import type { WorkflowRunReadingEntryV1, WorkflowRunReadingsRequestV1, WorkflowRunReadingsResultV1 } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 import { hostedAlertObservationEvent, hostedAlertReadingEvent } from '@/app/dataViews/hostedDataViewAlertRunEvents';
 import { workflowResultFollowsRunV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -5101,7 +5101,7 @@ export async function recordWorkflowRunOriginInputWithdrawn(params: Readonly<{
 }
 
 export async function transitionWorkflowRun(params: Readonly<{ accountId: string; runId: string; machineId: string; parentAttempt: number; expectedRevision: number; state: WorkflowRunState; errorCode?: string | null; checkpointEnvelope: string; revisionRecord?: WorkflowRunRevisionRecordV1; resultEnvelope?: string | null; custodyState?: WorkflowCustodyState; settleCustodyWhenClear?: true; releaseObservationReservation?: true; discussionRound?: WorkflowDiscussionRoundProgressV1; invocationTransitions?: readonly Readonly<{ id: string; expectedLifecycle: WorkflowInvocationLifecycleV1; lifecycle: WorkflowInvocationLifecycleV1; expectedContentRevision: bigint }>[]; accountCurrentness: AutomationAccountCurrentnessWitnessV1 }> & WorkflowLifecyclePoolInput) {
-    const transitioned = await inTx(async (tx) => {
+    return await inTx(async (tx) => {
         if (!Number.isSafeInteger(params.parentAttempt) || params.parentAttempt < 0) throw new WorkflowRunServiceError("invalid_input");
         const transitionsToTerminal = AUTOMATION_RUN_TERMINAL_STATES.some(
             (candidate) => candidate === params.state,
@@ -5115,19 +5115,6 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
             if (transition.expectedContentRevision < 0n || transition.expectedContentRevision > MAX_DATABASE_BIGINT) {
                 throw new WorkflowRunServiceError("invalid_input");
             }
-        }
-        const mode = await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId, params.discussionRound?.discussionId);
-        assertWorkflowStoredEnvelopeOuterForMode({ raw: params.checkpointEnvelope, mode, binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: params.runId } });
-        if (params.resultEnvelope) assertWorkflowStoredEnvelopeOuterForMode({ raw: params.resultEnvelope, mode, binding: { v: 1, purpose: "final_result", accountId: params.accountId, runId: params.runId } });
-        const revisionRecord = params.revisionRecord;
-        if (revisionRecord) {
-            if (params.state !== "running" || params.resultEnvelope !== undefined || params.custodyState !== undefined
-                || params.settleCustodyWhenClear || params.discussionRound || requestedTransitions.length) {
-                throw new WorkflowRunServiceError("invalid_input");
-            }
-            assertWorkflowStoredEnvelopeOuterForMode({ raw: revisionRecord.contentEnvelope, mode,
-                binding: { v: 1, purpose: "run_revision", accountId: params.accountId, runId: params.runId,
-                    recordId: revisionRecord.id, revision: revisionRecord.revision } });
         }
         const parksForReview = params.state === "waiting_for_review";
         if (parksForReview && params.custodyState !== undefined && params.custodyState !== "pending") {
@@ -5150,6 +5137,22 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
         const previous = (requestedTransitions.length > 0
             ? { ...previousRow, workflowInvocations: [{ id: requestedTransitions[0]!.id }] }
             : previousRow) as WorkflowRunTransitionRow;
+        // A deployment writer takes its Environment lock before the Account and Run locks.
+        const onStop = transitionsToTerminal ? readWorkflowRunOnStop(previous.workflowOnStop) : undefined;
+        const stopped = onStop && await executeWorkflowRunOnStopInTx(tx, params.accountId, onStop);
+        const mode = await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId, params.discussionRound?.discussionId);
+        assertWorkflowStoredEnvelopeOuterForMode({ raw: params.checkpointEnvelope, mode, binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: params.runId } });
+        if (params.resultEnvelope) assertWorkflowStoredEnvelopeOuterForMode({ raw: params.resultEnvelope, mode, binding: { v: 1, purpose: "final_result", accountId: params.accountId, runId: params.runId } });
+        const revisionRecord = params.revisionRecord;
+        if (revisionRecord) {
+            if (params.state !== "running" || params.resultEnvelope !== undefined || params.custodyState !== undefined
+                || params.settleCustodyWhenClear || params.discussionRound || requestedTransitions.length) {
+                throw new WorkflowRunServiceError("invalid_input");
+            }
+            assertWorkflowStoredEnvelopeOuterForMode({ raw: revisionRecord.contentEnvelope, mode,
+                binding: { v: 1, purpose: "run_revision", accountId: params.accountId, runId: params.runId,
+                    recordId: revisionRecord.id, revision: revisionRecord.revision } });
+        }
         if (revisionRecord && previous.state !== "claimed" && previous.state !== "running") {
             throw new WorkflowRunServiceError("currentness_conflict");
         }
@@ -5433,16 +5436,16 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
         const invocationAttention = reconciledDelivery?.invocationAttention === undefined
             ? undefined
             : reconciledDelivery.invocationAttention ? new Set([params.runId]) : new Set<string>();
-        return { run: await projectRunInTx(tx, row as WorkflowRunProjectionRow, params.accountId, invocationAttention),
-            onStop: transitionsToTerminal ? readWorkflowRunOnStop(row.workflowOnStop) : undefined };
+        if (stopped && stopped.status !== "unconfirmed") {
+            const settled = await clearWorkflowRunOnStopInTx(tx, { runId: params.runId, accountId: params.accountId, onStop });
+            if (settled) return settled;
+        }
+        return await projectRunInTx(tx, row, params.accountId, invocationAttention);
     }, {
         // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
         isolationLevel: "ReadCommitted",
         transactionClass: "workflow-transition-run",
     });
-    if (!transitioned.onStop) return transitioned.run;
-    const settled = await settleWorkflowRunOnStop(params.accountId, params.runId, transitioned.onStop, true);
-    return settled.run ?? transitioned.run;
 }
 
 type WorkflowBoundaryTransition = Readonly<{
@@ -5582,7 +5585,9 @@ export async function cancelWorkflowRunTx(
         accountId: string;
         runId: string;
         expectedRevision: number;
-        accountEncryptionMode: "plain" | "e2ee";
+        /** Callers already holding the Run locks record placement/automation cancellation only. */
+        accountEncryptionMode?: "plain" | "e2ee";
+        stopAuthentication?: DeploymentAuthentication;
         cause?: "permanent_target_loss" | typeof WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1;
         /** Why its Machine is lost for good, when more is known than that. */
         machineEndCode?: WorkflowRunMachineEndCodeV1;
@@ -5625,19 +5630,37 @@ export async function cancelWorkflowRunTx(
         },
     });
     if (!current) throw new WorkflowRunServiceError("currentness_conflict");
-    if (AUTOMATION_RUN_TERMINAL_STATES.some(state => state === current.state) && readWorkflowRunOnStop(current.workflowOnStop)) {
-        return { row: current, intent: "cancelled" as const };
+    const onStop = readWorkflowRunOnStop(current.workflowOnStop);
+    // Acquire the Environment through the serving writer before this cancellation takes Account and Run locks.
+    const withdraw = async () => {
+        const result = params.accountEncryptionMode === undefined && onStop
+            ? await executeWorkflowRunOnStopInTx(tx, params.accountId, onStop, params.stopAuthentication) : undefined;
+        const mode = params.accountEncryptionMode ?? await loadAccountModeTx(tx, params.accountId, params.runId);
+        return { result, mode };
+    };
+    const finish = async <T extends Readonly<{ row: WorkflowRunProjectionRow; intent: "cancelled" | "cancel_requested" }>>(
+        stopped: T, result: Awaited<ReturnType<typeof executeWorkflowRunOnStopInTx>> | undefined,
+    ) => {
+        const settledRun = result && (result.status === "confirmed" || (result.status === "refused" && stopped.intent === "cancelled"))
+            ? await clearWorkflowRunOnStopInTx(tx, { ...params, onStop }) : null;
+        return { ...stopped, onStop: result, settledRun };
+    };
+    if (AUTOMATION_RUN_TERMINAL_STATES.some(state => state === current.state) && onStop) {
+        const { result } = await withdraw();
+        return await finish({ row: current, intent: "cancelled" as const }, result);
     }
     if (current.state === 'cancelled') throw new WorkflowRunServiceError("currentness_conflict");
     if (current.state === 'failed') {
+        if (params.accountEncryptionMode === undefined) await loadAccountModeTx(tx, params.accountId, params.runId);
         const ended = await applyManagedCreationScopeEndInTx(tx, {
             managedId: current.managedCreationId, accountId: params.accountId, endedAt: Date.now(),
             source: { kind: 'run', source: { kind: 'workflow_run', runId: current.id } }, cancelled: true, onlyWorkflowBirth: true,
         });
         if (!ended) throw new WorkflowRunServiceError("currentness_conflict");
-        return { row: current, intent: "cancelled" as const };
+        return await finish({ row: current, intent: "cancelled" as const }, undefined);
     }
     if (current.cloudJobKind === 'workflow_template') {
+        const { result } = await withdraw();
         const cancelled = await cancelCloudAutomationRunInTx(tx, {
             runId: params.runId, accountId: params.accountId, now: new Date(),
         });
@@ -5645,14 +5668,15 @@ export async function cancelWorkflowRunTx(
         const row = await tx.automationRun.findUniqueOrThrow({
             where: { id: params.runId }, select: workflowRunProjectionSelect,
         });
-        return { row, intent: "cancelled" as const };
+        return await finish({ row, intent: "cancelled" as const }, result);
     }
     if (current.cloudJobKind !== null) throw new WorkflowRunServiceError("target_unavailable");
     if (current.workflowCustodyState === null) {
         if (!isAutomationCauseRow(current)) throw new WorkflowRunServiceError("currentness_conflict");
+        const { result, mode } = await withdraw();
         const cancelled = await cancelAutomationRunRowTx({
             tx, accountId: params.accountId, previousRun: current,
-            accountEncryptionMode: params.accountEncryptionMode,
+            accountEncryptionMode: mode,
             presentUserCancellation: params.cause !== "permanent_target_loss",
             stoppedByMachineOwner: params.cause === WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1,
         });
@@ -5661,7 +5685,7 @@ export async function cancelWorkflowRunTx(
             managedId: current.managedCreationId, accountId: params.accountId, endedAt: Date.now(),
             source: { kind: 'run', source: { kind: 'workflow_run', runId: current.id } }, cancelled: true, onlyWorkflowBirth: true,
         });
-        return { row: { ...current, ...cancelled }, intent: "cancelled" as const };
+        return await finish({ row: { ...current, ...cancelled }, intent: "cancelled" as const }, result);
     }
     const deliveryBefore = await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, current);
     const beforeRootAdmission = current.workflowInvocations.length === 0
@@ -5694,9 +5718,17 @@ export async function cancelWorkflowRunTx(
     // as long as that computer stays away.
     const machineOffline = cleanupOffline || onPresetComputer && machine !== null && !machineOnline;
     if (params.whenOffline && (machineId !== params.machineId || !machineOffline || root?.lifecycle !== "cancel_requested")) {
-        return { row: current, intent: "cancel_requested" as const };
+        return await finish({ row: current, intent: "cancel_requested" as const }, undefined);
     }
+    const { result } = await withdraw();
     if (cleanupOnline && root.lifecycle === "cancel_requested") {
+        if (onStop) {
+            const locked = await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId },
+                select: { revision: true, workflowOnStop: true } });
+            if (locked.revision !== current.revision || !isDeepStrictEqual(readWorkflowRunOnStop(locked.workflowOnStop), onStop)) {
+                throw new TransactionReplayRequiredError("workflow-on-stop-address-changed");
+            }
+        }
         // A retry can carry the revision from before Stop. It still gets the
         // current receipt, while a press using that receipt can stop live cleanup.
         if (params.allowStopAgain && params.expectedRevision === current.revision) {
@@ -5706,7 +5738,7 @@ export async function cancelWorkflowRunTx(
                 workflowControl: "cancel_requested", stopAgain: true,
             });
         }
-        return { row: current, intent: "cancel_requested" as const };
+        return await finish({ row: current, intent: "cancel_requested" as const }, result);
     }
     const requeueCleanup = cleanupOnline && needsAnotherClaim;
     // Offline Stop ends authored work immediately. Preserve any active physical
@@ -5816,11 +5848,11 @@ export async function cancelWorkflowRunTx(
     const invocationAttention = reconciledDelivery?.invocationAttention === undefined
         ? undefined
         : reconciledDelivery.invocationAttention ? new Set([params.runId]) : new Set<string>();
-    return {
+    return await finish({
         row: row as WorkflowRunProjectionRow,
         invocationAttention,
         intent: settlesNow ? "cancelled" as const : "cancel_requested" as const,
-    };
+    }, result);
 }
 
 type CancelWorkflowRunInput = Readonly<{ accountId: string; runId: string; expectedRevision: number; authentication?: SessionAccessAuthentication }> & WorkflowLifecyclePoolInput;
@@ -5846,9 +5878,8 @@ export async function settleStoppedWorkflowRunsOnMachineOffline(machineId: strin
             const lifecyclePoolSelections = presence
                 ? await prepareWorkflowRunLifecyclePoolSelections({ runId: run.id, ...presence }) : undefined;
             await inTx(async tx => {
-                const accountEncryptionMode = await loadAccountModeTx(tx, run.accountId, run.id);
                 await cancelWorkflowRunTx(tx, { accountId: run.accountId, runId: run.id, expectedRevision: run.revision,
-                    accountEncryptionMode, machineId, whenOffline: true, lifecyclePoolSelections });
+                    machineId, whenOffline: true, lifecyclePoolSelections });
             }, workflowRunCancellationTransaction);
         } catch (error) {
             if (!(error instanceof WorkflowRunServiceError && error.code === "currentness_conflict")) throw error;
@@ -5879,34 +5910,15 @@ async function clearWorkflowRunOnStopInTx(tx: Tx, { runId, accountId, onStop }: 
 export async function cancelWorkflowRun({
     accountId, runId, expectedRevision, authentication, stopAuthentication, lifecyclePoolSelections, allowStopAgain,
 }: CancelWorkflowRunInput & Readonly<{ stopAuthentication?: DeploymentAuthentication; allowStopAgain?: boolean }>) {
-    const stopped = await inTx(async (tx) => {
+    return await inTx(async (tx) => {
         const access = await resolveEditableWorkflowRunAccessTx(tx, { actorAccountId: accountId, runId, authentication });
-        const accountEncryptionMode = await loadAccountModeTx(tx, access.ownerAccountId, runId);
-        const stopped = await cancelWorkflowRunTx(tx, { accountId: access.ownerAccountId, runId, expectedRevision, accountEncryptionMode,
-            lifecyclePoolSelections, allowStopAgain });
-        const onStop = readWorkflowRunOnStop(stopped.row.workflowOnStop);
-        return { run: await projectRunInTx(tx, stopped.row, access.ownerAccountId,
-            'invocationAttention' in stopped ? stopped.invocationAttention : undefined), intent: stopped.intent,
-            onStop, requesterAccountId: access.ownerAccountId };
+        const stopped = await cancelWorkflowRunTx(tx, { accountId: access.ownerAccountId, runId, expectedRevision,
+            stopAuthentication: accountId === access.ownerAccountId ? stopAuthentication : undefined, lifecyclePoolSelections, allowStopAgain });
+        const row = stopped.onStop?.status === "confirmed" ? { ...stopped.row, workflowOnStop: null } : stopped.row;
+        const run = stopped.settledRun ?? await projectRunInTx(tx, row, access.ownerAccountId,
+            'invocationAttention' in stopped ? stopped.invocationAttention : undefined);
+        return { run, intent: stopped.intent, ...(stopped.onStop ? { onStop: stopped.onStop } : {}) };
     }, workflowRunCancellationTransaction);
-    if (!stopped.onStop) return { run: stopped.run, intent: stopped.intent };
-    const settled = await settleWorkflowRunOnStop(stopped.requesterAccountId, runId, stopped.onStop,
-        stopped.intent === 'cancelled', accountId === stopped.requesterAccountId ? stopAuthentication : undefined);
-    return { run: settled.run ?? stopped.run, intent: stopped.intent, onStop: settled.result };
-}
-
-async function settleWorkflowRunOnStop(accountId: string, runId: string, onStop: NonNullable<ReturnType<typeof readWorkflowRunOnStop>>,
-    ended: boolean, authentication?: DeploymentAuthentication) {
-    const result = await executeWorkflowRunOnStop(accountId, onStop, authentication);
-    if (result.status === 'confirmed' || (result.status === 'refused' && ended)) {
-        try {
-            const run = await inTx(tx => clearWorkflowRunOnStopInTx(tx, { runId, accountId, onStop }), workflowRunCancellationTransaction);
-            return { result, run };
-        } catch (error) {
-            log({ module: 'workflows', runId, errorName: error instanceof Error ? error.name : 'unknown' });
-        }
-    }
-    return { result, run: null };
 }
 
 /** Stop a foreign Run on a Machine the caller owns and return only the intent. */
@@ -5920,8 +5932,7 @@ export async function cancelWorkflowRunAsMachineOwner({ accountId, runId, expect
             select: { accountId: true },
         });
         if (!run) throw new WorkflowRunServiceError("run_not_found");
-        const accountEncryptionMode = await loadAccountModeTx(tx, run.accountId, runId);
-        const { intent } = await cancelWorkflowRunTx(tx, { accountId: run.accountId, runId, expectedRevision, machineId, accountEncryptionMode,
+        const { intent } = await cancelWorkflowRunTx(tx, { accountId: run.accountId, runId, expectedRevision, machineId,
             cause: WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, lifecyclePoolSelections });
         return { intent };
     }, workflowRunCancellationTransaction);

@@ -56,7 +56,7 @@ import { log } from '@/utils/logging/log';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readAskableDeploymentVersionsInTx, writeDeploymentVersionAnswersInTx } from './deploymentVersionAsks';
 import { storageSql } from '@/storage/storageSql';
-import { inTx, type Tx } from '@/storage/inTx';
+import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { canDeployDeploymentEnvironment, deploymentFailure, resolveDeploymentEnvironmentAdmissionInTx,
     type DeploymentAuthentication, type DeploymentFailure, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { deploymentWriteIsolationLevel, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
@@ -314,6 +314,42 @@ function settledCountedReading(reading: DeploymentVersionCountedResultV1, goal: 
     };
 }
 
+function partialRoundComparison(prior: HostedCountedPlan['comparison'], nowMs: number): HostedCountedPlan['comparison'] {
+    const cutoff = Math.min(nowMs, prior.evidenceEndsAt);
+    return { ...prior, state: 'stopped', evidenceEndsAt: cutoff, enrollmentEndsAt: Math.min(prior.enrollmentEndsAt, cutoff) };
+}
+
+function stoppedCountedReading(comparison: HostedCountedPlan['comparison'], result: DeploymentVersionCountedResultV1['result']) {
+    // At enrollment start the result has zero counts and no valid query window to reopen.
+    const operands = AnalyticsBoundVersionComparisonV1Schema.safeParse(comparison);
+    return settledCountedReading({ choice: { kind: 'record' }, result }, comparison.goal, operands.success ? operands.data : undefined);
+}
+
+async function recordStoppedCountedRound(versionId: string, projectSourceId: string, environmentId: string,
+    comparison: HostedCountedPlan['comparison'], nowMs: number, signal: AbortSignal): Promise<void> {
+    const reading = await createHostedAnalyticsService(process.env).readAdmittedVersionComparison(
+        projectSourceId, environmentId, comparison, nowMs, signal);
+    if (reading.kind !== 'finished') return;
+    const settled = stoppedCountedReading(comparison, reading.result);
+    await inTx(async tx => {
+        await lockDeploymentEnvironmentInTx(tx, environmentId);
+        const row = await tx.deploymentVersion.findFirst({
+            where: { id: versionId, environmentId, environment: { deletedAt: null } },
+            select: { id: true, revision: true, countedResults: true, environment: { select: { revision: true } } },
+        });
+        if (!row) return;
+        const history = row.countedResults === null ? [] : DeploymentVersionCountedResultsV1Schema.parse(row.countedResults);
+        if (history.some(({ result }) => result.testId === comparison.testId
+            && result.round === comparison.round && result.allocationRevision === comparison.allocationRevision)) return;
+        // Older readings may finish after a later allocation has already recorded its result.
+        const countedResults = [...history, settled].sort((a, b) => a.result.allocationRevision - b.result.allocationRevision);
+        const updated = await updateDeploymentVersionInTx(tx, row, { countedResults });
+        if (!updated) throw new DeploymentVersionConflictError();
+        const publication = await readProjectSourceCustodyInTx(tx, projectSourceId);
+        if (publication) await publishDeploymentChangesInTx(tx, publication, environmentId, row.environment.revision);
+    }, { isolationLevel: deploymentWriteIsolationLevel() });
+}
+
 type DeploymentVersionChangeRefusal = DeploymentFailure
     | Readonly<{ ok: false; error: 'credential_scope_denied'; authorizationRefusal: 'effect_family' }>;
 type DeploymentVersionChangeResult = z.infer<typeof DeploymentVersionWriteResultV1Schema> | DeploymentVersionChangeRefusal;
@@ -364,6 +400,23 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
     change: DeploymentVersionChange, nowMs = Date.now(), fileEffect = new DeploymentWriteEffect<void>(),
     roundReading = new DeploymentWriteEffect<CountedRoundReading>(), signal = new AbortController().signal,
     deferPageFiles?: (write: () => void) => void, workflowOrigin?: VerifiedWorkflowStepRun): Promise<DeploymentVersionChangeResult> {
+    return await writeDeploymentVersionChangeInTx(tx, actor, authentication, change, nowMs, fileEffect, roundReading,
+        signal, deferPageFiles, workflowOrigin);
+}
+
+/** Withdraw an admitted allocation without waiting for optional Analytics or notice delivery. */
+export async function withdrawWorkflowDeploymentAllocationInTx(tx: Tx, actor: string, authentication: DeploymentAuthentication,
+    input: Extract<DeploymentVersionChange, { kind: 'stop' }>['input'],
+    afterWithdrawal: (publish: (parent: Tx) => Promise<void>) => void): Promise<DeploymentVersionChangeResult> {
+    return await writeDeploymentVersionChangeInTx(tx, actor, authentication, { kind: 'stop', input }, Date.now(),
+        new DeploymentWriteEffect(), new DeploymentWriteEffect(), new AbortController().signal, undefined, undefined, afterWithdrawal);
+}
+
+async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentication: DeploymentAuthentication,
+    change: DeploymentVersionChange, nowMs: number, fileEffect: DeploymentWriteEffect<void>,
+    roundReading: DeploymentWriteEffect<CountedRoundReading>, signal: AbortSignal,
+    deferPageFiles?: (write: () => void) => void, workflowOrigin?: VerifiedWorkflowStepRun,
+    afterWithdrawal?: (publish: (parent: Tx) => Promise<void>) => void): Promise<DeploymentVersionChangeResult> {
     const { serverId, environmentId, key, expectedRevision } = change.input;
     const publishesPage = change.kind === 'save' && change.input.serving?.versions.some(version => version.value.kind === 'page');
     if (publishesPage) {
@@ -429,15 +482,14 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
         ? [] : DeploymentVersionCountedResultsV1Schema.parse(previous.countedResults);
     const history = change.kind === 'start' ? readHistory() : [];
     const readPartialRound = (prior: HostedCountedPlan['comparison']) => {
-        const cutoff = Math.min(nowMs, prior.evidenceEndsAt);
-        const comparison = { ...prior, state: 'stopped' as const, evidenceEndsAt: cutoff,
-            enrollmentEndsAt: Math.min(prior.enrollmentEndsAt, cutoff) };
+        const comparison = partialRoundComparison(prior, nowMs);
         const reading = roundReading.read(JSON.stringify(prior), () =>
             createHostedAnalyticsService(process.env).readAdmittedVersionComparison(
                 loaded.row.projectSourceId, environmentId, comparison, nowMs, signal));
-        return { cutoff, comparison, reading };
+        return { cutoff: comparison.evidenceEndsAt, comparison, reading };
     };
     let countedResults: DeploymentVersionCountedResultV1[] | undefined;
+    let stoppedComparison: HostedCountedPlan['comparison'] | undefined;
     let serving: DeploymentVersionServingV1 | null;
     const storedSteps = previous?.steps == null ? undefined : DeploymentVersionStoredStepsV1Schema.parse(previous.steps);
     let steps: DeploymentVersionStoredStepsV1 | null | undefined;
@@ -627,13 +679,11 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
         if (!test || test.state !== 'running') {
             if (previousTest.state === 'running' && nowMs >= previousTest.startedAtMs
                 && (change.kind === 'stop' || change.kind === 'keep' || change.kind === 'turnOff' || restoredRuleId === previousTest.ruleId)) {
-                const { comparison, reading } = readPartialRound(active.comparison);
-                if (reading.kind === 'finished') {
-                    // Stopping at enrollment start produces a zero-count result with no valid query window to reopen.
-                    const parsedOperands = AnalyticsBoundVersionComparisonV1Schema.safeParse(comparison);
-                    const operands = parsedOperands.success ? parsedOperands.data : undefined;
-                    const settled = settledCountedReading({ choice: { kind: 'record' }, result: reading.result }, comparison.goal, operands);
-                    countedResults = [...readHistory(), settled];
+                if (afterWithdrawal) {
+                    stoppedComparison = partialRoundComparison(active.comparison, nowMs);
+                } else {
+                    const { comparison, reading } = readPartialRound(active.comparison);
+                    if (reading.kind === 'finished') countedResults = [...readHistory(), stoppedCountedReading(comparison, reading.result)];
                 }
             }
             await cancelHostedDeploymentVersionCloseInTx(tx, schedule);
@@ -658,12 +708,25 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
         await writeVersionHistoryInTx(tx, { environmentId, versionId, revision, actor, nowMs, serving,
             kind: stepHistory ?? historyKind(change.kind, current, serving) });
     }
-    await publishDeploymentChangesInTx(tx, loaded.admission, environmentId, loaded.row.revision,
-        undefined, false, preparedContent?.publicationAccountIds ?? publicationAccountIds);
+    const knownAudience = preparedContent?.publicationAccountIds ?? publicationAccountIds;
+    if (afterWithdrawal) {
+        const accountIds = knownAudience ?? await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source]);
+        afterWithdrawal(parent => publishDeploymentChangesInTx(parent, loaded.admission, environmentId, loaded.row.revision,
+            undefined, false, accountIds));
+    } else {
+        await publishDeploymentChangesInTx(tx, loaded.admission, environmentId, loaded.row.revision, undefined, false, knownAudience);
+    }
+    if (stoppedComparison) {
+        const comparison = stoppedComparison;
+        afterTx(tx, () => recordStoppedCountedRound(versionId, loaded.row.projectSourceId, environmentId, comparison, nowMs, signal));
+    }
     if (previous && change.kind !== 'save') {
-        await writeDeploymentVersionAnswersInTx(tx, actor, {
-            serverId, projectSourceId: loaded.admission.source.id, environmentId, key,
-        });
+        const address = { serverId, projectSourceId: loaded.admission.source.id, environmentId, key };
+        if (afterWithdrawal) {
+            afterTx(tx, () => inTx(notices => writeDeploymentVersionAnswersInTx(notices, actor, address)));
+        } else {
+            await writeDeploymentVersionAnswersInTx(tx, actor, address);
+        }
     }
     return { environmentId, key, revision, ...(change.kind === 'start' && test ? splitIdentity(test) : {}) };
 }

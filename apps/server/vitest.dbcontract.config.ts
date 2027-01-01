@@ -72,6 +72,7 @@ export default defineConfig({
             ] : []),
             ...(process.env.HAPPIER_DB_PROVIDER === 'postgres' ? [
                 'sources/app/presence/machineOfflineAlerts.sqlite.integration.spec.ts',
+                'sources/app/workflows/workflowVisitorVersionHandoff.sqlite.integration.spec.ts',
                 'sources/app/plans/managedServerUsage.sqlite.composed.integration.spec.ts',
                 'sources/app/machines/managed/hostedPresetController.composed.integration.spec.ts',
                 'sources/app/machines/managed/managedPairingApproval.composed.integration.spec.ts',

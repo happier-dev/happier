@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND } from '@happier-dev/protocol/automations/automationApiV3';
 import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
@@ -49,24 +51,29 @@ import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/r
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { commitWorkflowInvocationFact, transitionWorkflowRun } from '@/app/workflows/workflowRunService';
+import { claimNextCloudAutomationRun, startCloudAutomationRun } from '@/app/automations/automationCloudClaimService';
+import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
+import { executeHostedDeploymentVersionClose } from '@/app/deployments/deploymentVersionCloseService';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
 import { observeSqliteRequests, pauseSqliteRequest } from '@/testkit/observeSqliteRequests';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { revokeMachineInTx } from '@/app/machines/machineMutations';
 import { auth } from '@/app/auth/auth';
-import { db } from '@/storage/db';
+import { db, prismaRuntime } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
-import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createAccountTokenForTests } from '@/testkit/lightSqliteHarness';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 
 const serverId = `srv_${'c'.repeat(32)}`;
 const day = 86_400_000;
 
 describe('visitor round Actions at the Home', () => {
-    let sqlite: LightSqliteHarness;
+    const postgres = process.env.HAPPIER_DB_PROVIDER === 'postgres' && !!process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID;
+    let database: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     beforeAll(async () => {
-        sqlite = await createLightSqliteHarness({
+        database = await createDatabaseIntegrationHarness({
             tempDirPrefix: 'workflow-visitor-versions-', initEncrypt: true, initAuth: true,
             env: {
                 HAPPIER_SERVER_IDENTITY_ID: serverId,
@@ -92,9 +99,11 @@ describe('visitor round Actions at the Home', () => {
         vi.useRealTimers();
         vi.unstubAllGlobals();
     });
-    afterAll(async () => { await sqlite?.close(); });
+    afterAll(async () => { await database?.close(); });
 
-    it.each(['stop', 'legacy_cancel', 'newer_split', 'before_switch', 'switch_before_stop', 'native_guest', 'keep', 'retry_stop', 'ends_during_stop', 'team_sign_in', 'machine_loss', 'paused_keep', 'own_machine', 'foreign_machine', 'before_deadline', 'after_deadline', 'go_back', 'failed', 'reclaimed_failure'] as const)(
+    const automaticCases = ['automatic_keep', 'automatic_stop', 'automatic_keep_before_stop'] as const;
+    const sqliteCases = ['stop', 'legacy_cancel', 'newer_split', 'before_switch', 'switch_before_stop', 'native_guest', 'keep', 'retry_stop', 'write_failed_after_update', 'team_sign_in', 'machine_loss', 'paused_keep', 'own_machine', 'foreign_machine', 'before_deadline', 'after_deadline', 'go_back', 'failed', 'reclaimed_failure'] as const;
+    it.each(postgres ? automaticCases : [...sqliteCases, ...automaticCases])(
         'keeps live serving consistent across the exact allocation (%s)', async scenario => {
         let holdEffect: Readonly<{ actionId: string; hold: () => Promise<void> }> | undefined;
         let stopEntered: (() => void) | undefined;
@@ -140,7 +149,7 @@ describe('visitor round Actions at the Home', () => {
             const projectSourceId = source.source.id;
             const environment = await db.deploymentEnvironment.create({ data: {
                 projectSourceId, createdByAccountId: owner.id, protection: 'nonProduction', purpose: 'standard',
-                deployerMode: 'managers', contentHeaderVersion: 0, contentBodyVersion: 0, telemetryEventsEnabled: true,
+                deployerMode: 'managers', contentHeaderVersion: 1, contentBodyVersion: 1, telemetryEventsEnabled: true,
             } });
             const scope = { serverId, environmentId: environment.id, key: 'pricing' };
             const address = { kind: 'visitors', ...scope } as const;
@@ -192,8 +201,9 @@ describe('visitor round Actions at the Home', () => {
                 goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: day, step: { event: 'signup' } },
                 furtherGoals: [], limits: [],
             } satisfies Extract<VisitorPhase, { phase: 'visitor_start' }>['comparison'];
+            const automatic = automaticCases.some(candidate => candidate === scenario);
             const start = {
-                address, winner: 'person' as const, saved: DeploymentVersionWriteResultV1Schema.parse(saved.json()),
+                address, winner: automatic ? 'results' as const : 'person' as const, saved: DeploymentVersionWriteResultV1Schema.parse(saved.json()),
                 ruleId: save.ruleId, baselineVersionId: save.baselineVersionId, comparison,
                 shares: [50, 25, 25],
             };
@@ -389,7 +399,7 @@ describe('visitor round Actions at the Home', () => {
                 if (!otherSource.ok) throw new Error(otherSource.error);
                 const otherEnvironment = await db.deploymentEnvironment.create({ data: {
                     projectSourceId: otherSource.source.id, createdByAccountId: other.id, protection: 'nonProduction', purpose: 'standard',
-                    deployerMode: 'managers', contentHeaderVersion: 0, contentBodyVersion: 0, telemetryEventsEnabled: true,
+                    deployerMode: 'managers', contentHeaderVersion: 1, contentBodyVersion: 1, telemetryEventsEnabled: true,
                 } });
                 const before = await storedVersion();
                 const started = await send(DEPLOYMENT_VERSION_START_ACTION_ID_V1, round.start);
@@ -518,6 +528,133 @@ describe('visitor round Actions at the Home', () => {
             expect(refused.json()).toMatchObject({ error: 'deployment_access_denied' });
             expect((await list()).revision).toBe(running.revision);
 
+            if (automatic) {
+                // Use the real Workflow admission record on a computer that is now offline.
+                const machine = await createMachine();
+                const run = await db.automationRun.create({ data: {
+                    originKind: 'direct', causeKind: null, accountId: owner.id, linkedAccountId: owner.id,
+                    workflowAcceptedSnapshotEnvelope: 'unopened private content',
+                    claimedByMachineId: machine.id, assignments: { create: { machineId: machine.id } },
+                    state: 'running', scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: 'pending',
+                    workflowHasCleanup: true, leaseExpiresAt: new Date(now + 60_000),
+                } });
+                const { fact, onStop } = await prepareStartFact(run, machine);
+                await commitWorkflowInvocationFact({ ...fact, onStop });
+                const active = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
+                expect(active.workflowOnStop).toEqual(onStop);
+
+                const pins = returning.assignment ? [returning.assignment] : [];
+                expect(await visit(returning.id, pins)).toMatchObject({ versionId: returning.versionId });
+                vi.useFakeTimers({ toFake: ['Date'] });
+                vi.setSystemTime(timing.resultOnMs);
+                expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+                const workerId = randomUUID();
+                const claim = await claimNextCloudAutomationRun({ workerId });
+                if (claim?.jobKind !== DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND) throw new Error('Expected the automatic close');
+                expect(claim).toMatchObject({ requesterAccountId: owner.id, target: { environmentId: environment.id, key: scope.key,
+                    allocationRevision: round.stop.allocationRevision, intent: { kind: 'close' } } });
+                expect(await startCloudAutomationRun({ workerId, runId: claim.runId, attempt: claim.attempt })).toBe(true);
+                await db.machine.update({ where: { id: machine.id }, data: { active: false, lastActiveAt: new Date(now - day) } });
+
+                const order = new AsyncLocalStorage<'close' | 'stop'>();
+                const closeReady = Promise.withResolvers<void>();
+                const releaseClose = Promise.withResolvers<void>();
+                let stopReading = false;
+                const releaseReading = Promise.withResolvers<void>();
+                // ClickHouse is outside Home. Supply strong evidence for B and hold both readers independently.
+                vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+                    expect(url.host).toBe('clickhouse.test:8123');
+                    const sql = String(url.searchParams.get('query') ?? init.body);
+                    if (/^(CREATE|ALTER) TABLE/.test(sql)) return new Response('');
+                    if (!sql.includes('ARRAY JOIN JSONExtractArrayRaw(version_context)')) throw new Error('Unexpected Analytics query');
+                    const body = [original.id, ...branches.map(branch => branch.id)].map((version, index) => {
+                        const assigned = index === 0 ? 20_000 : 10_000;
+                        const conversions = index === 2 ? 9_000 : assigned / 10;
+                        return JSON.stringify({ at: Math.floor(now / day) * day, version, assigned, displayed: assigned,
+                            couldntShow: 0, waiting: 0, n0: assigned, sum0: conversions, sq0: conversions, missing0: 0 });
+                    }).join('\n');
+                    if (order.getStore() === 'close') {
+                        closeReady.resolve();
+                        await releaseClose.promise;
+                    } else {
+                        stopReading = true;
+                        await releaseReading.promise;
+                    }
+                    return new Response(body);
+                });
+                let serializationFailure = false;
+                const restore = observeSqliteRequests({ before: request => {
+                    if (scenario !== 'automatic_stop' || order.getStore() !== 'stop' || serializationFailure
+                        || request.model !== 'DeploymentVersion' || request.action !== 'updateMany') return;
+                    serializationFailure = true;
+                    // Reject the first serving write at Prisma's external database boundary.
+                    throw new prismaRuntime.PrismaClientKnownRequestError('Transaction write conflict', {
+                        code: 'P2034', clientVersion: 'fixture',
+                    });
+                } });
+                const closing = order.run('close', () => executeHostedDeploymentVersionClose(claim, {
+                    workerId, signal: new AbortController().signal,
+                }));
+                let stopping: ReturnType<typeof stopRun> | undefined;
+                try {
+                    await Promise.race([closeReady.promise, closing.then(() => { throw new Error('Close did not reach Analytics'); })]);
+                    if (scenario === 'automatic_stop') {
+                        stopping = order.run('stop', () => stopRun(active));
+                        await expect(stopping).resolves.toMatchObject({
+                            run: { state: 'cancelled', availability: { cancel: false } }, onStop: { status: 'confirmed' },
+                        });
+                        expect(serializationFailure).toBe(true);
+                        expect(await storedVersion()).toMatchObject({ serving: { test: { state: 'stopped' } }, countedResults: null });
+                    }
+                    releaseClose.resolve();
+                    await closing;
+                    if (scenario === 'automatic_keep_before_stop') {
+                        await expect(stopRun(active)).resolves.toMatchObject({
+                            run: { state: 'cancelled', availability: { cancel: false } },
+                            onStop: { status: 'refused', result: { ok: false, error: 'deployment_invalid' } },
+                        });
+                    }
+                    const expected = scenario === 'automatic_stop' ? original.id : branches[1]!.id;
+                    expect(await visit('after-automatic-close')).toMatchObject({ versionId: expected });
+                    expect(await visit(returning.id, pins)).toMatchObject({ versionId: expected });
+                    if (scenario === 'automatic_stop') {
+                        await vi.waitFor(() => expect(stopReading).toBe(true));
+                        // A second allocation can record an empty round while the first is still reading Analytics.
+                        const nextTiming = planWorkflowVisitorTimingV1({ roundDays: 1, readingAfterDays: 1, endsAtMs: timing.endsAtMs }, Date.now());
+                        if (!nextTiming.ok) throw new Error(nextTiming.reason);
+                        const next = await action(DEPLOYMENT_VERSION_START_ACTION_ID_V1, {
+                            ...round.start, expectedRevision: (await list()).revision,
+                            newVisitorsUntilMs: nextTiming.newVisitorsUntilMs, resultOnMs: nextTiming.resultOnMs,
+                        });
+                        expect(next.statusCode, next.body).toBe(200);
+                        const second = DeploymentVersionWriteResultV1Schema.parse(next.json());
+                        const endSecond = await action(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, {
+                            ...round.stop, expectedRevision: second.revision, allocationRevision: second.allocationRevision,
+                        });
+                        expect(endSecond.statusCode, endSecond.body).toBe(200);
+                        const secondResult = { choice: { kind: 'record' }, result: {
+                            allocationRevision: second.allocationRevision, round: 2,
+                        } };
+                        expect((await list()).countedResults).toMatchObject([secondResult]);
+                        releaseReading.resolve();
+                        const result = { choice: { kind: 'record' }, result: {
+                            testId: running.testId, allocationRevision: round.stop.allocationRevision, round: 1,
+                            versions: expect.arrayContaining([expect.objectContaining({ version: original.id, assigned: 20_000 })]),
+                        } };
+                        await vi.waitFor(async () => expect((await list()).countedResults).toMatchObject([result, secondResult]));
+                        const terminal = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
+                        expect((await requestStop(terminal, ownerToken, true)).statusCode).toBe(409);
+                        expect((await list()).countedResults).toMatchObject([result, secondResult]);
+                    }
+                } finally {
+                    releaseReading.resolve();
+                    releaseClose.resolve();
+                    restore();
+                    await Promise.allSettled([closing, stopping]);
+                }
+                return;
+            }
+
             // The Analytics store is outside Home. No visits produced events in this fixture.
             vi.stubGlobal('fetch', async (url: URL) => {
                 expect(url.host).toBe('clickhouse.test:8123');
@@ -610,21 +747,21 @@ describe('visitor round Actions at the Home', () => {
                 expect(await visit('after-machine-loss-stop')).toMatchObject({ versionId: original.id });
                 return;
             }
-            if (scenario === 'ends_during_stop') {
-                const active = await pausedRun(round.stop, await createMachine(), true);
-                await createRoot(active.id);
-                // Its computer reports the end while the Home still writes the visitors' change.
-                await db.$executeRawUnsafe(`CREATE TRIGGER fixture_run_end AFTER UPDATE ON "DeploymentVersion" BEGIN
-                    UPDATE "AutomationRun" SET state = 'cancelled', revision = revision + 1 WHERE id = '${active.id}'; END`);
+            if (scenario === 'write_failed_after_update') {
+                // A failed history insert must roll back the preceding serving write and leave Stop available.
+                await db.$executeRawUnsafe(`CREATE TRIGGER fixture_history_unavailable BEFORE INSERT ON "DeploymentVersionHistory"
+                    BEGIN SELECT RAISE(ABORT, 'fixture history unavailable'); END`);
                 try {
-                    await expect(stopRun(active)).resolves.toMatchObject({
-                        run: { state: 'cancelled', availability: { cancel: false } }, onStop: { status: 'confirmed' },
+                    await expect(stopRun(run)).resolves.toMatchObject({
+                        run: { state: 'cancelled', availability: { cancel: true } }, onStop: { status: 'unconfirmed' },
                     });
+                    expect((await list()).revision).toBe(running.revision);
+                    expect(await visit(returning.id)).toMatchObject({ versionId: returning.versionId });
                 } finally {
-                    await db.$executeRawUnsafe('DROP TRIGGER fixture_run_end');
+                    await db.$executeRawUnsafe('DROP TRIGGER fixture_history_unavailable');
                 }
-                expect(await db.automationRun.findUniqueOrThrow({ where: { id: active.id }, select: { workflowOnStop: true } }))
-                    .toEqual({ workflowOnStop: null });
+                await expect(stopRun(run)).resolves.toMatchObject({ onStop: { status: 'confirmed' } });
+                expect(await visit(returning.id)).toMatchObject({ versionId: original.id });
                 return;
             }
             if (scenario === 'retry_stop') {
