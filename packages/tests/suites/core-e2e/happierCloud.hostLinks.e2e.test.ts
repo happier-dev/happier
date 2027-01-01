@@ -347,9 +347,13 @@ describe('Happier Cloud Link hosting across real Homes', () => {
         expect(location.hostname.endsWith('.localhost')).toBe(true);
         expect(location.port).toBe(new URL(cloud.baseUrl).port);
         const fetchGuest = createGuestFetch(cloud, location.origin);
+        // Vitest prepares this asset on import before the source Home serves it.
+        const { publicShareViewerEntryId } = await import('../../../../apps/server/sources/app/api/routes/share/publicShareViewerBundle.generated');
         const landing = await fetchGuest(new URL(location.pathname, location.origin));
         expect(landing.status, landing.status === 200 ? undefined : await landing.clone().text()).toBe(200);
-        expect((await landing.text()).includes(issued.secret)).toBe(false);
+        const html = await landing.text();
+        expect(html).toContain(`/s/_viewer/${publicShareViewerEntryId}.js`);
+        expect(html).not.toContain(issued.secret);
         const guestSecret = readPublicShareGuestSecret(null, issued.lookupId, randomBytes);
         const assertGuestPreview = async (headline: string, bodyVersion: number, expectedPackage?: Uint8Array) => {
             let openedBodyVersion: number | undefined;
@@ -481,19 +485,10 @@ describe('Happier Cloud Link hosting across real Homes', () => {
         expect(await client.read(largePreview.id)).toBeNull();
         expect((await readCloudStorageUsage(cloud, cloudAuth)).usedBytes).toBe(usage.usedBytes);
 
-        const { createAccountDirectoryClient } = await import('../../../../apps/ui/sources/sync/api/accountDirectory/accountDirectoryClient');
-        const directory = createAccountDirectoryClient(destination);
-        const { CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1 } =
-            await import('@happier-dev/protocol/sharing/storedContentPublicShareV1');
-        const previousPublication = `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${artifactId}/${randomUUID()}`;
-        const staleSettings = await directory.requestResponse(previousPublication, {
-            method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ commentMode: 'off' }),
-        });
-        expect(staleSettings.status).toBe(404);
-        expect(await staleSettings.json()).toEqual({ error: 'public_share_unavailable' });
-        const staleRevoke = await directory.requestResponse(previousPublication, { method: 'DELETE' });
-        expect(staleRevoke.status).toBe(404);
-        expect(await staleRevoke.json()).toEqual({ error: 'public_share_unavailable' });
+        const previousPublication = { artifactId, shareId: randomUUID() };
+        const stalePublication = { status: 404, code: 'public_share_unavailable' };
+        await expect(client.update(previousPublication, { commentMode: 'off' })).rejects.toMatchObject(stalePublication);
+        await expect(client.revoke(previousPublication)).rejects.toMatchObject(stalePublication);
         expect((await client.read(artifactId))?.publicShare).toMatchObject({ id: publication.publicShare.id, commentMode: 'open' });
         expect(await client.revoke({ artifactId, shareId: publication.publicShare.id })).toEqual({ success: true });
         expect(await loadPublicShareViewerContent({ location, fetch: fetchGuest, guestSecret: () => guestSecret }))
