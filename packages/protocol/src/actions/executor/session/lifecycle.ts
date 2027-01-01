@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '../../actionApprovalRequestCreatedResultV1.js';
 import { isSessionTerminalActionId } from '../../sessionTerminalActionFamily.js';
 import { normalizeActionExecutorThrownError, completeActionResult, settleActionOutput } from '../resultProjection.js';
 import { resolveActionSessionAddress } from '../sessionTargets.js';
@@ -16,7 +17,7 @@ import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import { withActionFailureCauseDiagnostic } from '../actionFailureDiagnostic.js';
 import { readSessionManagerSessionIdV1 } from '../../../sessions/follow/sessionManagerV1.js';
 import type { ActionExecuteResult, ActionExecutorContext } from '../types.js';
-import { ActionApprovalRequestCreatedResultSchema, projectActionFailureCauseV1 } from '../../actionExecutionResult.js';
+import { projectActionFailureCauseV1 } from '../../actionExecutionResult.js';
 import { isSessionFollowActionIdV1 } from '../../../sessions/follow/actions.js';
 import { parseSessionFollowActionResponse } from '../../../sessions/follow/actionTransport.js';
 import { isSessionReadStateActionIdV1 } from '../../../sessions/readState/actions.js';
@@ -262,7 +263,7 @@ export async function dispatchSessionLifecycle2(inv: Pick<CoreInvocation, 'actio
               } catch (error) {
                 archived = { ok: false, ...normalizeActionExecutorThrownError(error) };
               }
-              const approval = archived.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(archived.result) : null;
+              const approval = archived.ok ? ActionApprovalRequestCreatedResultAnswerSchema.safeParse(archived.result) : null;
               const childArchive = archived.ok ? SessionArchiveActionResultV1Schema.safeParse(archived.result) : null;
               reports.push(!archived.ok ? { ...identity, status: 'failed', errorCode: archived.errorCode, error: archived.error }
                 : approval?.success ? { ...identity, status: 'approval_pending', artifactId: approval.data.artifactId }

@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
@@ -104,7 +105,7 @@ export type MemoryDocumentSearchHitV1 = z.infer<typeof MemoryDocumentSearchHitV1
 
 export const MemorySearchResultHitV1Schema = lazyZodSchema(() => z.union([
   MemorySearchHitV1Schema,
-  MemoryDocumentSearchHitV1Schema,
+  exactAnswerPart(MemoryDocumentSearchHitV1Schema),
   MemoryExternalTranscriptSearchHitV1Schema,
 ]));
 export type MemorySearchResultHitV1 = z.infer<typeof MemorySearchResultHitV1Schema>;
@@ -191,13 +192,13 @@ export function resolveMemorySearchCorporaV1(
   return query.corpora ?? (query.scope.type === 'project' ? PROJECT_SEARCH_CORPORA : SESSION_SEARCH_CORPORA);
 }
 
-export const MemorySearchResultV1Schema = lazyZodSchema(() => z.union([
+export const MemorySearchResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.looseObject({
     v: z.literal(1),
     ok: z.literal(true),
     hits: z.array(MemorySearchResultHitV1Schema),
     documents: z.optional(MemoryDocumentSearchCoverageV1Schema),
-    project: z.optional(MemoryProjectSearchCoverageV1Schema),
+    project: z.optional(exactAnswerPart(MemoryProjectSearchCoverageV1Schema)),
     nextCursor: z.optional(z.string().check(z.minLength(1))),
     hasMore: z.optional(z.boolean()),
   }),
@@ -207,7 +208,7 @@ export const MemorySearchResultV1Schema = lazyZodSchema(() => z.union([
     errorCode: MemorySearchErrorCodeSchema,
     error: z.string().check(z.minLength(1)),
   }),
-]));
+])));
 export type MemorySearchResultV1 = z.infer<typeof MemorySearchResultV1Schema>;
 
 /** One mixed-version corpus policy; callbacks retain their exact authenticated target. */

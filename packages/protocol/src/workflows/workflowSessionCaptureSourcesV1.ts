@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { ActionSessionAddressV1Schema } from '../actions/sessionAddressV1.js';
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -10,7 +11,7 @@ export const WorkflowSessionCapturePrivateInputKindV1Schema = lazyZodSchema(() =
 const WorkflowSessionCaptureItemRefV1Schema = lazyZodSchema(() => z.strictObject({
   id: WorkflowSessionCaptureItemIdV1Schema, kind: WorkflowSessionCaptureItemKindV1Schema,
 }));
-export const WorkflowSessionCaptureSourcesV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowSessionCaptureSourcesV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   kind: z.literal('session_sources'),
   items: z.array(z.extend(WorkflowSessionCaptureItemRefV1Schema, {
     title: z.string(), requestText: z.string(),
@@ -24,7 +25,7 @@ export const WorkflowSessionCaptureSourcesV1Schema = lazyZodSchema(() => z.stric
       name: z.string().check(z.minLength(1)), kind: WorkflowSessionCapturePrivateInputKindV1Schema,
     }))),
   })).check(z.refine(items => new Set(items.map(item => item.id)).size === items.length)),
-}));
+})));
 export type WorkflowSessionCaptureSourcesV1 = z.infer<typeof WorkflowSessionCaptureSourcesV1Schema>;
 
 /** Descriptive lineage. Session access and execution do not use this metadata. */

@@ -1,5 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { HappyError } from '@/utils/errors/errors';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
@@ -32,7 +33,7 @@ export type SessionDraftSubmitResult = ActionExecuteFailure | Readonly<{ ok: tru
 
 export function readSessionDraftSubmitResult(result: ActionExecuteResult): SessionDraftSubmitResult {
     if (!result.ok) return result;
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
     if (approval.success) return { ok: false, errorCode: approval.data.kind, error: approval.data.kind, details: approval.data };
     const admission = readSessionComposerMessageAdmission(result.result);
     return admission.kind === 'accepted' ? { ok: true, result: admission.receipt }

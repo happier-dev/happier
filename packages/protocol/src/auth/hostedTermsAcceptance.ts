@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 /** Version of the published Happier Cloud Terms of Service accepted during signup. */
@@ -33,4 +34,4 @@ export const HostedTermsOptInInputSchema = z.strictObject({
     context: HostedTermsOptInContextSchema,
     termsAcceptance: HostedTermsAcceptanceSchema,
 });
-export const HostedTermsOptInStatusSchema = z.strictObject({ accepted: z.boolean() });
+export const HostedTermsOptInStatusSchema = createAnswerReadSchema(z.strictObject({ accepted: z.boolean() }));

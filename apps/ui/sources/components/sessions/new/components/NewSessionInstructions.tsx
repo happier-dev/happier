@@ -1,4 +1,4 @@
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { PromptStackEntryV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -236,7 +236,7 @@ export const NewSessionInstructions = React.memo(
       }
       const awaitingApproval =
         created?.result.ok === true &&
-        ActionApprovalRequestCreatedResultSchema.safeParse(
+        ActionApprovalRequestCreatedResultAnswerSchema.safeParse(
           created.result.result,
         ).success;
       setCreateState(creation.getDraft() === null ? 'idle' : awaitingApproval ? 'pending' : 'failed');

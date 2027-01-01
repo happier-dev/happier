@@ -11,7 +11,7 @@ import type { AutomationCloudGrowthTarget } from '@happier-dev/protocol/automati
 import { seoSitesListRef } from '@happier-dev/seo-protocol/v1';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { projectWorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
-import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { WorkflowRunSummaryV1Reader } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -60,7 +60,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { selectAdmittedMachinePresetReadProjectionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 
 import { projectWorkflowHomeDisabledActionFailureV1, WorkflowActionFailureV1Schema, type WorkflowActionFailureV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { ActionExecuteFailureSchema, type ActionExecuteFailure, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureAnswerSchema, type ActionExecuteFailure, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
@@ -461,7 +461,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 signal: account.invocationSignal, operationTimeoutMs: null,
             });
             account.assertCurrent();
-            const refusal = ActionExecuteFailureSchema.safeParse(response);
+            const refusal = ActionExecuteFailureAnswerSchema.safeParse(response);
             if (refusal.success) throw createActionExecuteFailureError(refusal.data);
             if (!response || typeof response !== 'object' || !('ok' in response) || response.ok !== true) targetUnavailable();
         };
@@ -492,7 +492,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 defaultSessionId: input.sessionId, externalActionTarget: { kind: 'machine', machineId: project.machineId } },
             ...(caller.signal ? { signal: caller.signal } : {}),
         });
-        const failure = ActionExecuteFailureSchema.safeParse(result);
+        const failure = ActionExecuteFailureAnswerSchema.safeParse(result);
         if (failure.success) throw createActionExecuteFailureError(failure.data);
         const parsed = SessionPullRequestBindingResultV1Schema.safeParse(result);
         if (!parsed.success) targetUnavailable();
@@ -917,7 +917,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     externalActionTarget: { kind: 'machine', machineId }, signal },
                 signal,
             });
-            const refusal = ActionExecuteFailureSchema.safeParse(start);
+            const refusal = ActionExecuteFailureAnswerSchema.safeParse(start);
             if (refusal.success) throw createActionExecuteFailureError(refusal.data);
             if (parseWorkflowRunStartActionResultReferenceV1(start, 'answer')?.runId !== operationId) return targetUnavailable();
             return current(() => runAutomationDefinitionNow(account.credentials, automationId, { ...account, invocationSignal: signal },
@@ -1090,7 +1090,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                             serverId: account.serverId, runtimeAccountId: account.accountId,
                             externalActionTarget: { kind: 'machine', machineId: target.machineId,
                                 project: { machineId: target.machineId, directory: target.directory } } }, signal: target.signal });
-                        const failure = ActionExecuteFailureSchema.safeParse(result);
+                        const failure = ActionExecuteFailureAnswerSchema.safeParse(result);
                         if (failure.success) throw Object.assign(new Error(failure.data.error), { code: failure.data.errorCode });
                         return result;
                     } })),
@@ -1168,7 +1168,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                         context: { surface: 'ui', ...selection?.caller, serverId: account.serverId, runtimeAccountId: account.accountId,
                             externalActionTarget: { kind: 'machine', machineId: project.machineId, project } },
                     });
-                    const failure = ActionExecuteFailureSchema.safeParse(result);
+                    const failure = ActionExecuteFailureAnswerSchema.safeParse(result);
                     if (failure.success) throw createActionExecuteFailureError(failure.data);
                     return projectWorkflowRepositoryDefinitionV1(WorkflowRepositoryDefinitionGetResultV1Schema.parse(result));
                 },
@@ -1281,9 +1281,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     context: { ...caller, surface: caller?.surface ?? 'ui', serverId: account.serverId, runtimeAccountId: account.accountId,
                         ...(source.sessionId ? { defaultSessionId: source.sessionId } : {}),
                         externalActionTarget: { kind: 'machine', machineId: source.machineId } } });
-                const failure = ActionExecuteFailureSchema.safeParse(result);
+                const failure = ActionExecuteFailureAnswerSchema.safeParse(result);
                 if (failure.success) throw Object.assign(new Error(failure.data.error), { code: failure.data.errorCode });
-                const run = ExecutionRunGetResponseSchema.safeParse(result);
+                const run = ExecutionRunGetResponseAnswerSchema.safeParse(result);
                 if (!run.success || run.data.run.runId !== source.runId) targetUnavailable();
                 account.assertCurrent();
                 return { terminal: isExecutionRunTerminalStatus(run.data.run.status) };
@@ -1402,7 +1402,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 let directSucceeded = false;
                 try {
                     const observed = await executeRelay(relayArgs);
-                    if (!ActionExecuteFailureSchema.safeParse(observed).success) {
+                    if (!ActionExecuteFailureAnswerSchema.safeParse(observed).success) {
                         result = observed;
                         directSucceeded = true;
                     }
@@ -1466,7 +1466,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                                     externalActionTarget: { kind: 'machine', machineId: run.machineId },
                                 },
                             });
-                            if (!ActionExecuteFailureSchema.safeParse(observed).success) {
+                            if (!ActionExecuteFailureAnswerSchema.safeParse(observed).success) {
                                 result = observed;
                                 relaySucceeded = true;
                             }
@@ -1502,7 +1502,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         }
         try { account.assertCurrent(); } catch { return unavailable; }
         if (startingRun) {
-            const actionFailure = ActionExecuteFailureSchema.safeParse(result);
+            const actionFailure = ActionExecuteFailureAnswerSchema.safeParse(result);
             if (actionFailure.success && isActionOutcomeUnknownErrorCodeV1(actionFailure.data.errorCode)) {
                 // HTTP issuance can settle as a typed unknown result as well as a
                 // thrown transport error. Both retain the reviewed Run admission.

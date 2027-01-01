@@ -475,7 +475,32 @@ describe('Account Directory protocol DTOs', () => {
     }).success).toBe(false);
   });
 
-  it('keeps every directory and enrollment request/response strict and caller-owned', () => {
+  it('accepts additive Homes list and row fields while refusing extras in the descriptor and private label', () => {
+    const home = {
+      v: 1 as const,
+      homeServerIdentityId: HTTPS_DESCRIPTOR.homeServerIdentityId,
+      canonicalServerUrl: HTTPS_DESCRIPTOR.canonicalServerUrl,
+      label: plainReadLabel('Personal Home'),
+      connectionDescriptor: HTTPS_DESCRIPTOR,
+      createdAtMs: 1_700_000_000_000,
+      updatedAtMs: 1_700_000_000_001,
+      preferred: true,
+    };
+    const response = { v: 1, homes: [home], preferredHomeServerIdentityId: home.homeServerIdentityId };
+    expect(AccountDirectoryHomesResponseV1Schema.parse({
+      ...response,
+      futureListField: true,
+      homes: [{ ...home, futureRowField: true }],
+    })).toEqual(AccountDirectoryHomesResponseV1Schema.parse(response));
+    for (const exactPart of ['connectionDescriptor', 'label'] as const) {
+      expect(AccountDirectoryHomesResponseV1Schema.safeParse({
+        ...response,
+        homes: [{ ...home, [exactPart]: { ...home[exactPart], unexpected: true } }],
+      }).success).toBe(false);
+    }
+  });
+
+  it('keeps directory writes strict and validates reported preferred Homes', () => {
     const homeEntry = {
       v: 1 as const,
       homeServerIdentityId: HTTPS_DESCRIPTOR.homeServerIdentityId,

@@ -1,3 +1,4 @@
+import { WorkflowDefinitionListResultV1Schema } from './actionsV1.js';
 import { describe, expect, it } from 'vitest';
 import { refuseStartAgentV1 } from '../sessions/creation/restrictedStartAgentV1.js';
 import { createDeepWorkflowDefinition } from './workflowDefinition.testkit.js';
@@ -20,6 +21,22 @@ import {
 } from './index.js';
 
 describe('workflow Action contracts', () => {
+  it('reads a library page from a newer Home', () => {
+    const page = { definitions: [] };
+    expect(WorkflowDefinitionListResultV1Schema.parse({ ...page, future: true })).toEqual(page);
+  });
+
+  it('keeps saved and draft exports distinct when a newer Home adds fields', () => {
+    const schema = WorkflowActionOutputSchemasV1['workflow.definition.export'];
+    const document = { kind: 'happier.workflow', version: 1, definition: createDeepWorkflowDefinition(0) };
+    const draft = { document, json: JSON.stringify(document) };
+    const saved = { ...draft, definitionId: 'workflow-a', revision: { headerVersion: 1, bodyVersion: 2 },
+      metadata: { title: 'Saved' } };
+    expect(schema.parse({ ...draft, future: true })).toEqual(schema.parse(draft));
+    expect(schema.parse({ ...saved, revision: { ...saved.revision, future: true }, future: true }))
+      .toEqual(schema.parse(saved));
+  });
+
   it('uses the same checkout-relative YAML reference for discovery, validation, authoring, and start', () => {
     const workflow = 'repo:.happier/workflows/check.yml';
     const runId = '11111111-1111-4111-8111-111111111111';

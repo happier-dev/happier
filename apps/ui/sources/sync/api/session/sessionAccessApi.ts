@@ -1,4 +1,4 @@
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { bindSessionAccessActionHttpRequestV1, isSessionAccessActionIdV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -651,7 +651,7 @@ export function createSessionAccessClient(options: SessionAccessRequestOptions &
         // An approval-routed Action answers with the custody result, never with
         // the leaf's own output. Report it as the one typed family outcome so no
         // caller parses approval custody as a committed change.
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
         if (approval.success) {
             throw new SessionAccessApprovalPendingError(approval.data.artifactId, approval.data.actionId);
         }

@@ -592,11 +592,14 @@ describe('workspace sync protocol schemas', () => {
       digest: 'a'.repeat(40),
       size: 5,
     })).toMatchObject({ status: 'text', text: 'hello' });
-    expect(ReadWorkspaceSyncFileResultV1Schema.safeParse({
+    expect(ReadWorkspaceSyncFileResultV1Schema.parse({
       status: 'binary',
       bytes: 'must-not-cross-the-status-boundary',
       digest: 'a'.repeat(40),
       size: 5,
+    })).toEqual({ status: 'binary', digest: 'a'.repeat(40), size: 5 });
+    expect(ReadWorkspaceSyncFileResultV1Schema.safeParse({
+      status: 'binary', digest: 'a'.repeat(40), size: -1,
     }).success).toBe(false);
   });
 

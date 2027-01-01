@@ -3,9 +3,8 @@ import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actio
 import type { ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 import { DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import {
+import { DeploySuggestionCatalogV1AnswerSchema,
     DEPLOY_SUGGESTION_INSTRUCTIONS_V1,
-    DeploySuggestionCatalogV1Schema,
     DeploySuggestionInputV1Schema,
     DeploySuggestionV1Schema,
     validateDeploySuggestionV1,
@@ -69,7 +68,7 @@ export async function readDeploySuggestionCatalog(params: Readonly<{
         actionCaller: { kind: 'host' }, serverId: params.serverId, expectedAccountId: params.expectedAccountId,
         ...(params.signal ? { signal: params.signal } : {}) });
     if (!listed.ok) return { kind: 'failed', code: listed.errorCode };
-    const parsed = DeploySuggestionCatalogV1Schema.safeParse(listed.result);
+    const parsed = DeploySuggestionCatalogV1AnswerSchema.safeParse(listed.result);
     return parsed.success ? { kind: 'catalog', catalog: parsed.data } : { kind: 'failed', code: 'invalid_action_output' };
 }
 

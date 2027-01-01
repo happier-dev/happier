@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { AccountDisplayProfileV1Schema } from '../account/accountDisplayProfileV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { BillingCheckoutIdV1Schema } from '../plans/accountPlanV1.js';
@@ -20,10 +21,10 @@ export const TeamBillingReceiptEmailErrorV1Schema = lazyZodSchema(() => z.strict
   error: z.enum(['receipt_email_required', 'receipt_email_refused']),
 }));
 
-export const TeamBillingCheckoutV1Schema = lazyZodSchema(() => z.strictObject({
+export const TeamBillingCheckoutV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   url: z.url().check(z.startsWith('https://')),
   checkoutId: z.optional(BillingCheckoutIdV1Schema),
-}));
+})));
 export const TeamBillingCheckoutOpenedV1Schema = lazyZodSchema(() => z.strictObject({
   opened: z.literal(true),
   checkoutId: TeamBillingCheckoutV1Schema.shape.checkoutId,

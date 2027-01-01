@@ -1,8 +1,9 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { randomUUID } from 'node:crypto';
 import { describeWorkflowApprovalRequestText } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/actionExecutor';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema,
+import { ActionExecuteResultSchema,
   type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalRequestGetResultV1Schema, type ApprovalRequestPublicRead } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { isArtifactReadUnavailable, readRecordedApprovalDecision } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
@@ -108,7 +109,7 @@ export async function consumeDeferredCliApprovalResult(result: ActionExecuteResu
   serverHttpBaseUrl: string;
 }>): Promise<ActionExecuteResult> {
   if (!result.ok || !options.onApprovalRequested) return result;
-  const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+  const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
   if (!pending.success) return result;
   const lifetime = new AbortController();
   const signal = options.context?.signal ? AbortSignal.any([options.context.signal, lifetime.signal]) : lifetime.signal;

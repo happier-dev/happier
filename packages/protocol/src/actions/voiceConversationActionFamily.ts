@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import { VOICE_BRIEF_REQUEST_ACTION_ID_V1, VOICE_CONVERSATION_LIST_ACTION_ID_V1, VOICE_CONVERSATION_ACTION_IDS, VOICE_CONVERSATION_COMMAND_PALETTE_ACTION_IDS, VOICE_END_ACTION_ID_V1, VOICE_QUESTION_REVIEW_ACTION_ID_V1, VOICE_WATCH_GET_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1, VOICE_WATCH_STOP_ACTION_ID_V1, isVoiceWatchActionId } from './voiceConversationActionIdsV1.js';
 export { VOICE_CONVERSATION_ACTION_IDS } from './voiceConversationActionIdsV1.js';
@@ -57,12 +58,12 @@ export const VoiceConversationHistoryListSchema = lazyZodSchema(() => z.strictOb
     canContinue: z.nullable(z.boolean()), hasBlockedInputs: z.boolean(),
     pendingInputs: z.array(z.strictObject({ localId: z.string(), reason: z.nullable(z.string()) })) })),
 }));
-export const VoiceDictationActionResultSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const VoiceDictationActionResultSchema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('completed'), dictationStatus: z.enum(['idle', 'starting', 'listening', 'transcribing']), inserted: z.boolean() }),
   z.strictObject({ status: z.literal('unavailable'), code: z.enum(['dictation_field_unmounted', 'dictation_field_unavailable',
     'dictation_consent_required', 'dictation_microphone_unavailable', 'dictation_capture_unavailable', 'dictation_state_changed',
     'dictation_cancelled', 'dictation_failed']) }),
-]));
+])));
 export type VoiceDictationActionResult = z.infer<typeof VoiceDictationActionResultSchema>;
 const AfterCallWatchInputFields = { afterCall: z.optional(z.enum(['finished', 'needs_you'])) };
 function createWatchInputSchema<T extends z.core.$ZodShape>(callControl: T) {

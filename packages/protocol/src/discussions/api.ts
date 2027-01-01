@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DiscussionGuestPassOnSourceV1Schema, DiscussionReturnedEditionV1Schema } from './equality.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -70,7 +71,7 @@ export type {
  */
 export const DISCUSSION_NOT_TRACKED_CODE_V1 = 'discussion_not_tracked' as const;
 
-export const DiscussionErrorResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DiscussionErrorResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   error: z.union([
     DiscussionErrorCodeV1Schema,
     z.literal(DISCUSSION_NOT_TRACKED_CODE_V1),
@@ -79,7 +80,7 @@ export const DiscussionErrorResponseV1Schema = lazyZodSchema(() => z.strictObjec
   signInTeamId: z.optional(z.string()),
   /** With `discussion_invalid_mention` on a message: which of the people it names cannot read the Discussion. */
   missingAccountIds: z.optional(z.array(z.string())),
-}));
+})));
 export type DiscussionErrorResponseV1 = z.infer<typeof DiscussionErrorResponseV1Schema>;
 
 export const DiscussionReactionErrorResponseV1Schema = lazyZodSchema(() => z.union([
@@ -130,7 +131,7 @@ export const DiscussionReadBatchRequestV1Schema = lazyZodSchema(() => z.strictOb
   discussionIds: z.array(DiscussionIdSchema),
 }));
 
-export const DiscussionReadBatchResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DiscussionReadBatchResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   discussions: z.array(DiscussionSummaryV1Schema),
   // Only explicit refusals already exposed by the exact read. Private and missing IDs are omitted.
   refusals: z.optional(z.array(z.strictObject({
@@ -138,14 +139,14 @@ export const DiscussionReadBatchResponseV1Schema = lazyZodSchema(() => z.strictO
     error: DiscussionErrorResponseV1Schema.shape.error,
     signInTeamId: DiscussionErrorResponseV1Schema.shape.signInTeamId,
   }))),
-}));
+})));
 export type DiscussionReadBatchResponseV1 = z.infer<typeof DiscussionReadBatchResponseV1Schema>;
 
-export const DiscussionListResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DiscussionListResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   discussions: z.array(DiscussionSummaryV1Schema),
   nextCursor: z.nullable(z.string()),
   hasArchived: z.optional(z.boolean()),
-}));
+})));
 export type DiscussionListResponseV1 = z.infer<typeof DiscussionListResponseV1Schema>;
 
 /** Owner-native private attention read. It never acknowledges a person's cursor. */
@@ -158,14 +159,14 @@ export const DiscussionAttentionQueryV1Schema = lazyZodSchema(() => z.strictObje
 }).check(z.refine(value => value.afterCursor === undefined || value.discussionId !== undefined,
   'A loaded attention frontier requires exact Discussion selection')));
 export const DiscussionAttentionTypeV1Schema = lazyZodSchema(() => z.enum(['decision', 'mention', 'update']));
-export const DiscussionAttentionResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DiscussionAttentionResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   discussions: z.array(z.strictObject({
     discussion: DiscussionSummaryV1Schema,
     occurrences: z.array(z.strictObject({ message: DiscussionMessageV1Schema, type: DiscussionAttentionTypeV1Schema })),
   })),
   nextCursor: z.nullable(z.string()),
   incomplete: z.boolean(),
-}));
+})));
 export type DiscussionAttentionQueryV1 = z.infer<typeof DiscussionAttentionQueryV1Schema>;
 export type DiscussionAttentionResponseV1 = z.infer<typeof DiscussionAttentionResponseV1Schema>;
 
@@ -196,12 +197,12 @@ const DiscussionMessageKeyContextV1Schema = lazyZodSchema(() => z.strictObject({
   artifactKey: DiscussionSummaryV1Schema.shape.artifactKey,
 }));
 
-export const DiscussionMessagesResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DiscussionMessagesResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   messages: z.array(DiscussionMessageV1Schema),
   hasMoreOlder: z.boolean(),
   messageSeq: z.number().check(z.int(), z.minimum(0)),
   keyContext: z.optional(DiscussionMessageKeyContextV1Schema),
-}));
+})));
 export type DiscussionMessagesResponseV1 = z.infer<typeof DiscussionMessagesResponseV1Schema>;
 
 export const DiscussionExactMessagesRequestV1Schema = lazyZodSchema(() => z.strictObject({
@@ -210,14 +211,14 @@ export const DiscussionExactMessagesRequestV1Schema = lazyZodSchema(() => z.stri
 export type DiscussionExactMessagesRequestV1 = z.infer<typeof DiscussionExactMessagesRequestV1Schema>;
 
 /** Exact, readable messages and the envelopes needed to open them without loading history. */
-export const DiscussionExactMessagesResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DiscussionExactMessagesResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   discussions: z.array(z.strictObject({
     discussionId: DiscussionIdSchema,
     titleContent: DiscussionSummaryV1Schema.shape.titleContent,
     keyContext: DiscussionMessageKeyContextV1Schema,
     messages: z.array(DiscussionMessageV1Schema),
   })),
-}));
+})));
 export type DiscussionExactMessagesResponseV1 = z.infer<typeof DiscussionExactMessagesResponseV1Schema>;
 
 const MentionedAccountIdsSchema = lazyZodSchema(() => z.array(DiscussionAccountIdSchema).check(z.refine((value) => new Set(value).size === value.length, 'Mentioned Account ids must be deduplicated')));
@@ -642,11 +643,11 @@ export const DiscussionReadRequestV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 export type DiscussionReadRequestV1 = z.infer<typeof DiscussionReadRequestV1Schema>;
 
-export const DiscussionDetailsResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DiscussionDetailsResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   discussion: DiscussionSummaryV1Schema,
   /** Archive returns exact ordinary Session lifecycle operands, including retries. */
   ownedSessions: z.optional(z.array(DiscussionOwnedSessionV1Schema)),
-}));
+})));
 export type DiscussionDetailsResponseV1 = z.infer<typeof DiscussionDetailsResponseV1Schema>;
 
 // An older Home ignores the new query parameter.
@@ -660,27 +661,27 @@ export function bindDiscussionReviewedArtifactPathV1(discussionId: string): stri
  * The exact read, with what a public link's guests reviewed when the reader asks for it. Only that review's owner
  * gets it, also once the link is off; the reviewed Artifact may be deleted by then.
  */
-export const DiscussionReviewedArtifactResponseV1Schema = lazyZodSchema(() => z.extend(DiscussionDetailsResponseV1Schema, {
+export const DiscussionReviewedArtifactResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.extend(DiscussionDetailsResponseV1Schema, {
   publicReviewArtifactId: z.optional(DiscussionIdSchema),
-}));
+})));
 export type DiscussionReviewedArtifactResponseV1 = z.infer<typeof DiscussionReviewedArtifactResponseV1Schema>;
 
-export const DiscussionCreateResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DiscussionCreateResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   discussion: DiscussionSummaryV1Schema,
   firstMessage: DiscussionMessageV1Schema,
-}));
+})));
 export type DiscussionCreateResponseV1 = z.infer<typeof DiscussionCreateResponseV1Schema>;
 
-export const DiscussionPostResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DiscussionPostResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   message: DiscussionMessageV1Schema,
   messageSeq: z.number().check(z.int(), z.minimum(1)),
-}));
+})));
 export type DiscussionPostResponseV1 = z.infer<typeof DiscussionPostResponseV1Schema>;
 
-export const DiscussionPostDefaultResponderResponseV1Schema = lazyZodSchema(() => z.extend(DiscussionPostResponseV1Schema, {
+export const DiscussionPostDefaultResponderResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.extend(DiscussionPostResponseV1Schema, {
   defaultResponderUnavailable: z.optional(z.literal(true)),
   waitingDefaultResponderSlotId: z.optional(DiscussionIdSchema),
-}));
+})));
 export type DiscussionPostDefaultResponderResponseV1 = z.infer<typeof DiscussionPostDefaultResponderResponseV1Schema>;
 
 export function projectDiscussionPostResponseV1(value: DiscussionPostDefaultResponderResponseV1, accept: string | undefined,
@@ -717,10 +718,10 @@ export const DiscussionAgentCreateResponseV1Schema = lazyZodSchema(() => z.discr
   z.strictObject({ ok: z.literal(false), v: z.literal(1), error: DiscussionErrorCodeV1Schema }),
 ]));
 export type DiscussionAgentCreateResponseV1 = z.infer<typeof DiscussionAgentCreateResponseV1Schema>;
-export const DiscussionAgentPublisherResponseV1Schema = lazyZodSchema(() => z.union([
+export const DiscussionAgentPublisherResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   DiscussionAgentPostResponseV1Schema,
   DiscussionAgentCreateResponseV1Schema,
-]));
+])));
 export type DiscussionAgentPublisherResponseV1 = z.infer<typeof DiscussionAgentPublisherResponseV1Schema>;
 
 export const DiscussionReadResponseV1Schema = lazyZodSchema(() => DiscussionReadCursorV1Schema);

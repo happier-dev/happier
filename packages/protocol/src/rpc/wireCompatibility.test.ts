@@ -314,11 +314,11 @@ describe('rpc wire compatibility', () => {
       },
     }).snapshot.refreshState).toBe('error');
 
-    expect(DaemonLocalServiceInventorySnapshotResponseV1Schema.safeParse({
+    expect(DaemonLocalServiceInventorySnapshotResponseV1Schema.parse({
       protocolVersion: 1,
       snapshot: successSnapshot,
       controlServerToken: 'must-not-leak',
-    }).success).toBe(false);
+    })).toEqual({ protocolVersion: 1, snapshot: successSnapshot });
   });
 
   it('parses Local Services launcher snapshot and action execute rpc envelopes', () => {

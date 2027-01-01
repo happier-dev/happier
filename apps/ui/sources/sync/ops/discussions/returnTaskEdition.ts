@@ -1,5 +1,5 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import {
-    ActionApprovalRequestCreatedResultSchema,
     isActionOutcomeUnknownErrorCodeV1,
     parseActionExecuteFailure,
     type ActionExecuteFailure,
@@ -196,7 +196,7 @@ const acknowledgeEdition = ({ scope, localId, copyId }: EditionMessage, message:
 function readSentEdition(sent: Awaited<ReturnType<ReturnType<typeof createFrontDoorActionExecute>>>, edition: EditionMessage,
     readMessage: (result: unknown) => DiscussionOpenedMessageV1 | undefined): SentEdition {
     if (!sent.ok) return notSent(sent, sent.effectAttempted === true && isActionOutcomeUnknownErrorCodeV1(sent.errorCode));
-    if (ActionApprovalRequestCreatedResultSchema.safeParse(sent.result).success) return notSent(refusal('approval_required'));
+    if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(sent.result).success) return notSent(refusal('approval_required'));
     const message = readMessage(sent.result);
     return message ? acknowledgeEdition(edition, message) : notSent(refusal('outcome_unknown'), true);
 }

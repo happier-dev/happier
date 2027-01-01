@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { MachineWorkSummaryV1 } from '@happier-dev/protocol/machines/machineWorkSummaryV1';
 import { describeMachineWorkCounts } from './MachineWorkSummarySection';
 import { machineWorkSummaryKey, useMachineWorkSummaries } from './machineWorkSummary';
@@ -6,7 +7,7 @@ import { useMachineGuestExecution } from '@/hooks/machine/useMachineGuestExecuti
 import { useMachineHostsHome } from '@/hooks/machine/useMachineHostsHome';
 import * as React from 'react';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MachineAccessGrantsListResultV1Reader, MachineAccessMutationResultV1Reader,
     MachineAccessGrantSetInputV1Schema, MachineKeyPreparationResultV1Schema, type MachineAccessGrantsListResponseV1,
     type MachineAccessLevelV1, type MachineAccessGrantRowV1, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -384,7 +385,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             fail(errorCode(result), result ?? undefined);
             return;
         }
-        const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+        const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
         if (pending.success) {
             clearActiveMutation();
             approval.requestApproval(createActionApprovalContinuation<unknown, Mutation['actionId']>({

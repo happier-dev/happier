@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { MachineLiveStreamCaptureSourceV1Schema } from '../../machines/peer/mediation/stream/captureV1.js';
@@ -223,10 +224,10 @@ export type DaemonBrowserControlDispatchRequestV1 = z.infer<
   typeof DaemonBrowserControlDispatchRequestV1Schema
 >;
 
-export const DaemonBrowserControlDispatchResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DaemonBrowserControlDispatchResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     protocolVersion: z.literal(1),
     result: BrowserCommandDispatchResultV1Schema,
-  }));
+  })));
 export type DaemonBrowserControlDispatchResponseV1 = z.infer<
   typeof DaemonBrowserControlDispatchResponseV1Schema
 >;
@@ -252,11 +253,11 @@ export const DaemonBrowserViewListRequestV1Schema = lazyZodSchema(() => z.strict
   browserSessionId: IdSchema,
 }));
 export type DaemonBrowserViewListRequestV1 = z.infer<typeof DaemonBrowserViewListRequestV1Schema>;
-export const DaemonBrowserViewListResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DaemonBrowserViewListResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   protocolVersion: z.literal(1),
   machineId: z.optional(IdSchema),
   views: z.array(BrowserDaemonViewV1Schema),
-}));
+})));
 export type DaemonBrowserViewListResponseV1 = z.infer<typeof DaemonBrowserViewListResponseV1Schema>;
 
 /** Park on native view membership; the empty set is observable before Chromium is installed. */
@@ -279,8 +280,8 @@ export const BrowserPagePictureRequestV1Schema = lazyZodSchema(() => z.strictObj
 }));
 export type BrowserPagePictureRequestV1 = z.infer<typeof BrowserPagePictureRequestV1Schema>;
 
-export const BrowserPagePictureResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+export const BrowserPagePictureResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({ ok: z.literal(true), pngBase64: z.base64().check(z.minLength(1)), title: z.nullable(z.string()), installedTags: z.optional(BrowserPagePictureInstalledTagsV1Schema), cleanupFailed: z.optional(z.literal(true)) }),
   z.strictObject({ ok: z.literal(false), errorCode: z.string().check(z.minLength(1)), cleanupFailed: z.optional(z.literal(true)) }),
-]));
+])));
 export type BrowserPagePictureResultV1 = z.infer<typeof BrowserPagePictureResultV1Schema>;

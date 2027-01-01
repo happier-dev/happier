@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 
@@ -229,4 +230,6 @@ export const SessionHandoffStatusSchema = lazyZodSchema(() => z.looseObject({
       .array(SessionHandoffRecoveryActionSchema).check(z.maxLength(MAX_RECOVERY_ACTIONS))), () => []),
     failure: z.optional(SessionHandoffPrepareTargetFailureSchema),
   }));
+export const SessionHandoffStatusAnswerSchema: typeof SessionHandoffStatusSchema =
+  createAnswerReadSchema(SessionHandoffStatusSchema);
 export type SessionHandoffStatus = z.infer<typeof SessionHandoffStatusSchema>;

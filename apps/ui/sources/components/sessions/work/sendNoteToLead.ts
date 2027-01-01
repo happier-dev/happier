@@ -1,4 +1,5 @@
-import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 import { randomUUID } from '@/platform/randomUUID';
@@ -42,7 +43,7 @@ async function sendOnce(input: NoteInput & Readonly<{ localId: string }>): Promi
                 ...(targetUnavailable ? { targetUnavailable: true } : {}),
             };
         }
-        if (ActionApprovalRequestCreatedResultSchema.safeParse(sent.result).success) return null;
+        if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(sent.result).success) return null;
         const receipt = SessionMessageSendResultV1Schema.safeParse(sent.result);
         if (!receipt.success || receipt.data.status === 'outcomeUnknown') return 'unknown';
         const result = receipt.data;

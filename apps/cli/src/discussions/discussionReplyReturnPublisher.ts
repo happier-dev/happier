@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { DiscussionAgentPostRequestV1Schema, DiscussionAgentPostResponseV1Schema,
   type DiscussionAgentPostResponseV1 } from '@happier-dev/protocol/discussions/api';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -20,7 +21,7 @@ import { deriveWorkflowDiscussionReplyLocalIdV1 } from '@happier-dev/protocol/wo
 import type { ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 
 /** Account composition supplies policy and resource crypto, never a second writer. */
@@ -64,7 +65,7 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
         requestLocalId: original.requestLocalId, acceptedTurnId: original.acceptedTurnId,
         ...(original.workflow ? { runId: original.workflow.runId, invocationId: original.workflow.invocationRecordId } : {}) };
       if (result.ok) {
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
         if (approval.success) {
           logger.infoFile('[Discussion reply return] Publication awaiting approval', { ...correlation, phase,
             artifactId: approval.data.artifactId });

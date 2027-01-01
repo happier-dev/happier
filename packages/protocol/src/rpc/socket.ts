@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import type { ManagedPluginWebhookOriginV1 } from '../plugins/webhooks/managedRepositoryWebhookRpcV1.js';
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema, RestrictedMachineCredentialScopeV1Schema } from '../auth/authToken.js';
@@ -499,14 +500,14 @@ export const HandoffFiniteExportPrepareV1Schema = lazyZodSchema(() => z.strictOb
   root: z.optional(z.strictObject({ requestId: handoffCarrierId(), requestEnvelopeDigest: handoffCarrierId() })),
 }));
 export type HandoffFiniteExportPrepareV1 = z.infer<typeof HandoffFiniteExportPrepareV1Schema>;
-export const HandoffFiniteExportPreparedV1Schema = lazyZodSchema(() => z.strictObject({
+export const HandoffFiniteExportPreparedV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   success: z.literal(true),
   transferId: handoffCarrierId(),
   expiresAt: z.number().check(z.int(), z.nonnegative()),
   endpointCandidates: z.array(TransferEndpointCandidateSchema),
   sizeBytes: z.number().check(z.int(), z.nonnegative()),
   manifestHash: handoffCarrierId(),
-}));
+})));
 export const HANDOFF_FINITE_EXPORT_SERVER_ORIGIN = Object.freeze({ kind: 'handoff_finite_export_server_origin' as const });
 export function isHandoffFiniteExportServerOrigin(value: unknown): value is typeof HANDOFF_FINITE_EXPORT_SERVER_ORIGIN {
   return value !== null && typeof value === 'object'

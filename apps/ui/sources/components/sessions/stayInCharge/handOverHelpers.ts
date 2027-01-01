@@ -1,14 +1,14 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { HandOverGood } from './HandOverBoard';
 import { t } from '@/text';
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { describeManagerRefusal, isManagerRefusal } from '@/components/sessions/work/putUnderPresentation';
 
 /** Where one helper stands in the hand over. `maybe`: the answer was lost, so it can't be called refused. */
 export type HelperHandOver = Readonly<{ state: 'moving' | 'over' | 'asked' | 'maybe' } | { state: 'failed'; reason: string }>;
 
 export function readHelperHandOver(result: ActionExecuteResult): HelperHandOver {
-    if (result.ok) return { state: ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success ? 'asked' : 'over' };
+    if (result.ok) return { state: ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success ? 'asked' : 'over' };
     return isManagerRefusal(result.errorCode) || !isActionOutcomeUnknownErrorCodeV1(result.errorCode)
         ? { state: 'failed', reason: describeManagerRefusal(result.errorCode) } : { state: 'maybe' };
 }

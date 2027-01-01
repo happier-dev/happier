@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '../actionApprovalRequestCreatedResultV1.js';
 import { readAdmittedAgentStarterV1 } from './admittedAgentStarter.js';
 import { WORKFLOW_RUN_UPDATE_ACTION_ID_V1 } from '../actionIds.js';
 import { WorkflowRunUpdateResultV1Schema, type WorkflowRunUpdateResultV1 } from '../../workflows/actionsV1.js';
@@ -14,7 +15,6 @@ import {
 } from '../actionIds.js';
 import { WorkflowDefinitionGetActionResultV1Schema, WorkflowDefinitionUpdateActionResultV1Schema,
   WorkflowRunStartResultV1Schema, type WorkflowRunEditorV1 } from '../../workflows/actionsV1.js';
-import { ActionApprovalRequestCreatedResultSchema } from '../actionExecutionResult.js';
 import {
   fingerprintWorkflowLocatorRepairLeafV1, projectWorkflowLocatorRepairSourceV1, readWorkflowLocatorRepairTargetV1,
   readWorkflowLocatorRepairSearchStepV1, replaceWorkflowLocatorV1, type WorkflowLocatorRepairBrowserCaptureV1,
@@ -3527,7 +3527,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const censusByRun = record(page.keyCensusByRunId);
     const rowsByRun = record(page.invocationProgressByRunId);
     let callerEncryption: Promise<WorkflowRunReadEncryptionV1> | undefined;
-    const runSummaries = await Promise.all(WorkflowRunListResultV1Schema.shape.runs.parse(page.runs).map(async run => {
+    const runSummaries = await Promise.all(answerReader(WorkflowRunListResultV1Schema.shape.runs).parse(page.runs).map(async run => {
       if (!requested.has(run.id)) throw workflowError('content_unavailable');
       const { id: runId } = run;
       const acceptedEnvelope = acceptedByRun[runId];
@@ -5853,7 +5853,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         executionTarget: { kind: 'session' },
       }, placement);
       if (!started.ok) throw createActionExecuteFailureError(started);
-      const deferred = ActionApprovalRequestCreatedResultSchema.safeParse(started.result);
+      const deferred = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(started.result);
       return deferred.success ? deferred.data : WorkflowRunStartResultV1Schema.parse(started.result);
     }
 
@@ -5926,7 +5926,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         : { definitionId: current.definitionId, expectedRevision: current.revision, definition, metadata: current.metadata };
       const outcome = await child(WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, request, placement);
       if (!outcome.ok) throw createActionExecuteFailureError(outcome);
-      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(outcome.result);
+      const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(outcome.result);
       if (approval.success) return approval.data;
       return receipt('updated', WorkflowDefinitionUpdateActionResultV1Schema.parse(outcome.result));
     };
@@ -5990,7 +5990,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...(accepted.keepPassedTestFilms ? { keepPassedTestFilms: true } : {}),
       }, placement);
       if (!rerun.ok) throw createActionExecuteFailureError(rerun);
-      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(rerun.result);
+      const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(rerun.result);
       return approval.success ? approval.data : WorkflowRunStartResultV1Schema.parse(rerun.result);
     };
     return output.parse({ writes, rerun: await startRerun().catch(failure) });
@@ -6122,7 +6122,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           if (storagePage.projection !== args.input.projection) throw workflowError('content_unavailable');
           if (args.input.projection === 'machine_control') return readWorkflowMachineControlPage.parse(storagePage);
           const page = {
-            runs: WorkflowRunListResultV1Schema.shape.runs.parse(storagePage.runs),
+            runs: answerReader(WorkflowRunListResultV1Schema.shape.runs).parse(storagePage.runs),
             nextCursor: WorkflowRunListResultV1Schema.shape.nextCursor.parse(storagePage.nextCursor),
           };
           if (args.input.projection === 'membership') {

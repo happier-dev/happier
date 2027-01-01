@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { projectPackageManagerRefusal } from './projectPackageManagerCopy';
 import * as React from 'react';
 import { useLatestProjectScriptActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
@@ -20,7 +21,6 @@ import type {
   ProjectNativeRefV1,
 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import { SessionAuthoringOpenResultV1Schema } from '@happier-dev/protocol/plugins/ui';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -1621,7 +1621,7 @@ function useSetupOpening(
       const acknowledgement = result.ok
         ? SessionAuthoringOpenResultV1Schema.safeParse(result.result)
         : null;
-      const awaitingApproval = result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success;
+      const awaitingApproval = result.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success;
       const kind = awaitingApproval ? 'pending' : acknowledgement?.success && acknowledgement.data.kind !== 'opened'
         ? acknowledgement.data.kind : undefined;
       const reason = !result.ok

@@ -1,5 +1,6 @@
 import { WORKFLOW_STEP_STOPPED_BY_PERSON } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { projectWorkflowSessionStartApprovalDefaults } from './workflowActionContext';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { TeamSessionCreationPolicyV1 } from '@happier-dev/protocol/teams/team';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readAgentSessionCloudLaunchV1 } from '@happier-dev/protocol/runtime';
@@ -416,7 +417,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
           ...(startApprovedByOwner ? { startApprovedByOwner } : {}),
         } });
         if (!invoked.ok) throw new WorkflowSessionCompositionError(invoked.errorCode);
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(invoked.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(invoked.result);
         if (approval.success) {
           if (approval.data.actionId !== 'discussion.invite') throw new WorkflowSessionCompositionError('invalid_action_output');
           const execution = { kind: 'action' as const, actionId: 'discussion.invite', actionRequestId,

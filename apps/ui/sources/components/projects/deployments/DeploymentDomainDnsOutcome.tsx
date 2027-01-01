@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import * as React from 'react';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { DeploymentDomainDnsResultV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainDnsV1';
@@ -15,7 +16,7 @@ export function settleDomainDnsRecords(result: ReturnType<(typeof DeploymentDoma
 
 /** What became of each record when they did not all arrive. One record needs no list: the banner is about it. */
 export function DomainDnsRecordOutcomes(props: Readonly<{ details: unknown }>) {
-  const records = DeploymentDomainDnsResultV1Schema.shape.records.safeParse(isRecord(props.details) ? props.details.records : undefined).data ?? [];
+  const records = answerReader(DeploymentDomainDnsResultV1Schema.shape.records).safeParse(isRecord(props.details) ? props.details.records : undefined).data ?? [];
   if (records.length < 2) return null;
   const named = (...kinds: readonly string[]) => records.filter(record => kinds.includes(record.result.kind))
     .map(record => `${record.name.replace(/\.$/u, '')} (${record.type})`).join(', ');

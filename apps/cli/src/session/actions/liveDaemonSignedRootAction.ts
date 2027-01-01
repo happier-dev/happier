@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod/mini';
 
@@ -18,7 +19,6 @@ import {
 import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { resolveActionApprovalFlow } from '@happier-dev/protocol/actions/actionApprovalMetadata';
 import {
-  ActionApprovalRequestCreatedResultSchema,
   type ActionApprovalRequestCreatedResult,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecsAsync';
@@ -269,7 +269,7 @@ export async function executeLiveDaemonSignedRootAction(
     params.consumeDeferredApproval
     && params.onApprovalRequested
     && result.ok
-    && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success
+    && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success
   ) {
     return await params.consumeDeferredApproval(result, params.requestId);
   }

@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 /**
@@ -49,8 +50,8 @@ export const RunnerArtifactPublicationFailureV1Schema = z.readonly(z.strictObjec
 }));
 export type RunnerArtifactPublicationFailureV1 = z.infer<typeof RunnerArtifactPublicationFailureV1Schema>;
 
-export const RunnerServerErrorV1Schema = z.strictObject({
+export const RunnerServerErrorV1Schema = createAnswerReadSchema(z.strictObject({
   error: RunnerServerErrorCodeV1Schema,
   publicationFailure: z.optional(RunnerArtifactPublicationFailureV1Schema),
-});
+}));
 export type RunnerServerErrorV1 = z.infer<typeof RunnerServerErrorV1Schema>;

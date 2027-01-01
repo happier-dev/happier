@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyDefinition } from '../../lazyZodSchema.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { BrokerPersonPermissionEnrollmentV1Schema } from '../../broker/brokerPermissionV1.js';
@@ -156,7 +157,7 @@ export const DIRECT_CLOUD_COMPUTER_START_OFFER_PATH_V1 = `${DIRECT_CLOUD_COMPUTE
 export const BROKER_CLOUD_COMPUTER_START_OFFER_PATH_V1 = `${DIRECT_CLOUD_COMPUTER_START_OFFER_PATH_V1}&brokerRentalOffer=1`;
 const millicredits = () => z.nullable(z.int().check(z.nonnegative()));
 /** The cloud computers this Home provides, and what a person has to pay for one; no sources when there are none. The start decides, also whether their Account can have one. */
-export const CloudComputerOfferV1Schema = lazyDefinition(() => z.strictObject({
+export const CloudComputerOfferV1Schema = createAnswerReadSchema(lazyDefinition(() => z.strictObject({
   sizes: z.array(HomeComputeSizeV1Schema),
   /** Size policy refusals for this Account's funding choices. Only sent when requested. */
   sizePolicyRefusals: z.optional(z.array(z.strictObject({
@@ -197,5 +198,5 @@ export const CloudComputerOfferV1Schema = lazyDefinition(() => z.strictObject({
     /** Of the available ones, those added on top of the month's; left out where there are none. */
     purchasedMillicredits: z.optional(z.int().check(z.nonnegative())),
   })),
-}));
+})));
 export type CloudComputerOfferV1 = Readonly<z.infer<typeof CloudComputerOfferV1Schema>>;

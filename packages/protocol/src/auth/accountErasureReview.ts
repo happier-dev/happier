@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '../artifacts/deploymentArtifactKindsV1.js';
 import { DeploymentArtifactContentReferenceV1Schema, hasDeploymentArtifactContentV1, readDeploymentArtifactHeaderV1,
   RetainedDeploymentArtifactContentReferenceV1Schema, type RetainedDeploymentArtifactContentReferenceV1, type OpenedDeploymentArtifactV1 } from '../deployments/deploymentArtifactContentReferenceV1.js';
@@ -31,7 +32,7 @@ export const AccountErasurePreviewQueryV1Schema = lazyZodSchema(() => z.object({
 }));
 
 /** The Home provides scope and counts. The owner opens Environment names via their Artifact keys. */
-export const AccountErasurePreviewResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const AccountErasurePreviewResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   sharedEnvironments: z.array(z.strictObject({ ...accountErasureSharedEnvironmentFieldsV1,
     ...accountErasureSharedEnvironmentDetailFieldsV1, ...DeploymentArtifactContentReferenceV1Schema.shape })),
   sharedEnvironmentsUnavailable: z.optional(z.boolean()),
@@ -57,7 +58,7 @@ export const AccountErasurePreviewResponseV1Schema = lazyZodSchema(() => z.stric
     }),
     z.strictObject({ artifactId: z.string().check(z.minLength(1)), teamName: z.string() }),
   ]))),
-}));
+})));
 export type AccountErasurePreviewResponseV1 = z.infer<typeof AccountErasurePreviewResponseV1Schema>;
 
 export async function openAccountErasureReviewV1(preview: AccountErasurePreviewResponseV1,

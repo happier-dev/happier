@@ -1,8 +1,9 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
 import { ExecutionRunStartResponseSchema, ExecutionRunStartFailureDetailsV1Schema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { randomUUID } from 'node:crypto';
 import { ScmDiffSummaryGenerateOutputSchema, ScmDiffSummaryFailureReasonCodeSchema, buildScmDiffSummaryCacheKey, SCM_DIFF_SUMMARY_CACHE_SCHEMA_VERSION } from '@happier-dev/protocol/scm/diffSummary';
-import { ActionApprovalRequestCreatedResultSchema, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BackendTargetKeyV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetRefV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ActionExecuteResult, BackendTargetRefV2, ScmDiffSummaryGenerateInput, ScmDiffSummaryGenerateOutput, ScmDiffSummaryOutputKind, ScmDiffSummaryOutputs } from '@happier-dev/protocol';
 
@@ -252,7 +253,7 @@ async function executeScmDiffSummaryActionInAccountScope(
             let errorClass: string | null = null;
             try {
                 result = await params.executeCanonicalAction('execution.run.start', input, { startOwnedBySavedResult: true });
-                const approval = result.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(result.result) : null;
+                const approval = result.ok ? ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result) : null;
                 if (approval?.success) {
                     outcomeClass = 'deferredApproval';
                     result = { ok: false, errorCode: 'approval_required', error: 'Execution Run Start requires approval',

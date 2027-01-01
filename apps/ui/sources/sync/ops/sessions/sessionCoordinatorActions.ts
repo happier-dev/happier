@@ -1,4 +1,5 @@
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { FollowListActionOutputV1Schema } from '@happier-dev/protocol/sessions/follow/actions';
 import { parseSessionFollowActionResponse } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import type { SessionCoordinatorEnableInputV1 } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorActionsV1';
@@ -37,7 +38,7 @@ async function dispatch(address: SessionAddress, actionId: 'follow.list' | 'foll
 
 function failure(ruleId: string, result: ActionExecuteResult): SessionCoordinatorControlFailure {
     return { ruleId, result, errorCode: !result.ok ? result.errorCode
-        : ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success ? 'approval_required' : 'invalid_response' };
+        : ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success ? 'approval_required' : 'invalid_response' };
 }
 
 const COORDINATOR_RULE_MUTATION_CONCURRENCY = 8;

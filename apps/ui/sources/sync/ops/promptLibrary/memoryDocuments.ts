@@ -1,5 +1,5 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import {
-  ActionApprovalRequestCreatedResultSchema,
   type ActionExecuteResult,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PromptDocArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
@@ -69,7 +69,7 @@ export function readMemoryActionOutcome(
   if (readMemoryDuplicateReview(result)) return 'review';
   if (result.result && typeof result.result === 'object' && 'ok' in result.result && result.result.ok === false) return 'refused';
   if (readMemoryCreationReceipt(result)?.attachment === 'conflict') return 'saved_unattached';
-  return ActionApprovalRequestCreatedResultSchema.safeParse(result.result)
+  return ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result)
     .success
     ? 'pending'
     : 'applied';

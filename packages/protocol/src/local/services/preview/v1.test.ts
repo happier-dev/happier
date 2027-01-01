@@ -371,6 +371,9 @@ describe('local service preview v1 protocol', () => {
     })).toEqual({
       machineId: 'machine_123',
     });
+    expect(mod.DaemonLocalServicePreviewSnapshotRequestV1Schema.safeParse({
+      machineId: 'machine_123', extra: true,
+    }).success).toBe(false);
 
     const response = mod.DaemonLocalServicePreviewSnapshotResponseV1Schema.parse({
       protocolVersion: 1,
@@ -388,17 +391,11 @@ describe('local service preview v1 protocol', () => {
     expect(mod.DaemonLocalServicePreviewSnapshotRequestV1Schema.safeParse({
       machineId: '   ',
     }).success).toBe(false);
+    expect(mod.DaemonLocalServicePreviewSnapshotResponseV1Schema.parse({
+      ...response, controlServerToken: 'must-not-leak',
+    })).toEqual(response);
     expect(mod.DaemonLocalServicePreviewSnapshotResponseV1Schema.safeParse({
-      protocolVersion: 1,
-      snapshot: {
-        v: 1,
-        machineId: 'machine_123',
-        generatedAt: 2_000,
-        refreshState: 'idle',
-        resources: [],
-        diagnostics: [],
-      },
-      controlServerToken: 'must-not-leak',
+      ...response, protocolVersion: 2,
     }).success).toBe(false);
   });
 });

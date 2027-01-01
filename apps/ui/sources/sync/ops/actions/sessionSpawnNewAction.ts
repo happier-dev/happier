@@ -1,3 +1,4 @@
+import { SessionPendingPreparedFirstWaitingV1AnswerSchema } from '@happier-dev/protocol/sessions/pending/preparedFirstWaitingV1';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import type { DiscussionParticipantLaunchReservationV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
@@ -7,12 +8,11 @@ import { SessionLookupByTagsResponseV2Schema, V2SessionByIdNotFoundSchema, V2Ses
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import {
     SessionPendingPreparedFirstResendRequiredV1Schema,
-    SessionPendingPreparedFirstWaitingV1Schema,
     type SessionPendingPreparedFirstResendRequiredV1,
 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { isSessionStartOutcomeUnknownV1, SessionSpawnNewResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, readSessionSpawnNewActionResultV1,
+import { SessionSpawnNewResultV1AnswerSchema, isSessionStartOutcomeUnknownV1, SessionSpawnNewResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, readSessionSpawnNewActionResultV1,
     SessionSpawnNewHomeActionSuccessV1Schema, type SessionSpawnNewHomeActionSuccessV1,
     type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { isSessionSpawnNewHomeActionInputV2, projectSessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -173,7 +173,7 @@ export function readCommittedSessionSpawnNewActionResult(action: SessionSpawnNew
     const record = details as Readonly<Record<string, unknown>>;
     if (record.status !== 'waiting' || record.edgeCommitted !== true) return null;
     const preparation = SessionFollowSourceKeyPreparationResultV1Schema.safeParse({ kind: 'waiting', reason: record.reason });
-    const committed = SessionSpawnNewResultV1Schema.safeParse(record.source);
+    const committed = SessionSpawnNewResultV1AnswerSchema.safeParse(record.source);
     return preparation.success && committed.success && committed.data.type === 'success' ? committed.data : null;
 }
 
@@ -454,7 +454,7 @@ export async function dispatchSessionSpawnNewToMachine(params: Readonly<{
             onIssued: () => { issued = true; issuedAtMs = Date.now(); },
         });
         if (result?.type === 'error') {
-            const refusal = SessionSpawnNewResultV1Schema.safeParse(result);
+            const refusal = SessionSpawnNewResultV1AnswerSchema.safeParse(result);
             if (refusal.success && refusal.data.type === 'error') {
                 recordBugReportUserAction('session.spawn_new.daemon_refusal', {
                     metadata: { ...readPhaseTiming(), resultCode: refusal.data.code },
@@ -576,7 +576,7 @@ async function readPreparedFirstReceipt(account: LazyActionAccountContext, sessi
     const body: unknown = await response.json();
     account.assertCurrent();
     if (!body || typeof body !== 'object') throw new Error('session_pending_lookup_unavailable');
-    const waiting = 'waiting' in body ? SessionPendingPreparedFirstWaitingV1Schema.parse(body.waiting) : null;
+    const waiting = 'waiting' in body ? SessionPendingPreparedFirstWaitingV1AnswerSchema.parse(body.waiting) : null;
     return {
         waiting,
         resendRequired: 'preparedFirstResendRequired' in body

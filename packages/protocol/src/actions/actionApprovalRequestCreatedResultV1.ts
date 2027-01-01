@@ -1,6 +1,6 @@
 import { AccountErasureReviewV1Schema } from '../auth/accountErasureReviewBindingV1.js';
 import { BrowserReviewedFormV1Schema } from '../browser/automation/reviewedForm.js';
-import { exactAnswerPart } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -17,6 +17,8 @@ export const ActionApprovalRequestCreatedResultSchema = lazyZodSchema(() => z.st
   artifactId: z.string().check(z.trim(), z.minLength(1)),
   actionId: z.string().check(z.trim(), z.minLength(1)),
 }));
+export const ActionApprovalRequestCreatedResultAnswerSchema: typeof ActionApprovalRequestCreatedResultSchema =
+  createAnswerReadSchema(ActionApprovalRequestCreatedResultSchema);
 
 export type ActionApprovalRequestCreatedResult = Readonly<
   z.infer<typeof ActionApprovalRequestCreatedResultSchema>

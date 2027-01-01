@@ -1,8 +1,9 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrantSchemaV1';
 import { withApiTokenApprovalSettingsV1 } from '@happier-dev/protocol/auth/apiTokenChildStatementV1';
-import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1,
+import { isActionOutcomeUnknownErrorCodeV1,
     type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { PROJECT_SOURCE_MOVE_CONTINUITY_FAILURES_V1, ProjectSourcesUpdateOutputV1Schema,
@@ -75,7 +76,7 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
             const invoke = async (action: ActionId, childRole: string, raw: unknown) => {
                 const result = await runChild(action, childRole, raw);
                 if (!result.ok) throw new MoveStopped(isActionOutcomeUnknownErrorCodeV1(result.errorCode) ? 'outcome_unknown' : 'failed', result);
-                if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) throw new MoveStopped('held');
+                if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) throw new MoveStopped('held');
                 return result.result;
             };
             try {

@@ -1,5 +1,5 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { PluginError, type Disposable } from '@happier-dev/plugin-sdk';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import type { DispatchPluginSurfaceActionInput } from './pluginSurfaceActionDispatch';
@@ -63,7 +63,7 @@ export async function observePluginSurfaceActionRead(input: Readonly<{
             },
         }, cancellation.signal);
         if (cancellation.signal.aborted || !input.isCurrent()) throw new PluginError({ code: 'plugin_action_generation_retired' });
-        if (ActionApprovalRequestCreatedResultSchema.safeParse(result).success) {
+        if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result).success) {
             throw new PluginError({ code: 'plugin_action_read_observation_approval_required',
                 message: 'The read dependency requires approval', details: result });
         }

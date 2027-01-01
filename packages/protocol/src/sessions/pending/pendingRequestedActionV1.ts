@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { UsageTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
-import { createStoredReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { QualifiedConnectedServiceUsageSourceV4Schema } from '../../connect/qualifiedConnectedAccountProjectionsV4.js';
 import { ProviderAccountUsageRecordIdSchema, ProviderAccountUsageHistoryWitnessV1Schema } from '../../connect/providerAccountUsagePrimitives.js';
 import { SessionPendingMessageInputV1Schema, SessionPendingWithdrawResultV1Schema } from '../control/pendingWithdrawV1.js';
@@ -73,7 +73,7 @@ export const SessionPendingActionSetResultV1Schema = lazyZodSchema(() => z.stric
 }));
 export type SessionPendingActionSetInputV1 = z.infer<typeof SessionPendingActionSetInputV1Schema>;
 export type SessionPendingActionSetResultV1 = z.infer<typeof SessionPendingActionSetResultV1Schema>;
-export const PendingResetStartSetResultV1Schema = SessionPendingActionSetResultV1Schema;
+export const PendingResetStartSetResultV1Schema = createAnswerReadSchema(SessionPendingActionSetResultV1Schema);
 export const PendingResetStartCancelResultV1Schema = lazyZodSchema(() => SessionPendingWithdrawResultV1Schema);
 export type PendingResetStartSetInputV1 = z.infer<typeof PendingResetStartSetInputV1Schema>;
 export type PendingResetStartCancelInputV1 = z.infer<typeof PendingResetStartCancelInputV1Schema>;
@@ -122,7 +122,7 @@ export const PENDING_RESET_STARTS_READ_BATCH_PATH = '/v2/pending/reset-starts/re
 export const PendingResetStartsReadBatchInputV1Schema = lazyZodSchema(() => z.strictObject({
   sources: z.array(QualifiedConnectedServiceUsageSourceV4Schema).check(z.minLength(1)),
 }));
-export const PendingResetStartsReadResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const PendingResetStartsReadResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   entries: z.array((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(PendingResetStartCancelInputV1Schema, { serverId: true }), {
     reset: PendingResetStartBindingV1Schema,
     authorityCurrent: z.boolean(),
@@ -132,7 +132,7 @@ export const PendingResetStartsReadResultV1Schema = lazyZodSchema(() => z.strict
   unboundEntries: z.optional(z.array((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(PendingResetStartCancelInputV1Schema, { serverId: true }), {
     authorityCurrent: z.boolean(),
   })))),
-}));
+})));
 export type PendingResetStartsReadInputV1 = z.infer<typeof PendingResetStartsReadInputV1Schema>;
 export type PendingResetStartsReadResultV1 = z.infer<typeof PendingResetStartsReadResultV1Schema>;
 

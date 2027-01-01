@@ -1,5 +1,5 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { prepareSecondOpinionQuestionV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DiscussionParticipantRefV1 } from '@happier-dev/protocol/discussions/references';
 import { matchesPendingRequestOccurrence, type PendingRequestOccurrence } from '@happier-dev/session-core/pending';
 
@@ -256,7 +256,7 @@ async function stopRoute(scope: ServerAccountScope, route: ConsultationRoute | n
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const result = await stopSessionSideQuestion({ scope, sessionId: route.sessionId }, route, createDefaultActionExecutor());
         if (!result.ok) return result;
-        return ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success ? failure('approval_required') : null;
+        return ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success ? failure('approval_required') : null;
     } catch {
         return failure('outcome_unknown');
     }

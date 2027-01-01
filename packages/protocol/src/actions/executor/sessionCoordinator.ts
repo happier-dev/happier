@@ -1,5 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '../actionApprovalRequestCreatedResultV1.js';
 import type { ActionId } from '../actionIds.js';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure, type ActionExecuteResult } from '../actionExecutionResult.js';
+import { type ActionExecuteFailure, type ActionExecuteResult } from '../actionExecutionResult.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { readSessionAccessProjectionRoleV1 } from '../../sessions/access/sessionEffectiveAccessV1.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
@@ -26,7 +27,7 @@ export async function executeSessionCoordinatorEnableV1(
         const result = await child(actionId, value);
         if (!result.ok) effect = { ...identity, status: 'failed', errorCode: result.errorCode };
         else {
-          const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+          const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
           if (approval.success) effect = { ...identity, status: 'approval_required', approval: approval.data };
           else if (operation === 'rule') {
             // The child executor already validates the rule response and its target.

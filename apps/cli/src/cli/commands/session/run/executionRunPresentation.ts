@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema, ExecutionRunWaitResultSchema, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema, ExecutionRunWaitResultSchema, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunTurnStreamCancelResponseSchema, ExecutionRunTurnStreamReadResponseSchema, ExecutionRunTurnStreamStartResponseSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { readExecutionRunEmptyPoolRef } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
 import { sameQualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountProjectionsV4';
@@ -55,7 +55,7 @@ export const EXECUTION_RUN_LIST_PRESENTATION: ActionCliPresentation = {
 export const EXECUTION_RUN_GET_PRESENTATION: ActionCliPresentation = {
   envelopeKind: fixedEnvelopeKind(ACTION_CLI_ENVELOPE_KINDS['execution.run.get']),
   presentSuccess: async (payload, context) => {
-    const result = ExecutionRunGetResponseSchema.parse(payload);
+    const result = ExecutionRunGetResponseAnswerSchema.parse(payload);
     if (context.json) {
       await printJsonEnvelope({
         ok: true,

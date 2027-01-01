@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -33,10 +34,10 @@ const MachineUpdateMetadataResultResponseSchema = z.discriminatedUnion('result',
   }),
 ]);
 
-export const MachineUpdateMetadataResponseSchema = z.union([
+export const MachineUpdateMetadataResponseSchema = createAnswerReadSchema(z.union([
   MachineUpdateMetadataResultResponseSchema,
   AnyClientUpgradeRequiredV1Schema,
-]);
+]));
 
 export type MachineUpdateMetadataResponse = z.infer<
   typeof MachineUpdateMetadataResponseSchema

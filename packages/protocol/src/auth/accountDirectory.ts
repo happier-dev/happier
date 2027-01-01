@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, exactAnswerPart, createStoredReadSchema } from '../json/storedReadSchema.js';
 
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import {
@@ -365,9 +365,16 @@ export const AccountDirectoryHomeDeleteResponseV1Schema = lazyZodSchema(() => z.
 }));
 export type AccountDirectoryHomeDeleteResponseV1 = z.infer<typeof AccountDirectoryHomeDeleteResponseV1Schema>;
 
-export const AccountDirectoryHomesResponseV1Schema = lazyZodSchema(() => z.pipe(z.strictObject({
+export const AccountDirectoryHomesResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.pipe(z.strictObject({
   v: z.literal(1),
-  homes: z.array(AccountDirectoryHomeEntryV1Schema),
+  homes: z.array(z.core.clone(AccountDirectoryHomeEntryV1Schema, {
+    ...AccountDirectoryHomeEntryV1Schema.def,
+    shape: {
+      ...AccountDirectoryHomeEntryV1Schema.shape,
+      label: exactAnswerPart(AccountDirectoryHomeEntryV1Schema.shape.label),
+      connectionDescriptor: exactAnswerPart(AccountDirectoryHomeEntryV1Schema.shape.connectionDescriptor),
+    },
+  })),
   preferredHomeServerIdentityId: z.nullable(ServerIdentityIdSchema),
 }).check(z.superRefine((value, context) => {
   const preferred = value.preferredHomeServerIdentityId;
@@ -387,7 +394,7 @@ export const AccountDirectoryHomesResponseV1Schema = lazyZodSchema(() => z.pipe(
   if (preferred && preferredEntries.length === 1 && preferredEntries[0]!.homeServerIdentityId !== preferred) {
     context.addIssue({ code: "custom", path: ['homes'], message: 'Entry preferred status must match preferredHomeServerIdentityId' });
   }
-})), z.transform((value) => value)));
+})), z.transform((value) => value))));
 export type AccountDirectoryHomesResponseV1 = z.infer<typeof AccountDirectoryHomesResponseV1Schema>;
 
 export const AccountDirectoryPreferredHomePatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
@@ -404,7 +411,7 @@ export const AccountDirectoryLinkedAuthenticationMethodV1Schema = lazyZodSchema(
 }));
 export type AccountDirectoryLinkedAuthenticationMethodV1 = z.infer<typeof AccountDirectoryLinkedAuthenticationMethodV1Schema>;
 
-export const AccountDirectoryMeResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const AccountDirectoryMeResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   accountId: BoundedIdentifierSchema,
   /** Persisted Account mode is the authority for private-label sealing. */
@@ -419,7 +426,7 @@ export const AccountDirectoryMeResponseV1Schema = lazyZodSchema(() => z.strictOb
    * an E2EE Account without one. Absent from servers that predate it; clients then offer nothing.
    */
   recoveryKey: z.optional(z.enum(['none', 'password_unlock', 'key_only'])),
-}));
+})));
 export type AccountDirectoryMeResponseV1 = z.infer<typeof AccountDirectoryMeResponseV1Schema>;
 
 export const AccountDirectoryLinkV1Schema = lazyZodSchema(() => z.strictObject({
@@ -445,10 +452,10 @@ export const AccountDirectoryLinkParamsV1Schema = lazyZodSchema(() => z.strictOb
 export const AccountDirectoryLinkDeleteParamsV1Schema = AccountDirectoryLinkParamsV1Schema;
 export type AccountDirectoryLinkDeleteParamsV1 = z.infer<typeof AccountDirectoryLinkParamsV1Schema>;
 
-export const AccountDirectoryLinkReadResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const AccountDirectoryLinkReadResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   issuerSubjectId: BoundedIdentifierSchema,
-}));
+})));
 /** Admit the held Directory subject from the requester's own Home relationship. */
 export async function readMatchingDirectoryRequesterSubjectV1({
   requesterAccountId, custodySubjectId, sameService, readLinkedSubject,
@@ -462,11 +469,11 @@ export async function readMatchingDirectoryRequesterSubjectV1({
   return subject === custodySubjectId ? subject : null;
 }
 
-export const AccountDirectoryLinkDeleteResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const AccountDirectoryLinkDeleteResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   deleted: z.literal(true),
   issuerServerIdentityId: ServerIdentityIdSchema,
-}));
+})));
 export type AccountDirectoryLinkDeleteResponseV1 = z.infer<typeof AccountDirectoryLinkDeleteResponseV1Schema>;
 
 export const HomeLoginAssertionRequestV1Schema = lazyZodSchema(() => z.strictObject({
@@ -616,9 +623,9 @@ export type HomeDeviceApprovalDecisionRequestV1 = z.infer<
   typeof HomeDeviceApprovalDecisionRequestV1Schema
 >;
 
-export const HomeDeviceApprovalDecisionResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const HomeDeviceApprovalDecisionResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   status: z.enum(['approved', 'rejected', 'already_decided']),
-}));
+})));
 export type HomeDeviceApprovalDecisionResponseV1 = z.infer<
   typeof HomeDeviceApprovalDecisionResponseV1Schema
 >;

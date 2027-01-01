@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { MachineRepairAccessV1Schema, type MachineRepairAccessV1 } from './repairCredentialV1.js';
 import { MachineSecurityInspectResultV1Schema } from '../security/machineSecurityInspectV1.js';
 import { HomeComputerFundingV1Schema } from './homeComputeV1.js';
@@ -771,11 +772,11 @@ type ManagedOpaqueReadWithRetainedOperationSchema = ReturnType<typeof z.safeExte
 export const ManagedGetOutputV1Schema: z.ZodMiniUnion<[
   ManagedReadWithRetainedWorkflowSchema<typeof ManagedMachinePublicFullV1Schema>,
   ManagedOpaqueReadWithRetainedOperationSchema,
-]> = lazyZodSchema(() => z.union([
+]> = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.safeExtend(ManagedMachinePublicFullV1Schema, { retainedWorkflowRoot: z.optional(ExternalActionRetainedWorkflowRootV1Schema) }),
   z.safeExtend(ManagedOpaquePresetReadV1Schema, { retainedWorkflowRoot: z.optional(ExternalActionRetainedWorkflowRootV1Schema),
     brokerRental: z.optional(BrokerRentalManagedReadV1Schema) }),
-]));
+])));
 /** The receiving CLI may open the opaque snapshot locally for the requester. */
 type ManagedGetOpenedOpaqueReadSchema = ReturnType<typeof z.safeExtend<
   ManagedOpaqueReadWithRetainedOperationSchema,
@@ -918,9 +919,9 @@ export const ManagedControllerDeclarationRefusalCodeV1Schema = lazyZodSchema(() 
   'provider_declaration_missing', 'provider_schema_mismatch',
 ]));
 export type ManagedControllerDeclarationRefusalCodeV1 = z.infer<typeof ManagedControllerDeclarationRefusalCodeV1Schema>;
-export const ManagedErrorV1Schema = lazyZodSchema(() => z.strictObject({
+export const ManagedErrorV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   code: z.union([ManagedRefusalCodeV1Schema, ManagedControllerDeclarationRefusalCodeV1Schema, ManagedInventoryDeleteRefusalCodeV1Schema]),
-}));
+})));
 export const ManagedControllerCurrentnessV1Schema = lazyZodSchema(() => z.strictObject(current()));
 
 const signInOccurrence = () => ({

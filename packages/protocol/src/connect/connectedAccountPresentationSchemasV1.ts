@@ -1,6 +1,6 @@
 import * as z from '../zodRuntimePolicy.js';
 import { lazyDefinition } from '../lazyZodSchema.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema } from '../json/storedReadSchema.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { ConnectedAccountServiceIdentityV1Schema } from './qualifiedConnectedAccountPersistence.js';
 import { QualifiedConnectedAccountRefSchema } from './qualifiedConnectedAccountPersistence.js';
@@ -123,10 +123,10 @@ export const ConnectedPresentationRowMutationV1Schema = rowMutationSchema(Connec
 export type ConnectedPresentationRowMutationV1 = z.infer<typeof ConnectedPresentationRowMutationV1Schema>;
 export const ConnectedAcknowledgementsRowMutationV1Schema = rowMutationSchema(ConnectedAcknowledgementsContentV1Schema);
 export type ConnectedAcknowledgementsRowMutationV1 = z.infer<typeof ConnectedAcknowledgementsRowMutationV1Schema>;
-export const ConnectedMetadataRowMutationResponseV1Schema = lazyDefinition(() => z.union([
+export const ConnectedMetadataRowMutationResponseV1Schema = createAnswerReadSchema(lazyDefinition(() => z.union([
     z.strictObject({ status: z.literal('updated'), revision, cursor: revision }), z.strictObject({ status: z.literal('conflict'), revision: z.int().check(z.minimum(-1)) }),
     z.strictObject({ status: z.literal('settings-conflict'), revision }), ConnectedMetadataRowFailureV1Schema,
-]));
+])));
 export const ConnectedPresentationRowMutationResponseV1Schema = ConnectedMetadataRowMutationResponseV1Schema;
 export const ConnectedAcknowledgementsRowMutationResponseV1Schema = ConnectedMetadataRowMutationResponseV1Schema;
 export const AccountEncryptionMigrateConnectedPresentationDirectiveV1Schema = lazyDefinition(() => z.strictObject({ expectedRevision: revision, content: z.nullable(ConnectedPresentationContentV1Schema) }));

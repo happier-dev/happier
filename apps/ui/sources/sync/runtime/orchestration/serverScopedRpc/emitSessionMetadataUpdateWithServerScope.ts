@@ -1,3 +1,4 @@
+import { SessionTeamCredentialBindingMutationRejectionV1AnswerSchema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import type { SessionMetadataRetainedPlainWriteV1 } from '@happier-dev/cli-common/sessionMetadata';
 import type { SessionDirectTeamModelCommitV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectTeamModelGrantV1';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
@@ -14,7 +15,7 @@ import {
     type SessionMetadataInactiveModelIntentOwnerPatchV1,
     type SessionMetadataTuplePatchV1,
 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { SessionTeamCredentialBindingMetadataPatchV1Schema, SessionTeamCredentialBindingMutationRejectionV1Schema,
+import { SessionTeamCredentialBindingMetadataPatchV1Schema,
     type SessionTeamCredentialBindingMetadataPatchV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { emitWithAckCancellable } from '@happier-dev/sync-client';
@@ -211,7 +212,7 @@ export async function emitSessionMetadataTuplePatch(params: Readonly<{
     }
 
     if (response.status === 409) {
-        const teamRejection = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse(body);
+        const teamRejection = SessionTeamCredentialBindingMutationRejectionV1AnswerSchema.safeParse(body);
         if (patch.mode === 'owner_team_credential_binding' && teamRejection.success) {
             throw Object.assign(new Error('Team credential binding was rejected by current Session policy'), {
                 code: teamRejection.data.code, reason: teamRejection.data.reason, retryable: false as const,

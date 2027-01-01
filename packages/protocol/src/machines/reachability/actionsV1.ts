@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { MachineDaemonPublicReleaseChannelLabelSchema } from '../ownership/daemonOwnership.js';
@@ -77,7 +78,7 @@ export function buildMachineReachabilityConfigureInput(
     reviewedPlanDigest: plan.reviewedPlanDigest, reviewedPlanBasis: plan.basis,
   };
 }
-export const MachineReachabilityInspectResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const MachineReachabilityInspectResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   machineId: text(), metadataVersion: revision(), posture: z.nullable(MachineReachabilityPostureV1Schema),
   selections: z.array(AccessProviderSelectionV1Schema), observation: MachineReachabilityObservationV1Schema,
   plan: z.optional(MachineReachabilityPlanV1Schema),
@@ -86,7 +87,7 @@ export const MachineReachabilityInspectResultV1Schema = lazyZodSchema(() => z.st
     configureInput: z.optional(MachineReachabilityConfigureInputV1Schema),
   })),
   relayAccess: z.optional(RelayAccessTaskSnapshotV1Schema),
-}));
+})));
 export type MachineReachabilityInspectResultV1 = z.infer<typeof MachineReachabilityInspectResultV1Schema>;
 export const MACHINE_REACHABILITY_PUBLICATION_UNAVAILABLE = 'machine_reachability_publication_unavailable';
 

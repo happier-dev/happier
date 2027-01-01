@@ -3,7 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ReviewRequiredReviewerAccountIdsV1Schema } from '../../reviews/reviewCreationAudienceV1.js';
 import { ProjectSessionDefaultsPatchV1Schema, ProjectSessionDefaultsLeafV1Schema } from '../projectSessionDefaultsStorageV1.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { createStoredReadSchema, createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import {
   ScmCredentialFreeRepositorySelectorV1Schema as ProjectSourceRepositorySelectorV1Schema,
   ScmRepositoryContainedSubdirV1Schema,
@@ -102,12 +102,12 @@ export const ProjectSourceV1Schema = lazyZodSchema(() => z.strictObject({
   ...ProjectSourceIdentityV1Schema.shape,
   repository: z.optional(ProjectSourceRepositorySelectorV1Schema),
   defaultRef: z.optional(z.string().check(z.trim(), z.minLength(1))), subdir: z.optional(ProjectSourceSubdirV1Schema),
-  audience: z.array(ProjectSourceGrantV1Schema), createdByAccountId: z.nullable(z.string().check(z.minLength(1))),
+  audience: z.array(exactAnswerPart(ProjectSourceGrantV1Schema)), createdByAccountId: z.nullable(z.string().check(z.minLength(1))),
   /** Server-observed creation time in epoch milliseconds. Older Source rows may omit it. */
   createdAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   attachments: z.optional(z.array(SourceAttachmentV1Schema)),
   designBreakpoints: z.optional(ProjectDesignBreakpointsV1Schema),
-  telemetryCollectorGrant: z.optional(DeploymentArtifactContentReferenceV1Schema),
+  telemetryCollectorGrant: z.optional(exactAnswerPart(DeploymentArtifactContentReferenceV1Schema)),
   /** Demand-read labels; not authorable or persisted on the Source. */
   audienceTeams: z.optional(z.array(ProjectSourceAudienceTeamV1Schema)),
 }));
@@ -195,7 +195,7 @@ export const PROJECT_SOURCE_MOVE_CONTINUITY_FAILURES_V1 = [
 ] as const;
 export type ProjectSourceMoveContinuityFailureV1 = typeof PROJECT_SOURCE_MOVE_CONTINUITY_FAILURES_V1[number];
 
-export const ProjectSourcesFailureV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(false), error: z.enum(['source_unavailable', 'source_access_denied', 'source_invalid', 'source_conflict', 'team_authentication_required', ...PROJECT_SOURCE_MOVE_CONTINUITY_FAILURES_V1, 'artifact_unavailable', 'artifact_wrong_kind', 'source_backend_unavailable', 'managed_default_machine_not_member_usable', 'setting_declaration_unavailable', 'setting_target_mismatch', 'invalid_setting_value']), effectAttempted: z.optional(z.boolean()), signInTeamId: z.optional(id), current: z.optional(ProjectSourceV1Schema) }));
+export const ProjectSourcesFailureV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ ok: z.literal(false), error: z.enum(['source_unavailable', 'source_access_denied', 'source_invalid', 'source_conflict', 'team_authentication_required', ...PROJECT_SOURCE_MOVE_CONTINUITY_FAILURES_V1, 'artifact_unavailable', 'artifact_wrong_kind', 'source_backend_unavailable', 'managed_default_machine_not_member_usable', 'setting_declaration_unavailable', 'setting_target_mismatch', 'invalid_setting_value']), effectAttempted: z.optional(z.boolean()), signInTeamId: z.optional(id), current: z.optional(ProjectSourceV1Schema) })));
 export type ProjectSourcesFailureV1 = z.infer<typeof ProjectSourcesFailureV1Schema>;
 const ProjectSourcesReadSuccessV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true), source: ProjectSourceV1Schema, canManage: z.boolean(),
   /** Source owner side only (the Account owner, or the owning Team's settings managers); audience admins never manage the owner. Absent = not disclosed. */
@@ -209,9 +209,9 @@ const ProjectSourcesReadSuccessV1Schema = lazyZodSchema(() => z.strictObject({ o
 export const ProjectSourcesReadOutputV1Schema = lazyZodSchema(() => z.union([ProjectSourcesReadSuccessV1Schema, ProjectSourcesFailureV1Schema]));
 export const PROJECT_SOURCES_READ_BATCH_PATH_V1 = '/v1/projects/sources/read';
 export const ProjectSourcesReadBatchInputV1Schema = lazyZodSchema(() => z.strictObject({ sourceIds: z.array(id).check(z.minLength(1)) }));
-export const ProjectSourcesReadBatchOutputV1Schema = lazyZodSchema(() => z.strictObject({
+export const ProjectSourcesReadBatchOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   results: z.array(z.strictObject({ sourceId: id, result: ProjectSourcesReadOutputV1Schema })),
-}));
+})));
 export const ProjectSourcesCreateOutputV1Schema: typeof ProjectSourcesReadOutputV1Schema = ProjectSourcesReadOutputV1Schema;
 /** The Action can also link the saved Source to an accepted private checkout. */
 export const ProjectSourcesCreateActionInputV1Schema = lazyZodSchema(() => z.strictObject({

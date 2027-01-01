@@ -1,4 +1,5 @@
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_QUERY_ACTION_ID, isSessionSpawnNewActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { utf8ByteLength } from '@happier-dev/protocol/bugs/reports/utf8';
@@ -186,13 +187,13 @@ export function serializeVoiceActionExecuteResult(
   if (options?.canonicalResult) {
     const executedPayload = options.executedPayload;
     const pending = result.voiceApprovalGuidance !== undefined
-      || (executedPayload !== undefined && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success);
+      || (executedPayload !== undefined && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success);
     return JSON.stringify(executedPayload && !pending ? { ...result, result: executedPayload } : result);
   }
   if (result.voiceApprovalGuidance !== undefined) {
     return jsonOk({ ...domainResult, ...splitVoiceApprovalAsk(result).ask });
   }
-  if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
+  if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) {
     return jsonOkFromUnknown(result.result);
   }
 

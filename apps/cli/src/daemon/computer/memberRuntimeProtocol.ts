@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { createInterface } from 'node:readline';
 import { open } from 'node:fs/promises';
 import type { Readable, Writable } from 'node:stream';
@@ -141,7 +142,7 @@ export function createMemberComputerRuntimeChannel(pipes: Readonly<{
       let closePromise: Promise<void> | undefined;
       // Only what the request has fields for crosses the pipe; a local cancel signal stays here.
       const driver: ManagedComputerDriver = {
-        async listTargets(options) { return ComputerTargetsListResponseV1Schema.shape.targets.parse(
+        async listTargets(options) { return answerReader(ComputerTargetsListResponseV1Schema.shape.targets).parse(
           await request({ kind: 'listTargets', driverId, includeThumbnails: options?.includeThumbnails })); },
         async checkPermissions() { return ComputerGrantStatusV1Schema.parse(await request({ kind: 'checkPermissions', driverId })); },
         async capture(target, options) {

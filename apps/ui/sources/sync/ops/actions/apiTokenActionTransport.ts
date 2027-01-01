@@ -1,8 +1,9 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { API_TOKEN_COMPUTER_NOT_INCLUDED_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { projectExternalActionHttpFailureV1, ExternalActionHttpErrorSchema, ExternalActionRequestEnvelopeV1Schema, parseExternalActionResponseEnvelopeV1, type ExternalActionTargetV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import type { ActionSpec } from '@happier-dev/protocol/actions/specs/definition';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { ActionIdSchema, type ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -83,7 +84,7 @@ export async function executeApiTokenAction(transport: ApiTokenActionTransport, 
     if (!execution) return refused('invalid_action_output');
     if (!execution.ok) return execution;
     // An Action that is set to Ask first answers with the request it made, not with its own output.
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(execution.result);
     if (approval.success) return { ...execution, result: approval.data };
     // This generic transport returns unknown; each Action's schema still validates its payload.
     const outputSchema = readPublicApiOutputSchema(spec);

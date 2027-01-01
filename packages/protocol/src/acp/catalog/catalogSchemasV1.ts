@@ -1,6 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { AccountSettingsCleanupV1Schema } from '../../account/settings/accountSettingsStoredContentEnvelope.js';
@@ -83,11 +83,11 @@ export const AcpCatalogRowMutationV1Schema = lazyZodSchema(() => z.strictObject(
   }
 })));
 export type AcpCatalogRowMutationV1 = z.infer<typeof AcpCatalogRowMutationV1Schema>;
-export const AcpCatalogRowMutationResponseV1Schema = lazyZodSchema(() => z.union([
+export const AcpCatalogRowMutationResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('updated'), revision, cursor: revision }),
   z.strictObject({ status: z.literal('conflict'), revision: z.number().check(z.int(), z.minimum(-1)) }),
   z.strictObject({ status: z.literal('settings-conflict'), revision }), AcpCatalogRowFailureV1Schema,
-]));
+])));
 
 export type AcpCatalogDiagnosticV1 = Readonly<{
   path: string;

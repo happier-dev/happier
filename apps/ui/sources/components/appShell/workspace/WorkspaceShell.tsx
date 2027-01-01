@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { View } from 'react-native';
@@ -19,7 +20,6 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
@@ -130,7 +130,7 @@ function WorkspaceCanvas(props: Readonly<{
                             const navigation = workspace.navigationForTab(group.activeTabId);
                             (navigation.pushRetainingCurrent ?? navigation.push)(href);
                         });
-                        if (!result.ok || ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return;
+                        if (!result.ok || ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) return;
                     }
                 })(), { tag: 'Workspace.pane.close' });
                 break;

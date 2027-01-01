@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { QualifiedConnectedAccountRefSchema, sameQualifiedConnectedAccountRef } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -302,7 +303,7 @@ export type SessionProjectSelectionV1 = z.infer<typeof sessionProjectSelectionSc
  * The sign-ins and the Project one Session on another person's Machine has from its own person, and the installation they
  * are sealed to: what that person's own device needs to seal them again. `null` when there is nothing they may renew.
  */
-export const SessionLentAccountsResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionLentAccountsResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     lent: z.nullable(z.strictObject({
         homeId: z.string().check(z.minLength(1)),
         custodianAccountId: z.string().check(z.minLength(1)),
@@ -311,7 +312,7 @@ export const SessionLentAccountsResponseV1Schema = lazyZodSchema(() => z.strictO
         installation: sessionGrantInstallationSchema,
     })),
     projectSelection: z.optional(z.nullable(sessionProjectSelectionSchema)),
-}));
+})));
 export type SessionLentAccountsV1 = NonNullable<z.infer<typeof SessionLentAccountsResponseV1Schema>['lent']>;
 
 export function computeSessionSecretGrantRequestDigestV1(body: SessionSecretGrantMachineBodyV1): string {

@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
@@ -136,7 +137,7 @@ export const MachinesAgentsInstallInputSchema = lazyZodSchema(() => z.extend(
     machineId: z.string().check(z.minLength(1)), intent: AgentAcquireJobIntentSchema,
     consent: z.optional(AgentInstallJobConsentSchema),
   }).check(z.overwrite(input => ({ ...input, consent: input.consent ?? { vendorRecipe: true } }))));
-export const DaemonAgentInstallStartResponseSchema = lazyZodSchema(() => z.union([
+export const DaemonAgentInstallStartResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), jobId: z.string().check(z.minLength(1)),
     executionScope: AgentInstallJobSchema.shape.executionScope }),
   DaemonAgentInstallErrorSchema,
@@ -144,12 +145,12 @@ export const DaemonAgentInstallStartResponseSchema = lazyZodSchema(() => z.union
     details: z.strictObject({ agentIsolationRefusal: SessionAgentIsolationRefusalV1Schema }) }),
   z.strictObject({ ok: z.literal(false), errorCode: z.enum(['native_effect_failed', 'cancelled']), error: z.string(),
     details: z.strictObject({ jobId: z.string().check(z.minLength(1)), outcome: AgentInstallJobOutcomeSchema }) }),
-]));
+])));
 export const DaemonAgentInstallReadRequestSchema = lazyZodSchema(() => z.strictObject({
   jobId: z.string().check(z.minLength(1)), cursor: z.number().check(z.int(), z.nonnegative()),
   waitForTerminal: z.optional(z.boolean()),
 }));
-export const DaemonAgentInstallReadResponseSchema = lazyZodSchema(() => z.union([
+export const DaemonAgentInstallReadResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({
     ok: z.literal(true), ...AgentInstallJobUpdateSchema.shape,
     steps: AgentInstallJobSchema.shape.steps,
@@ -158,15 +159,15 @@ export const DaemonAgentInstallReadResponseSchema = lazyZodSchema(() => z.union(
     outcome: z.nullable(AgentInstallJobOutcomeSchema),
   }),
   DaemonAgentInstallErrorSchema,
-]));
+])));
 export const DaemonAgentInstallCancelRequestSchema = lazyZodSchema(() => z.strictObject({ jobId: z.string().check(z.minLength(1)) }));
-export const DaemonAgentInstallCancelResponseSchema = lazyZodSchema(() => z.union([
+export const DaemonAgentInstallCancelResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true) }), DaemonAgentInstallErrorSchema,
-]));
+])));
 export const DaemonAgentInstallListRequestSchema = lazyZodSchema(() => z.strictObject({}));
-export const DaemonAgentInstallListResponseSchema = lazyZodSchema(() => z.union([
+export const DaemonAgentInstallListResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), jobs: z.array(AgentInstallJobSchema) }), DaemonAgentInstallErrorSchema,
-]));
+])));
 
 export type AgentInstallJobIntent = z.infer<typeof AgentInstallJobIntentSchema>;
 export type AgentInstallJobConsent = z.infer<typeof AgentInstallJobConsentSchema>;

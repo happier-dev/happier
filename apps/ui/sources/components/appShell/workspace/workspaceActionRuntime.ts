@@ -1,9 +1,10 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { WorkspaceActionId } from '@happier-dev/protocol/actions/workspaceActionFamily';
 import type { AdmittedClientActionContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { workspaceActionFailure, type WorkspaceActionOutcome } from './workspaceActions';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteResult, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { captureActiveServerAccountScopeCurrentness, getActiveServerAccountScope, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -85,7 +86,7 @@ export async function executeWorkspaceUiAction(request: Readonly<{ actionId: Wor
             ...(request.signal ? { signal: request.signal } : {}),
         });
         if (result.ok) {
-            const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+            const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
             if (pending.success && scope && lifetime.isCurrent()) openApproval(buildApprovalHref(pending.data.artifactId, scope.serverId));
         } else if (lifetime.isCurrent() && resolveWorkspaceUiActionOutcome(result) === false) {
             if (!presentActionTurnedOffNoticeIfOff(result, request.actionId)) {

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
 import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { BrowserBridgeInstallHostResultV1Schema, BrowserBridgeStatusResultV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
+import { BrowserBridgeStatusResultV1AnswerSchema, BrowserBridgeInstallHostResultV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
 import { watchBrowserBridgeStatusViaMachineRpc } from '@/sync/domains/browser/control/machineRpc';
 import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
@@ -85,7 +85,7 @@ function unwrapBridgeActionResult(raw: unknown) {
 }
 
 function unwrapBridgeStatus(raw: unknown) {
-    const parsed = BrowserBridgeStatusResultV1Schema.safeParse(unwrapBridgeActionResult(raw));
+    const parsed = BrowserBridgeStatusResultV1AnswerSchema.safeParse(unwrapBridgeActionResult(raw));
     return parsed.success ? parsed.data : null;
 }
 

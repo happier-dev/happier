@@ -32,8 +32,8 @@ describe('apiUsage v2 analytics query', () => {
 
     it('admits analytics once at HTTP and still refuses malformed responses', async () => {
         const { queryUsageAnalytics } = await import('./apiUsage');
-        const { UsageAnalyticsQueryResponseSchema } = await import('@happier-dev/protocol/usage/usageAnalyticsContracts');
-        const parse = vi.spyOn(UsageAnalyticsQueryResponseSchema, 'parse');
+        const { UsageAnalyticsQueryResponseAnswerSchema } = await import('@happier-dev/protocol/usage/usageAnalyticsContracts');
+        const parse = vi.spyOn(UsageAnalyticsQueryResponseAnswerSchema, 'parse');
         const response = { v: 1, totals: { eventCount: 0,
             tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
             cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } } };

@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { isManagedMetadataControlActionIdV1, isManagedStartV1, MACHINE_PROVISIONERS_LIST_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1,
     readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { unwrapManagedMachineReadV1, ManagedMachineActionInputSchemasV1, ManagedMetadataControlAdmissionOutputV1Schema,
@@ -5,7 +6,7 @@ import { unwrapManagedMachineReadV1, ManagedMachineActionInputSchemasV1, Managed
     type ManagedMachineActionIdV1, type ManagedMachineActionOutputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { MachinePoolResolveInputV1 } from '@happier-dev/protocol/machines/pools';
 import type { ExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
@@ -106,7 +107,7 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
     if (homeId !== account.serverIdentityId) return failure('server_target_mismatch');
     const validateExecution = (execution: ActionExecuteResult): ActionExecuteResult => {
         if (!execution.ok) return execution;
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(execution.result);
         if (approval.success && approval.data.actionId === actionId) return { ok: true, result: approval.data };
         const output = actionId === 'action.operations.list' || actionId === 'action.operations.get'
             ? ActionOperationActionOutputSchemasV1[actionId].safeParse(execution.result)

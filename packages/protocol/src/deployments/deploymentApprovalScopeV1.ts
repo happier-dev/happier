@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import type { ActionExecutorContext, ActionExecutorDeps, ActionExecuteFailure } from '../actions/executor/types.js';
 import type { ActionEnvironmentApprovalScopeAdmissionV1 } from '../actions/actionApprovalPolicy.js';
 import type { ActionId } from '../actions/actionIds.js';
@@ -27,14 +28,14 @@ export const DeploymentApprovalEnvironmentInputV1Schema = lazyZodSchema(() => z.
   serverId: DeploymentIdentifierV1Schema, environmentId: DeploymentIdentifierV1Schema,
   projection: z.literal('approvalScope'), versionDraft: z.optional(z.enum(['true', VERSION_DRAFT_SOURCE_PROJECTION_V1])),
 }));
-export const DeploymentApprovalEnvironmentResultV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ok: z.literal(true), environment: z.strictObject({
+export const DeploymentApprovalEnvironmentResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
+  z.strictObject({ ok: z.literal(true), environment: exactAnswerPart(z.strictObject({
     id: DeploymentIdentifierV1Schema, projectSourceId: DeploymentIdentifierV1Schema,
     projectOwner: z.optional(ProjectSourceOwnerV1Schema),
     purpose: z.enum(['standard', 'preview']), previewTemplateEnvironmentId: z.optional(DeploymentIdentifierV1Schema),
     previewCompanionOfEnvironmentId: z.optional(DeploymentIdentifierV1Schema),
-  }) }), DeploymentActionFailureV1Schema,
-]));
+  })) }), DeploymentActionFailureV1Schema,
+])));
 export type DeploymentApprovalEnvironmentResultV1 = z.infer<typeof DeploymentApprovalEnvironmentResultV1Schema>;
 type ApprovalMetadataRead = (input: Readonly<{ serverId: string; environmentId: string; context: ActionExecutorContext }>) =>
   Promise<DeploymentApprovalEnvironmentResultV1 | ActionExecuteFailure>;

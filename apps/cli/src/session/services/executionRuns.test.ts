@@ -1188,6 +1188,15 @@ describe('listExecutionRuns', () => {
 });
 
 describe('normalizeExecutionRunRpcPayload', () => {
+    it('keeps the Machine offline refusal when a Run RPC adds diagnostic fields', () => {
+        const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error',
+            errorCode: 'machine_unavailable', httpStatus: null };
+        const refusal = { ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, error: 'Forbidden' };
+        const expected = { ok: false, code: 'execution_run_target_unavailable', message: 'Machine offline', failureCause };
+        expect(normalizeExecutionRunRpcPayload({ ...refusal, failureCause })).toEqual(expected);
+        expect(normalizeExecutionRunRpcPayload({ ...refusal, zzNewField: true,
+            failureCause: { ...failureCause, zzNewField: true } })).toEqual(expected);
+    });
     it('preserves the released 0.2 nested-run start refusal from its Session RPC', () => {
         expect(normalizeExecutionRunRpcPayload({
             ok: false, error: 'Run depth exceeded', errorCode: 'run_depth_exceeded',

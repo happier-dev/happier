@@ -1,8 +1,8 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { COORDINATOR_KEEP_VALUES } from '@happier-dev/protocol/account/settings/accountSettings';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionCoordinatorEnableResultV1Schema } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorActionsV1';
 import { suggestSessionCoordinatorManagerV1, type SessionCoordinatorRuleCensusV1 } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorSetupV1';
 import { useSessionManagedDefaults } from '@/hooks/session/useSessionManagedDefaults';
@@ -184,7 +184,7 @@ function MakeCoordinatorAdmittedDialog(props: MakeCoordinatorDialogProps & Reado
         const result = await sessionCoordinatorActions.enable(sessionId, buildMakeCoordinatorEnableInput({ ...draft, managedBySessionId }, { currentManagerSessionId }), { serverId });
         setSubmitting(false);
         if (!result.ok) { setFootnote(t('sessionCoordinator.make.failed')); return; }
-        if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
+        if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) {
             setFootnote(t('sessionCoordinator.make.waitingApproval'));
             return;
         }

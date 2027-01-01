@@ -1,6 +1,7 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, createActionExecuteFailureError, isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError, isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { randomUUID } from '@/platform/randomUUID';
@@ -102,7 +103,7 @@ export async function invokeUiScmAction<T>(params: Readonly<{
         });
         if (!effectReceipt && !current()) return retired();
         if (!response.ok) return projectUiScmActionFailure(createActionExecuteFailureError(response));
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(response.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(response.result);
         if (approval.success) {
             const { announceActionApprovalPending } = await import('@/components/approvals/announceActionApprovalPending');
             announceActionApprovalPending(approval.data.artifactId, params.context.serverId ?? undefined);

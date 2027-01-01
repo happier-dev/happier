@@ -1,9 +1,10 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { safeParse, type z } from 'zod/mini';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
-import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PROVIDER_ACTION_INPUT_SCHEMAS_V1, PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 as outputs, PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1,
     PROVIDER_MODEL_SETTINGS_ACTION_ID_BY_OPERATION_V1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
@@ -82,7 +83,7 @@ async function invoke<TSchema extends z.core.$ZodType>(actionId: ActionId, input
             ...(signal ? { signal } : {}),
         });
         if (!result.ok) throw actionFailure(result);
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
         if (approval.success && !approvalOptions) throw new ProviderActionPendingApprovalError(approval.data);
         const settlement = approvalOptions ? await resumeActionExecutionResult({
             result, actionId, actionInput: input, scope: approvalOptions.scope, signal,

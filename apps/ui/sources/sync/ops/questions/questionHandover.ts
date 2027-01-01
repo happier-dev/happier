@@ -1,5 +1,5 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DiscussionTextMessageContentV1 } from '@happier-dev/protocol/discussions/content';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import {
@@ -67,7 +67,7 @@ async function changeHolder(input: AskingQuestion,
         ...(input.turnId ? { turnId: input.turnId } : {}), ...change,
     }, actionContext(input.scope));
     if (!result.ok) return { errorCode: result.errorCode, ...(result.failureCause ? { failureCause: result.failureCause } : {}) };
-    if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return { errorCode: 'approval_required' };
+    if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) return { errorCode: 'approval_required' };
     return readRetainedSessionAnswer(result.result) ?? 'done';
 }
 

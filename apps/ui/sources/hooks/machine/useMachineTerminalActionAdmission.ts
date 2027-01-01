@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import * as React from 'react';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
@@ -5,7 +6,6 @@ import { DaemonTerminalCloseResponseSchema, DaemonTerminalEnsureResponseSchema, 
 import { isManagedWorkspaceRefV2, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { createActionApprovalContinuation, awaitActionApprovalResult } from '@/components/approvals/actionApprovalContinuation';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -257,7 +257,7 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
                     bypassApprovals: false, serverId: capturedAuthority.serverId, expectedAccountId: capturedAuthority.accountId,
                     actionRequestId: requestId, signal: executionSignal });
                 if (!result.ok) return fail(result.errorCode ?? result.error, result);
-                const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+                const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
                 if (!pending.success) {
                     const parsed = DaemonTerminalEnsureResponseSchema.safeParse(result.result);
                     // Aborting a view releases its interest, not an already
@@ -306,7 +306,7 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
         const result = await execute('machines.terminal.close', { serverId, machineId, terminalId }, {
             surface: 'ui', authority: 'present_user', serverId, expectedAccountId: accountId, defaultSessionId: sessionId,
         });
-        if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
+        if (result.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) {
             Modal.alert(t('toolView.approvalRequested.title'), t('toolView.approvalRequested.description'));
             return false;
         }

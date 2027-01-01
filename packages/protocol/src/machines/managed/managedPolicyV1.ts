@@ -1,4 +1,4 @@
-import { answerReader } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, answerReader } from '../../json/storedReadSchema.js';
 import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -129,10 +129,10 @@ export const ManagedPresetRunBindInputV1Schema = lazyZodSchema(() => z.strictObj
   enrolledMachineId: z.string().check(z.minLength(1)),
 }));
 export type ManagedPresetRunBindInputV1 = z.infer<typeof ManagedPresetRunBindInputV1Schema>;
-export const ManagedPresetRunBindOutputV1Schema = lazyZodSchema(() => z.strictObject({
+export const ManagedPresetRunBindOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   bound: z.boolean(),
   alreadyBound: z.optional(z.boolean()),
-}));
+})));
 export type ManagedPresetRunBindOutputV1 = z.infer<typeof ManagedPresetRunBindOutputV1Schema>;
 export function createManagedPolicyCensusProofV1(input: Readonly<{ homeId: string; controller: ManagedControllerV1; custodianAccountId: string; privateKey: string | Uint8Array }>) {
   return signMachineInstallationProof({ payload: { version: 1, machineId: input.controller.machineId, installationId: input.controller.installationId,

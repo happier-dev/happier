@@ -1,10 +1,11 @@
+import { ActionFailureCauseV1AnswerSchema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { isActionRefusedWithoutRequesterSignInV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isRpcMachineAdmissionUnavailable, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SESSION_COMPUTER_OFFLINE_MESSAGE } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import type { SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { isPendingDeliveryProviderEffectPossibleV1, projectPendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
-import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1,
+import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1,
   type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { randomUUID } from 'node:crypto';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -42,7 +43,7 @@ import type { ProviderErrorV1, SessionInputRequest, SessionMessageProvenance, Se
 import type { PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { isPreDispatchInputRejectionCodeV1, SESSION_INPUT_PERMISSION_CEILING_REJECTED_CODE, SessionInputAdmissionRejectionCodeV1Schema, type PreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { normalizeParticipantRecipientRoutingIdentityV1, withParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
-import { ExecutionRunGetResponseSchema, ExecutionRunInputTurnV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunInputTurnV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { isApprovalResultLocalIdV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readExecutionRunInputRefusal, type ExecutionRunInputRefusal } from '@/agent/runtime/bridges/executionRun/resolveExecutionRunLifecycle';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -506,7 +507,7 @@ function readHttpMachineReachDenial(error: unknown) {
 function readHttpAdmissionFailureCause(error: unknown) {
   const response = error && typeof error === 'object' && 'response' in error ? error.response : undefined;
   const data = response && typeof response === 'object' && 'data' in response ? response.data : undefined;
-  const failure = ActionFailureCauseV1Schema.safeParse(data && typeof data === 'object' && 'failureCause' in data
+  const failure = ActionFailureCauseV1AnswerSchema.safeParse(data && typeof data === 'object' && 'failureCause' in data
     ? data.failureCause : undefined);
   return failure.success ? failure.data : undefined;
 }
@@ -1336,7 +1337,7 @@ async function readTargetExecutionRun(params: Readonly<{
   const result = params.readExecutionRun
     ? { ok: true as const, data: await params.readExecutionRun({ ...request, runId: params.runId, crypto: params.crypto }) }
     : await getExecutionRun({ ...params.crypto, ...request, token: params.credentials.token, request: { runId: params.runId } });
-  const parsed = result.ok ? ExecutionRunGetResponseSchema.safeParse(result.data) : null;
+  const parsed = result.ok ? ExecutionRunGetResponseAnswerSchema.safeParse(result.data) : null;
   return parsed?.success ? parsed.data.run : null;
 }
 

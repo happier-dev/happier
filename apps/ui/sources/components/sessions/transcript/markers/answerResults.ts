@@ -1,5 +1,5 @@
 import type { Message } from '@happier-dev/session-core/messages';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import {
   ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1,
 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
@@ -79,7 +79,7 @@ function readSaved(message: Extract<Message, { kind: 'tool-call' }>, actionId: S
     const output = isRecord(candidate) && candidate.ok === true && 'result' in candidate ? candidate.result : candidate;
     const version = readSavedVersion(actionId, output);
     if (version) return { made, result: { ...details, ...version } };
-    const pending = ActionApprovalRequestCreatedResultSchema.safeParse(output);
+    const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(output);
     if (pending.data?.actionId === actionId) return { made, approvalId: pending.data.artifactId, actionId, details };
   }
   return null;

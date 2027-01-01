@@ -1,10 +1,11 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import type { z } from 'zod/mini';
 import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
 import { readHeldStartRenewalV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerListRequestV1Schema, WorkflowTriggerListResultV1Schema, WorkflowTriggerRemoveRequestV1Schema, WorkflowTriggerRemoveResultV1Schema, WorkflowTriggerUpdateRequestV1Schema, WorkflowTriggerWriteResultV1Schema, type WorkflowAttachedTriggerV1, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -147,7 +148,7 @@ async function callTriggerAction<TResult>(
         actionId,
         input,
         parseResult: (value) => {
-            const approval = ActionApprovalRequestCreatedResultSchema.safeParse(value);
+            const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(value);
             if (approval.success) throw new WorkflowActionError({ message: approval.data.kind, rawCode: approval.data.kind,
                 rawDetails: approval.data, approval: approval.data });
             return parseResult(value);
@@ -198,7 +199,7 @@ async function callTriggerAction<TResult>(
         : sessionId ? `session:${sessionId}` : workflow ? `workflow:${workflow}` : 'account_inline';
     if (actionId.endsWith('.list')) {
         if (options.isTriggerListCurrent?.() === false) return result;
-        const page = WorkflowTriggerListResultV1Schema.shape.sets.parse(
+        const page = answerReader(WorkflowTriggerListResultV1Schema.shape.sets).parse(
             typeof result === 'object' && result !== null && 'sets' in result ? result.sets : undefined,
         );
         getStorage().getState().applyWorkflowTriggerSetPage({ queryKey, sets: page, focusedAccountRead: options.focusedAccountRead });

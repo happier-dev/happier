@@ -10,7 +10,7 @@ import { takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBind
 import { bringsPersonSignInToFullMachineV1, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { describeExecutionRunTransportNextStep } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, withExecutionRunStartFailureDetails, type ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, withExecutionRunStartFailureDetails, type ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope, readConfirmedRpcForbiddenFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -262,7 +262,7 @@ export function createUiExecutionRunActionDeps(
                 { ...opts, actionRequestId: undefined, onTransportIssued: undefined });
             const failure = readActionFailureEnvelope(result);
             if (failure) return failure;
-            const read = ExecutionRunGetResponseSchema.safeParse(result).data;
+            const read = ExecutionRunGetResponseAnswerSchema.safeParse(result).data;
             if (read?.run.runId === request.runId) {
                 if (actionId === EXECUTION_RUN_SEND_ACTION_ID_V1) runResumeReceipt = read.startEnvironmentReceipt;
                 const model = read.run.resolvedSelection?.modelSelection;

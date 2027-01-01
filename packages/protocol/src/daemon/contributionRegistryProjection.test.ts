@@ -1929,10 +1929,13 @@ describe('daemon contribution registry projection (wire)', () => {
       reference: request.reference,
       page: [{ id: 'issue:42', label: 'Issue 42', description: 'Open incident' }],
     })).toMatchObject({ ok: true, reference: request.reference });
-    expect(DaemonPluginComposerReferenceSearchResponseSchema.safeParse({
+    expect(DaemonPluginComposerReferenceSearchResponseSchema.parse({
       ok: true,
       reference: request.reference,
       page: [{ id: 'issue:42', label: 'Issue 42', context: 'must-not-reach-the-picker' }],
+    })).toEqual({ ok: true, reference: request.reference, page: [{ id: 'issue:42', label: 'Issue 42' }] });
+    expect(DaemonPluginComposerReferenceSearchResponseSchema.safeParse({
+      ok: true, reference: request.reference, page: [{ id: 'issue:42', label: 42 }],
     }).success).toBe(false);
   });
 

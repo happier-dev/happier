@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -87,10 +88,10 @@ export type PluginAccountDataEraseActionOutputV1 = z.infer<typeof PluginAccountD
 /** One authenticated Data route; its caller never supplies an Account id. */
 export const PLUGIN_ACCOUNT_DATA_ERASE_HTTP_PATH_V1 = '/v1/plugins/data/account-erase';
 
-export const PluginAccountDataEraseServerOutputV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const PluginAccountDataEraseServerOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('erased'), changed: z.boolean() }),
   z.strictObject({ status: z.literal('account-not-found') }),
-]));
+])));
 export type PluginAccountDataEraseServerOutputV1 = z.infer<typeof PluginAccountDataEraseServerOutputV1Schema>;
 
 export const PluginAccountDataEraseServerErrorV1Schema = lazyZodSchema(() => z.discriminatedUnion('error', [

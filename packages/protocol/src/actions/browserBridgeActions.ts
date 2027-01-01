@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { BrowserBridgeActionIdV1 } from './actionIdsBrowser.js';
@@ -57,6 +58,8 @@ export const BrowserBridgeStatusResultV1Schema = lazyZodSchema(() => z.strictObj
   attachedTabCount: z.number().check(z.int(), z.nonnegative()),
   groups: z.optional(z.array(BrowserBridgeTabGroupSummaryV1Schema)),
 }));
+export const BrowserBridgeStatusResultV1AnswerSchema: typeof BrowserBridgeStatusResultV1Schema =
+  createAnswerReadSchema(BrowserBridgeStatusResultV1Schema);
 export type BrowserBridgeStatusResultV1 = z.infer<typeof BrowserBridgeStatusResultV1Schema>;
 
 /** Park a Machine-scoped status read until the bridge reports different facts. */

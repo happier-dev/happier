@@ -1,9 +1,9 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { useDestinationPresentation } from '@/components/appShell/workspace/destinationInstanceContext';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WidgetAreaReadFailureDetailsV1Schema, projectWidgetAreaReadExceptionV1 } from '@happier-dev/protocol/widgets';
 import { buildWidgetAreaActionInputV1, type PluginUiWidgetAreaOperationV1, type PluginUiWidgetAreaResultV1 } from '@happier-dev/protocol/plugins/ui';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { usePluginHostReadiness } from '@happier-dev/plugin-ui/hostApi';
 import { buildWidgetSurfaceArtifactIdV1, getWidgetLayoutItemIdV1, WidgetAreaLayoutV1Schema, WidgetSurfaceReadV1Schema, type WidgetAreaLayoutV1, type WidgetAreaPresetV1, type WidgetPlacementV1, type WidgetSurfaceReadV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import { storage, useArtifact, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
@@ -373,7 +373,7 @@ export function useWidgetAreaLayout<C extends WidgetSurfaceContext>(port: Widget
             const result = await port.execute(operation, undefined, { surface: admitted.surface, context: admitted.context });
             const refused = failureCode(result);
             const reason = refused !== null ? failureReason(result, refused) : undefined;
-            const receipt = result.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(result.result) : null;
+            const receipt = result.ok ? ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result) : null;
             if (receipt?.success && lifetime?.isCurrent()) {
                 const capturedBinding = binding.current;
                 const settled = resumeActionExecutionResult({ result, actionId: operation.actionId,

@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1, DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1, DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from './deploymentVersionRefusalsV1.js';
 import { AccountEncryptionCurrentnessResponseSchema } from '../account/encryptionMode.js';
 import { SavedSecretResourceMaterialV1Schema } from '../account/settings/savedSecretCatalogV1.js';
@@ -549,10 +550,10 @@ const DeploymentDomainAddResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...domainMutationSuccess(), healthCoverage: z.optional(DeploymentDomainHealthCoverageV1Schema) }),
   DeploymentDomainIdInUseFailureV1Schema, DeploymentActionFailureV1Schema,
 ]));
-export const DeploymentDomainMutationResultV1Schema = lazyZodSchema(() => z.union([
+export const DeploymentDomainMutationResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject(domainMutationSuccess()),
   DeploymentDomainIdInUseFailureV1Schema, DeploymentActionFailureV1Schema,
-]));
+])));
 /** The address is gone; a port it could not take back is named beside that. */
 export const DeploymentDomainRemoveResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...domainMutationSuccess(), nativeCleanupWarnings: z.optional(z.array(DeploymentNativeCleanupWarningV1Schema)) }),
@@ -611,7 +612,7 @@ export const DeploymentSecretRecipientV1Schema = lazyZodSchema(() => z.strictObj
 }));
 export type DeploymentSecretRecipientV1 = z.infer<typeof DeploymentSecretRecipientV1Schema>;
 /** Enrollment follows the persisted edit; a source refusal cannot undo that edit. */
-export const DeploymentEnvironmentUpdateResultV1Schema = lazyZodSchema(() => z.union([
+export const DeploymentEnvironmentUpdateResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ ...result, projectSourceId: z.optional(DeploymentIdentifierV1Schema),
     preparedArtifact: z.optional(DeploymentArtifactContentReferenceV1Schema),
     creationDefaults: z.optional(ResolvedDeploymentCreationDefaultsV1Schema),
@@ -625,7 +626,7 @@ export const DeploymentEnvironmentUpdateResultV1Schema = lazyZodSchema(() => z.u
     previewEnrollment: z.optional(DeploymentPreviewEnrollmentV1Schema),
     /** The computers this edit sealed values to; see `deployments.bindings.set`. */
     secretRecipients: z.optional(z.array(DeploymentSecretRecipientV1Schema)) }), DeploymentActionFailureV1Schema,
-]));
+])));
 /** The preparing host returns its exact candidate for the Team Move sharing consumer. */
 export const DeploymentBindingsSetResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...result, preparedArtifact: z.optional(DeploymentArtifactContentReferenceV1Schema), targetLinkRevision: z.optional(DeploymentRevisionV1Schema),
@@ -795,12 +796,12 @@ export const DeploymentTargetCheckInputV1Schema = lazyZodSchema(() => z.union([
   z.extend(deploymentTargetCheckFields, { brokerInspection: SignedPrivateBrokerOperationV1Schema, controllerMachineId: z.null() }),
 ]));
 export type DeploymentTargetCheckInputV1 = z.infer<typeof DeploymentTargetCheckInputV1Schema>;
-export const DeploymentTargetCheckResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+export const DeploymentTargetCheckResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('ready'), provider: DeploymentTargetLinkProviderContentV1Schema }),
   z.strictObject({ kind: z.literal('needsGitAccess'), provider: DeploymentTargetLinkProviderContentV1Schema,
     grantUrl: z.nullable(z.string()) }),
   z.strictObject({ kind: z.literal('alreadyLinked'), association: DeploymentTargetLinkAlreadyLinkedResultV1Schema }),
-]));
+])));
 export type DeploymentTargetCheckResultV1 = z.infer<typeof DeploymentTargetCheckResultV1Schema>;
 
 /** The native resource exists; retry only this retained exact association, never create again. */
@@ -842,7 +843,7 @@ export const DeploymentTargetLinkResultV1Schema = lazyZodSchema(() => z.union([
   DeploymentActionFailureV1Schema,
   DeploymentPlacementCapacityFailureV1Schema,
 ]));
-export const DeploymentReceiptResultV1Schema = lazyZodSchema(() => z.union([
+export const DeploymentReceiptResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   ...DeploymentReceiptAcceptedResultV1Schema._zod.def.options,
   z.strictObject({ ok: z.literal(false), error: z.literal('hosted_ingress_events_limit'),
     limit: z.int().check(z.minimum(0)), current: z.int().check(z.minimum(0)) }),
@@ -850,7 +851,7 @@ export const DeploymentReceiptResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...ActionExecuteFailureSchema.shape,
     errorCode: z.literal('broker_signer_unavailable'), error: z.literal('broker_signer_unavailable') }),
   DeploymentActionFailureV1Schema,
-]));
+])));
 export const DeploymentCancelResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...DeploymentReceiptAcceptedResultV1Schema._zod.def.options[0].shape,
     state: z.literal('outcome_unknown'), cancellation: z.literal('pending_controller') }),
@@ -896,11 +897,11 @@ export type DeploymentEnvironmentAccessResultV1 = z.infer<typeof DeploymentEnvir
  */
 export const DEPLOYMENT_ENVIRONMENT_CONTROLLER_HTTP_PATH_TEMPLATE_V1 = '/v1/deployments/environments/:environmentId/controller';
 export const DeploymentEnvironmentControllerInputV1Schema = lazyZodSchema(() => z.strictObject({ ...home }));
-export const DeploymentEnvironmentControllerResultV1Schema = lazyZodSchema(() => z.union([
+export const DeploymentEnvironmentControllerResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), serverId: DeploymentIdentifierV1Schema, environmentId: DeploymentIdentifierV1Schema,
     controllerMachineId: DeploymentIdentifierV1Schema }),
   DeploymentActionFailureV1Schema,
-]));
+])));
 export type DeploymentEnvironmentControllerResultV1 = z.infer<typeof DeploymentEnvironmentControllerResultV1Schema>;
 export const DeploymentReceiptGetInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...home, environmentId: z.optional(DeploymentIdentifierV1Schema), deploymentId: DeploymentIdentifierV1Schema,
@@ -945,7 +946,7 @@ export const DeploymentObservationGetResultV1Schema = lazyZodSchema(() => z.unio
     receipt: z.optional(z.strictObject({ deployment: DeploymentReceiptHeaderV1Schema,
       providerDeploymentId: DeploymentIdentifierV1Schema, liveState: z.optional(DeploymentEffectStateV1Schema) })) }), DeploymentActionFailureV1Schema, ActionExecuteFailureSchema,
 ]));
-export const DeploymentEnvironmentGetResultV1Schema = lazyZodSchema(() => z.union([
+export const DeploymentEnvironmentGetResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), environment: DeploymentEnvironmentHeaderV1Schema,
     backupTarget: z.optional(DeploymentBackupRunInputV1Schema), backupPolicy: z.optional(DeploymentBackupPolicyV1Schema),
     savedSecretRevisions: z.optional(DeploymentBindingSavedSecretRevisionsV1Schema),
@@ -962,7 +963,7 @@ export const DeploymentEnvironmentGetResultV1Schema = lazyZodSchema(() => z.unio
     telemetryFunnel: z.optional(z.nullable(DeploymentTelemetryFunnelV1Schema)),
     retainedTargetLinkCleanupCompleteIds: z.optional(z.array(DeploymentIdentifierV1Schema)),
     pendingAdmission: z.optional(DeploymentPendingAdmissionV1Schema) }), DeploymentActionFailureV1Schema,
-]));
+])));
 export const DeploymentEnvironmentGetResultV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(DeploymentEnvironmentGetResultV1Schema));
 export type DeploymentEnvironmentGetResultV1 = z.infer<typeof DeploymentEnvironmentGetResultV1Schema>;
 /** Person-class Home Environment read transport. Agent Actions continue to use the metadata contract. */
@@ -1188,7 +1189,7 @@ export const DeploymentEnvironmentListResultV1Schema: z.ZodMiniUnion<readonly [
         nativePreviewAccountCurrentness: z.ZodMiniOptional<typeof AccountEncryptionCurrentnessResponseSchema>;
     }, z.core.$strict>,
     typeof DeploymentActionFailureV1Schema,
-]> = lazyZodSchema(() => z.union([
+]> = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), items: z.array(DeploymentEnvironmentListItemV1Schema),
     /** Exact admitted Source presentation; its existing metadata contract owns name disclosure. */
     projectSources: z.optional(z.array(deploymentProjectSourcePresentationV1Schema)),
@@ -1218,7 +1219,7 @@ export const DeploymentEnvironmentListResultV1Schema: z.ZodMiniUnion<readonly [
     /** Account identity for opening the owner material returned by an opted-in Preview read. */
     nativePreviewAccountCurrentness: z.optional(AccountEncryptionCurrentnessResponseSchema) }),
   DeploymentActionFailureV1Schema,
-]));
+])));
 /** The opted-in Account inventory returns only the selected page's authorized Artifact bytes. */
 export const DeploymentEnvironmentListWithArtifactsResultV1Schema = lazyZodSchema(() => z.union([
   z.safeExtend(DeploymentEnvironmentListResultV1Schema.def.options[0], { artifacts: z.array(ArtifactHttpReadV1Schema) }),
@@ -1229,12 +1230,12 @@ export const DeploymentPreviewArtifactReadAdmissionsV1Schema = lazyZodSchema(() 
   artifactId: DeploymentIdentifierV1Schema,
   admission: z.string().check(z.minLength(1)),
 })));
-export const DeploymentEnvironmentListHttpResultV1Schema = lazyZodSchema(() => z.union([
+export const DeploymentEnvironmentListHttpResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.extend(DeploymentEnvironmentListResultV1Schema.def.options[0], {
     previewArtifactReadAdmissions: z.optional(DeploymentPreviewArtifactReadAdmissionsV1Schema),
   }),
   DeploymentActionFailureV1Schema,
-]));
+])));
 
 /** Select the same live Environment and serving receipt for admission and Account-host projection. */
 export function selectDeploymentEnvironmentListPreviewHeadsV1(
@@ -1356,14 +1357,14 @@ export const DeploymentTargetLinksListInputV1Schema = lazyZodSchema(() => z.stri
   cursor: ProjectSourcesListInputV1Schema.shape.cursor, limit: ProjectSourcesListInputV1Schema.shape.limit,
 }));
 export type DeploymentTargetLinksListInputV1 = z.infer<typeof DeploymentTargetLinksListInputV1Schema>;
-export const DeploymentTargetLinksListResultV1Schema = lazyZodSchema(() => z.union([
+export const DeploymentTargetLinksListResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true),
     items: z.array(z.strictObject({ environment: DeploymentEnvironmentHeaderV1Schema,
       targetLink: DeploymentTargetLinkHeaderV1Schema }).check(z.refine(item => item.targetLink.environmentId === item.environment.id,
       { message: 'Readable target links retain their admitted Environment identity.' }))),
     nextCursor: z.nullable(DeploymentIdentifierV1Schema), coverage: z.enum(['complete', 'partial']),
   }), DeploymentActionFailureV1Schema,
-]));
+])));
 export type DeploymentTargetLinksListResultV1 = z.infer<typeof DeploymentTargetLinksListResultV1Schema>;
 export const DeploymentHealthCurrentResultV1Schema: z.ZodMiniUnion<readonly [typeof DeploymentHealthCurrentSuccessV1Schema, typeof DeploymentActionFailureV1Schema]> = lazyZodSchema(() => z.union([DeploymentHealthCurrentSuccessV1Schema, DeploymentActionFailureV1Schema]));
 export type DeploymentHealthCurrentResultV1 = z.infer<typeof DeploymentHealthCurrentResultV1Schema>;

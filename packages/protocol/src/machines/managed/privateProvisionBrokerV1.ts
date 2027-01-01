@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { HomeConnectionDescriptorV1Schema } from '../../auth/homeConnectionDescriptorV1.js';
@@ -89,7 +90,7 @@ export const PrivateProvisionBrokerArmV1Schema = lazyZodSchema(() => z.strictObj
 export type PrivateProvisionBrokerArmV1 = z.infer<typeof PrivateProvisionBrokerArmV1Schema>;
 type ArmScope = Omit<PrivateProvisionBrokerArmV1, 'envelope' | 'accountSignature'>;
 
-export const PrivateProvisionBrokerArmAcceptedV1Schema = lazyZodSchema(() => z.strictObject({ state: z.literal('armed') }));
+export const PrivateProvisionBrokerArmAcceptedV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ state: z.literal('armed') })));
 
 const privateMaterialEnvelope = lazyZodSchema(() => z.strictObject({
   material: z.unknown(),

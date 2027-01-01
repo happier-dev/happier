@@ -1,10 +1,10 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   happierPageTextMetrics,
 } from '@happier-dev/plugin-ui/presentation';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { MachineVitalsAttentionInputV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsAttentionV1';
 import type {
   PileReviewV1,
@@ -110,7 +110,7 @@ async function stopStorageHolders(
   for (const sessionId of sessionIds) {
     const result = await executeSessionLifecycleAction('session.stop', sessionId, { serverId, stopIntent: 'lifecycle_control' });
     if (result.success || isAcceptedPendingSessionStop(result) || result.code === 'session_stop_not_found') continue;
-    return ActionApprovalRequestCreatedResultSchema.safeParse(result.details).success ? 'approval' : result;
+    return ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.details).success ? 'approval' : result;
   }
   return 'stopped';
 }

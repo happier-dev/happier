@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { CliActionDepsParams } from './types';
 import type { CliMachineActionCall, CliMachineActionServerScopeCurrent, CliOriginalAccountMachineActionDispatch } from './machineTransport';
 import type { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -5,7 +6,7 @@ import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { PROJECT_DEFINITION_ACTION_INPUT_SCHEMAS, PROJECT_DEFINITION_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { isRequesterProjectDefinitionActionIdV1 } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { ProjectWorkerActionInputSchemasV1, ProjectWorkerActionOutputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { updatePersonalProjectContextV1 } from '@happier-dev/protocol/projects/projectContextV1';
 import type { readProjectAccountRows, createProjectAccountSnapshotMutation, mutateProjectAccountOrganization, mutateProjectAccountRows, OpenedProjectAccountRowMutationRequest, ProjectAccountRowsSelection } from '@/workspaces/projectAccountRows';
 import type { readProjectLastOpenedMemoryMap } from '@/workspaces/projectLastOpenedMemory';
@@ -364,7 +365,7 @@ export function createCliProjectActionDeps(
           ...(params.isCredentialCurrent ? { isCurrent: params.isCredentialCurrent } : {}),
           ...(context.signal ? { signal: context.signal } : {}) });
         if (!execution.ok) return execution;
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(execution.result);
         if (approval.success && approval.data.actionId === actionId) return approval.data;
         const output = PROJECT_ACTION_OUTPUT_SCHEMAS_V1[actionId].safeParse(execution.result);
         return output.success ? output.data : executionRunActionFailure('invalid_action_output');
@@ -384,7 +385,7 @@ export function createCliProjectActionDeps(
       // issue and strict output validation remain unchanged; this is not Stop.
       const failure = ActionExecuteFailureSchema.safeParse(raw);
       if (failure.success) return failure.data;
-      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(raw);
+      const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(raw);
       if (approval.success && approval.data.actionId === actionId) return approval.data;
       const output = PROJECT_ACTION_OUTPUT_SCHEMAS_V1[actionId].safeParse(raw);
       return output.success ? output.data : executionRunActionFailure('invalid_action_output');
@@ -551,7 +552,7 @@ export function createCliProjectActionDeps(
       if (spec.sideEffectClass === 'read') signal?.throwIfAborted();
       const failure = ActionExecuteFailureSchema.safeParse(raw);
       if (failure.success) return failure.data;
-      const deferred = ActionApprovalRequestCreatedResultSchema.safeParse(raw);
+      const deferred = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(raw);
       if (deferred.success && deferred.data.actionId === actionId) return deferred.data;
       const accepted = spec.operation ? ActionOperationAcceptedResultSchema.safeParse(raw) : null;
       if (accepted?.success) return accepted.data;
@@ -628,7 +629,7 @@ export function createCliProjectActionDeps(
       context.signal?.throwIfAborted();
       const failure = ActionExecuteFailureSchema.safeParse(raw);
       if (failure.success) return failure.data;
-      const deferred = ActionApprovalRequestCreatedResultSchema.safeParse(raw);
+      const deferred = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(raw);
       if (deferred.success && deferred.data.actionId === actionId) return deferred.data;
       const output = PROJECT_DEFINITION_ACTION_OUTPUT_SCHEMAS[actionId].safeParse(raw);
       return output.success ? output.data : { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };

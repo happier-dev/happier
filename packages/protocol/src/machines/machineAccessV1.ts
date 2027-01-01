@@ -6,7 +6,7 @@ export { MachinePresenceTransitionsV1Schema, MachinePresenceReadInputV1Schema,
   type MachinePresenceTransitionsV1 } from './machinePresenceTransitionsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { MachinePresenceAutomationOccurrenceV1Schema } from './machinePresenceTransitionsV1.js';
-import { answerReader, createStoredReadSchema } from '../json/storedReadSchema.js';
+import { answerReader, createAnswerReadSchema, createStoredReadSchema } from '../json/storedReadSchema.js';
 import { PrincipalRefV1Schema } from '../teams/principal.js';
 import { TeamGroupNameProjectionV1Schema } from '../teams/groupLabel.js';
 import { ContentPublicKeyFingerprintSchema } from './identity/contentPublicKeyFingerprint.js';
@@ -24,6 +24,8 @@ export const ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1 = '/v1/account/cloud-m
 export const CloudMachineDefaultAccessV1Schema = lazyZodSchema(() => z.strictObject({
   cloudMachineDefaultAccess: MachineAccessClassV1Schema,
 }));
+export const CloudMachineDefaultAccessV1AnswerSchema: typeof CloudMachineDefaultAccessV1Schema =
+  createAnswerReadSchema(CloudMachineDefaultAccessV1Schema);
 export type CloudMachineDefaultAccessV1 = z.infer<typeof CloudMachineDefaultAccessV1Schema>;
 
 export const MachineAccessRoleV1Schema = lazyZodSchema(() => z.enum(['use', 'manage']));

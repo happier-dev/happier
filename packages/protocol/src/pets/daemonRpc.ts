@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -76,7 +77,7 @@ export const DaemonPetDiscoverRequestV1Schema = lazyZodSchema(() => z.looseObjec
 
 export type DaemonPetDiscoverRequestV1 = z.infer<typeof DaemonPetDiscoverRequestV1Schema>;
 
-export const DaemonPetDiscoverResponseV1Schema = lazyZodSchema(() => z.union([
+export const DaemonPetDiscoverResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.looseObject({
       ok: z.literal(true),
       pets: z.array(DiscoveredPetPackageV1Schema),
@@ -84,7 +85,7 @@ export const DaemonPetDiscoverResponseV1Schema = lazyZodSchema(() => z.union([
       partial: z.optional(z.boolean()),
     }),
   z.looseObject({ ok: z.literal(false), errorCode: z.enum(['invalid_request', 'feature_disabled', 'rate_limited', 'internal_error']), error: z.string().check(z.minLength(1)) }),
-]));
+])));
 
 export type DaemonPetDiscoverResponseV1 = z.infer<typeof DaemonPetDiscoverResponseV1Schema>;
 
@@ -191,7 +192,7 @@ export const ImportedLocalPetPackageV1Schema = lazyZodSchema(() => z.strictObjec
 
 export type ImportedLocalPetPackageV1 = z.infer<typeof ImportedLocalPetPackageV1Schema>;
 
-export const DaemonPetImportLocalPackageResponseV1Schema = lazyZodSchema(() => z.union([
+export const DaemonPetImportLocalPackageResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.looseObject({
       importedPet: ImportedLocalPetPackageV1Schema,
     }),
@@ -201,7 +202,7 @@ export const DaemonPetImportLocalPackageResponseV1Schema = lazyZodSchema(() => z
       error: z.string().check(z.minLength(1)),
       validation: z.optional(PetPackageValidationResultV1Schema),
     }),
-]));
+])));
 
 export type DaemonPetImportLocalPackageResponseV1 = z.infer<typeof DaemonPetImportLocalPackageResponseV1Schema>;
 
@@ -245,7 +246,7 @@ export const DaemonPetImportRequestV1Schema = lazyZodSchema(() => z.looseObject(
 
 export type DaemonPetImportRequestV1 = z.infer<typeof DaemonPetImportRequestV1Schema>;
 
-export const DaemonPetImportResponseV1Schema = lazyZodSchema(() => z.union([
+export const DaemonPetImportResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.looseObject({
       ok: z.literal(true),
       target: z.literal('local'),
@@ -277,7 +278,7 @@ export const DaemonPetImportResponseV1Schema = lazyZodSchema(() => z.union([
       error: z.string().check(z.minLength(1)),
       validation: z.optional(PetPackageValidationResultV1Schema),
     }),
-]));
+])));
 
 export type DaemonPetImportResponseV1 = z.infer<typeof DaemonPetImportResponseV1Schema>;
 

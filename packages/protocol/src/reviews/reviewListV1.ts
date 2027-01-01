@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ReviewArtifactBodyV1Schema, ReviewArtifactHeaderV1Schema, ReviewMetadataV1Schema } from './reviewArtifactV1.js';
 import { ReviewHandoverFactV1Schema } from './reviewHumanV1.js';
@@ -179,7 +180,7 @@ export const ReviewListItemV1Schema = z.strictObject({
   }),
 });
 export type ReviewListItemV1 = z.infer<typeof ReviewListItemV1Schema>;
-export const ReviewListResponseV1Schema = z.strictObject({
+export const ReviewListResponseV1Schema = createAnswerReadSchema(z.strictObject({
   items: z.array(z.strictObject({
     ...ReviewListItemV1Schema.shape, needsYou: ReviewNeedsYouV1Schema,
     /** A later round's own Workflow run; `workflowRunId` stays the one that created the Review. */
@@ -187,7 +188,7 @@ export const ReviewListResponseV1Schema = z.strictObject({
     roundEvidence: z.optional(ReviewRoundEvidenceReadV1Schema),
   })),
   cursor: z.nullable(id),
-});
+}));
 export type ReviewListResponseV1 = z.infer<typeof ReviewListResponseV1Schema>;
 
 export const REVIEW_GET_FINDINGS_HTTP_PROJECTION_V1 = 'application/vnd.happier.review-findings.v1+json';

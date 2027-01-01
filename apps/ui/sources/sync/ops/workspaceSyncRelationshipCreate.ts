@@ -1,5 +1,5 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WorkspaceSyncRelationshipWriteActionInputV1Schema, WorkspaceSyncRelationshipCreateResultV1Schema, type WorkspaceSyncRelationshipWriteActionInputV1, type WorkspaceSyncRelationshipCreateResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
@@ -131,7 +131,7 @@ export async function createWorkspaceSyncRelationship(
         signal: request.signal,
     });
     if (!started.ok) throw workspaceSyncActionError(started.errorCode, started.error, started);
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(started.result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(started.result);
     if (approval.success) {
         return { kind: 'approval_required', artifactId: approval.data.artifactId };
     }

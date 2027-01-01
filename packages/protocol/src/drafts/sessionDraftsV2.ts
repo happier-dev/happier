@@ -1,5 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
-import { answerReader, createStoredReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, answerReader, createStoredReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { ProjectOpenDraftDocumentV2Schema } from '../projects/openProjectDraftV1.js';
 import { DiscussionCommentItemModeV1Schema } from '../discussions/artifactCommentRecipientsV1.js';
 import { DocPassageRefV1Schema } from '../artifacts/artifactCollaborationV1.js';
@@ -421,10 +421,10 @@ export const SessionDraftRecordV2Schema: z.ZodMiniObject<{
 export type SessionDraftRecordV2 = z.infer<typeof SessionDraftRecordV2Schema>;
 
 const draftUpdatedAt = SessionDraftRecordV2Schema.shape.updatedAt;
-export const SessionDraftOwnerPresenceResponseSchema = z.discriminatedUnion('present', [
+export const SessionDraftOwnerPresenceResponseSchema = createAnswerReadSchema(z.discriminatedUnion('present', [
   z.strictObject({ present: z.literal(true), updatedAt: draftUpdatedAt }),
   z.strictObject({ present: z.literal(false), updatedAt: z.nullable(draftUpdatedAt) }),
-]);
+]));
 export type SessionDraftOwnerPresenceResponse = z.infer<typeof SessionDraftOwnerPresenceResponseSchema>;
 
 export const SessionDraftReadRequestV2Schema = z.strictObject({

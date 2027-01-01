@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { AccountEncryptionCurrentnessResponseSchema } from '../encryptionMode.js';
@@ -87,7 +88,7 @@ export const AccountSettingsV2UpdateRequestSchema = lazyZodSchema(() => z.strict
 
 export type AccountSettingsV2UpdateRequest = z.infer<typeof AccountSettingsV2UpdateRequestSchema>;
 
-export const AccountSettingsV2UpdateResponseSchema = lazyZodSchema(() => z.union([
+export const AccountSettingsV2UpdateResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ success: z.literal(false), error: z.literal('profile-transfer-mismatch'),
     currentProfileTransferRevision: ProfileReferenceGuardRevisionV1Schema }),
   z.object({
@@ -105,7 +106,7 @@ export const AccountSettingsV2UpdateResponseSchema = lazyZodSchema(() => z.union
     error: z.literal('invalid'),
     reason: z.literal('tooLarge'),
   }),
-]));
+])));
 
 export type AccountSettingsV2UpdateResponse = z.infer<typeof AccountSettingsV2UpdateResponseSchema>;
 
@@ -118,21 +119,21 @@ export type AccountSettingsV2UpdateResponse = z.infer<typeof AccountSettingsV2Up
 export const AccountSettingsV2HistoryContentKindV1Schema = lazyZodSchema(() => z.enum(['encrypted', 'plain', 'empty']));
 export type AccountSettingsV2HistoryContentKindV1 = z.infer<typeof AccountSettingsV2HistoryContentKindV1Schema>;
 
-export const AccountSettingsV2HistoryListResponseSchema = lazyZodSchema(() => z.strictObject({
+export const AccountSettingsV2HistoryListResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     snapshots: z.array(z.object({
         version: z.number().check(z.int(), z.minimum(0)),
         createdAt: z.string().check(z.iso.datetime()),
         contentKind: AccountSettingsV2HistoryContentKindV1Schema,
         byteLength: z.number().check(z.int(), z.minimum(0)),
     })),
-}));
+})));
 export type AccountSettingsV2HistoryListResponse = z.infer<typeof AccountSettingsV2HistoryListResponseSchema>;
 
-export const AccountSettingsV2HistoryDetailResponseSchema = lazyZodSchema(() => z.strictObject({
+export const AccountSettingsV2HistoryDetailResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     content: z.nullable(AccountSettingsStoredContentEnvelopeSchema),
     version: z.number().check(z.int(), z.minimum(0)),
     createdAt: z.string().check(z.iso.datetime()),
-}));
+})));
 export type AccountSettingsV2HistoryDetailResponse = z.infer<typeof AccountSettingsV2HistoryDetailResponseSchema>;
 
 /** Private exact-version transport. Action observations contain versions, never these envelopes. */

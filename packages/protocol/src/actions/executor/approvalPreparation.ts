@@ -1,7 +1,7 @@
 import { WorkflowActionInputSchemasV1 } from '../../workflows/actionsV1.js';
 import { WorkflowRunRevisionRecordV1Schema } from '../../workflows/workflowRunStorageV1.js';
 import { WORKFLOW_RUN_UPDATE_ACTION_ID_V1 } from '../actionIds.js';
-import { ExecutionRunGetResponseSchema } from '../../execution/runs/responseSchemas.js';
+import { ExecutionRunGetResponseAnswerSchema } from '../../execution/runs/responseSchemas.js';
 import { toStructuredQuestionPermissionInput } from '../../plugins/interactions/transientV1.js';
 import { isPreparedHostedDeploymentActionV1 } from '../../deployments/deploymentDeployIntentV1.js';
 import { PET_IMPORT_ACTION_ID_V1 } from '../actionIdsPetsV1.js';
@@ -895,7 +895,7 @@ export async function prepareApprovalRequest(params: Readonly<{
       sessionId: null, runId: runAnswer.runId, includeStructured: true, includeLatestToolResult: false,
     });
     params.context.signal?.throwIfAborted();
-    const status = current.ok ? ExecutionRunGetResponseSchema.safeParse(current.result) : undefined;
+    const status = current.ok ? ExecutionRunGetResponseAnswerSchema.safeParse(current.result) : undefined;
     if (status?.success && status.data.run.runId === runAnswer.runId
       && status.data.run.attention?.requests?.some(request => request.requestId === runAnswer.requestId)) {
       const offer = status.data.questionOffers?.find(request => request.requestId === runAnswer.requestId);

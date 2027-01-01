@@ -1,3 +1,4 @@
+import { SessionSpawnNewResultV1AnswerSchema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { randomBytes } from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { getAgentCore, resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
@@ -5,7 +6,7 @@ import { buildCommittedLaunchMetadata, generateConnectedServiceMaterializationId
 import { sealSessionStoredContent } from '@happier-dev/sync-client';
 import { buildSessionCreationCorrespondence, buildSessionHostOnboardingInputV1, commitPreparedSessionBirthV1,
     normalizeSessionCreationOrganizationPlacementV1, sessionCreationCorrespondenceMatchesV1,
-    SessionSpawnNewResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions';
+    type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions';
 import {
     WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_LIST_ACTION_ID,
 } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
@@ -296,7 +297,7 @@ async function startOrdinaryTemplateSession<TStarted>(
 ): Promise<SessionSpawnNewResultV1 | TStarted> {
     const { initialTriggers = [], ...startInput } = input;
     const answer = await ordinary.start(startInput);
-    const started = SessionSpawnNewResultV1Schema.safeParse(answer).data;
+    const started = SessionSpawnNewResultV1AnswerSchema.safeParse(answer).data;
     if (started?.type !== 'success') return answer;
     const { sessionId, disposition } = started;
     const { initialInput } = await commitPreparedSessionBirthV1({

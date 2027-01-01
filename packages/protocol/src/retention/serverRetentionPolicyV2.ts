@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 export const INACTIVE_SESSION_RETENTION_MODES = ['delete_inactive', 'remove_cloud_copy'] as const;
@@ -13,12 +14,12 @@ export const ServerRetentionDomainV2Schema = z.strictObject({
   policy: ServerRetentionDomainPolicyV2Schema,
 });
 
-export const ServerRetentionPolicyV2Schema = z.strictObject({
+export const ServerRetentionPolicyV2Schema = createAnswerReadSchema(z.strictObject({
   version: z.literal(2),
   enabled: z.boolean(),
   complete: z.literal(true),
   domains: z.array(ServerRetentionDomainV2Schema),
-});
+}));
 
 export type ServerRetentionDomainPolicyV2 = z.infer<typeof ServerRetentionDomainPolicyV2Schema>;
 export type ServerRetentionDomainV2 = z.infer<typeof ServerRetentionDomainV2Schema>;

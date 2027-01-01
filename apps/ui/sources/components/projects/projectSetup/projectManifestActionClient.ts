@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { ProjectPackageManagerVersionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import { readProjectPackageManagerVersion } from './projectPackageManagerCopy';
 import {
@@ -23,7 +24,7 @@ import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, type Artif
 import { ProjectSharedSetupV1Schema, PROJECT_SETUP_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import type { ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import { ProjectSourcesUpdateInputV1Schema, ProjectSourcesUpdateOutputV1Schema, type ProjectSourcePublicationPatchV1, type ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { ActionApprovalRequestCreatedResultSchema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProjectOrganizationUpdateInputV1Schema, ProjectOrganizationUpdateOutputV1Schema,
   type ProjectOrganizationUpdateInputV1 } from '@happier-dev/protocol/projects/projectOrganizationV1';
 import { ProjectSetupSetInputV1Schema, ProjectSetupSetOutputV1Schema,
@@ -151,7 +152,7 @@ export function createProjectManifestActionClient(
             ...(result.failureCause ? { failureCause: result.failureCause } : {}),
             ...(version ? { packageManagerVersion: version } : {}) };
         }
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(
           result.result,
         );
         if (approval.success) {

@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { BinaryBlobContentKindV1Schema, BinaryBlobReferenceV1Schema, BinaryBlobStoredContentV1Schema } from '../storage/binaryBlobV1.js';
@@ -41,10 +42,10 @@ export const DiscussionAttachmentRemovedV1Schema = lazyZodSchema(() => z.strictO
   removedByAccountId: z.string().check(z.minLength(1)),
 }));
 export type DiscussionAttachmentRemovedV1 = z.infer<typeof DiscussionAttachmentRemovedV1Schema>;
-export const DiscussionAttachmentReadResponseV1Schema = lazyZodSchema(() => z.union([
+export const DiscussionAttachmentReadResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ blobId: BinaryBlobReferenceV1Schema.shape.blobId, content: BinaryBlobStoredContentV1Schema }),
   DiscussionAttachmentRemovedV1Schema,
-]));
+])));
 export type DiscussionAttachmentReadResponseV1 = z.infer<typeof DiscussionAttachmentReadResponseV1Schema>;
 /** Semantic Action output has already been opened and integrity checked by the invoking host. */
 export const DiscussionAttachmentReadResultV1Schema = lazyZodSchema(() => z.union([

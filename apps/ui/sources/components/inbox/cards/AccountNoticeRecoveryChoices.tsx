@@ -1,8 +1,8 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { OfferedChoices } from '@happier-dev/plugin-ui/presentation';
 import { INBOX_NOTICE_DISMISS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
 import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { useUnistyles } from 'react-native-unistyles';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -70,7 +70,7 @@ export const AccountNoticeRecoveryChoices = React.memo(
               .map(line => [line.key, line.value])),
           });
         } else if (props.onReview) {
-          const review = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+          const review = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
           if (review.success) props.onReview(review.data.artifactId);
         }
       } finally {

@@ -1,6 +1,7 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import {
     readWorkflowLocatorRepairSearchStepV1,
@@ -182,7 +183,7 @@ export function useWorkflowLocatorRepair(params: Readonly<{
 
     /** Waits for a person's yes to exactly this part, which then runs it. False when nothing waits. */
     const settleApproval = React.useCallback(async (value: unknown, lifetime: ServerAccountScopeLifetime): Promise<boolean> => {
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(value);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(value);
         if (!approval.success) return false;
         const settled = await reviewDeferredActionInPlace({ result: { ok: true, result: approval.data }, actionId: approval.data.actionId as ActionId,
             lifetime, onPending: ({ artifactId, serverId }) => { if (mounted.current) setWaiting({ artifactId, serverId }); } });
@@ -223,7 +224,7 @@ export function useWorkflowLocatorRepair(params: Readonly<{
                 const outcomes = [...writes.map((write) => write.outcome), ...(rerun === undefined ? [] : [rerun])];
                 const refused = outcomes.map((outcome) => ActionExecuteFailureSchema.safeParse(outcome)).find((read) => read.success);
                 if (refused?.success) return { state: 'failed', error: failureError(refused.data), saved };
-                const held = outcomes.find((outcome) => ActionApprovalRequestCreatedResultSchema.safeParse(outcome).success);
+                const held = outcomes.find((outcome) => ActionApprovalRequestCreatedResultAnswerSchema.safeParse(outcome).success);
                 if (held === undefined) {
                     await refreshWorkflowRunById(newRunId, { accountLifetime: lifetime, fence: lifetime });
                     return { state: 'done' };

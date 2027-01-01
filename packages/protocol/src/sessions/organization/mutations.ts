@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -178,9 +179,9 @@ export async function prepareSessionOrganizationTagCreateV1<T extends Pick<Sessi
     return { kind: 'write', request: { tagId: opaqueId, tagKey: opaqueId, sortKey: null, display: displayEnvelope } };
 }
 
-export const CreateOrUpdateSessionOrganizationTagResponseSchema = lazyZodSchema(() => z.strictObject({
+export const CreateOrUpdateSessionOrganizationTagResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     tag: SessionOrganizationTagSchema,
-  }));
+  })));
 export type CreateOrUpdateSessionOrganizationTagResponse = z.infer<typeof CreateOrUpdateSessionOrganizationTagResponseSchema>;
 
 export const DeleteSessionOrganizationTagRequestSchema = lazyZodSchema(() => z.strictObject({

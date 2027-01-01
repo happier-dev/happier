@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SharedSavedSecretReferenceSelectionV1Schema } from '../account/settings/savedSecretReferenceV1.js';
 import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
@@ -253,34 +254,34 @@ export function projectArtifactListItemV1(item: ArtifactListItemDetailsV1, optio
   return { ...header, ...(filing === undefined ? {} : { filing }), ...(returned === undefined ? {} : { returned }) };
 }
 
-export const ArtifactDocumentV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ArtifactHeaderV1Schema, { headerVersion: true, bodyVersion: true }), {
-  body: z.nullable(ArtifactBodyV1Schema), revision: ArtifactRevisionV1Schema,
+export const ArtifactDocumentV1Schema = createAnswerReadSchema(lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ArtifactHeaderV1Schema, { headerVersion: true, bodyVersion: true }), {
+  body: z.nullable(exactAnswerPart(ArtifactBodyV1Schema)), revision: ArtifactRevisionV1Schema,
   storageMode: z.optional(z.enum(['plain', 'e2ee'])),
   provenance: z.optional(ArtifactRevisionProvenanceV1Schema),
   /** The Project of the current version, for somebody who may edit it: empty in no Project, absent when that isn't known. */
   filing: z.optional(ArtifactProjectFilingV1Schema),
   /** Diagnostic projection from an admitted current audience, not caller authority. */
   shared: z.optional(z.boolean()),
-})));
+}))));
 /** Project admitted native document rows onto the ordinary Action's strict document DTO. */
 export function projectArtifactDocumentV1<T extends ArtifactFilingFactsV1>(value: T): z.output<typeof ArtifactDocumentV1Schema> {
   const filing = value.detailsOpened && readArtifactFilingV1(value);
   return (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(ArtifactDocumentV1Schema)
     .parse(projectArtifactActionOwner(filing ? { ...value, filing } : value));
 }
-export const ArtifactQuotaExceededV1Schema = lazyZodSchema(() => z.strictObject({
+export const ArtifactQuotaExceededV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   error: z.literal('quota_exceeded'), budget: z.enum(['document', 'account']),
   limitBytes: z.number().check(z.int(), z.nonnegative()), usedBytes: z.number().check(z.int(), z.nonnegative()),
-}));
+})));
 export type ArtifactQuotaExceededV1 = z.infer<typeof ArtifactQuotaExceededV1Schema>;
 export const ArtifactStorageUsageV1Schema = lazyZodSchema(() => z.strictObject({
   usedBytes: z.number().check(z.int(), z.nonnegative()), limitBytes: z.nullable(z.number().check(z.int(), z.nonnegative())),
   documentLimitBytes: z.nullable(z.number().check(z.int(), z.nonnegative())), revisionRetentionCount: z.number().check(z.int(), z.nonnegative()),
 }));
 export type ArtifactStorageUsageV1 = z.infer<typeof ArtifactStorageUsageV1Schema>;
-export const ArtifactRevisionTrimResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const ArtifactRevisionTrimResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   ...subject.shape, freedBytes: ArtifactStoredSizeBytesV1Schema.def.innerType, storageUsage: ArtifactStorageUsageV1Schema,
-}));
+})));
 /** The trim route's typed refusals. Older Homes may still return untyped HTTP errors. */
 export function readArtifactRevisionTrimHttpFailureV1(status: number, payload: unknown): ActionExecuteFailure | null {
   const error = payload && typeof payload === 'object' ? Reflect.get(payload, 'error') : undefined;
@@ -416,24 +417,24 @@ export function bindArtifactRevisionAcceptHttpRequestV1(input: unknown, actor: N
 
 export { ArtifactRevisionAcceptanceV1Schema, ArtifactAcceptedVersionsV1Schema, type ArtifactRevisionAcceptanceV1, type ArtifactAcceptedVersionsV1 } from './artifactAccessV1.js';
 
-export const ArtifactStoredBodyRevisionV1Schema = lazyZodSchema(() => z.strictObject({
+export const ArtifactStoredBodyRevisionV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   bodyVersion: z.number().check(z.int(), z.positive()), body: z.string(), createdAt: z.number().check(z.int(), z.nonnegative()),
   sizeBytes: z.number().check(z.int(), z.nonnegative()),
   provenance: z.optional(z.nullable(z.string())),
   acceptance: z.optional(z.nullable(ArtifactRevisionAcceptanceV1Schema)),
-}));
-export const ArtifactRevisionListResponseV1Schema = lazyZodSchema(() => z.strictObject({
+})));
+export const ArtifactRevisionListResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   historyWriters: z.optional(ArtifactHistoryWritersV1Schema),
   revisions: z.array(ArtifactStoredBodyRevisionV1Schema), retentionCount: z.number().check(z.int(), z.nonnegative()),
-}));
-export const ArtifactRevisionHeadersResponseV1Schema = lazyZodSchema(() => z.strictObject({
+})));
+export const ArtifactRevisionHeadersResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   historyWriters: z.optional(ArtifactHistoryWritersV1Schema),
   revisions: z.array(z.strictObject({
     bodyVersion: z.number().check(z.int(), z.positive()), createdAt: z.number().check(z.int(), z.nonnegative()),
     sizeBytes: ArtifactStoredSizeBytesV1Schema.def.innerType,
   })),
   retentionCount: z.number().check(z.int(), z.nonnegative()),
-}));
+})));
 export const ArtifactBodyRevisionV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ArtifactStoredBodyRevisionV1Schema, {
   body: z.nullable(ArtifactBodyV1Schema), provenance: z.optional(ArtifactRevisionProvenanceV1Schema),
 })));

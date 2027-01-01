@@ -31,7 +31,7 @@ import { readReviewDocumentEditionV1 } from '@happier-dev/protocol/actions/execu
 import { writePersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { WorkflowStepExecutionSelectionSchema, WorkflowIngressContextV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { resolveExplicitSessionSpawnMachineTarget } from '@happier-dev/protocol/actions/sessionSpawnMachineTarget';
-import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectWorkflowHomeDisabledActionFailureV1, WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createWorkflowHostActionContractReader, type ReadLocalWorkflowActionSpec } from './workflowHostActionContract';
@@ -438,7 +438,7 @@ export function createCliWorkflowFamily(
           raw = await callDetachedExecutionRunRpc(null, SESSION_RPC_METHODS.EXECUTION_RUN_GET,
             { runId: source.runId }, detachedRunObservationOptions(source.machineId, caller));
         }
-        const result = ExecutionRunGetResponseSchema.safeParse(raw);
+        const result = ExecutionRunGetResponseAnswerSchema.safeParse(raw);
         if (!result.success || result.data.run.runId !== source.runId) {
           throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
         }

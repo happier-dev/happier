@@ -23,7 +23,7 @@ import { createRunnerAgentProjectLaunchInvocation } from "@/daemon/agentRuntime/
 import { createRunSetupQuestion } from "@/agent/runtime/bridges/executionRun/executionRunProjectSetup";
 import type { ProjectSetupAnswers } from '@/workspaces/projectSetup/projectAgentNativeLaunch';
 import { readRetainedExecutionRunRecord, reconcileRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
-import { ExecutionRunGetResponseSchema, ExecutionRunStopResponseSchema } from "@happier-dev/protocol/execution/runs/responseSchemas";
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunStopResponseSchema } from "@happier-dev/protocol/execution/runs/responseSchemas";
 import { getActiveAccountSettingsSnapshot } from "@/settings/accountSettings/activeAccountSettingsSnapshot";
 import { SESSION_RPC_METHODS } from "@happier-dev/protocol/rpc/methods";
 import type { RunnerDaemonPluginServicesPreparationCauseV1 } from "@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol";
@@ -1729,7 +1729,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   const ended = runSnapshot?.runnerEnded.signal;
                   try {
                     ended?.throwIfAborted();
-                    return ExecutionRunGetResponseSchema.parse(await callRunControl(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).run;
+                    return ExecutionRunGetResponseAnswerSchema.parse(await callRunControl(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).run;
                   } catch (error) {
                     const kept = ended?.aborted ? await reconcileRetainedExecutionRunRecord(correlationId, { nowMs: Date.now() }) : null;
                     if (!kept || kept === 'unavailable') throw error;

@@ -6,7 +6,7 @@ import { MachinePoolCapacityWaitV1Schema } from '../../machines/pools/v1.js';
 import { ExecutionRunReviewProgressV1Schema } from '../../runtime/agentExecutionRunV1.js';
 import { RunStartContentOmissionsV1Schema } from '../../sessions/messages/sessionCapabilityNoticeV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { exactAnswerPart, optionalAnswerSection } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, exactAnswerPart, optionalAnswerSection } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { SessionUsageLimitRecoveryAuthSelectionV1Schema, SessionUsageLimitRecoveryV1Schema } from '../../sessions/state/valueSchemas/usageLimitRecovery.js';
 import { ExternalActionRequesterInvocationBaseV1Schema as ExternalActionRequesterInvocationV1Schema } from '../../sessions/creation/externalActionRequesterInvocationBaseV1.js';
@@ -58,7 +58,7 @@ import {
   ExecutionRunLifecycleV1Schema,
   type ExecutionRunLifecycleV1,
 } from './executionRunLifecycleV1.js';
-import { OperationUpdateRequiredV1Schema } from '../../compat/operationUpdateRequiredV1.js';
+import { OperationUpdateRequiredV1AnswerSchema, OperationUpdateRequiredV1Schema } from '../../compat/operationUpdateRequiredV1.js';
 import { ExecutionRunOutputObservationSchema, ExecutionRunOutputRefV1Schema } from '../../reviews/reviewNarration.js';
 import { ExecutionRunFollowOutputV1Schema } from '../../sessions/follow/sessionFollowInputV1.js';
 import { ProviderAgentTargetKeySchema } from '../../providers/ids.js';
@@ -224,7 +224,7 @@ export function withExecutionRunStartFailureDetails(
     ?? (details && typeof details === 'object' && 'code' in details && details.code === 'target_unavailable'
       && 'reason' in details ? { code: details.reason, phase: 'agent_start_context' } : undefined));
   const updateRequired = details && typeof details === 'object' && !Array.isArray(details)
-    ? OperationUpdateRequiredV1Schema.safeParse(
+    ? OperationUpdateRequiredV1AnswerSchema.safeParse(
         (details as Readonly<Record<string, unknown>>).updateRequired,
       )
     : null;
@@ -617,16 +617,18 @@ export const ExecutionRunGetResponseSchema: z.ZodMiniObject<{
   terminalOccurrenceId: z.optional(z.string().check(z.minLength(1))),
   transcript: z.optional(ExecutionRunTranscriptPageSchema),
   /** The waiting Run's target, supplied only on exact Get to its admitted Account. */
-  usageLimitRecoveryTarget: z.optional(SessionUsageLimitRecoveryAuthSelectionV1Schema),
+  usageLimitRecoveryTarget: z.optional(exactAnswerPart(SessionUsageLimitRecoveryAuthSelectionV1Schema)),
   startEnvironmentReceipt: z.optional(z.base64()),
   latestToolResult: z.optional(z.unknown()),
   structuredMeta: z.optional(z.looseObject({ kind: z.string(), payload: z.unknown() })),
   reviewFindings: z.optional(ReviewFindingsV2Schema),
   questionOffers: z.optional(z.array(ExecutionRunQuestionOfferSchema)),
-  permissionOffers: z.optional(z.array(ExecutionRunPermissionOfferSchema)),
+  permissionOffers: z.optional(z.array(exactAnswerPart(ExecutionRunPermissionOfferSchema))),
   /** Reported only for a Run a Workflow started, whose step shows it. */
   usage: z.optional(ExecutionRunUsageV1Schema),
 }));
+export const ExecutionRunGetResponseAnswerSchema: typeof ExecutionRunGetResponseSchema =
+  createAnswerReadSchema(ExecutionRunGetResponseSchema);
 export type ExecutionRunGetResponse = z.infer<typeof ExecutionRunGetResponseSchema>;
 
 /** Retained source identity only; unlike get, this read never returns Run content. */

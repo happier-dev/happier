@@ -1,10 +1,10 @@
+import { ActionFailureCauseV1AnswerSchema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { isDeepStrictEqual } from 'node:util';
 
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { MACHINE_HTTP_LOCAL_CAPABILITY_HEADER } from '@happier-dev/iroh-native/node';
 import type { ManagedServiceRequest } from '@happier-dev/plugin-sdk/managed-services';
 import type { ProviderBrokerOpenRequestV1, ProviderBrokerOpenResponseV1 } from '@happier-dev/protocol';
-import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionRuntimeTeamCredentialDenialDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import type { ProviderBrokerMachineCarrierTunnel } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
@@ -66,7 +66,7 @@ async function projectResponse(response: Response, onFinished?: () => void): Pro
     try {
       const body: unknown = await response.json().catch(() => null);
       const error = body && typeof body === 'object' && Reflect.get(body, 'error');
-      const cause = ActionFailureCauseV1Schema.safeParse(error && typeof error === 'object' && Reflect.get(error, 'failureCause'));
+      const cause = ActionFailureCauseV1AnswerSchema.safeParse(error && typeof error === 'object' && Reflect.get(error, 'failureCause'));
       return cause.success ? { ...failure, failureCause: cause.data } : failure;
     } finally { onFinished?.(); }
   }

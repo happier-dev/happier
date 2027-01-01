@@ -2,7 +2,7 @@ import type { Message } from '@happier-dev/session-core/messages';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SIDE_QUESTION_PROMOTE_ACTION_ID, SIDE_QUESTION_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { SessionComposerActionExecutor } from '@/sync/domains/input/slashCommands/executeSessionComposerResolution';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -149,7 +149,7 @@ export async function readPrivateSideQuestionAnswer(
     const result = await executor.execute('execution.run.get', sideQuestionRunAddress(target, run),
         { ...actionContext(target), ...(run.machineId ? { executionRunTargetMachineId: run.machineId } : {}) });
     if (!result.ok) return result;
-    const read = ExecutionRunGetResponseSchema.safeParse(result.result);
+    const read = ExecutionRunGetResponseAnswerSchema.safeParse(result.result);
     return read.success && read.data.run.runId === run.runId && typeof read.data.latestToolResult === 'string'
         ? { ok: true, text: read.data.latestToolResult }
         : { ok: false, errorCode: 'invalid_response', error: 'invalid_response' };

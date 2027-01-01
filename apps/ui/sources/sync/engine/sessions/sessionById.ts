@@ -666,7 +666,7 @@ async function fetchAndApplySessionByIdWithHistory(
   if (String(row.id ?? '').trim() !== sessionId) {
     return { ok: false, session: null, errorCode: 'invalid_response' };
   }
-  const observation = V2SessionByIdResponseSchema.shape.observationCursor.safeParse(
+  const observation = answerReader(V2SessionByIdResponseSchema.shape.observationCursor).safeParse(
     isUnknownRecord(body) ? body.observationCursor : undefined,
   );
   if (!observation.success) return { ok: false, session: null, errorCode: 'invalid_response' };

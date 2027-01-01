@@ -1,9 +1,9 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { sameTodoAttempt } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { savedWorkRunNameV1 } from '@happier-dev/protocol/todos/todoPlanSaveV1';
 import {
-  ActionApprovalRequestCreatedResultSchema,
   createActionExecuteFailureError,
   type ActionExecuteResult,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -26,7 +26,7 @@ function refuse(errorCode: string, details?: unknown): never {
 
 function taskActionOutput(output: ActionExecuteResult): unknown {
   if (!output.ok) throw createActionExecuteFailureError(output);
-  const approval = ActionApprovalRequestCreatedResultSchema.safeParse(output.result);
+  const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(output.result);
   if (approval.success) refuse('approval_required', approval.data);
   return output.result;
 }

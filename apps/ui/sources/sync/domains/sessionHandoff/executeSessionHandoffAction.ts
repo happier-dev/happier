@@ -1,4 +1,5 @@
-import { ActionApprovalRequestCreatedResultSchema, ActionOperationAcceptedResultSchema, type ActionExecuteResult, type ActionFailureCauseV1, type ActionOperationAcceptedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { ActionOperationAcceptedResultSchema, type ActionExecuteResult, type ActionFailureCauseV1, type ActionOperationAcceptedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionHandoffActionResultV1Schema, type SessionHandoffActionResultV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { WorkspaceSyncPrepareBetweenResultV1Schema, type HandoffWorkspaceActionV1, type WorkspaceSyncPrepareBetweenResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -98,7 +99,7 @@ export async function executeSessionHandoffAction(
     };
   }
 
-  const deferredApproval = ActionApprovalRequestCreatedResultSchema.safeParse(actionResult.result);
+  const deferredApproval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(actionResult.result);
   if (deferredApproval.success) {
     return { ok: true, kind: 'approval_required', artifactId: deferredApproval.data.artifactId };
   }

@@ -192,7 +192,7 @@ describe('sessionControl contract exports', () => {
     expect(SessionLookupByTagsResponseV2Schema.safeParse({
       sessions: [session, session, session, session, session],
     }).success).toBe(false);
-    expect(SessionLookupByTagsResponseV2Schema.safeParse({ sessions: [], extra: true }).success).toBe(false);
+    expect(SessionLookupByTagsResponseV2Schema.parse({ sessions: [], extra: true })).toEqual({ sessions: [] });
   });
 
   it('validates the safe C9 transcript-authority projection without a raw source watermark', () => {

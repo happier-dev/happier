@@ -1,4 +1,5 @@
-import { ActionFailureCauseV1Schema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1AnswerSchema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
+import { type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 
 import { randomUUID } from '@/platform/randomUUID';
@@ -27,7 +28,7 @@ export async function enqueueSessionOpenRequest({ accountLifetime, sessionId }: 
         const read = (key: string): unknown => refusal && typeof refusal === 'object' ? Reflect.get(refusal, key) : undefined;
         const named = [read('code'), read('error')].find((value): value is string => typeof value === 'string');
         const errorCode = named ?? 'action_failed';
-        const failureCause = ActionFailureCauseV1Schema.safeParse(read('failureCause'));
+        const failureCause = ActionFailureCauseV1AnswerSchema.safeParse(read('failureCause'));
         return { ok: false, errorCode, error: errorCode, ...(failureCause.success ? { failureCause: failureCause.data } : {}) };
     });
 }

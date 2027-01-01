@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import type { NonPersonAcceptanceActorV1 } from '../todos/acceptanceActorV1.js';
 import type { ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1 } from './artifactActionIdsV1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -303,11 +304,11 @@ export function prepareDocEditAcceptanceV1(input: Readonly<{
 }
 
 /** Both decisions return the actual settled message state, including opposite-decision retries. */
-export const DocEditDecisionResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const DocEditDecisionResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   proposalRef: DiscussionMessageRefV1Schema,
   docEditProposalDispositionV1: DocEditProposalDispositionV1Schema,
 }).check(z.refine(value => value.docEditProposalDispositionV1.state !== 'open',
-  'A successful decision must return a settled proposal')));
+  'A successful decision must return a settled proposal'))));
 export type DocEditDecisionResultV1 = z.infer<typeof DocEditDecisionResultV1Schema>;
 
 export const DocCollaborationActionInputSchemasV1 = {

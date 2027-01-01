@@ -17,7 +17,7 @@ import { isAxiosError } from 'axios';
 import { discardPendingQueueV2Messages } from '@/api/session/pendingQueueV2Transport';
 import { WORKFLOW_STEP_STOPPED_BY_PERSON, readDeferredWorkflowSessionStartupApprovalV1, readWorkflowInvocationActionApprovalV1, type WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import type { SessionAgentTransitionSelectionV1 } from '@happier-dev/protocol/sessions/agentTransition';
@@ -344,7 +344,7 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
           if (sessionId !== null && typeof sessionId !== 'string') return unavailable;
           const runId = receipt.data.runId;
           const machineId = receipt.data.machineId ?? params.progress.workspace?.descriptor?.machineId ?? params.machineId;
-          const observed = ExecutionRunGetResponseSchema.safeParse(await params.getRun({ runId, includeStructured: false }, { sessionId, machineId }));
+          const observed = ExecutionRunGetResponseAnswerSchema.safeParse(await params.getRun({ runId, includeStructured: false }, { sessionId, machineId }));
           if (!observed.success || observed.data.run.runId !== runId) return unavailable;
           return { ...unavailable, activity: observed.data.run.status === 'running' ? 'active' : 'not_active' };
         }
@@ -456,7 +456,7 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
       }
       if (!execution.awaitedRuns?.length) return unavailable;
       const snapshots = await Promise.all(execution.awaitedRuns.map(async (run) => {
-        const parsed = ExecutionRunGetResponseSchema.safeParse(await params.getRun({ runId: run.runId, includeStructured: false }));
+        const parsed = ExecutionRunGetResponseAnswerSchema.safeParse(await params.getRun({ runId: run.runId, includeStructured: false }));
         return parsed.success && parsed.data.run.runId === run.runId ? parsed.data : undefined;
       }));
       if (snapshots.some((snapshot) => snapshot === undefined)) return runUnavailable;
@@ -464,7 +464,7 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
         canReattach: true, canContinueConversation: false };
     }
     if (execution.kind === 'detached_run') {
-      const parsed = ExecutionRunGetResponseSchema.safeParse(await params.getRun({ runId: execution.runId, includeStructured: false }));
+      const parsed = ExecutionRunGetResponseAnswerSchema.safeParse(await params.getRun({ runId: execution.runId, includeStructured: false }));
       if (!parsed.success || parsed.data.run.runId !== execution.runId) return runUnavailable;
       const nativeRun = parsed.data.run;
       const turn = resolveWorkflowDetachedExecutionRunInputTurn(nativeRun, execution.runId, execution.localInputId);
@@ -1044,7 +1044,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
           try {
             const read = await params.nativeActionRuns!.get(run.runId, input.signal, run.sessionId);
             const refusal = parseActionExecuteFailure(read);
-            const parsed = ExecutionRunGetResponseSchema.safeParse(read);
+            const parsed = ExecutionRunGetResponseAnswerSchema.safeParse(read);
             if (parsed.success && parsed.data.run.runId === run.runId) {
               const outcome = readActionCompletionRunObservationV1(parsed.data, run.observation);
               return { ...run, end: undefined, outcome, active: parsed.data.run.status === 'running'
@@ -1073,7 +1073,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
           return { kind: 'unresolved', code: stopUnavailable ? 'execution_run_observation_unavailable' : 'execution_run_input_pending',
             ...(!input.observationOnly ? { waitForCompletion: async () => {
               const waited = await Promise.allSettled(active.map(async ({ runId, sessionId, observation }) => {
-                const parsed = ExecutionRunGetResponseSchema.safeParse(await params.nativeActionRuns!.wait(runId, input.signal, observation, sessionId));
+                const parsed = ExecutionRunGetResponseAnswerSchema.safeParse(await params.nativeActionRuns!.wait(runId, input.signal, observation, sessionId));
                 if (!parsed.success || parsed.data.run.runId !== runId
                   || isActionCompletionRunObservationPendingV1(readActionCompletionRunObservationV1(parsed.data, observation))) {
                   throw new Error('execution_run_terminal_observation_unavailable');

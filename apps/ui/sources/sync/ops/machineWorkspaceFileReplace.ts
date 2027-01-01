@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { DaemonWorkspaceFileReplacePreviewRequestSchema, DaemonWorkspaceFileReplacePreviewResponseSchema,
     DaemonWorkspaceFileReplaceApplyRequestSchema, DaemonWorkspaceFileReplaceApplyResponseSchema,
     type DaemonWorkspaceFileReplacePreviewRequest, type DaemonWorkspaceFileReplacePreviewResponse,
@@ -8,7 +9,7 @@ import { resumeActionExecutionResult, type ActionApprovalContinuation } from '@/
 import { settleUiWorkspaceFileReplaceResult } from './actions/workspaceFileReplaceAction';
 import { randomUUID } from '@/platform/randomUUID';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 type Options = Readonly<{ serverId?: string | null; accountId?: string | null; signal?: AbortSignal;
     /** Releases only mounted result custody, not a durable approval or Machine write. */
@@ -47,7 +48,7 @@ export async function machineWorkspaceFileReplacePreview(machineId: string, inpu
             ...(signal ? { signal } : {}),
         });
         if (!execution.ok) return readReplaceRefusal(execution, DaemonWorkspaceFileReplacePreviewResponseSchema);
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(execution.result);
         let result: unknown = execution.result;
         if (approval.success) {
             if (!options?.onApprovalPending || !options.serverId || !options.accountId)
@@ -85,7 +86,7 @@ export async function machineWorkspaceFileReplaceApply(machineId: string, input:
             externalActionTarget: { kind: 'machine', machineId }, signal: options?.signal,
         });
         if (!execution.ok) return readReplaceRefusal(execution, DaemonWorkspaceFileReplaceApplyResponseSchema);
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(execution.result);
         if (approval.success) {
             if (!options?.onApprovalPending) return { ok: false, errorCode: 'approval_required', error: 'approval_required', details: approval.data };
             return await withActionAccountRequestSignal({ accountLifetime: account.accountOnlyLifetime }, options.continuationSignal, async signal => {

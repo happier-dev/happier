@@ -1,5 +1,6 @@
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { applyEnvironmentSecretBindingsPatchV1, captureDeploymentBindingSavedSecretRevisionsV1, keepsAuthoredDeploymentVariableBindingV1, type DeploymentBindingsPatchInputV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
@@ -36,7 +37,7 @@ import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1 } from '@happier-dev
 import { DeploymentHostedTelemetrySetStorageInputV1Schema,
     withDeploymentHostedEventsV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { ActionExecuteFailureSchema, isActionOutcomeUnknownErrorCodeV1, ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { admitDeploymentRepositoryCaptureWorkspaceV1, DeploymentTemplateInstantiateResultV1Schema, DeploymentMoveToRepositoryResultV1Schema, resolveDeploymentMoveToRepositoryExecutionMachineIdV1, type DeploymentTemplateInstantiateInputV1, type DeploymentMoveToRepositoryInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentTemplateInstantiationPartialV1, resolveDeploymentTemplateExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
@@ -73,7 +74,7 @@ import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protoco
 import { checkDeploymentTargetV1, listDeploymentTargetsFromManifestsV1, projectDeploymentSuggestionTargetsV1 } from '@happier-dev/deployments';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { completeActionResult } from '@happier-dev/protocol/actions/actionExecutor';
-import { DeploySuggestionCatalogV1Schema } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
+import { DeploySuggestionCatalogV1AnswerSchema } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
 import { createUiAccountAction } from '@/sync/ops/actions/accountActionDeps';
 import { createProjectSourceActionDeps } from '@/sync/api/projects/projectSourceActions';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
@@ -997,7 +998,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         if (!selected.ok) return selected;
         const result = await machine('deployments.templates.instantiate', input, context, selected.machineId);
         if (!result.ok) return result;
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
         return approval.success ? approval.data : DeploymentTemplateInstantiateResultV1Schema.parse(result.result);
     };
     const moveToRepository: NonNullable<ActionExecutorDeps['deploymentMoveToRepository']> = async (input, context) => {
@@ -1008,7 +1009,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         if (!selected.ok) return selected;
         const result = await machine(DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, input, context, selected.machineId);
         if (!result.ok) return result;
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
         return approval.success ? approval.data : DeploymentMoveToRepositoryResultV1Schema.parse(result.result);
     };
     const deliverEnvironmentRecipients = (route: NonNullable<ActionExecutorDeps['deploymentAction']>) =>
@@ -1127,7 +1128,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
                 actionId: DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1, input: { projection: 'forges' }, context,
             }));
             requireActionSuccess(execution);
-            const catalog = DeploySuggestionCatalogV1Schema.parse(execution.result);
+            const catalog = DeploySuggestionCatalogV1AnswerSchema.parse(execution.result);
             const issue = catalog.issues?.find(issue => issue.section === 'forges');
             if (issue) throw Object.assign(new Error(issue.code), { code: issue.code });
             return catalog.forges;
@@ -1137,7 +1138,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             if (!selected.ok) return selected;
             const result = await machine('deployments.prepare', input, context, selected.machineId);
             if (!result.ok) return result;
-            const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+            const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
             return approval.success ? approval.data : DeploymentPrepareResultV1Schema.parse(result.result);
         },
         deploymentTemplateInstantiate: instantiateTemplate,
@@ -1265,7 +1266,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
                 return storage(actionId, input, context);
             return result;
         }
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
         return approval.success ? approval.data : DeploymentActionOutputSchemasV1[actionId].parse(result.result);
     }) };
 }

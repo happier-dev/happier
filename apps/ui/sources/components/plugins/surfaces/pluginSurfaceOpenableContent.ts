@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import {
     artifactOpenableContentRevision,
     HARD_OPENABLE_CONTENT_MAX_BYTES_V1,
@@ -27,7 +28,7 @@ import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/a
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { readArtifactHistoryAuthorV1, readArtifactSavedByV1, type ArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import { isFilesystemWriteGuardErrorCode } from '@happier-dev/protocol/actions/filesystemActionFamily';
-import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import type { DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { normalizeWorkspaceRootPathV1, resolveWorkspaceSubpathV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
@@ -888,7 +889,7 @@ export function createArtifactOpenableContentSave(input: Readonly<{
                 }
                 return isActionOutcomeUnknownErrorCodeV1(result.errorCode) ? await reconcile() : openableSaveRefusal(result.errorCode);
             }
-            const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+            const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
             if (approval.success) return openableSaveRefusal('approval_required', approval.data.artifactId);
             const saved = ArtifactActionOutputSchemasV1[actionId].safeParse(result.result);
             if (!saved.success) return { status: 'unavailable' };

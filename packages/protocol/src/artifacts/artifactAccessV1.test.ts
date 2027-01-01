@@ -84,8 +84,8 @@ describe('Artifact selected HTTP read contract', () => {
     expect(ArtifactReadBatchInputV1Schema.safeParse({ artifactIds: [artifact.id], projection: 'headers' }).success).toBe(false);
     expect(ArtifactReadHeadersBatchResponseV1Schema.parse(narrow)).toEqual(narrow);
     expect(ArtifactReadBatchResponseV1Schema.safeParse(narrow).success).toBe(false);
-    expect(ArtifactReadHeadersBatchResponseV1Schema.safeParse({ ...narrow, items: [{ ...item, recipientCensus: null }] }).success).toBe(false);
-    expect(ArtifactReadHeadersBatchResponseV1Schema.safeParse({ ...narrow, items: [{ ...item, artifact: { ...artifact, body: 'not demanded' } }] }).success).toBe(false);
+    expect(ArtifactReadHeadersBatchResponseV1Schema.parse({ ...narrow, items: [{ ...item, recipientCensus: null }] })).toEqual(narrow);
+    expect(ArtifactReadHeadersBatchResponseV1Schema.parse({ ...narrow, items: [{ ...item, artifact: { ...artifact, body: 'not demanded' } }] })).toEqual(narrow);
     expect(ArtifactReadHeadersBatchResponseV1Schema.safeParse({ ...narrow, items: [{ ...item, artifactId: 'foreign' }] }).success).toBe(false);
   });
 
@@ -109,8 +109,8 @@ describe('Artifact selected HTTP read contract', () => {
     expect(ArtifactReadBatchResponseV1Schema.safeParse({ items: [{ ...item, artifactId: 'other' }] }).success).toBe(false);
     expect(ArtifactReadBatchResponseV1Schema.safeParse({ items: [{ ...item,
       artifact: { ...artifact, encryptionMode: 'e2ee' } }] }).success).toBe(false);
-    expect(ArtifactReadBatchResponseV1Schema.safeParse({ items: [{ ...item,
-      artifact: { ...artifact, authority: 'owner' } }] }).success).toBe(false);
+    expect(ArtifactReadBatchResponseV1Schema.parse({ items: [{ ...item,
+      artifact: { ...artifact, authority: 'owner' } }] })).toEqual({ items: [item] });
     expect(ArtifactReadBatchInputV1Schema.safeParse({ artifactIds: ['artifact', 'artifact'] }).success).toBe(false);
   });
 });

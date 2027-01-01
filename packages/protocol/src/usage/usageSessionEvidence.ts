@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { SessionSystemRecordRevisionSchema } from '../sessions/system/records/sessionSystemRecordRevision.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -81,10 +82,10 @@ const UsageSessionEvidenceHeaderSchema = lazyZodSchema(() => z.strictObject({
     workAccessDictionary: z.optional(z.literal(true)),
 }));
 /** Responses correspond positionally to requests, including repeated query identities. */
-export const UsageSessionEvidenceResponseSchema = lazyZodSchema(() => z.strictObject({
+export const UsageSessionEvidenceResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     requests: UsageSessionEvidenceHeaderSchema.shape.requests,
     results: z.array(UsageSessionEvidenceResultSchema),
-}));
+})));
 export type UsageSessionEvidenceResponse = z.infer<typeof UsageSessionEvidenceResponseSchema>;
 
 /** A Session appearing in several demands has one result at its first position. */

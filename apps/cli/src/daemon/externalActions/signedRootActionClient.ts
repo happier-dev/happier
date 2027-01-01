@@ -1,5 +1,5 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import {
-  ActionApprovalRequestCreatedResultSchema,
   ActionExecuteResultSchema,
   projectActionExecuteFailure,
   type ActionApprovalRequestCreatedResult,
@@ -33,7 +33,7 @@ export async function requestDaemonSignedRootActionExecution(
     ...options,
     ...(options.onApprovalRequested ? { onJsonLine(value: unknown) {
       const execution = ActionExecuteResultSchema.parse(value);
-      const approval = execution.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(execution.result) : null;
+      const approval = execution.ok ? ActionApprovalRequestCreatedResultAnswerSchema.safeParse(execution.result) : null;
       if (approval?.success) options.onApprovalRequested!(approval.data);
     } } : {}),
     // Creation, Stop/refresh completion and wait observation have domain-owned lifetimes;

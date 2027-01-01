@@ -1,7 +1,7 @@
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
 import { randomUUID } from 'node:crypto';
 import { bindScmRefineSavedSessionV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunSendResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunStartResponseSchema, ExecutionRunSendResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { resolveExecutionRunInteractionAffordances } from '@happier-dev/protocol/execution/runs/interactionAffordances';
@@ -61,7 +61,7 @@ export async function executeScmDiffSummaryResultAction(params: Readonly<{
   if (scopedAuthorization === null) return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
   const previousRunId = result.output.runId;
   const observed = previousRunId ? await execute('execution.run.get', { ...runTarget, runId: previousRunId, includeStructured: true }).catch(() => null) : null;
-  const parsedRun = observed?.ok ? ExecutionRunGetResponseSchema.safeParse(observed.result) : null;
+  const parsedRun = observed?.ok ? ExecutionRunGetResponseAnswerSchema.safeParse(observed.result) : null;
   const run = parsedRun?.success ? parsedRun.data.run : null;
   const affordances = resolveExecutionRunInteractionAffordances(run);
   const discuss = params.actionId === 'scm.diffSummary.discuss' ? ScmDiffSummaryDiscussInputSchema.parse(input) : null;

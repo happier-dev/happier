@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
@@ -43,6 +44,8 @@ export const UsageModelPriceCatalogSchema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), models: z.record(z.string().check(z.trim(), z.minLength(1)), UsageModelPriceEntrySchema),
   provenance: UsageModelPriceProvenanceSchema,
 }));
+export const UsageModelPriceCatalogAnswerSchema: typeof UsageModelPriceCatalogSchema =
+  createAnswerReadSchema(UsageModelPriceCatalogSchema);
 export type UsageModelPriceCatalog = z.infer<typeof UsageModelPriceCatalogSchema>;
 
 const retainedCatalogs = new WeakSet<UsageModelPriceCatalog>();

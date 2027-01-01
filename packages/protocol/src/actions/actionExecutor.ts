@@ -1,4 +1,5 @@
 import { resolveWorkspaceWritesV1, type RoleWorkspaceWritesV1 } from '../prompts/roles/roleWorkspaceWritesV1.js';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from './actionApprovalRequestCreatedResultV1.js';
 import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, LOCAL_SERVICE_RESTART_MANAGED_ACTION_ID_V1, LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1, PROJECT_SERVICE_RESTART_START_ROLE } from '../local/services/actionIdsV1.js';
 import { readActionWorkflowOriginRunIdV1 } from './actionRequestAttributionV1.js';
 import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
@@ -4340,7 +4341,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const requestId = derivedContext.actionRequestId;
       if (actionId !== TEAM_SETUP_RUN_ACTION_ID_V1 || !hostInternal || !deps.observeDeferredActionResult
         || !requestId || !result.ok) return rebindDerivedChildFailure(result, parentRequestId, childRequestId);
-      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+      const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
       if (!approval.success) return result;
       ctx.onTeamSetupBatchProgress?.({ kind: 'childApproval', artifactId: approval.data.artifactId });
       try {

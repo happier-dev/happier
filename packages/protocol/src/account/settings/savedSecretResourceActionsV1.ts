@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { BrokerWithdrawalReceiptV1Schema, SignedBrokerWithdrawalV1Schema } from '../../broker/brokerJobV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -398,10 +399,10 @@ export function projectSharedSavedSecretRecipientsV1(census: Readonly<{ resource
   })) };
 }
 
-export const SharedSavedSecretListOutputV1Schema = lazyZodSchema(() => z.strictObject({
+export const SharedSavedSecretListOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   resources: z.array(SavedSecretCatalogResultV1Schema),
   nextCursor: z.optional(z.nullable(ResourceIdSchema)),
-}));
+})));
 
 /** Source identities for equivalent reference rewrites owned by the promotion transaction. */
 export const SavedSecretPersonalPromotionsV1Schema = lazyZodSchema(() => z.array(z.strictObject({

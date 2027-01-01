@@ -1,8 +1,9 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { useLocalSearchParams, useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet } from 'react-native-unistyles';
-import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readLaunchProfileArtifactV1 } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
 import { getProfileDefaultBackendTarget } from '@happier-dev/protocol/profiles/profileCompatibility';
 import { DEFAULT_SESSION_PRESET_ID, readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
@@ -148,7 +149,7 @@ async function sendLaunchProfileCopy(artifactId: string, scope: Readonly<{ serve
             serverId: scope.serverId, expectedAccountId: scope.accountId,
         });
         if (!result.ok && isActionApprovalDeclinedErrorCode(result.errorCode)) return;
-        if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return;
+        if (result.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) return;
         if (!result.ok) throw new Error(result.error);
     } catch {
         Modal.alert(t('roles.settings.sendCopyFailed'));

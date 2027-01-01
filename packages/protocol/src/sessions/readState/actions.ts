@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -30,12 +31,12 @@ export type SessionReadStateSetInputV1 = z.infer<typeof SessionReadStateSetInput
  * private viewer facts immediately while the ordinary Session-list refresh
  * converges every other projection.
  */
-export const SessionReadStateSetResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionReadStateSetResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   state: z.enum(['read', 'unread', 'empty']),
   lastViewedSessionSeq: z.nullable(z.number().check(z.int(), z.minimum(0))),
   didChange: z.boolean(),
   viewer: z.optional(SessionViewerProjectionV1Schema),
-}));
+})));
 export type SessionReadStateSetResultV1 = z.infer<typeof SessionReadStateSetResultV1Schema>;
 
 export const SESSION_READ_STATE_ACTION_INPUT_SCHEMAS_V1 = Object.freeze({

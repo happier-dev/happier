@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 
@@ -108,10 +109,10 @@ export const LocalServicePublicPreviewCreateFailureReasonV1Schema = lazyZodSchem
 ]));
 export type LocalServicePublicPreviewCreateFailureReasonV1 = z.infer<typeof LocalServicePublicPreviewCreateFailureReasonV1Schema>;
 
-export const LocalServicePublicPreviewCreateFailureV1Schema = lazyZodSchema(() => z.strictObject({
+export const LocalServicePublicPreviewCreateFailureV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   error: z.enum(['public_preview_denied', 'public_preview_unavailable']),
   reasonCode: LocalServicePublicPreviewCreateFailureReasonV1Schema,
-}));
+})));
 
 export function resolveLocalServicePublicPreviewCreateFailureV1(
   reasonCode: LocalServicePublicPreviewCreateFailureReasonV1,
@@ -273,10 +274,10 @@ export type DaemonLocalServicePublicPreviewStatusRequestV1 = z.infer<
   typeof DaemonLocalServicePublicPreviewStatusRequestV1Schema
 >;
 
-export const DaemonLocalServicePublicPreviewStatusResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DaemonLocalServicePublicPreviewStatusResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     protocolVersion: z.literal(1),
     snapshot: LocalServicePublicPreviewSnapshotV1Schema,
-  }));
+  })));
 export type DaemonLocalServicePublicPreviewStatusResponseV1 = z.infer<
   typeof DaemonLocalServicePublicPreviewStatusResponseV1Schema
 >;
@@ -444,19 +445,19 @@ export const LocalServicePublicPreviewAdmissionFailureReasonV1Schema = lazyZodSc
 export type LocalServicePublicPreviewAdmissionFailureReasonV1 = z.infer<typeof LocalServicePublicPreviewAdmissionFailureReasonV1Schema>;
 
 /** A one-use URL on the exposure's isolated origin; opening it sets the viewer-bound cookie. */
-export const LocalServicePublicPreviewAdmissionResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const LocalServicePublicPreviewAdmissionResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   protocolVersion: z.literal(1),
   admissionUrl: LocalServicePublicUrlV1Schema,
   expiresAt: z.number().check(z.int(), z.nonnegative()),
-}));
+})));
 export type LocalServicePublicPreviewAdmissionResponseV1 = z.infer<typeof LocalServicePublicPreviewAdmissionResponseV1Schema>;
 
-export const LocalServicePublicPreviewAdmissionFailureV1Schema = lazyZodSchema(() => z.strictObject({
+export const LocalServicePublicPreviewAdmissionFailureV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   error: z.literal('public_preview_admission_denied'),
   reasonCode: LocalServicePublicPreviewAdmissionFailureReasonV1Schema,
   /** The viewer's own Team that lets them in once they use its sign-in. */
   signInTeamId: z.optional(z.string().check(z.minLength(1))),
-}));
+})));
 
 /** The app landing a `people` share's link points at. */
 export function formatLocalServicePublicPreviewLandingPathV1(exposureId: string): string {

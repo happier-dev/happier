@@ -3,7 +3,7 @@ import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/ru
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { ExecutionRunGetRequest, ExecutionRunGetResponse, ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ExecutionRunGetResponseSchema, ExecutionRunStopResponseSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunStopResponseSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunCancelTurnResponseSchema } from '@happier-dev/protocol/execution/runs/cancelTurn';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
@@ -462,7 +462,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             if (!workspaceRunExecuteAction) throw new Error(t('runs.runDetails.failedToLoad'));
             const result = await workspaceRunExecuteAction('execution.run.get', { sessionId: null, ...request }, { ...runOperation, signal });
             if (!result.ok) return result;
-            const parsed = ExecutionRunGetResponseSchema.safeParse(result.result);
+            const parsed = ExecutionRunGetResponseAnswerSchema.safeParse(result.result);
             return parsed.success ? { ok: true as const, ...parsed.data }
                 : { ok: false as const, error: t('runs.runDetails.failedToLoad'), errorCode: 'execution_run_invalid_response' };
         } catch (error) {

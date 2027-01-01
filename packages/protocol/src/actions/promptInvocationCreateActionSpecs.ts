@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -11,30 +12,30 @@ export const PromptInvocationCreateInputSchema = lazyZodSchema(() => z.strictObj
   token: z.string().check(z.trim(), z.minLength(1)), title: z.string().check(z.trim(), z.minLength(1)), target: PromptInvocationTargetV1Schema,
   behavior: z.optional(PromptInvocationBehaviorV1Schema), allowArgs: z.optional(z.boolean()), availableIn: z.optional(PromptInvocationAvailabilityV1Schema),
 }));
-export const PromptInvocationCreateOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const PromptInvocationCreateOutputSchema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('updated'), invocationId: z.string().check(z.minLength(1)), token: z.string().check(z.minLength(1)), revision: z.number().check(z.int(), z.nonnegative()) }),
   z.strictObject({ status: z.literal('invalid'), reason: z.enum(['invalid', 'reserved', 'actionCollision', 'duplicate']) }),
   z.strictObject({ status: z.literal('conflict'), revision: z.number().check(z.int()) }),
   z.strictObject({ status: z.literal('unavailable'), reason: z.string().check(z.minLength(1)) }),
-]));
+])));
 export const PromptInvocationUpdateInputSchema = lazyZodSchema(() => z.extend(PromptInvocationCreateInputSchema, {
   invocationId: z.string().check(z.trim(), z.minLength(1)),
   expectedRevision: PromptLibraryRowMutationV1Schema.shape.expectedRevision,
 }));
-export const PromptInvocationUpdateOutputSchema = lazyZodSchema(() => z.union([
+export const PromptInvocationUpdateOutputSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   PromptInvocationCreateOutputSchema,
   z.strictObject({ status: z.literal('invalid'), reason: z.literal('not_found') }),
-]));
+])));
 export const PromptInvocationDeleteInputSchema = lazyZodSchema(() => z.strictObject({
   invocationId: z.string().check(z.trim(), z.minLength(1)),
   expectedRevision: PromptLibraryRowMutationV1Schema.shape.expectedRevision,
 }));
-export const PromptInvocationDeleteOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const PromptInvocationDeleteOutputSchema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('updated'), invocationId: z.string().check(z.minLength(1)), revision: z.number().check(z.int(), z.nonnegative()) }),
   z.strictObject({ status: z.literal('invalid'), reason: z.literal('not_found') }),
   z.strictObject({ status: z.literal('conflict'), revision: z.number().check(z.int()) }),
   z.strictObject({ status: z.literal('unavailable'), reason: z.string().check(z.minLength(1)) }),
-]));
+])));
 // Shortcuts live in the Account catalog. Mounted composers only consume them;
 // authoring and approval replay use the same catalog port on every host.
 function createPromptInvocationCreateActionSpecs() {

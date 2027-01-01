@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/actionInputApprovalDigestV1.js';
 import type { ReviewedActionChildHttpProofV1 } from '../actions/externalActionApi.js';
@@ -81,11 +82,11 @@ const ReaderSchema = lazyZodSchema(() => z.strictObject({
     groupName: z.optional(TeamGroupLabelProjectionV1Schema),
 }));
 export type ArtifactDesignBuildWidenedReaderV1 = z.infer<typeof ReaderSchema>;
-export const ArtifactDesignBuildAudienceWidenedV1Schema = lazyZodSchema(() => z.strictObject({
+export const ArtifactDesignBuildAudienceWidenedV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     error: z.literal('artifact_design_build_audience_widened'),
     buildNumber: pictureFacts.buildNumber,
     readers: z.array(ReaderSchema),
-}));
+})));
 export const REVIEWED_ARTIFACT_DESIGN_BUILD_AUDIENCE_FIELD_V1 = '_reviewedDesignBuildAudienceV1';
 export const ReviewedArtifactDesignBuildAudienceV1Schema = lazyZodSchema(() =>
     z.omit(ArtifactDesignBuildAudienceApprovalV1Schema, { artifactId: true }));

@@ -1,6 +1,7 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { ManagedServiceNativeLogResultV1Schema, type ManagedServiceNativeLogResultV1 } from '@happier-dev/protocol/local/services/nativeLogsV1';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteResult, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -68,7 +69,7 @@ export function useMachineServiceFirstLogRead(input: Readonly<{
       if (controller.signal.aborted || current !== generation.current || !lifetime.isCurrent()) return;
       let state: MachineServiceFirstLogRead;
       if (!result.ok) state = { kind: 'failed', error: failure(result) };
-      else if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) state = { kind: 'approval' };
+      else if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) state = { kind: 'approval' };
       else {
         const parsed = ManagedServiceNativeLogResultV1Schema.safeParse(result.result);
         state = parsed.success ? { kind: 'read', value: parsed.data, readAt: Date.now() }

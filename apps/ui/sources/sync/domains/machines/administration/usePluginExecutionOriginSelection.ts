@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import * as React from 'react';
 import { t } from '@/text';
@@ -5,7 +6,7 @@ import { useCurrentUiContextMountedCommand } from '@/components/appShell/current
 import type { CurrentUiContextPluginExecutionOriginCommand } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { type PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
-import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PluginExecutionOriginActionOutputSchemas, type PluginExecutionOriginActionId, type PluginExecutionOriginUnavailableResult } from '@happier-dev/protocol/actions/pluginExecutionOriginActionFamily';
 
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -609,7 +610,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
         });
         if (!isCurrent()) return { status: 'unavailable' };
         if (!result.ok) return { status: 'refused', errorCode: result.errorCode };
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
         if (approval.success && approval.data.actionId === actionId) {
             return { status: 'approvalPending', scope: expectedSettingsScope, input,
                 approval: { ...approval.data, actionId } };

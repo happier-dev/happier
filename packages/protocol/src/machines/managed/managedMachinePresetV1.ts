@@ -6,7 +6,7 @@ export { ManagedMachinePresetRevisionInputV1Schema } from './managedMachinePrese
 import * as mini from '../../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { createStoredReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { PluginJsonValueV2Schema } from '../../plugins/contributions/jsonSchema.js';
 import { ManagedRefusalCodeV1Schema } from './managedRefusalCodeV1.js';
 import { ManagedControllerV1Schema, ManagedControllerAccessV1Schema, ReusableRetentionV1Schema } from './managedMachineV1.js';
@@ -329,11 +329,11 @@ export const ManagedMachinePresetOpenedContentV1Schema = lazyZodSchema(() => z.d
     code: z.union([ManagedRefusalCodeV1Schema, z.literal(MACHINE_PRESET_TEAM_KEY_PENDING)]) }),
 ]));
 export type ManagedMachinePresetOpenedContentV1 = z.infer<typeof ManagedMachinePresetOpenedContentV1Schema>;
-export const ManagedMachinePresetGetResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+export const ManagedMachinePresetGetResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('found'), preset: ManagedMachinePresetV1Schema,
     opened: z.optional(ManagedMachinePresetOpenedContentV1Schema) }),
   ManagedMachinePresetRefusedV1Schema,
-]));
+])));
 /** Public counters for attached-copy notices; no private content or recipients. */
 export const ManagedMachinePresetRevisionV1Schema = lazyZodSchema(() => z.strictObject({
   id: id(), homeId: id(), revision: revision(), setupRevision: revision(),

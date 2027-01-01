@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ImageRefSchema } from '../common/imageRef.js';
@@ -46,11 +47,11 @@ export const FriendsMutationErrorSchema = lazyZodSchema(() => z.union([
 ]));
 
 /** Authenticated exact-user projection consumed by trusted direct-grant hosts. */
-export const UserRecipientEnvelopeResponseSchema = lazyZodSchema(() => z.object({
+export const UserRecipientEnvelopeResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.object({
   user: z.pipe(z.extend(UserProfileFieldsSchema, {
-    recipientEnvelopeReadiness: AccountRecipientEnvelopeReadinessSchema,
+    recipientEnvelopeReadiness: exactAnswerPart(AccountRecipientEnvelopeReadinessSchema),
   }), z.transform(profile => ({ ...profile, name: readAccountNameFromLegacyProfileV1(profile) }))),
-}));
+})));
 export type UserRecipientEnvelopeResponse = z.infer<typeof UserRecipientEnvelopeResponseSchema>;
 
 export const FriendsResponseSchema = lazyZodSchema(() => z.object({ friends: z.array(UserProfileSchema) }));

@@ -19,7 +19,7 @@ import {
     holdManualUnreadForActivation,
 } from '@/sync/domains/session/readState/sessionManualUnreadHold';
 import { SessionReadStateSetResultV1Schema } from '@happier-dev/protocol/sessions/readState/actions';
-import { SessionViewerProjectionV1Schema, type SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
+import { SessionViewerProjectionV1AnswerSchema, type SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import { storage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
@@ -68,7 +68,7 @@ async function executeManualReadStateAction(params: Readonly<{
         ...(params.signal === undefined ? {} : { signal: params.signal }),
     });
     if (!outcome.ok) {
-        const viewer = SessionViewerProjectionV1Schema.safeParse(
+        const viewer = SessionViewerProjectionV1AnswerSchema.safeParse(
             outcome.details && typeof outcome.details === 'object' && 'viewer' in outcome.details
                 ? (outcome.details as Record<string, unknown>).viewer
                 : undefined,

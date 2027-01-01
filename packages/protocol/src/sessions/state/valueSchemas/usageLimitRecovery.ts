@@ -2,7 +2,7 @@ import { SessionIdSchema } from '../../idsV1.js';
 import { asProtocolZod } from '../../../plugins/actions/internalProtocolZodAdapter.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
-import { createStoredReadSchema } from '../../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema } from '../../../json/storedReadSchema.js';
 import type { PrimaryTurnStatusV1, SessionRuntimeIssueV1 } from '../../control/runtimeIssueV1.js';
 
 import {
@@ -39,10 +39,10 @@ export const SessionUsageLimitWaitV1Schema = lazyZodSchema(() => z.discriminated
 ]));
 export type SessionUsageLimitWaitV1 = z.infer<typeof SessionUsageLimitWaitV1Schema>;
 
-export const SessionUsageLimitWaitPageV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionUsageLimitWaitPageV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   waits: z.array(SessionUsageLimitWaitV1Schema),
   nextCursor: z.nullable(asProtocolZod(SessionIdSchema)),
-}));
+})));
 
 export const SESSION_USAGE_LIMIT_RECOVERY_STATE_FIELD_ID = 'runtime.usageLimitRecovery' as const;
 export const SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY = 'sessionUsageLimitRecoveryV1' as const;

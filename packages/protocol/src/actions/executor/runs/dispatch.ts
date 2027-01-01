@@ -9,7 +9,7 @@ import { EXECUTION_RUN_ACTION_PERMISSION_MODES } from '../../executionRunActionP
 import { normalizeActionExecutorThrownError, completeActionResult, completeExecutionRunServiceActionResult } from '../resultProjection.js';
 import { readFailureEnvelopeDetails } from '../actionFailureEnvelope.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
-import { readExecutionRunStartRunCreation, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema, ExecutionRunGetResponseSchema, withExecutionRunStartFailureDetails } from '../../../execution/runs/responseSchemas.js';
+import { ExecutionRunGetResponseAnswerSchema, readExecutionRunStartRunCreation, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema, ExecutionRunGetResponseSchema, withExecutionRunStartFailureDetails } from '../../../execution/runs/responseSchemas.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 import type { AdmittedActionInputById } from '../../actionSpecs.js';
 import type { ExecutionRunCallOptions } from '../executionRuns.js';
@@ -577,7 +577,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
           if ('nativeChoice' in request) {
             const current = await inv.executeFollowUp('execution.run.get', { sessionId: null, runId: request.runId }, ctx);
             if (!current.ok) return current;
-            const run = ExecutionRunGetResponseSchema.safeParse(current.result);
+            const run = ExecutionRunGetResponseAnswerSchema.safeParse(current.result);
             if (!run.success) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
             const occurrence = run.data.run.attention?.requests?.find(candidate => candidate.requestId === request.requestId);
             followUp = readOfferedPermissionFollowUp(occurrence?.nativeChoices ?? undefined, request.nativeChoice);

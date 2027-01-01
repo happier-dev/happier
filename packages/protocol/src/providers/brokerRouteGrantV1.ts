@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { ActionExecuteResultSchema, ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -299,7 +300,7 @@ const ProviderBrokerAdmissionFailureV1Schema = lazyZodSchema(() => z.strictObjec
   ok: z.literal(false),
   reasonCode: ProviderBrokerAdmissionFailureCodeV1Schema,
   sourceOpenFailureReason: z.optional(ProviderBrokerSourceOpenFailureReasonV1Schema),
-  failureCause: z.optional(ActionFailureCauseV1Schema),
+  failureCause: z.optional(exactAnswerPart(ActionFailureCauseV1Schema)),
   /** Present only for an exhausted Team-resource ceiling. It intentionally
    * excludes limit, audience and member identities. */
   usageLimit: z.optional(TeamCredentialUsageLimitDenialV1Schema),
@@ -606,9 +607,9 @@ export const ProviderBrokerActionExecuteRequestV3Schema = lazyZodSchema(() => z.
   // Private to the authenticated broker carrier. The signed Action input carries the public pin.
   guestHostPrivateKey: z.optional(z.string().check(z.minLength(1))),
 }));
-export const ProviderBrokerActionExecuteResponseV3Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+export const ProviderBrokerActionExecuteResponseV3Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({ ok: z.literal(true), execution: ActionExecuteResultSchema }), ProviderBrokerAdmissionFailureV1Schema,
-]));
+])));
 export type ProviderBrokerActionOpenRequestV3 = z.infer<typeof ProviderBrokerActionOpenRequestV3Schema>;
 export type SignedProviderBrokerActionRouteGrantV3 = z.infer<typeof SignedProviderBrokerActionRouteGrantV3Schema>;
 export type ProviderBrokerActionOpenResponseV3 = z.infer<typeof ProviderBrokerActionOpenResponseV3Schema>;
@@ -700,11 +701,11 @@ export { TeamCredentialQuotaWindowV4Schema };
 const ProviderBrokerQuotaContributionWindowV4Schema = lazyZodSchema(() => z.extend(TeamCredentialQuotaWindowV4Schema, {
   observations: z.number().check(z.int(), z.positive()),
 }));
-export const ProviderBrokerQuotaProjectionV4Schema = lazyZodSchema(() => z.union([
+export const ProviderBrokerQuotaProjectionV4Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   // The weight stays inside the quota transport and is absent from the Action result.
   z.strictObject({ ok: z.literal(true), windows: z.array(ProviderBrokerQuotaContributionWindowV4Schema).check(z.minLength(1)) }),
   ProviderBrokerQuotaFailureV4Schema,
-]));
+])));
 export const TeamCredentialQuotaReadResultSchema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), windows: z.array(TeamCredentialQuotaWindowV4Schema).check(z.minLength(1)) }),
   ProviderBrokerQuotaFailureV4Schema,

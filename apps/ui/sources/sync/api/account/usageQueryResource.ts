@@ -90,7 +90,7 @@ import { getCachedServerFeaturesSnapshot, getServerFeaturesSnapshot, subscribeSe
 import { resolveRuntimeFeatureDecisionFromSnapshot, type ServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import { isTransientConnectivityError, RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
-import { UsageModelPriceCatalogSchema, type UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
+import { UsageModelPriceCatalogAnswerSchema, type UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { HappyError } from '@/utils/errors/errors';
 import { readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { getUsageQueryMachineInvalidationKey, getUsageQueryPoolMachineSelection, isUsagePresentationHomeAccountChange, isUsageQuotaHomeAccountChange, isUsageProjectionHomeAccountChange, readUsageAccountingChangeScope, readUsageProjectScopeKeys, readUsageQuotaAccountProjection, readUsageQuotaBindingServiceKeys, readUsageQuotaChangedRecordIds, usageQuotaRecordChangeAffects, subscribeUsageQueryStateInvalidation, usageAccountingChangeAffectsQueries, type UsageQueryStateInvalidation } from './usageQueryInvalidation';
@@ -108,7 +108,7 @@ import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 import { createUsageQuerySessionInputs, getUsageQuerySessionInputDemand, usageSessionInputDemandCovers, type SessionInputDemand, type SessionInputEvidence, type UsageSessionEvidenceKind, type OpenedUsageSessionSelection, type SessionInputReader, type SessionInputSelectionReader, type SessionInputSelectionProjector } from './usageQuerySessionInputs';
 import { UsageQueryEvidencePhase } from './usageQueryEvidencePhase';
 import { SessionPartsHttpError, SessionPartsInvalidResponseError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
-import { OperationUpdateRequiredV1Schema } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
+import { OperationUpdateRequiredV1AnswerSchema } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
 import { AccountKvReadUnavailableError } from '@happier-dev/protocol/crypto/accountKvCipher';
 import { UsageCoachSuppressionInvalidResponse } from '@happier-dev/protocol/usage/coach/coachActions';
 import { createUiCoachSuppressionPort } from './usageCoachSuppressions';
@@ -483,7 +483,7 @@ export async function readUiUsageModelPrices(context: UsageQueryAccountContext, 
             throw createUsageHomeHttpReadError(response.status, classifyUsageHomeHttpFailure(response.status, body),
                 'Model price catalog unavailable', 'usage_prices_read_failed');
         }
-        return UsageModelPriceCatalogSchema.parse(await response.json());
+        return UsageModelPriceCatalogAnswerSchema.parse(await response.json());
     };
     if (refresh && scope) modelPriceReads.invalidate(scope);
     try {
@@ -1495,7 +1495,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                         sessionContextComplete = true;
                     }
                     if (projected?.detail && projected.detail.status !== 200) {
-                        const requirement = OperationUpdateRequiredV1Schema.safeParse(projected.detail.body);
+                        const requirement = OperationUpdateRequiredV1AnswerSchema.safeParse(projected.detail.body);
                         throw new SessionPartsHttpError(projected.detail.status, projected.detail.body, requirement.success ? requirement.data : undefined);
                     }
                   if (canReuseSessionMessageEvidence(retained, admitted)) {

@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import { DaemonTerminalListEntryV1Schema } from '../../../daemon/terminal.js';
@@ -270,10 +271,10 @@ export type DaemonLocalServiceInventoryRefreshRequestV1 = z.infer<
   typeof DaemonLocalServiceInventoryRefreshRequestV1Schema
 >;
 
-export const DaemonLocalServiceInventorySnapshotResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DaemonLocalServiceInventorySnapshotResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   protocolVersion: z.literal(1),
   snapshot: LocalServiceInventorySnapshotV1Schema,
-}));
+})));
 export type DaemonLocalServiceInventorySnapshotResponseV1 = z.infer<
   typeof DaemonLocalServiceInventorySnapshotResponseV1Schema
 >;
@@ -348,10 +349,10 @@ export function projectLocalServiceSessionProgramsActionResultV1(summary: LocalS
   return LocalServiceInventorySessionProgramsResultV1Schema.parse({ summary });
 }
 
-export const DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('changed', [
+export const DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('changed', [
   z.strictObject({ protocolVersion: z.literal(1), changed: z.literal(true), summary: LocalServiceSessionProgramSummaryV1Schema }),
   z.strictObject({ protocolVersion: z.literal(1), changed: z.literal(false) }),
-]));
+])));
 export type DaemonLocalServiceSessionProgramSummaryWatchResponseV1 = z.infer<typeof DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema>;
 
 export const DaemonLocalServiceInventoryWatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
@@ -409,7 +410,7 @@ export const LocalServiceInventorySnapshotDeltaV1Schema = lazyZodSchema(() => z.
 }));
 export type LocalServiceInventorySnapshotDeltaV1 = z.infer<typeof LocalServiceInventorySnapshotDeltaV1Schema>;
 
-export const DaemonLocalServiceInventoryWatchResponseV1Schema = lazyZodSchema(() => z.union([
+export const DaemonLocalServiceInventoryWatchResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({
     protocolVersion: z.literal(1),
     changed: z.literal(true),
@@ -424,16 +425,16 @@ export const DaemonLocalServiceInventoryWatchResponseV1Schema = lazyZodSchema(()
     protocolVersion: z.literal(1),
     changed: z.literal(false),
   }),
-]));
+])));
 export type DaemonLocalServiceInventoryWatchResponseV1 = z.infer<
   typeof DaemonLocalServiceInventoryWatchResponseV1Schema
 >;
 
 /** The existing watch's launcherProjection replies with the launcher's existing snapshot contract. */
-export const DaemonLocalServiceInventoryLauncherWatchResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('changed', [
+export const DaemonLocalServiceInventoryLauncherWatchResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('changed', [
   z.strictObject({ protocolVersion: z.literal(1), changed: z.literal(true), snapshot: LocalServiceLauncherSnapshotV1Schema }),
   z.strictObject({ protocolVersion: z.literal(1), changed: z.literal(false) }),
-]));
+])));
 export type DaemonLocalServiceInventoryLauncherWatchResponseV1 = z.infer<
   typeof DaemonLocalServiceInventoryLauncherWatchResponseV1Schema
 >;

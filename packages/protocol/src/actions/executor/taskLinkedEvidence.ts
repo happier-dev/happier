@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '../actionApprovalRequestCreatedResultV1.js';
 import * as z from 'zod/v4-mini';
 
 import {
@@ -21,7 +22,6 @@ import { ScmPullRequestGetResponseSchema } from '../../scm/pullRequests.js';
 import type { TodoLinkedEvidenceReaderV1 } from '../../todos/todoLinkedTaskV1.js';
 import type { ActionId } from '../actionIds.js';
 import {
-  ActionApprovalRequestCreatedResultSchema,
   type ActionApprovalRequestCreatedResult,
   type ActionExecuteFailure,
   type ActionExecuteResult,
@@ -63,7 +63,7 @@ async function readAction<T>(
 ): Promise<{ kind: 'read'; value: T } | { kind: 'interrupted'; value: ActionExecuteFailure | ActionApprovalRequestCreatedResult }> {
   const result = await output;
   if (!result.ok) return { kind: 'interrupted', value: result };
-  const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+  const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
   if (approval.success) return { kind: 'interrupted', value: approval.data };
   const parsed = schema.safeParse(result.result);
   return parsed.success ? { kind: 'read', value: parsed.data } : { kind: 'interrupted', value: invalidOutput };

@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { collectDiscussionAskedRequestPagesV1, projectDiscussionAskedRequestsV1 } from '@happier-dev/protocol/discussions/askedRequests';
 import { createDiscussionParticipantLaunchSaltV1, discussionParticipantLaunchTagV1, DiscussionParticipantLaunchPayloadV1Schema,
     DiscussionParticipantNamePayloadV1Schema, DiscussionSealedParticipantLaunchV1Schema, isDiscussionCrewParticipantLaunch, isDiscussionSealedParticipantLaunch,
@@ -28,7 +29,7 @@ import { artifactDataKeyOpeningPurposesV1 } from '@happier-dev/protocol/artifact
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { openArtifactForSealing } from '@/sync/domains/artifacts/artifactSealedHeader';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { bindDiscussionActionHttpRequestV1, prepareDiscussionOwnerTransferRequestV1, discussionActionOutputSchemaV1, hasProtectedDiscussionActionContextV1, readDiscussionCandidatesV1, projectDiscussionCandidateSessionQueryV1, projectDiscussionTaskFirstPostV1, readDiscussionTaskAnchorV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { bindDiscussionSettingsResponderSlotsPathV1, buildDiscussionAttachmentBindingsV1, buildDiscussionMutationRequestBodyV1, discussionCreateHasOtherReadersV1, discussionTaskAudiencePathV1, DISCUSSION_HTTP_PATHS_V1, DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1, DISCUSSION_POST_DEFAULT_RESPONDER_NOTICE_ACCEPT_V1, bindDiscussionPostSlotNoticePathV1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionReactionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostDefaultResponderResponseV1Schema, DiscussionReadResponseV1Schema, type DiscussionCreateRequestV1, type DiscussionSessionAnswerV1 } from '@happier-dev/protocol/discussions/api';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, type TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
@@ -48,7 +49,7 @@ import { buildDiscussionMessageReactionsPathV1, DiscussionMessageReactionMutatio
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DISCUSSION_REACTION_MUTATE_ACTION_ID_V1, type DiscussionActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
 import { SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { SessionSpawnNewResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionSpawnNewResultV1AnswerSchema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { DiscussionMessageV1, DiscussionPublicReviewLinkV1, DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -1537,7 +1538,7 @@ function discussionClientFailure(
     errorCode: string,
     refusal?: Pick<ActionExecuteFailure, 'details' | 'requestId' | 'failureCause'>,
 ): DiscussionClientFailure {
-    const start = SessionSpawnNewResultV1Schema.safeParse(refusal?.details);
+    const start = SessionSpawnNewResultV1AnswerSchema.safeParse(refusal?.details);
     const signInTeamId = errorCode === 'team_authentication_required' && refusal?.details && typeof refusal.details === 'object'
         ? Reflect.get(refusal.details, 'signInTeamId') : undefined;
     const missing = errorCode === 'discussion_invalid_mention' || errorCode === 'discussion_access_forbidden'
@@ -1569,7 +1570,7 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
             ...(onSessionTargetsResolved ? { onSessionTargetsResolved } : {}),
             ...(signal ? { signal } : {}) });
         if (!result.ok) return discussionClientFailure(result.errorCode, result);
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
         if (approval.success) {
             continuation?.onPending(createActionApprovalContinuation<ClientActionResult<T>, T>({
                 artifactId: approval.data.artifactId, actionId, scope: options.scope, expectedInput: input,
@@ -1705,7 +1706,7 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
                         ...(signal ? { signal } : {}),
                     });
                 if (!result.ok) return { ...discussionClientFailure(result.errorCode, result), stage: 'participant_restart' };
-                const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+                const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
                 if (approval.success) return { kind: 'approval_request_created', artifactId: approval.data.artifactId, actionId: approval.data.actionId };
             }
         }
@@ -1824,7 +1825,7 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
                     return { kind: 'succeeded', value: { ...reference, bytes: decodeBase64(bytesBase64) } };
                 }
                 if (!admitted.result.ok) return discussionClientFailure(admitted.result.errorCode, admitted.result);
-                const approval = ActionApprovalRequestCreatedResultSchema.safeParse(admitted.result.result);
+                const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(admitted.result.result);
                 if (approval.success) {
                     return { kind: 'approval_request_created', artifactId: approval.data.artifactId, actionId: approval.data.actionId };
                 }

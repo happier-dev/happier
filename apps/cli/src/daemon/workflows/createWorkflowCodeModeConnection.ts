@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { createWorkflowCodeActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
 import {
@@ -6,7 +7,6 @@ import {
   SESSION_TOOLS_DESCRIBE_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIds';
 import {
-  ActionApprovalRequestCreatedResultSchema,
   createActionExecuteFailureError,
   parseActionExecuteFailure,
   projectActionFailureCauseV1,
@@ -232,7 +232,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
       const outcome: ActionExecuteResult = resolved.kind === 'settled'
         ? resolved.result
         : await resolved.invocation.run();
-      const approval = outcome.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(outcome.result) : null;
+      const approval = outcome.ok ? ActionApprovalRequestCreatedResultAnswerSchema.safeParse(outcome.result) : null;
       if (approval?.success) {
         if (!params.observeApproval) {
           return {

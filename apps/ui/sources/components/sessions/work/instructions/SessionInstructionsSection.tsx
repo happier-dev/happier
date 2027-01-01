@@ -1,9 +1,9 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import {
   happierPageTextMetrics,
   HAPPIER_WORK_PANE_METRICS,
 } from '@happier-dev/plugin-ui/presentation';
 import {
-  ActionApprovalRequestCreatedResultSchema,
   type ActionExecuteResult,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PromptDocArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
@@ -100,7 +100,7 @@ function readOutcome(result: ActionExecuteResult): Outcome {
     if (isStaleSessionIntent(result)) return 'conflict';
     return PERMISSION_REFUSALS.has(result.errorCode) ? 'refused' : 'failed';
   }
-  return ActionApprovalRequestCreatedResultSchema.safeParse(result.result)
+  return ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result)
     .success
     ? 'pending'
     : 'applied';

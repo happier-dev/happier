@@ -1,14 +1,14 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { useMemo } from 'react';
 import { projectDeploymentReceiptUrlFactsV1, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { deploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import {
     DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentDomainServingUrlV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
-import { DeploymentPageEditRevisionV1Schema } from '@happier-dev/protocol/deployments/deploymentPageEditsV1';
+import { DeploymentPageEditRevisionV1AnswerSchema } from '@happier-dev/protocol/deployments/deploymentPageEditsV1';
 import { deploymentPageFileContentType, deploymentPageFileName } from '@happier-dev/protocol/deployments/deploymentPageFilesV1';
 import {
     DeploymentVersionListResultV1Schema, DeploymentVersionWriteResultV1Schema,
@@ -53,7 +53,7 @@ function createSource(lifetime: ServerAccountScopeLifetime, projectSourceId: str
         if (!lifetime.isCurrent() || input.environmentId !== environmentId) return stale;
         const response = await execute(id, { ...input, serverId }, context);
         if (!response.ok) return response;
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(response.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(response.result);
         if (approval.success) return ok(approval.data);
         const receipt = DeploymentVersionWriteResultV1Schema.safeParse(response.result);
         return receipt.success && receipt.data.environmentId === environmentId && receipt.data.key === input.key
@@ -195,7 +195,7 @@ function createSource(lifetime: ServerAccountScopeLifetime, projectSourceId: str
         const revisions = new Map(await Promise.all([...files].map(async ([url, assetScope]) => {
             const response = await fetch(url, { signal, credentials: 'omit', redirect: 'error' });
             if (!response.ok) throw new Error('deployment_content_unavailable');
-            const revision = DeploymentPageEditRevisionV1Schema.parse(await response.json());
+            const revision = DeploymentPageEditRevisionV1AnswerSchema.parse(await response.json());
             return [url, { assetScope, revision }] as const;
         })));
         if (signal.aborted || !lifetime.isCurrent()) return undefined;

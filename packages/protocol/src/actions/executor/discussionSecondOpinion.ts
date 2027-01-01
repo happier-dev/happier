@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '../actionApprovalRequestCreatedResultV1.js';
 import { DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionInviteResultV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema,
   type DiscussionCreateInputV1 } from '../../discussions/actions.js';
 import { DiscussionSecondOpinionStartInputV1Schema, projectConfirmedSecondOpinionParticipantsV1, readDiscussionSecondOpinionReviewerLaunchV1, type DiscussionSecondOpinionStartInputV1, type DiscussionSecondOpinionStartResultV1 } from '../../discussions/secondOpinionActions.js';
@@ -6,11 +7,10 @@ import { DiscussionSecondOpinionPreviewResponseV1Schema, isDiscussionReviewerOnF
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
 import { locateDocPassageV1 } from '../../artifacts/artifactPassageV1.js';
 import { DocReadResultV1Schema } from '../../artifacts/artifactCollaborationActionsV1.js';
-import { projectSessionSpawnNewRefusalFailureV1, SessionSpawnNewResultV1Schema } from '../../sessions/creation/sessionSpawnNewResultV1.js';
+import { SessionSpawnNewResultV1AnswerSchema, projectSessionSpawnNewRefusalFailureV1 } from '../../sessions/creation/sessionSpawnNewResultV1.js';
 import { createPqAccountForeignMachineFailure } from '../../sessions/creation/sessionMachineEncryptionAdmission.js';
 import type { DiscussionAddressV1 } from '../../discussions/references.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actionExecutionResult.js';
-import { ActionApprovalRequestCreatedResultSchema } from '../actionExecutionResult.js';
 import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '../../discussions/idsV1.js';
 import { WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { isPresentUserHostInvocation } from '../invocationAuthority.js';
@@ -180,7 +180,7 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
     const result = draftDigest
       ? await executeDraftChild(actionId, childInput, childContext, draftDigest)
       : await execute(actionId, childInput, childContext);
-    return result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success
+    return result.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success
       ? failure('approval_required') : result;
   };
   const preview = async () => {
@@ -266,7 +266,7 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
     else {
       const reservation = DiscussionInviteResultV1Schema.safeParse(invited.result);
       const resultRecord = invited.result && typeof invited.result === 'object' ? invited.result as Record<string, unknown> : {};
-      const started = SessionSpawnNewResultV1Schema.safeParse(resultRecord.sessionStart);
+      const started = SessionSpawnNewResultV1AnswerSchema.safeParse(resultRecord.sessionStart);
       if (started.success && started.data.type === 'error') return pending(onReviewerComputer(projectSessionSpawnNewRefusalFailureV1(started.data), selected.selection));
       if (!reservation.success || !started.success || !reservation.data.modelParticipant?.sessionId) {
         return pending('outcome_unknown');

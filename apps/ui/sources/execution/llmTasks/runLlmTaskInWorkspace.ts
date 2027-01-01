@@ -1,6 +1,6 @@
 import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol';
 import { executionRunKindForIntent, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
-import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema, type ExecutionRunError, type ExecutionRunGetResponse, type ExecutionRunStatus, type ExecutionRunStopResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema, type ExecutionRunError, type ExecutionRunGetResponse, type ExecutionRunStatus, type ExecutionRunStopResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { parseActionExecuteFailure, readActionErrorCodeV1, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -307,7 +307,7 @@ export async function readLlmTaskRun(params: Readonly<{
     );
     if (!terminalResult.ok) return { ...readActionError(terminalResult), runId: params.runId, outcome: 'unknown' };
 
-    const terminal = ExecutionRunGetResponseSchema.safeParse(terminalResult.result);
+    const terminal = ExecutionRunGetResponseAnswerSchema.safeParse(terminalResult.result);
     if (
         !terminal.success
         || terminal.data.run.runId !== params.runId

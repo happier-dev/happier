@@ -1,7 +1,7 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { PROMPT_DOCUMENT_ACTION_SPECS } from '@happier-dev/protocol/actions/specs/prompts';
 import { SessionInstructionsSetInputV1Schema } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
 import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { MountedAuthoringActionExecute } from '@/sync/ops/actions/sessionAuthoringActions';
@@ -54,7 +54,7 @@ async function createWithExecutor(
 ): Promise<SessionInstructionsAuthoringResult> {
     const title = draft.title.trim() || t('sessionInstructions.title');
     const created = await execute('prompt_doc.create', { ...draft, title }, context, executeAction);
-    if (!created.ok || ActionApprovalRequestCreatedResultSchema.safeParse(created.result).success)
+    if (!created.ok || ActionApprovalRequestCreatedResultAnswerSchema.safeParse(created.result).success)
         return { result: created, createdRef: null, draft };
     const output: unknown = readPromptDocCreateOutputSchema()?.parse(created.result);
     const ref = PromptDocArtifactRefV1Schema.parse({ kind: 'doc', serverId: context.serverId,

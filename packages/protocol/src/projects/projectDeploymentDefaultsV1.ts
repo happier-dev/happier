@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DeploymentCreationDefaultsV1Schema } from './deploymentCreationDefaultsV1.js';
@@ -46,12 +47,12 @@ export const ProjectDeploymentDefaultsFailureV1Schema = lazyZodSchema(() => z.st
   ok: z.literal(false), error: z.enum(['project_defaults_invalid', 'project_defaults_unavailable',
     'project_defaults_access_denied', 'project_defaults_conflict', 'project_defaults_content_unavailable']),
 }));
-export const ProjectDeploymentDefaultsOutputV1Schema = lazyZodSchema(() => z.union([
+export const ProjectDeploymentDefaultsOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), projectSourceId: ProjectSourceV1Schema.shape.id,
     sourceRevision: ProjectSourceV1Schema.shape.revision, revision: defaultsRevision,
     content: z.nullable(DeploymentArtifactContentReferenceV1Schema) }),
   ProjectDeploymentDefaultsFailureV1Schema,
-]));
+])));
 export const ProjectDeploymentDefaultsChangeHintV1Schema = lazyZodSchema(() => z.strictObject({
   projectSourceId: ProjectSourceV1Schema.shape.id, key: z.literal('deploymentDefaults'), revision: defaultsRevision,
 }));

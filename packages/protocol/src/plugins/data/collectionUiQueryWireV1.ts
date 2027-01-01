@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -170,7 +171,7 @@ export const PluginCollectionUiQueryErrorCodeV1Schema = lazyZodSchema(() => z.en
 ]));
 export type PluginCollectionUiQueryErrorCodeV1 = z.infer<typeof PluginCollectionUiQueryErrorCodeV1Schema>;
 
-export const PluginCollectionUiQueryErrorV1Schema = lazyZodSchema(() => z.strictObject({
+export const PluginCollectionUiQueryErrorV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   error: PluginCollectionUiQueryErrorCodeV1Schema,
-}));
+})));
 export type PluginCollectionUiQueryErrorV1 = z.infer<typeof PluginCollectionUiQueryErrorV1Schema>;

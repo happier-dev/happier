@@ -115,6 +115,7 @@ describe('Machine Pool V1 schemas', () => {
     expect(MachinePoolResolveActionInputV1Schema.parse(request)).toEqual(request);
     expect(MachinePoolResolveInputV1Schema.parse(request)).toEqual(request);
     expect(MachinePoolResolveInputV1Schema.safeParse({ ...request, startOrigin: 'timer' }).success).toBe(false);
+    expect(MachinePoolResolveInputV1Schema.safeParse({ ...request, averageCpuBusyPercent: 80 }).success).toBe(false);
 
     const wait = {
       kind: 'waiting_for_capacity', poolId, blockers: [
@@ -124,8 +125,12 @@ describe('Machine Pool V1 schemas', () => {
     };
     expect(MachinePoolResolveResultV1Schema.parse(wait)).toEqual(wait);
     expect(MachinePoolResolveResultV1Schema.safeParse({ ...wait, blockers: [] }).success).toBe(false);
-    expect(MachinePoolResolveResultV1Schema.safeParse({ ...wait, blockers: [
+    expect(MachinePoolResolveResultV1Schema.parse({ ...wait, blockers: [
       { ...wait.blockers[0], averageCpuBusyPercent: 80 },
+      wait.blockers[1],
+    ] })).toEqual(wait);
+    expect(MachinePoolResolveResultV1Schema.safeParse({ ...wait, blockers: [
+      { ...wait.blockers[0], reason: 'unknown' },
     ] }).success).toBe(false);
   });
 });

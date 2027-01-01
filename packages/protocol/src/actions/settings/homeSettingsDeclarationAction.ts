@@ -1,9 +1,10 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '../actionApprovalRequestCreatedResultV1.js';
 import { HomeSettingsGetInputV1Schema, HomeSettingsProjectionV1Schema, HomeSettingsSetInputV1Schema,
     type HomeSettingEntryV1, type HomeSettingsProjectionV1 } from '../../home/governance/index.js';
 import { SERVER_CONFIG_REGISTRY_BASE } from '../../serverConfig/registry.js';
 import { validateServerConfigValue } from '../../serverConfig/serverConfigCodec.js';
 import { SettingsDeclarationValueV1Schema } from '../settingsDeclarationActionFamily.js';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure, type ActionApprovalRequestCreatedResult } from '../actionExecutionResult.js';
+import { type ActionExecuteFailure, type ActionApprovalRequestCreatedResult } from '../actionExecutionResult.js';
 import type { ActionExecutorContext } from '../executor/types.js';
 import type { SettingDomainValueV1 as SettingValue, SettingsOwnerActionExecuteV1 as SettingsOwnerActionExecute } from './settingsOwnerActions.js';
 
@@ -17,7 +18,7 @@ export async function readHomeSettingsDeclarationOwner(execute: SettingsOwnerAct
     const result = await execute({ actionId: 'home.settings.get', input: HomeSettingsGetInputV1Schema.parse({}), context });
     if (!isCurrent()) return { ok: false, result: refuse('setting_not_bound') };
     if (!result.ok) return { ok: false, result };
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
     if (approval.success) return { ok: false, result: approval.data };
     const parsed = HomeSettingsProjectionV1Schema.safeParse(result.result);
     return parsed.success ? { ok: true, projection: parsed.data }
@@ -56,7 +57,7 @@ export async function executeHomeSettingDeclaration(params: Readonly<{
     const result = await params.execute({ actionId: 'home.settings.set', input, context: params.context });
     if (!params.isCurrent()) return refuse('setting_not_bound');
     if (!result.ok) return result;
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
     if (approval.success) return approval.data;
     const updated = HomeSettingsProjectionV1Schema.safeParse(result.result);
     const updatedEntry = updated.success ? updated.data.entries.find(candidate => candidate.key === params.key) : undefined;

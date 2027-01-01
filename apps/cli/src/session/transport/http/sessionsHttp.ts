@@ -1,3 +1,4 @@
+import { SessionTeamCredentialBindingMutationRejectionV1AnswerSchema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { AsyncTtlCache } from '@happier-dev/protocol/common/asyncTtlCache';
 import type { ManagedConnectionSupervisor } from '@happier-dev/connection-supervisor';
 import { retryHomeOperation } from '@/api/client/retryHomeOperation';
@@ -42,15 +43,14 @@ import { SessionListQueryResponseV1Schema, SessionCurrentProjectionRecordV1Schem
   type SessionRuntimeManagedSubtreeListResponseV1 } from '@happier-dev/protocol/sessions/listing/response';
 import { SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema,
   type SessionReadBatchResponseV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
-import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
+import { OperationUpdateRequiredV1AnswerSchema, type OperationUpdateRequiredV1 } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
-import { buildSessionListServerQueryV1, SessionListUnavailableQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
+import { SessionListUnavailableQueryV1AnswerSchema, buildSessionListServerQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 import { readSessionOrganizationBatchResponseV1, type SessionOrganizationBatchResponseV1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { listSessionFollowSourcesAnswer, SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { SessionManagerSetActionInputV1Schema, SessionManagerSetResultV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
-import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import type { SessionTeamCredentialBindingIntentListV1, SessionTeamCredentialBindingMetadataPatchV1, SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams';
 
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
@@ -1146,7 +1146,7 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
   }
   if (response.status === 409) {
     const bindingRejection =
-      SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse(body);
+      SessionTeamCredentialBindingMutationRejectionV1AnswerSchema.safeParse(body);
     if (bindingRejection.success) {
       return {
         success: false,
@@ -1325,7 +1325,7 @@ export async function validateSessionAgentTransitionTeamBindings(params: Readonl
   if (response.status === 200 && result && typeof result === 'object' && 'ok' in result && result.ok === true) {
     return { ok: true };
   }
-  const rejected = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse(result);
+  const rejected = SessionTeamCredentialBindingMutationRejectionV1AnswerSchema.safeParse(result);
   return { ok: false, reason: rejected.success ? rejected.data.reason : 'resource_unavailable' };
 }
 
@@ -1407,7 +1407,7 @@ export async function applySessionAgentTransitionCutover(params: Readonly<{
       : { ok: false, effect: 'unknown', error: 'transport' };
   }
   if (response.status === 403 || response.status === 409) {
-    const refusal = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse(response.data);
+    const refusal = SessionTeamCredentialBindingMutationRejectionV1AnswerSchema.safeParse(response.data);
     if (refusal.success) {
       return { ok: false, effect: 'none', error: refusal.data.code, reason: refusal.data.reason };
     }
@@ -1625,7 +1625,7 @@ const SESSION_READ_BATCH_UNSUPPORTED = 'session_read_batch_unsupported';
 
 export function isSessionReadBatchUnsupported(error: unknown): boolean {
   if (!error || typeof error !== 'object' || !('details' in error)) return false;
-  const details = OperationUpdateRequiredV1Schema.safeParse(error.details);
+  const details = OperationUpdateRequiredV1AnswerSchema.safeParse(error.details);
   return details.success && details.data.operation === 'session.detail'
     && details.data.component === 'server' && details.data.reason === SESSION_READ_BATCH_UNSUPPORTED;
 }
@@ -1809,7 +1809,7 @@ async function fetchSessionsQueryPagePayload(params: SessionListQueryHttpParams)
   );
   if (isAuthenticationStatus(response.status)) throwAuthenticationStatusError(response.status, response.data);
   if (response.status === 404) {
-    const unavailable = SessionListUnavailableQueryV1Schema.safeParse(response.data);
+    const unavailable = SessionListUnavailableQueryV1AnswerSchema.safeParse(response.data);
     if (unavailable.success) {
       throw new SessionListQueryHttpError(unavailable.data.code, unavailable.data);
     }

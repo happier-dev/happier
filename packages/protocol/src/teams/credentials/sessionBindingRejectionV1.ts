@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../../connect/connectedServiceUxDiagnostics.js';
@@ -33,6 +34,8 @@ export const SessionTeamCredentialBindingMutationRejectionV1Schema = lazyZodSche
   code: z.literal('session_team_credential_binding_rejected'),
   reason: SessionTeamCredentialBindingRejectionV1Schema,
 }));
+export const SessionTeamCredentialBindingMutationRejectionV1AnswerSchema: typeof SessionTeamCredentialBindingMutationRejectionV1Schema =
+  createAnswerReadSchema(SessionTeamCredentialBindingMutationRejectionV1Schema);
 
 export const DIRECT_SHARED_SIGN_IN_WAIT_CODES_V1 = {
   preparing: 'plugin_connected_account_direct_material_preparing',

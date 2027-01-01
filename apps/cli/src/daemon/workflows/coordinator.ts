@@ -1,4 +1,5 @@
 import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { readRunDatabaseStartOutput } from '@/daemon/local/services/launch/runDatabase';
 import { DISCUSSION_READ_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/actionIds';
@@ -4891,7 +4892,7 @@ async function executeCodeBlock(
           });
           throw new WorkflowLeafFailure('failed', prepared.result.errorCode, true);
         }
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(prepared.result.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(prepared.result.result);
         if (approval.success) {
           const localInputId = `workflow:${createHash('sha256').update(admitted.recordId).digest('hex')}:code`;
           admitted = await context.deps.store.commitFact({
@@ -6013,7 +6014,7 @@ async function executeActionBlock(
         ...(!invoked.ok && invoked.failureCause !== undefined ? { failureCause: invoked.failureCause } : {}) });
       throw new WorkflowLeafFailure('interrupted', consent.code);
     }
-    const approval = invoked.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(invoked.result) : null;
+    const approval = invoked.ok ? ActionApprovalRequestCreatedResultAnswerSchema.safeParse(invoked.result) : null;
     if (approval?.success) {
       // The approval owner owns execution. Retain its exact correspondence before
       // observing settlement; reclaim joins the same receipt and never re-invokes.

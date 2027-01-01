@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -87,10 +88,10 @@ export const BillingPlanChangeInputV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type BillingPlanChangeInputV1 = z.infer<typeof BillingPlanChangeInputV1Schema>;
 
-export const BillingPlanChangeResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const BillingPlanChangeResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   status: z.enum(['changed', 'unchanged']),
   vaultChange: z.optional(z.enum(['resumed', 'scheduled'])),
-}));
+})));
 
 export const SupporterGitHubCompletionV1Schema = lazyZodSchema(() => z.object({
   linked: z.enum(['sponsor', 'supporter', 'contributor', 'none']),
@@ -105,9 +106,9 @@ export const BillingPlanCancelInputV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type BillingPlanCancelInputV1 = z.infer<typeof BillingPlanCancelInputV1Schema>;
 
-export const BillingPlanCancelResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const BillingPlanCancelResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   status: z.literal('scheduled'),
-}));
+})));
 
 export const CUSTOMER_REFERRAL_LINK_PATH = '/v1/account/referral-link';
 export const CUSTOMER_REFERRAL_CLAIM_PATH = '/v1/account/referral-code';
@@ -121,12 +122,12 @@ export const NativeReferralOfferInputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ purpose: z.literal('reward'), store: z.literal('app_store') }),
 ]));
 export type NativeReferralOfferInputV1 = z.infer<typeof NativeReferralOfferInputV1Schema>;
-export const NativeReferralOfferV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+export const NativeReferralOfferV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('none') }),
   z.strictObject({ kind: z.literal('web_discount') }),
   z.strictObject({ kind: z.literal('apple_offer_code'), appId: z.string().check(z.regex(/^\d+$/)), code: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('play_offer'), productId: z.string(), basePlanId: z.string(), offerId: z.string() }),
-]));
+])));
 export type NativeReferralOfferV1 = z.infer<typeof NativeReferralOfferV1Schema>;
 
 export const CustomerReferralCodeV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(191)));
@@ -187,14 +188,14 @@ export const BillingRefreshInputV1Schema = lazyZodSchema(() => z.strictObject({
   teamId: z.optional(z.string().check(z.minLength(1))),
 }));
 export type BillingRefreshInputV1 = z.infer<typeof BillingRefreshInputV1Schema>;
-export const BillingRefreshResultV1Schema = lazyZodSchema(() => z.object({
+export const BillingRefreshResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.object({
   ok: z.literal(true),
   checkoutReceipt: z.optional(BillingCheckoutReceiptV1Schema),
   /** Full refund of the named Team checkout. Team subscription status is read separately. */
   checkoutRefunded: z.optional(z.literal(true)),
   /** The subscription purchased by the named paid Backup Vault checkout has ended. */
   backupVaultCheckoutEnded: z.optional(z.literal(true)),
-}));
+})));
 /** What the refresh Action answers: the Home's refresh, with what the app then learned. */
 export const BillingRefreshActionResultV1Schema = lazyZodSchema(() => z.strictObject({
   ...BillingRefreshResultV1Schema.shape,
@@ -626,7 +627,7 @@ export const AccountPlanUnavailableV1Schema = lazyZodSchema(() => z.object({
 }));
 
 /** `GET /v1/account/plan`. Open objects: an old client drops what it does not know. */
-export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
+export const AccountPlanResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.object({
   plan: z.nullable(z.object({
     id: z.string(),
     name: z.string(),
@@ -747,7 +748,7 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     /** Which reference this server can settle. Missing on older servers. */
     billingReference: z.optional(z.enum(['account', 'supporter_code'])),
   })),
-}));
+})));
 export type AccountPlanResponseV1 = z.infer<typeof AccountPlanResponseV1Schema>;
 
 type AccountPlanV1 = NonNullable<AccountPlanResponseV1['plan']>;

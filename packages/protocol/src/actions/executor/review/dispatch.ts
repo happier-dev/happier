@@ -1,4 +1,5 @@
 import { resolveWorkspaceWritesV1 } from '../../../prompts/roles/roleWorkspaceWritesV1.js';
+import { answerReader } from '../../../json/storedReadSchema.js';
 import { isWindowsAbsoluteWorkspacePathV1 } from '../../../workspaces/readWorkspacePathSpellingV1.js';
 import { groupReviewImplementationFindingsV1 } from '../../../workflows/builtins/implementReviewFindings.js';
 import { isActionFamilyId } from '../actionFamilies.js';
@@ -71,7 +72,7 @@ import { continueAfterSocketRpcCallerAbort } from '../../../rpc/errorIdentity.js
 export { reviewScopeForInput } from '../../../reviews/reviewEngines.js';
 
 export async function readOtherPersonReviewRefusal(result: unknown, ctx: ActionExecutorContext, deps: ActionExecutorDeps) {
-  const review = ReviewGetResponseV1Schema.shape.review.safeParse(readRecord(result).review);
+  const review = answerReader(ReviewGetResponseV1Schema.shape.review).safeParse(readRecord(result).review);
   return readOtherPersonRecordRefusal(review.data?.sourceSessionId, ctx, deps);
 }
 

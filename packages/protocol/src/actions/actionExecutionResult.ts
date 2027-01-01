@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { SessionGoalControlFailureV1Schema } from '../sessions/work/state/sessionGoalControlFailureV1.js';
@@ -174,11 +175,11 @@ export const ActionOperationCredentialUseV1Schema = lazyZodSchema(() => z.strict
 export type ActionOperationCredentialUseV1 = z.infer<typeof ActionOperationCredentialUseV1Schema>;
 
 /** Admission acknowledgement; completion stays with the existing operation owner. */
-export const ActionOperationAcceptedResultSchema = lazyZodSchema(() => z.strictObject({
+export const ActionOperationAcceptedResultSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   status: z.literal('accepted'),
   operationId: ActionOperationIdentifierV1Schema,
   machineId: z.string().check(z.trim(), z.minLength(1)),
-}));
+})));
 export type ActionOperationAcceptedResult = z.infer<typeof ActionOperationAcceptedResultSchema>;
 
 /** Content-free diagnosis of a Home mutation whose acknowledgement was lost. */
@@ -231,6 +232,8 @@ export const ActionExecuteFailureSchema = lazyZodSchema(() => z.strictObject({
   goalControlFailure: z.optional(SessionGoalControlFailureV1Schema),
   automationNotices: z.optional(ActionAutomationNoticesV1Schema),
 }));
+export const ActionExecuteFailureAnswerSchema: typeof ActionExecuteFailureSchema =
+  createAnswerReadSchema(ActionExecuteFailureSchema);
 
 export type ActionExecuteFailure = Readonly<Omit<z.infer<typeof ActionExecuteFailureSchema>, 'automationNotices'> & {
   automationNotices?: readonly ActionAutomationNoticeV1[] | undefined;

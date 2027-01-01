@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   PLUGIN_WEBHOOK_ACCOUNT_STATUS_MAX_CANONICAL_JSON_BYTES_V1,
   PLUGIN_WEBHOOK_AUTOMATION_ADMISSION_UNRESOLVED_MAX_CANONICAL_JSON_BYTES_V1,
+  PluginWebhookAccountStatusRequestV1Schema,
   PluginWebhookAccountStatusResultV1Schema,
   PluginWebhookAutomationAdmissionUnresolvedV1Schema,
   PluginWebhookDeliveryReplayInputV1Schema,
@@ -51,7 +52,7 @@ describe('plugin webhook Account status contracts', () => {
     }).success).toBe(true);
   });
 
-  it('keeps status metadata bounded and rejects raw/provider payload fields', () => {
+  it('keeps status metadata bounded and drops raw/provider payload fields', () => {
     const status = {
       endpoints: [], nextEndpointCursor: null,
       deadLetters: [{
@@ -63,9 +64,14 @@ describe('plugin webhook Account status contracts', () => {
       }],
     };
     expect(PluginWebhookAccountStatusResultV1Schema.parse(status)).toEqual(status);
-    expect(PluginWebhookAccountStatusResultV1Schema.safeParse({
+    expect(PluginWebhookAccountStatusResultV1Schema.parse({
       ...status,
       deadLetters: [{ ...status.deadLetters[0], rawBodyBase64: 'secret' }],
+    })).toEqual(status);
+    expect(PluginWebhookAccountStatusRequestV1Schema.safeParse({ rawBodyBase64: 'secret' }).success).toBe(false);
+    expect(PluginWebhookAccountStatusResultV1Schema.safeParse({
+      ...status,
+      deadLetters: [{ ...status.deadLetters[0], attemptCount: -1 }],
     }).success).toBe(false);
   });
 
@@ -205,9 +211,14 @@ describe('plugin webhook Account status contracts', () => {
       deadLetters: [],
     };
     expect(PluginWebhookAccountStatusResultV1Schema.parse(status)).toEqual(status);
-    expect(PluginWebhookAccountStatusResultV1Schema.safeParse({
+    expect(PluginWebhookAccountStatusResultV1Schema.parse({
       ...status,
       endpoints: [{ ...status.endpoints[0], pendingTargetTransfer: { ...status.endpoints[0].pendingTargetTransfer, cursor: 'secret' } }],
+    })).toEqual(status);
+    expect(PluginWebhookAccountStatusRequestV1Schema.safeParse({ cursor: 'secret' }).success).toBe(false);
+    expect(PluginWebhookAccountStatusResultV1Schema.safeParse({
+      ...status,
+      endpoints: [{ ...status.endpoints[0], pendingTargetTransfer: { eligibleDeliveryCount: -1 } }],
     }).success).toBe(false);
   });
 });

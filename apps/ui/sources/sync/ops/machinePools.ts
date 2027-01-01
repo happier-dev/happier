@@ -1,4 +1,4 @@
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { MachinePoolErrorV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import type {
     MachinePoolActionIdV1,
@@ -141,7 +141,7 @@ async function executeMachinePoolAction<TActionId extends MachinePoolActionIdV1,
             }
             throw new MachinePoolActionRefusedError(String(outcome.errorCode ?? 'unsupported_action'));
         }
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(outcome.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(outcome.result);
         if (approval.success) throw new MachinePoolActionApprovalPendingError(approval.data.artifactId);
         const result = outcome.result as MachinePoolActionOutputV1<TActionId>;
         account.assertCurrent();

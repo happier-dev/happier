@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -30,10 +31,10 @@ export const AutonomousExchangeControlRequestV1Schema = lazyZodSchema(() => z.st
   observedRevision: AutonomousExchangeObservedRevisionV1Schema,
 }));
 export type AutonomousExchangeControlRequestV1 = Readonly<z.infer<typeof AutonomousExchangeControlRequestV1Schema>>;
-export const AutonomousExchangeStatusV1Schema = lazyZodSchema(() => z.strictObject({
-  state: AutonomousExchangeStateV1Schema,
+export const AutonomousExchangeStatusV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
+  state: exactAnswerPart(AutonomousExchangeStateV1Schema),
   observedRevision: AutonomousExchangeObservedRevisionV1Schema,
-}));
+})));
 
 /** The Account preference's default, and the check-in of an exchange whose receiver's choice can't be read. */
 export const DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS = 5;

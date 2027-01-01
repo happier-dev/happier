@@ -8,7 +8,7 @@ import { NonBlankOpaqueIdentifierSchema } from '../strings/opaqueIdentifier.js';
 import { ProviderConnectionIdSchema, ProviderContributionKeySchema } from '../providers/ids.js';
 import { UsageModelPriceCatalogSchema } from './usageModelPriceSchemas.js';
 import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema } from '../json/storedReadSchema.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
 import { UsageAgentCalendarSchema } from './usageAgentCalendarSchema.js';
@@ -763,6 +763,8 @@ export const UsageAnalyticsQueryResponseSchema = lazyZodSchema(() => z.strictObj
   summary: z.optional(UsageAnalyticsSummarySchema),
   tokenCategories: z.optional(UsageTokenCategoriesSchema),
 }));
+export const UsageAnalyticsQueryResponseAnswerSchema: typeof UsageAnalyticsQueryResponseSchema =
+  createAnswerReadSchema(UsageAnalyticsQueryResponseSchema);
 export type UsageAnalyticsQueryResponse = z.infer<typeof UsageAnalyticsQueryResponseSchema>;
 
 /** One accounting acquisition for a page's distinct slices. Raw rows are opt-in. */

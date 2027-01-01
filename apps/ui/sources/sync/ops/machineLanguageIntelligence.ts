@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { classifyWorkspaceFileRpcUnavailable, queryCodeIntelligenceFallback, type CodeIntelligenceFallbackInput, type CodeIntelligenceFallbackResult } from '@happier-dev/protocol/machines/codeIntelligenceFallback';
 import { machineWorkspaceFileSearch } from './machineWorkspaceFileSearch';
 import {
@@ -22,7 +23,7 @@ import { settleUiLanguageIntelligenceApplyResult } from './actions/workspaceFile
 import { randomUUID } from '@/platform/randomUUID';
 import { isActionAccountScopeChangedError } from '@/sync/domains/scope/actionAccountScopeError';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { FilesystemEffectFailureDetailsV1Schema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 
 export type MachineLanguageIntelligenceOptions = Readonly<{ serverId?: string | null; accountId?: string | null; signal?: AbortSignal;
@@ -91,7 +92,7 @@ export async function machineLanguageIntelligenceApplyAction(machineId: string, 
                 ...context, expectedAccountId: options?.accountId ?? account.accountId, actionRequestId: requestId,
             });
             if (!execution.ok) return execution;
-            const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+            const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(execution.result);
             if (approval.success) {
                 if (!options?.onApprovalPending) return { ok: false, errorCode: 'approval_required', error: 'approval_required', details: approval.data };
                 return await withActionAccountRequestSignal({ accountLifetime: account.accountOnlyLifetime }, options.continuationSignal, async signal => {

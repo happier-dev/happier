@@ -1,12 +1,13 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { OpenProjectResultV1Schema, projectOpenProjectRefusalV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
-import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionApprovalRequestCreatedResult, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 
 /** Wait for the committed Workspace's row before UI Open hands it to Focus. */
 export async function completeUiProjectOpenResult(account: LazyActionAccountContext | undefined, response: unknown,
     options: Readonly<{ signal?: AbortSignal; requestId?: string }>): Promise<OpenProjectResultV1 | ActionApprovalRequestCreatedResult | ActionExecuteFailure> {
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(response);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(response);
     if (approval.success && approval.data.actionId === 'projects.open') return approval.data;
     const result = OpenProjectResultV1Schema.parse(response);
     if (account && result.kind === 'opened') {

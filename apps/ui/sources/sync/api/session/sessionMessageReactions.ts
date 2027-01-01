@@ -1,7 +1,8 @@
+import { ActionFailureCauseV1AnswerSchema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import * as React from 'react';
-import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     buildSessionMessageReactionsPathV1,
     MessageReactionMutationResponseV1Schema,
@@ -380,7 +381,7 @@ export async function mutateSessionMessageReaction(input: Readonly<{
             const admission = SessionInputAdmissionRejectionCodeV1Schema.safeParse(
                 'admissionRejectionCode' in failure ? failure.admissionRejectionCode : undefined,
             );
-            const cause = ActionFailureCauseV1Schema.safeParse('failureCause' in failure ? failure.failureCause : undefined);
+            const cause = ActionFailureCauseV1AnswerSchema.safeParse('failureCause' in failure ? failure.failureCause : undefined);
             const errorCode = admission.success
                 ? admission.data
                 : 'error' in failure && typeof failure.error === 'string' ? failure.error : 'outcome_unknown';

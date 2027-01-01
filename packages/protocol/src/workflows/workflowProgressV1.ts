@@ -1,4 +1,5 @@
 import { isVersionedArtifact, WorkerDeliverablesV1Schema } from '../sessions/relations/workerUpdateV1.js';
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { WorkStartPreferencesV1Schema } from '../sessions/workStartPreferencesV1.js';
 import { AutomaticCheckStartRefusalV1Schema } from '../actions/actionFailurePresentation.js';
 import { AccountNoticeListItemsV1Schema } from '../activity/usageNoticeArtifactV1.js';
@@ -1511,8 +1512,8 @@ export const SESSION_TRIGGER_PROJECT_MISMATCH = 'session_trigger_project_mismatc
 
 export const WORKFLOW_RESULT_RECIPIENT_ENCRYPTION_REQUIRED_V1 = 'recipient_session_not_encrypted' as const;
 
-export const WorkflowResultRecipientEncryptionRequiredDetailsV1Schema = lazyZodSchema(() =>
-  z.strictObject({ reason: z.literal(WORKFLOW_RESULT_RECIPIENT_ENCRYPTION_REQUIRED_V1) }));
+export const WorkflowResultRecipientEncryptionRequiredDetailsV1Schema = createAnswerReadSchema(lazyZodSchema(() =>
+  z.strictObject({ reason: z.literal(WORKFLOW_RESULT_RECIPIENT_ENCRYPTION_REQUIRED_V1) })));
 
 const workflowProblemCopy = {
   installationKeyRefused: { key: 'deploymentRecovery.remedy.installation_key_unbound', text: installationKeyRefusedMessage('that computer') },

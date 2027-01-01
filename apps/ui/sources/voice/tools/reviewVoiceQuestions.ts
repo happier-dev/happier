@@ -1,5 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ActionApprovalRequestCreatedResultSchema, parseActionExecuteFailure, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { VoiceQuestionReviewInputSchema, type VoiceQuestionReviewInput } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 
@@ -223,7 +224,7 @@ export async function reviewVoiceQuestions({
                     surface: 'voice', serverId: question.member.address.serverId, expectedAccountId: question.scope.accountId,
                     defaultSessionId: question.member.address.sessionId, actionRequestId, signal: context.signal,
                 }, context.turnOrigin, undefined, { ledger, personTurnSeq: turn });
-            if (!result.ok || ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return result;
+            if (!result.ok || ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) return result;
             (readRetainedSessionAnswer(result.result) ? waiting : sent).add(question.key);
         } finally {
             review.settling = undefined;

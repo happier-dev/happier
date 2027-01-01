@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { checkWorkSpendingLimitV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { todoWorkSpendingNoticeV1 } from '@happier-dev/protocol/todos/todoWorkSpendingV1';
@@ -9181,7 +9182,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
       : null;
   const reportPendingApproval = (account: LazyActionAccountContext, result: ActionExecuteResult): ActionExecuteResult => {
     if (opts?.onPendingApproval && result.ok) {
-      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+      const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
       if (approval.success) opts.onPendingApproval({ artifactId: approval.data.artifactId, scope: account.accountLifetime.scope });
     }
     return result;

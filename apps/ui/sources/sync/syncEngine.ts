@@ -445,7 +445,7 @@ import {
     readInitialTranscriptSourceWindow,
 } from '@happier-dev/agents';
 import { readBuiltInExternalSessionTranscriptInitialDirection } from '@happier-dev/protocol/sessions/external/sourceCatalog';
-import { SessionViewerProjectionV1Schema } from '@happier-dev/protocol/sessions/personal/viewer';
+import { SessionViewerProjectionV1AnswerSchema } from '@happier-dev/protocol/sessions/personal/viewer';
 import { isSessionPersonallyTrackedForViewer } from './domains/session/readState/sessionViewer';
 import type { UiDirectTeamModelCommit } from '@/sync/api/externalActionAccountTransport';
 import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
@@ -7399,7 +7399,7 @@ class Sync {
                 const current = this.readSessionAtAddress(address);
                 if (!current || (!startTracking && !hasReadPosition(current))) return false;
                 acknowledged = result.result === 'success';
-                const viewer = SessionViewerProjectionV1Schema.safeParse(result.viewer);
+                const viewer = SessionViewerProjectionV1AnswerSchema.safeParse(result.viewer);
                 if (viewer.success) {
                     this.retireSessionListSnapshot(serverId);
                     const next = {

@@ -11,7 +11,7 @@ import {
   ManagedPluginWebhookOriginV1Schema,
   ManagedPluginWebhookRequestV1Schema,
 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
-import { ActionExecuteFailureSchema, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureAnswerSchema, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { TargetedActionRpcRequestV1Schema, listActionSpecRpcRegistrations } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { WORKSPACE_SYNC_RELATIONSHIP_WRITE_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -1257,7 +1257,7 @@ export async function readMachineRpcAdmissionCurrentOrThrow(
         }
       }
       if (response.status === 409 && onFailure) {
-        const actionFailure = ActionExecuteFailureSchema.safeParse(response.data);
+        const actionFailure = ActionExecuteFailureAnswerSchema.safeParse(response.data);
         if (actionFailure.success && actionFailure.data.errorCode === 'requester_account_material_unavailable'
           && actionFailure.data.effectAttempted === false) {
           onFailure({ stage, status: response.status, actionFailure: actionFailure.data });

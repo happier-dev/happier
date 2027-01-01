@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
-import { createStoredReadSchema } from '../../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema } from '../../../json/storedReadSchema.js';
 import {
   addRegisteredSessionSystemRecordKindIssue,
   addSessionSystemRecordPlainContentPayloadIssue,
@@ -107,7 +107,7 @@ export const SessionSystemRecordStoredBatchUpsertRequestSchema = lazyZodSchema((
   })) });
 });
 export type SessionSystemRecordStoredBatchUpsertRequest = z.infer<typeof SessionSystemRecordStoredBatchUpsertRequestSchema>;
-export const SessionSystemRecordStoredBatchUpsertResponseSchema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true) }));
+export const SessionSystemRecordStoredBatchUpsertResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ ok: z.literal(true) })));
 export const SessionSystemRecordStoredUpsertResponseSchema = lazyZodSchema(() => z.strictObject({ record: SessionSystemRecordStoredSchema }));
 export type SessionSystemRecordStoredUpsertResponse = z.infer<typeof SessionSystemRecordStoredUpsertResponseSchema>;
 export const SessionSystemRecordStoredReadResponseSchema = lazyZodSchema(() => z.strictObject({ record: z.nullable(SessionSystemRecordStoredSchema) }));

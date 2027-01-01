@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -411,10 +412,10 @@ export type DaemonBrowserContextDispatchRequestV1 = z.infer<
   typeof DaemonBrowserContextDispatchRequestV1Schema
 >;
 
-export const DaemonBrowserContextDispatchResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DaemonBrowserContextDispatchResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     protocolVersion: z.literal(1),
     result: BrowserContextRouteResultV1Schema,
-  }));
+  })));
 export type DaemonBrowserContextDispatchResponseV1 = z.infer<
   typeof DaemonBrowserContextDispatchResponseV1Schema
 >;

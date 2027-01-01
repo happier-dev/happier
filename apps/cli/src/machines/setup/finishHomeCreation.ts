@@ -1,10 +1,11 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 
 import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { bindManagedRunStartV1, projectManagedAgentStartActionInputV1, readManagedAcquireRunStartV1, readManagedAcquireSessionStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { MANAGED_HOME_CREATION_PATH_V1, ManagedHomeCreationOutputV1Schema } from '@happier-dev/protocol/machines/managed/homeCreationV1';
@@ -71,7 +72,7 @@ export async function finishHomeCreation(input: HomeCreationHost & Readonly<{
       target: { kind: 'machine', machineId, project }, credentials, serverHttpBaseUrl, serverIdentityId: homeId,
       authority: 'account_automation', isCurrent, signal });
     // An approval the person's settings ask for is not a Run yet; the App they pressed in can still start it itself.
-    failure = !started.ok ? started : ActionApprovalRequestCreatedResultSchema.safeParse(started.result).success
+    failure = !started.ok ? started : ActionApprovalRequestCreatedResultAnswerSchema.safeParse(started.result).success
       ? { ok: false, errorCode: 'approval_required', error: 'approval_required' } : null;
   }
   const sessionStart = readManagedAcquireSessionStartV1(agentStart);

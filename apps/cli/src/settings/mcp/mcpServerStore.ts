@@ -1,3 +1,4 @@
+import { McpServerCatalogRowMutationResponseV1AnswerSchema } from '@happier-dev/protocol/mcp/servers/catalogSchemasV1';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import axios from '@/api/client/credentialAxios';
 import { randomUUID } from 'node:crypto';
@@ -13,7 +14,7 @@ import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/sa
 import { readPluginMcpServerMetadata } from '@/mcp/runtime/pluginMcpServerItems';
 import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema,
-  McpServerCatalogRowMutationV1Schema, McpServerCatalogRowMutationResponseV1Schema, sealMcpServerCatalogContentV1,
+  McpServerCatalogRowMutationV1Schema, sealMcpServerCatalogContentV1,
   listMcpServerCatalogSavedSecretRefsV1, remapMcpServerCatalogSavedSecretReferencesV1, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { adoptParsedNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
@@ -239,7 +240,7 @@ function createCapturedStore(input: Readonly<{
     const mutation = adoptParsedNativeJsonValueForTransport(McpServerCatalogRowMutationV1Schema.parse({ expectedRevision: value.expectedRevision,
       content: sealMcpServerCatalogContentV1({ ...context, writePolicy: context.admittedWritePolicy, catalog }), sourceSettingsVersion: value.sourceSettingsVersion,
       referencedSavedSecretIds: [...referencedSavedSecretIds, ...carried], savedSecretRevisions }));
-    const result = McpServerCatalogRowMutationResponseV1Schema.safeParse(await request(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, mutation));
+    const result = McpServerCatalogRowMutationResponseV1AnswerSchema.safeParse(await request(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, mutation));
     if (!result.success) throw Object.assign(new Error('MCP mutation outcome is unknown'), { code: 'outcome_unknown' });
     return { result: result.data, catalog };
   };

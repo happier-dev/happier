@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '../crypto/accountScopedCipherEnvelope.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PrincipalRefV1Schema } from '../teams/principal.js';
@@ -34,4 +35,4 @@ export const MachineOwnerShareChangeRequestV1Schema = lazyZodSchema(() => z.stri
   role: z.optional(MachineAccessRoleV1Schema),
 }));
 
-export const MachineOwnerShareChangeResultV1Schema = lazyZodSchema(() => z.strictObject({ status: z.string() }));
+export const MachineOwnerShareChangeResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ status: z.string() })));

@@ -1,6 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { ExpoPushNotificationChannelV1Schema, WebhookNotificationChannelV1Schema, NotificationChannelTopicsStrictV1Schema } from './notificationChannels.js';
 import { parseSavedSecretRefV1 } from './savedSecretReferenceV1.js';
 import { AccountSettingsStoredContentEnvelopeWriteSchema } from './accountSettingsStoredContentEnvelope.js';
@@ -87,12 +87,12 @@ export const NotificationChannelCatalogMutationV1Schema = lazyZodSchema(() => z.
 
 export type NotificationChannelCatalogMutationV1 = z.infer<typeof NotificationChannelCatalogMutationV1Schema>;
 
-export const NotificationChannelCatalogMutationResponseV1Schema = lazyZodSchema(() => z.union([
+export const NotificationChannelCatalogMutationResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('updated'), revision, cursor: revision, settingsVersion: z.optional(revision) }),
   z.strictObject({ status: z.literal('conflict'), revision: z.number().check(z.int(), z.minimum(-1)) }),
   z.strictObject({ status: z.literal('settings-conflict'), revision }),
   z.strictObject({ status: z.literal('references-conflict') }), NotificationChannelCatalogFailureV1Schema,
-]));
+])));
 
 export const AccountEncryptionMigrateNotificationChannelsDirectiveV1Schema = lazyZodSchema(() => z.strictObject({
   expectedRevision: revision, content: z.nullable(NotificationChannelCatalogContentV1Schema),

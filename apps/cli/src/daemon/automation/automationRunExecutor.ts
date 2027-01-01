@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { readWorkflowOperationProblemCopyV1, readWorkflowProjectFilesCopyProblemCopyV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_START_FILTERED_V1, WorkflowStartRefusalCodeV1Schema, WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
@@ -5,7 +6,7 @@ import { PROFILE_UPGRADE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/wor
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId, AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { materializeAutomationRunExecutionRecipeV1, parseAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import {
   isAvailableE2eeAutomationAccountEncryptionV1,
@@ -506,7 +507,7 @@ export async function executeClaimedRun(params: {
           actionCaller: { kind: 'automationRun', runId: claimed.run.id,
             automationId: claimed.run.automationId, cause: claimed.run.cause } });
         if (!isCurrent()) return { custodySettled: false };
-        if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
+        if (result.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) {
           await fail('approval_required', 'Automation Action requires present-user approval');
         } else if (result.ok) {
           await claimClient.succeedRun({ protocol: 'v3', runId: claimed.run.id,

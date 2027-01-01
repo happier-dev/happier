@@ -12,7 +12,7 @@ import { resolveLocalSessionRpcRoute, type LocalSessionRpcActionContext } from '
 import { EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, isKeptRunContinuationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
-import { withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, ExecutionRunGetRequestSchema, ExecutionRunWaitResultSchema, type ExecutionRunStartTargetUnavailableReason } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, ExecutionRunGetRequestSchema, ExecutionRunWaitResultSchema, type ExecutionRunStartTargetUnavailableReason } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { deriveScopedWorkProofKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { loadInstallationRecipientV1, verifyFullGuestSessionMachineRowRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { sealSessionRunStartWorkKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -994,7 +994,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       opts?.signal?.throwIfAborted();
       return offline ? { ...read, errorCode: 'machine_offline', error: formatOfflineSessionResumeMessage(offline) } : read;
     }
-    const kept = ExecutionRunGetResponseSchema.safeParse(read.result);
+    const kept = ExecutionRunGetResponseAnswerSchema.safeParse(read.result);
     if (!kept.success) return executionRunActionFailure('execution_run_not_found', 'Run not found.');
     if (operation === 'input') {
       const refusal = readExecutionRunInputRefusal(kept.data.run);

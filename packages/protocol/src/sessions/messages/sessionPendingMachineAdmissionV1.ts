@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { exactAnswerPart } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { UsageWriteTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
 
 import { SessionIdSchema } from '../idsV1.js';
@@ -182,19 +182,19 @@ export const SessionPendingTemplateOnboardingRequestV1Schema = lazyZodSchema(() 
   request: SessionPendingTemplateOnboardingInputV1Schema,
 }));
 
-export const SessionPendingEnqueueByMachineResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionPendingEnqueueByMachineResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   result: SessionInputEnqueueResultV1Schema,
-}));
+})));
 export type SessionPendingEnqueueByMachineResponseV1 = z.infer<
   typeof SessionPendingEnqueueByMachineResponseV1Schema
 >;
 
-export const SessionPendingTemplateOnboardingResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionPendingTemplateOnboardingResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   result: SessionInputEnqueueResultV1Schema,
   waiting: z.optional(SessionPendingPreparedFirstWaitingV1Schema),
-}));
+})));
 export type SessionPendingTemplateOnboardingResponseV1 = z.infer<
   typeof SessionPendingTemplateOnboardingResponseV1Schema
 >;

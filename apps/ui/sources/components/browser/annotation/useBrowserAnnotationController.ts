@@ -1,9 +1,10 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { BrowserContextCapabilities} from '@happier-dev/protocol/features/payload/capabilities/browserCapabilities';
 import type { BrowserEventV1} from '@happier-dev/protocol/browser/events/v1';
 import type { RuntimeActionExecute } from '@happier-dev/protocol/actions/executor/types';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { BrowserDaemonControlCommandSender } from '@/sync/domains/browser/control/machineRpc';
 
 import type { BrowserControlViewState } from '@/sync/domains/browser/control';
@@ -251,7 +252,7 @@ export function useBrowserAnnotationController(input: Readonly<{
             if (isRuntimeActionFailureResult(result)) {
                 context.onAttachUnavailable?.(result);
             }
-            const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result).success;
+            const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result).success;
             const committed = request.kind !== 'attachDraft'
                 || (typeof result === 'object' && result !== null && 'status' in result && result.status === 'committed');
             return { ok: !isRuntimeActionFailureResult(result) && !pending && committed };

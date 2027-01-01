@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -106,11 +107,11 @@ export const SessionManagerEligibilityV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ sessionId: SessionIdV1Schema, allowed: z.literal(true) }),
   z.strictObject({ sessionId: SessionIdV1Schema, allowed: z.literal(false), reason: z.enum(['read', 'input', 'pairwise', 'cycle']) }),
 ]));
-export const SessionManagerOptionsV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionManagerOptionsV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   sessionId: SessionIdV1Schema,
   currentManagerSessionId: zMini.nullable(SessionIdV1Schema),
   candidates: z.array(SessionManagerEligibilityV1Schema),
-}));
+})));
 export type SessionManagerOptionsV1 = z.infer<typeof SessionManagerOptionsV1Schema>;
 
 /** Read identity from the admitted Session projection; membership grants no authority. */

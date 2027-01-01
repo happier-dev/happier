@@ -1,5 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
-import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { DeploymentVersionEffectResult, DeploymentVersionRefusal } from './deploymentVersionViews';
 
@@ -22,7 +23,7 @@ export function readDeploymentVersionRefusal(code: string | undefined): Deployme
 export async function settleDeploymentVersionActionResult(result: ActionExecuteResult,
     refresh: () => Promise<void>, validateOutput?: (output: unknown) => boolean): Promise<DeploymentVersionEffectResult> {
     if (result.ok) {
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
         if (approval.success) return { status: 'approval', approvalId: approval.data.artifactId, approval: approval.data };
         if (validateOutput && !validateOutput(result.result)) {
             const code = 'invalid_action_output';

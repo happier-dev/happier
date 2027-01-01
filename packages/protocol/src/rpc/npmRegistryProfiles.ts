@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -133,20 +134,20 @@ const NpmRegistryProfileRpcErrorV1Schema = lazyZodSchema(() => z.strictObject({
   currentRevision: z.optional(NpmRegistryProfileRevisionV1Schema),
 }));
 
-export const DaemonNpmRegistryProfileMutationResponseV1Schema = lazyZodSchema(() => z.union([
+export const DaemonNpmRegistryProfileMutationResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('success'), snapshot: DaemonNpmRegistryProfileSnapshotV1Schema }),
   z.strictObject({ status: z.literal('browser_login_required'), loginId: z.string().check(z.minLength(1)), loginUrl: z.string().check(z.url()) }),
   z.strictObject({ status: z.literal('cancelled') }),
   NpmRegistryProfileRpcErrorV1Schema,
-]));
+])));
 export type DaemonNpmRegistryProfileMutationResponseV1 = z.infer<typeof DaemonNpmRegistryProfileMutationResponseV1Schema>;
 
 export const DaemonNpmRegistryProfilesGetRequestV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.trim(), z.minLength(1)),
 }));
 
-export const DaemonNpmRegistryProfilesGetResponseV1Schema = lazyZodSchema(() => z.union([
+export const DaemonNpmRegistryProfilesGetResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('success'), snapshot: DaemonNpmRegistryProfileSnapshotV1Schema }),
   NpmRegistryProfileRpcErrorV1Schema,
-]));
+])));
 export type DaemonNpmRegistryProfilesGetResponseV1 = z.infer<typeof DaemonNpmRegistryProfilesGetResponseV1Schema>;

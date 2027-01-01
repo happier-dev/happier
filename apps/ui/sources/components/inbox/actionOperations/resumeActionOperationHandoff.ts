@@ -1,9 +1,8 @@
 import {
-    SessionHandoffStatusSchema,
     type SessionHandoffPrepareTargetResumeResponse,
 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 
-import { SESSION_HANDOFF_TRANSFER_STARTED_BEFORE_UPDATE_CODE } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
+import { SessionHandoffStatusAnswerSchema, SESSION_HANDOFF_TRANSFER_STARTED_BEFORE_UPDATE_CODE } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 
 import { randomUUID } from '@/platform/randomUUID';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -49,7 +48,7 @@ export async function resumeActionOperationHandoff(params: Readonly<{
     } catch (error) {
         return { kind: 'failed', message: failureMessage(error instanceof Error ? error.message : error) };
     }
-    const status = SessionHandoffStatusSchema.safeParse(statusEnvelope?.status);
+    const status = SessionHandoffStatusAnswerSchema.safeParse(statusEnvelope?.status);
     if (!status.success || status.data.handoffId !== params.handoffId) return { kind: 'not_available' };
     if (status.data.status === 'failed' && status.data.failure?.code === SESSION_HANDOFF_TRANSFER_STARTED_BEFORE_UPDATE_CODE) {
         return { kind: 'failed', message: t('sessionHandoff.failure.transferStartedBeforeUpdate') };

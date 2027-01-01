@@ -1,5 +1,5 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useShallow } from 'zustand/react/shallow';
 import { compileWidgetAreaPublicProfileLayoutV1, flattenWidgetLayoutWidgetsV1,
   WidgetDefinitionActionOutputSchemasV1, type BuiltinUsagePublicPresentationV1, type PublicProfileLayoutV1,
@@ -112,7 +112,7 @@ export function usePublicProfileWidgetArea(serverId: string,
       try {
         for (const result of await pending) {
           if (!result.ok) return { notice: resolveActionExecutionErrorMessage(result, t('widgetAdd.areaWriteFailed')) };
-          if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return { notice: t('widgetAdd.areaApprovalPending') };
+          if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) return { notice: t('widgetAdd.areaApprovalPending') };
         }
       } catch (error) {
         return { notice: resolveActionExecutionErrorMessage(error, t('widgetAdd.areaWriteFailed')) };

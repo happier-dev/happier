@@ -1,5 +1,5 @@
 import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ExecutionRunGetResponseSchema, ExecutionRunStopResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunGetResponseSchema, ExecutionRunStopResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { isExecutionRunRecordAbsent, readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
@@ -109,7 +109,7 @@ export async function observeWorkflowDetachedRunRecovery(params: Readonly<{
           actionFailure = result.errorCode;
           return null;
         }
-        const parsed = ExecutionRunGetResponseSchema.safeParse(result.result);
+        const parsed = ExecutionRunGetResponseAnswerSchema.safeParse(result.result);
         retainedRun = parsed.success && parsed.data.run.runId === execution.runId ? parsed.data.run : undefined;
         return result.result;
       },
@@ -143,7 +143,7 @@ export async function observeWorkflowDetachedRunRecovery(params: Readonly<{
       retainedRun = undefined;
       const result = await execute('execution.run.get', { sessionId: null, ...request }, stopContext);
       if (result.ok) {
-        const parsed = ExecutionRunGetResponseSchema.safeParse(result.result);
+        const parsed = ExecutionRunGetResponseAnswerSchema.safeParse(result.result);
         retainedRun = parsed.success && parsed.data.run.runId === execution.runId ? parsed.data.run : undefined;
       }
       return result;

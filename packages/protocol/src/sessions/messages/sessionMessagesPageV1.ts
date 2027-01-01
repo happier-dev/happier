@@ -76,8 +76,8 @@ export type SessionMessagePageActivityV1 = z.infer<typeof SessionMessagePageActi
 export const SessionMessageSelectionSeqV1Schema = lazyZodSchema(() =>
   z.number().check(z.int(), z.minimum(0), z.maximum(2_147_483_647)));
 export const SESSION_MESSAGE_NOT_FOUND_ERROR = 'session_message_not_found';
-export const SessionMessageSelectionAbsentV1Schema = lazyZodSchema(() =>
-  z.strictObject({ error: z.literal(SESSION_MESSAGE_NOT_FOUND_ERROR) }));
+export const SessionMessageSelectionAbsentV1Schema = createAnswerReadSchema(lazyZodSchema(() =>
+  z.strictObject({ error: z.literal(SESSION_MESSAGE_NOT_FOUND_ERROR) })));
 
 export const SessionMessagesPageV1Schema = lazyZodSchema(() => z.object({
   activity: z.optional(SessionMessagePageActivityV1Schema),
@@ -90,7 +90,7 @@ export type SessionMessagesPageV1 = z.infer<typeof SessionMessagesPageV1Schema>;
 export { SESSION_MESSAGES_PAGE_SIZE } from './sessionStoredMessageContent.js';
 // An external publication row may be an opaque cursor witness. Invalid content
 // and coarse actors are omitted; Account identity never crosses this projection.
-export const SessionExternalShareableMessagesPageV1Schema = lazyZodSchema(() => z.extend(z.omit(SessionMessagesPageV1Schema, { activity: true, selectedMessageSeq: true }), {
+export const SessionExternalShareableMessagesPageV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.extend(z.omit(SessionMessagesPageV1Schema, { activity: true, selectedMessageSeq: true }), {
   messages: z.array(z.extend(z.omit(SessionMessageV1Schema, { content: true, reactions: true, reactionWithdrawn: true, notDelivered: true, accountActor: true, inputAdmissionReceipt: true, followDeliveryProjection: true, pendingOwnsTranscript: true, toolOutputAvailability: true, toolOutputPart: true }), {
     content: z.pipe(z.optional(z.unknown()), z.transform((input) => {
       const parsed = SessionStoredMessageContentSchema.safeParse(input);
@@ -103,7 +103,7 @@ export const SessionExternalShareableMessagesPageV1Schema = lazyZodSchema(() => 
   })),
   publicationBlocked: z.optional(z.boolean()),
   externalShareableSnapshot: z.optional(ExternalShareableTranscriptSnapshotV1Schema),
-}));
+})));
 export type SessionMessagesPageScope = 'main' | 'sidechain' | 'all';
 export type BuildSessionMessagesPathParams = Readonly<{
   sessionId: string; scope: SessionMessagesPageScope; sidechainId?: string | null;

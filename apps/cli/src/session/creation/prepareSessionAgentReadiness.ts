@@ -1,5 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { ActionExecutorDeps, SessionSpawnNewResultV1 } from '@happier-dev/protocol';
-import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult, type ActionExecuteFailure, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionApprovalRequestCreatedResult, type ActionExecuteFailure, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MachinesAgentsListOutputSchema, buildMachineAgentInventoryKey, resolveMachineAgentAcquireIntentV1, resolveMachineAgentExecutionStateV1, type AgentCloudSupportV1, type MachinesAgentsListOutput } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import type { SessionAgentUpdateNoticeV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { DaemonAgentInstallStartResponseSchema, DaemonAgentInstallReadResponseSchema, type AgentInstallJobConsent } from '@happier-dev/protocol/daemon/agent-install-jobs';
@@ -82,7 +83,7 @@ export async function prepareSessionAgentReadiness(input: Readonly<{
     ...(input.consent === undefined ? {} : { consent: input.consent }) });
   if (input.signal?.aborted) return cancelled();
   if (!acquired.ok) return { result: acquired };
-  const deferred = ActionApprovalRequestCreatedResultSchema.safeParse(acquired.result);
+  const deferred = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(acquired.result);
   if (deferred.success) return { result: deferred.data };
   const started = DaemonAgentInstallStartResponseSchema.safeParse(acquired.result);
   if (!started.success) return refusal();

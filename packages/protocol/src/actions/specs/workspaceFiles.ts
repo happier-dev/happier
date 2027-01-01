@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -21,10 +22,10 @@ export const WorkspaceFilesReplaceActionInputSchema = lazyZodSchema(() => z.stri
 }));
 export type WorkspaceFilesReplacePreviewActionInput = z.infer<typeof WorkspaceFilesReplacePreviewActionInputSchema>;
 export type WorkspaceFilesReplaceActionInput = z.infer<typeof WorkspaceFilesReplaceActionInputSchema>;
-export const WorkspaceFilesReplaceActionOutputSchema = lazyZodSchema(() => z.union([
+export const WorkspaceFilesReplaceActionOutputSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   DaemonWorkspaceFileReplaceApplyResponseSchema,
   z.strictObject({ operation: ActionOperationGetV1RequestSchema }),
-]));
+])));
 
 export const WorkspaceFilesSearchActionInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(DaemonWorkspaceFileSearchRequestSchema, {
   machineId: z.string().check(z.trim(), z.minLength(1)),

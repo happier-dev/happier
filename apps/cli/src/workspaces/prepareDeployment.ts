@@ -1,6 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionSendMessageInputSchema } from '@happier-dev/protocol/actions/specs/session/messages';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { DeploymentPrepareResultV1Schema, type DeploymentPrepareInputV1 } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
@@ -76,7 +76,7 @@ export function createPrepareDeployment(host: PrepareHost): NonNullable<ActionEx
           credentials, serverHttpBaseUrl: host.serverHttpBaseUrl, serverIdentityId: host.serverIdentityId,
           authority: invocation.authority, invocation, isCurrent: current, signal: context.signal });
         if (!routed.ok) return routed;
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(routed.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(routed.result);
         if (approval.success) return approval.data;
         const result = DeploymentPrepareResultV1Schema.safeParse(routed.result);
         return result.success ? result.data : fail('invalid_action_output');
@@ -92,7 +92,7 @@ export function createPrepareDeployment(host: PrepareHost): NonNullable<ActionEx
           message: buildDeploymentPreparationBriefV1(input), reply: 'none' });
         const child = await executeCanonicalAction('session.message.send', message);
         if (!child.ok) return child;
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(child.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(child.result);
         if (approval.success) return approval.data;
         const settled = SessionMessageSendResultV1Schema.safeParse(child.result);
         if (!settled.success) return fail('invalid_action_output');
@@ -114,7 +114,7 @@ export function createPrepareDeployment(host: PrepareHost): NonNullable<ActionEx
       if (!spawn) return fail('invalid_parameters');
       const child = await executeCanonicalAction('session.spawn_new', spawn);
       if (!child.ok) return child;
-      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(child.result);
+      const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(child.result);
       if (approval.success) return approval.data;
       const settled = SessionSpawnNewActionResultV1Schema.safeParse(child.result);
       if (!settled.success) return fail('invalid_action_output');

@@ -7,7 +7,8 @@ import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_PASSWORD_REQUEST_ACTION_
 import { ActionSurfaceSchema, ActionRequiredAuthoritySchema, getActionSpec, requiresRequesterAppReview, resolveActionExecutionPlacementForInput } from './actionSpecs.js';
 import { isFileEditorMutationActionId } from './scopeActionIdsV1.js';
 import type { ActionExecuteResult, ActionExecutorContext } from './executor/types.js';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema, type ActionExecuteFailure } from './actionExecutionResult.js';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from './actionApprovalRequestCreatedResultV1.js';
+import { ActionExecuteResultSchema, type ActionExecuteFailure } from './actionExecutionResult.js';
 import { ApiTokenGrantReadV1Schema } from '../auth/apiTokenGrantSchemaV1.js';
 import { ApprovalExecutionOriginCallerV1Schema, ApprovalExecutionOriginV1Schema } from '../approvals/approvalRequestV1.js';
 import { ExternalActionApiTokenServerPrincipalV1Schema, ExternalActionTargetV1Schema } from './externalActionApi.js';
@@ -351,7 +352,7 @@ export function parseClientActionDispatchResult(actionId: ActionId, raw: unknown
   if (!parsed.success) return null;
   const execution = parsed.data.execution;
   if (!execution.ok) return execution;
-  const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+  const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(execution.result);
   if (approval.success) return { ...execution, result: approval.data };
   const output = getActionSpec(actionId).outputSchema?.safeParse(execution.result);
   return output?.success ? { ...execution, result: output.data } : null;

@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { DeploymentConfiguredTelemetryDestinationsV1Schema } from '../plugins/contributions/deploymentTargetVariablesV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -166,7 +167,7 @@ export function isDeploymentTelemetryNotSetUpV1(errorCode: unknown, details: unk
 
 export const DeploymentTelemetryTokenHashV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[a-f0-9]{64}$/u)));
 export const DeploymentTelemetryAssignmentsInputV1Schema = lazyZodSchema(() => z.strictObject({}));
-export const DeploymentTelemetryAssignmentsV1Schema = lazyZodSchema(() => z.strictObject({
+export const DeploymentTelemetryAssignmentsV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     ok: z.literal(true),
     assignments: z.array(z.strictObject({
         environmentId: DeploymentIdentifierV1Schema,
@@ -179,5 +180,5 @@ export const DeploymentTelemetryAssignmentsV1Schema = lazyZodSchema(() => z.stri
         /** Verified E2EE Domains. The collector opens these exact Artifact heads locally. */
         eventsOriginDomains: z.optional(z.array(DeploymentArtifactContentReferenceV1Schema)),
     })),
-}));
+})));
 export type DeploymentTelemetryAssignmentsV1 = z.infer<typeof DeploymentTelemetryAssignmentsV1Schema>;

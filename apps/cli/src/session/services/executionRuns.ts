@@ -1,11 +1,12 @@
+import { ActionFailureCauseV1AnswerSchema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { projectExecutionRunMachineAdmissionFailure, readExecutionRunMissingMethodRefusal } from '@happier-dev/protocol/execution/runs/protocolSupport';
-import { ExecutionRunListRequestSchema, ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunPublicStateSchema, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunListRequestSchema, ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunPublicStateSchema, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { executionRunAttentionWaitEndsAtTerminal, normalizeExecutionRunWaitTimeoutMs, isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import type { ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartFailureDetailsV1, ExecutionRunStartRunCreation, ExecutionRunTerminalStatus as ProtocolExecutionRunTerminalStatus, ExecutionRunWaitLoopResult, ExecutionRunWaitCondition, ExecutionRunGetRequest, ExecutionRunGetResponse, ExecutionRunListResponse } from '@happier-dev/protocol';
 import { SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { refuseExecutionRunSendV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
-import { ActionFailureCauseV1Schema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { readConfirmedRpcForbiddenFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -567,7 +568,7 @@ export function normalizeExecutionRunRpcPayload<T>(
 
     if (payload.ok === false) {
         const details = normalizeExecutionRunFailureDetails(payload.details, options.executionRunStart === true);
-        const failureCause = ActionFailureCauseV1Schema.safeParse(payload.failureCause).data;
+        const failureCause = ActionFailureCauseV1AnswerSchema.safeParse(payload.failureCause).data;
         const errorCode = typeof payload.errorCode === 'string' && payload.errorCode.trim().length > 0
             ? payload.errorCode
             : typeof payload.code === 'string' && payload.code.trim().length > 0 ? payload.code : 'execution_run_failed';
@@ -864,7 +865,7 @@ export async function getExecutionRun(
 
         return {
             ok: true,
-            data: ExecutionRunGetResponseSchema.parse(fallback.data),
+            data: ExecutionRunGetResponseAnswerSchema.parse(fallback.data),
         };
     } catch (error) {
         if (!isFallbackSafeExecutionRunRpcError(error)) {
@@ -882,7 +883,7 @@ export async function getExecutionRun(
 
         return {
             ok: true,
-            data: ExecutionRunGetResponseSchema.parse(fallback.data),
+            data: ExecutionRunGetResponseAnswerSchema.parse(fallback.data),
         };
     }
 }

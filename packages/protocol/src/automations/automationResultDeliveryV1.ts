@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema, lazyDefinition } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -253,7 +254,7 @@ export type AutomationResultDeliveryInputV1 = z.infer<typeof AutomationResultDel
 const AUTOMATION_RESULT_DELIVERY_BLOCKED_CODES = ['contractIncompatible', 'invalidCustodyRequest', 'unauthorizedCaller'] as const;
 export const AutomationResultDeliveryBlockedCodeV1Schema = lazyZodSchema(() => z.enum(AUTOMATION_RESULT_DELIVERY_BLOCKED_CODES));
 
-export const AutomationResultDeliveryResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+export const AutomationResultDeliveryResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('accepted'), custodyId: asProtocolZod(AutomationIdV1Schema) }),
   z.strictObject({ kind: z.literal('retired') }),
   z.strictObject({ kind: z.literal('suppressed'), reason: z.enum(['bindingDisabled', 'bindingDeleted', 'audienceRevoked']) }),
@@ -263,7 +264,7 @@ export const AutomationResultDeliveryResultV1Schema = lazyZodSchema(() => z.disc
     code: z.enum(['temporarilyUnavailable', 'outcomeUnknown']),
   }),
   z.strictObject({ kind: z.literal('blocked'), code: AutomationResultDeliveryBlockedCodeV1Schema }),
-]));
+])));
 export type AutomationResultDeliveryResultV1 = z.infer<typeof AutomationResultDeliveryResultV1Schema>;
 
 /**

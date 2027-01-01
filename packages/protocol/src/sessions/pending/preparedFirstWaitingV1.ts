@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -7,6 +8,8 @@ export const SessionPendingTargetMachineIdV1Schema = lazyZodSchema(() => z.strin
 export const SessionPendingPreparedFirstWaitingV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: SessionPendingTargetMachineIdV1Schema,
 }));
+export const SessionPendingPreparedFirstWaitingV1AnswerSchema: typeof SessionPendingPreparedFirstWaitingV1Schema =
+  createAnswerReadSchema(SessionPendingPreparedFirstWaitingV1Schema);
 export type SessionPendingPreparedFirstWaitingV1 = z.infer<typeof SessionPendingPreparedFirstWaitingV1Schema>;
 
 

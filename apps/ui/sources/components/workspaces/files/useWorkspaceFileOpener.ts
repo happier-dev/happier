@@ -1,7 +1,8 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import type { z } from 'zod/mini';
 import type { WorkspaceFileOpenInput, WorkspaceFileTarget, WorkspaceFindSeedSchema } from '@happier-dev/protocol/actions/workspaceActionFamily';
-import { ActionApprovalRequestCreatedResultSchema, isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { executeWorkspaceUiAction, openWorkspaceHrefOrElse, resolveWorkspaceUiActionOutcome } from '@/components/appShell/workspace/workspaceActionRuntime';
 import { useWorkspaceFileNavigationCapabilities } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import type { Href } from 'expo-router';
@@ -130,7 +131,7 @@ export function useWorkspaceFileOpener() {
             ...(options?.present === false && instanceKey ? { tabId: instanceKey } : {}),
             ...(options?.find ? { find: options.find } : {}),
         }, ...(options?.signal ? { signal: options.signal } : {}) }, openApproval, path);
-        const opened = result.ok && !ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success;
+        const opened = result.ok && !ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success;
         if (opened) options?.onOpened?.();
         const origin = options?.origin;
         const transcript = origin?.transcript;

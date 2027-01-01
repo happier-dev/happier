@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { TeamCredentialRouteV1Schema } from '../../teams/credentials/deliveryV1.js';
@@ -37,7 +38,7 @@ export const SessionAccessCandidatesInspectRequestV1Schema = lazyZodSchema(() =>
   subjects: z.array(PrincipalRefV1Schema),
   includeRecipientReadAccess: z.optional(z.boolean()),
 }));
-export const SessionAccessCandidatesInspectResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionAccessCandidatesInspectResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   context: z.nullable(z.strictObject({
     teamId: z.string().check(z.minLength(1)), name: z.string(), archived: z.boolean(),
@@ -52,7 +53,7 @@ export const SessionAccessCandidatesInspectResponseV1Schema = lazyZodSchema(() =
     canReadSessionAfterTeamSignIn: z.optional(z.literal(true)),
     canAnswerQuestion: z.optional(z.boolean()),
   })),
-}));
+})));
 export type SessionAccessCandidatesInspectResponseV1 = z.infer<typeof SessionAccessCandidatesInspectResponseV1Schema>;
 
 export const SessionAccessPrincipalSummaryV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
@@ -100,12 +101,12 @@ export const SessionAccessCreationRefusalV1Schema = lazyZodSchema(() => z.strict
 }));
 export type SessionAccessCreationRefusalV1 = z.infer<typeof SessionAccessCreationRefusalV1Schema>;
 
-export const ResolveSessionAccessPrincipalsResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const ResolveSessionAccessPrincipalsResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   principals: z.array(SessionAccessPrincipalSummaryV1Schema),
   creationDecision: z.optional(z.nullable(SessionAccessCreationDecisionV1Schema)),
   creationRefusal: z.optional(SessionAccessCreationRefusalV1Schema),
-}));
+})));
 export type ResolveSessionAccessPrincipalsResponseV1 = z.infer<typeof ResolveSessionAccessPrincipalsResponseV1Schema>;
 
 export const SessionAccessGrantTransitionsV1Schema = lazyZodSchema(() => z.strictObject({

@@ -1,6 +1,7 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
-import { ActionApprovalRequestCreatedResultSchema, projectUnexpectedActionFailureV1,
+import { projectUnexpectedActionFailureV1,
     type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -77,7 +78,7 @@ export function usePluginInstallReviewSet(params: Readonly<{
                         externalActionTarget: { kind: 'machine', machineId: target.machineId } });
                 } catch { result = projectUnexpectedActionFailureV1(null); }
                 if (!isCurrent()) return;
-                const pending = result.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(result.result) : null;
+                const pending = result.ok ? ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result) : null;
                 rows[index] = pending?.success && pending.data.actionId === 'plugins.install'
                     // The review reads its Artifact on this device's profile for that Home (the portable
                     // identity is not a profile id); an unknown Home keeps the identity and reads as unavailable.

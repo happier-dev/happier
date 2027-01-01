@@ -6,7 +6,7 @@ import { ArtifactSavedByV1Schema, type ArtifactSavedByV1 } from './artifactSaved
 import { ArtifactReturnedV1Schema, ReturnedCheckV1Schema, type ReturnedCheckV1 } from './artifactReturnedV1.js';
 import { ArtifactCreateIdV1Schema } from './artifactIdV1.js';
 import { ArtifactRecipientKeyEnvelopesV1Schema } from './artifactAccessV1.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema } from '../json/storedReadSchema.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import type { ActionExecutorContext } from '../actions/executor/types.js';
 import { readInitiatingActionCallerV1 } from '../actions/invocationAuthority.js';
@@ -193,5 +193,5 @@ export const ArtifactBlobWriteV1Schema = lazyZodSchema(() => z.strictObject({
   blobId: z.string().check(z.uuid()), content: z.optional(ArtifactBlobStoredContentV1Schema),
 }));
 export type ArtifactBlobWriteV1 = z.infer<typeof ArtifactBlobWriteV1Schema>;
-export const ArtifactBlobReadResponseV1Schema = lazyZodSchema(() => z.required(ArtifactBlobWriteV1Schema, { content: true }));
+export const ArtifactBlobReadResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.required(ArtifactBlobWriteV1Schema, { content: true })));
 export type ArtifactBlobReadResponseV1 = z.infer<typeof ArtifactBlobReadResponseV1Schema>;

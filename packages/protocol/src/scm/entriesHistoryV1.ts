@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import * as z from '../zodRuntimePolicy.js';
 import { ScmRequestBaseSchema } from './requestBase.js';
 import { ScmCommitOidSchema } from './commitPublication.js';
@@ -35,9 +36,9 @@ export const ScmHistoryEntriesOutputV1Schema = z.lazy(() => z.strictObject({
 export type ScmHistoryEntriesOutputV1 = z.infer<typeof ScmHistoryEntriesOutputV1Schema>;
 export const ScmHistoryEntriesRequestSchema = ScmHistoryEntriesInputV1Schema;
 export type ScmHistoryEntriesRequest = ScmHistoryEntriesInputV1;
-export const ScmHistoryEntriesResponseSchema = z.lazy(() => z.discriminatedUnion('success', [
+export const ScmHistoryEntriesResponseSchema = createAnswerReadSchema(z.lazy(() => z.discriminatedUnion('success', [
     z.strictObject({ success: z.literal(true), headOid: z.nullable(ScmCommitOidSchema), entries: z.array(ScmEntryHistoryV1Schema) }),
     z.strictObject({ success: z.literal(false), errorCode: ScmOperationErrorCodeSchema,
         error: z.optional(z.string()), headOid: z.optional(z.nullable(ScmCommitOidSchema)) }),
-]));
+])));
 export type ScmHistoryEntriesResponse = z.infer<typeof ScmHistoryEntriesResponseSchema>;

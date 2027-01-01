@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { createStoredReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import { CONNECTED_ACCOUNT_SERVICE_CONFIGURATIONS_SETTINGS_KEY, ConnectedAccountServiceConfigurationCatalogV1Schema } from '../account/settings/connectedAccountServiceConfigurationsV1.js';
 import { QualifiedConnectedAccountPurposeBindingsV1RecordSchema } from './connectedAccountPurposeBindings.js';
@@ -58,11 +58,11 @@ export const ConnectedAccountCatalogRowFailureV1Schema = lazyZodSchema(() => z.s
   status: z.enum(['account-not-found', 'account-inconsistent', 'account-mode-mismatch', 'invalid-stored-content', 'invalid-reference']),
   reason: z.optional(z.string()),
 }));
-export const ConnectedAccountCatalogRowReadResponseV1Schema = lazyZodSchema(() => z.union([
+export const ConnectedAccountCatalogRowReadResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('present'), revision, content: exactAnswerPart(StoredConnectedAccountCatalogContentV1Schema) }),
   z.strictObject({ status: z.literal('absent') }), z.strictObject({ status: z.literal('deleted'), revision }),
   ConnectedAccountCatalogRowFailureV1Schema,
-]));
+])));
 export type ConnectedAccountCatalogRowReadResponseV1 = z.infer<typeof ConnectedAccountCatalogRowReadResponseV1Schema>;
 export const ConnectedAccountCatalogRowMutationV1Schema = lazyZodSchema(() => z.strictObject({
   expectedRevision: z.union([revision, z.literal('absent')]), content: z.nullable(ConnectedAccountCatalogContentV1Schema),
@@ -84,11 +84,11 @@ export const ConnectedAccountCatalogRowMutationV1Schema = lazyZodSchema(() => z.
   }
 })));
 export type ConnectedAccountCatalogRowMutationV1 = z.infer<typeof ConnectedAccountCatalogRowMutationV1Schema>;
-export const ConnectedAccountCatalogRowMutationResponseV1Schema = lazyZodSchema(() => z.union([
+export const ConnectedAccountCatalogRowMutationResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('updated'), revision, cursor: revision, settingsVersion: z.optional(revision) }),
   z.strictObject({ status: z.literal('conflict'), revision: z.number().check(z.int(), z.minimum(-1), z.int()) }),
   z.strictObject({ status: z.literal('settings-conflict'), revision }), ConnectedAccountCatalogRowFailureV1Schema,
-]));
+])));
 export type ConnectedAccountCatalogRowMutationResponseV1 = z.infer<typeof ConnectedAccountCatalogRowMutationResponseV1Schema>;
 
 function directiveSchema(key: ConnectedAccountCatalogKeyV1) {

@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { requesterCheckoutUnavailable } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { carriesNonLocalRequesterAuthority, readAdmittedActionRequesterAccountId, withoutSessionOwnerReceipt } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { realpath } from 'node:fs/promises';
@@ -142,7 +143,7 @@ import type { updateAccountSettingsV2OnceAgainstLatest } from '@/settings/accoun
 import { MachineDeploymentReferencesPageV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 
 
-import { ActionApprovalRequestCreatedResultSchema, ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { resolveProjectContextSourceV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 
@@ -371,7 +372,7 @@ export function projectCliAccountCallerContext(context: ActionExecutorContext, h
 }
 
 function readDeploymentBackupRelayControl(actionId: keyof typeof DeploymentBackupActionResultSchemasV1 | typeof DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, result: unknown) {
-  const ask = ActionApprovalRequestCreatedResultSchema.safeParse(result);
+  const ask = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result);
   if (ask.success && ask.data.actionId === actionId) return ask.data;
   const operation = getActionSpec(actionId).operation ? ActionOperationAcceptedResultSchema.safeParse(result) : null;
   return operation?.success ? operation.data : null;
@@ -2076,7 +2077,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
           },
         }));
       if (!execution.ok) return execution;
-      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+      const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(execution.result);
       if (approval.success && approval.data.actionId === actionId) return approval.data;
       const output = DeploymentEnvironmentTelemetrySetSuccessV1Schema.safeParse(execution.result);
       return output.success ? output.data : executionRunActionFailure('invalid_action_output');
@@ -2212,7 +2213,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         () => resolveDeploymentMoveToRepositoryExecutionMachineIdV1(input,
           workspace => readRepositoryWorkspaceMachine(workspace, context, actionId)));
       if (!execution.ok) return execution;
-      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+      const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(execution.result);
       if (approval.success && approval.data.actionId === actionId) return approval.data;
       const output = DeploymentMoveToRepositoryResultV1Schema.safeParse(execution.result);
       return output.success ? output.data : executionRunActionFailure('invalid_action_output');
@@ -2224,7 +2225,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         return isActionExecuteFailure(loaded) ? loaded : DeploymentEnvironmentGetResultV1Schema.parse(loaded);
       }, request => readRepositoryWorkspaceMachine(request.workspace, context, actionId)));
       if (!execution.ok) return execution;
-      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+      const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(execution.result);
       if (approval.success && approval.data.actionId === actionId) return approval.data;
       const output = DeploymentTemplateInstantiateResultV1Schema.safeParse(execution.result);
       return output.success ? output.data : executionRunActionFailure('invalid_action_output');
@@ -2361,7 +2362,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
             return target.kind === 'rejected' ? target.execution : selected;
           });
           if (!execution.ok) return execution;
-          const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+          const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(execution.result);
           if (approval.success && approval.data.actionId === actionId) return approval.data;
           const output = DeploymentActionOutputSchemasV1[actionId].safeParse(execution.result);
           return output.success ? output.data : executionRunActionFailure('invalid_action_output');
@@ -2374,7 +2375,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
             return target.kind === 'rejected' ? target.execution : { ok: true, machineId: controllerMachineId };
           });
           if (!execution.ok) return execution;
-          const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+          const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(execution.result);
           if (approval.success && approval.data.actionId === actionId) return approval.data;
           const output = DeploymentActionOutputSchemasV1[actionId].safeParse(execution.result);
           return output.success ? output.data : executionRunActionFailure('invalid_action_output');
@@ -2457,7 +2458,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         const execution = await dispatchOriginalDeploymentRoot(actionId, selected, context,
           async () => ({ ok: true, machineId: selected.machineId }));
         if (!execution.ok) return execution;
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(execution.result);
         if (approval.success && approval.data.actionId === actionId) return approval.data;
         const output = DeploymentActionOutputSchemasV1[actionId].safeParse(execution.result);
         return output.success ? output.data : executionRunActionFailure('invalid_action_output');
@@ -2508,7 +2509,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
           return deploymentStorage(actionId, input, context);
         return execution;
       }
-      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+      const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(execution.result);
       if (approval.success && approval.data.actionId === actionId) return approval.data;
       const output = DeploymentActionOutputSchemasV1[actionId].safeParse(execution.result);
       return output.success ? output.data : executionRunActionFailure('invalid_action_output');

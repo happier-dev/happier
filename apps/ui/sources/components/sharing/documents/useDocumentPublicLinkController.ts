@@ -1,5 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
-import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ArtifactActionOutputSchemasV1, type ArtifactActionInputV1, type DesignPreviewFrozenV1, type DesignPreviewPublishedVersionV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readArtifactPublicNetworkPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
@@ -187,7 +188,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
             serverId: scope.serverId, expectedAccountId: scope.accountId, actionRequestId: randomUUID() });
         if (!current()) return null;
         if (!result.ok) throw createActionExecuteFailureError(result);
-        const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+        const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
         if (pending.success) {
             approval.requestApproval(createActionApprovalContinuation<unknown, PublicLinkAction>({
                 artifactId: pending.data.artifactId, actionId, scope, expectedInput: payload,

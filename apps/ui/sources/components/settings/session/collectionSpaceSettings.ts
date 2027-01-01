@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { log } from '@/log';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { COLLECTION_ENTITY_KINDS_V1, CollectionSpaceSelectionValueV1Schema, getDefaultCollectionSpaceIdV1, reduceCollectionSpacesV1, resolveCollectionSpacesV1, resolveCollectionSpaceSelectionV1,
@@ -9,7 +10,6 @@ import { readCollectionSpaceId, readCollectionSpaceSelection, selectCollectionSp
 import { readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { readCollectionSpaceDefaultV1 } from './collectionSpaceDefaults';
 import { COLLECTION_SPACE_KIND_PRESENTATION } from './collectionSpaceKindPresentation';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 class SpaceMutationRejected extends Error {}
 
@@ -64,7 +64,7 @@ export async function invokeCollectionSpaceSetting(entityKind: CollectionEntityK
                 resourceKind: 'artifact', operation: 'delete_space', spaceId: mutation.spaceId,
             }, context: context.actionContext });
             if (!cleanup.ok) log.log(`Review space membership cleanup failed: ${cleanup.errorCode}`);
-            else if (ActionApprovalRequestCreatedResultSchema.safeParse(cleanup.result).success) {
+            else if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(cleanup.result).success) {
                 log.log('Review space membership cleanup is pending approval.');
             }
         } catch {

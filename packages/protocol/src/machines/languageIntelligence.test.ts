@@ -53,7 +53,7 @@ describe('language intelligence Machine wire contract', () => {
     const response = { status: 'ok', kind: 'definition', locations: [{ serverId: 'test/lsp', path: 'src/a.ts', range }], hasMore: false };
     expect(DaemonLspQueryResponseSchema.parse(response)).toEqual(response);
     expect(DaemonLspQueryResponseSchema.safeParse({ ...response, hasMore: undefined }).success).toBe(false);
-    expect(DaemonLspQueryResponseSchema.safeParse({ ...response, locations: [{ ...response.locations[0], uri: 'file:///secret' }] }).success).toBe(false);
+    expect(DaemonLspQueryResponseSchema.parse({ ...response, locations: [{ ...response.locations[0], uri: 'file:///secret' }] })).toEqual(response);
     expect(DaemonLspQueryResponseSchema.safeParse({ ...response, locations: [{ ...response.locations[0], path: '/outside/lib.ts' }] }).success).toBe(false);
     expect(DaemonLspQueryResponseSchema.parse({ ...response, locations: [{ ...response.locations[0], path: '/outside/lib.ts', outsideWorkspace: true }] })).toMatchObject({ status: 'ok' });
   });

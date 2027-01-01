@@ -1,5 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { DesignLivePageVisitorTest } from '@happier-dev/plugins-design';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BrowserWorkspaceOpenResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
 import type { BrowserRequestRulesV1 } from '@happier-dev/protocol/browser/requestRules/v1';
@@ -105,7 +106,7 @@ export async function openPageEditor(request: OpenPageEditorRequest, opener: Ope
     });
     if (!lifetime.isCurrent() || signal?.aborted) return unavailable;
     if (!response.ok) return { kind: 'refused', failure: response };
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(response.result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(response.result);
     if (approval.success) return { kind: 'approvalNeeded', approvalId: approval.data.artifactId };
     const receipt = BrowserWorkspaceOpenResultV1Schema.safeParse(response.result);
     if (!opened.view || !receipt.success || receipt.data.status !== 'dispatched' || receipt.data.outcome !== 'workspaceTab') return unavailable;

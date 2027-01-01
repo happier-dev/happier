@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { BrowserRequestRulesSetOutputV1Schema, type BrowserRequestRulesV1 } from '@happier-dev/protocol/browser/requestRules/v1';
 import { randomUUID } from '@/platform/randomUUID';
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
@@ -22,7 +23,7 @@ import type {
 import { bindBrowserSurfaceSessionIdToAccountV1 } from '@happier-dev/protocol/browser/session/surfaceId';
 import { BrowserCommandDispatchResultV1Schema, BrowserWorkspaceOpenResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { browserViewDispatchFailure, browserViewUnavailable, settleBrowserViewOpen } from './settleBrowserViewOpen';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createBrowserRuntimeActionExecutor, type BrowserRuntimeWorkspaceOpeningAdapter } from '@/sync/domains/browser/actions/runtimeActionExecutor';
 import {
     claimBrowserRuntimeWorkspaceOpenPresentation,
@@ -581,7 +582,7 @@ export function bindServicesOpenInBrowser(
             ? { platform: deps.platform }
             : undefined);
         if (opened && !opened.ok) return opened;
-        const approval = opened && ActionApprovalRequestCreatedResultSchema.safeParse(opened.result);
+        const approval = opened && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(opened.result);
         if (approval && approval.success) return approval.data;
         return { status: 'succeeded' };
     };

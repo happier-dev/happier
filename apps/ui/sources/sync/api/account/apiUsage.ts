@@ -6,7 +6,7 @@ import { HappyError } from '@/utils/errors/errors';
 import { createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
-import { UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageAnalyticsQueryResponseAnswerSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type {
     UsageAnalyticsQueryRequest,
     UsageAnalyticsQueryResponse,
@@ -167,7 +167,7 @@ export async function queryUsage(
 
             const data: unknown = await response.json();
             throwIfAborted(options?.signal);
-            return options?.analyticsRequest ? UsageAnalyticsQueryResponseSchema.parse(data) : data as UsageResponse;
+            return options?.analyticsRequest ? UsageAnalyticsQueryResponseAnswerSchema.parse(data) : data as UsageResponse;
         };
         return options?.readTransport
             ? await options.readTransport.read('/v2/usage/query', init, { includeAuth: false }, consume)

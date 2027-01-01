@@ -1,5 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { safeParse, type core } from 'zod/mini';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { ProjectWorkerActionOutputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import { MachinePoolResolveResultV1Schema } from '@happier-dev/protocol/machines/pools/v1';
@@ -56,7 +57,7 @@ async function readProjectSetupAgentGuidanceCurrent(input: ProjectSetupAgentGuid
             const result = await executor.execute(actionId, request, context);
             // Only redacted public diagnostics enter the user prompt, not failure details or transport prose.
             if (!result.ok) return { ok: false, errorCode: result.errorCode, error: result.errorCode };
-            if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
+            if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) {
                 return { ok: false, errorCode: 'approval_required', error: 'approval_required' };
             }
             const parsed = safeParse(schema, result.result);

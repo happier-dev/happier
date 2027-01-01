@@ -1,4 +1,5 @@
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { readWidgetActionSurfaceAdmissionV1, readWidgetActionSurfacePortV1, findWidgetLayoutItemV1, getWidgetLayoutItemIdV1, WidgetMoveCaptureV1Schema, WidgetInstanceActionInputSchemasV1, WidgetInstanceActionOutputSchemasV1, WidgetTransferFailureDetailsV1Schema, type WidgetInputBindingsV1, type WidgetLayoutItemV1, type WidgetInstanceRefV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
@@ -168,7 +169,7 @@ export function projectWidgetEntityMovementResult(result: ActionExecuteResult, e
     const details = !result.ok ? WidgetTransferFailureDetailsV1Schema.safeParse(result.details) : null;
     const correlatedDetails = details?.success && move.success && expectedRef
         && sameStrictJsonValue(details.data.fromRef, move.data.ref) && sameStrictJsonValue(details.data.toRef, expectedRef) ? details.data : null;
-    const code = result.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success ? 'approval_pending' : 'widget_transfer_unknown' : result.errorCode;
+    const code = result.ok ? ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success ? 'approval_pending' : 'widget_transfer_unknown' : result.errorCode;
     const unknown = result.ok || /unknown|unreachable|action_failed/.test(code);
     const message = unknown ? t('entityDragDrop.preview.unknownDetail') : t('entityDragDrop.preview.cantMoveHere');
     const diagnostic = correlatedDetails ? `${correlatedDetails.reasonCode} · ${correlatedDetails.phase} · ${correlatedDetails.source} / ${correlatedDetails.destination}` : code;

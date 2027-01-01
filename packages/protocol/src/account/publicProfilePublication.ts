@@ -1,4 +1,4 @@
-import { exactAnswerPart } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { UsageQuerySchema, UsageRelativePeriodSchema } from '../inputs/usageQuery.js';
@@ -65,11 +65,11 @@ export const PublicProfileLocalPreviewViewV1Schema = lazyZodSchema(() => z.stric
   appearance: PublicProfilePreparedAppearanceV1Schema,
 }));
 export type PublicProfileLocalPreviewViewV1 = z.infer<typeof PublicProfileLocalPreviewViewV1Schema>;
-export const PublicProfileReadResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+export const PublicProfileReadResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('published'), view: PublicProfileViewV1Schema }),
   z.strictObject({ kind: z.literal('paused'), handle: z.string(), identity: z.omit(PublicProfileIdentityV1Schema, { supporter: true }) }),
   z.strictObject({ kind: z.literal('unavailable') }),
-]));
+])));
 export type PublicProfileReadResultV1 = z.infer<typeof PublicProfileReadResultV1Schema>;
 const selections = lazyZodSchema(() => z.array(ScmCredentialFreeRepositorySelectorV1Schema));
 const count = z.number().check(z.int(), z.nonnegative());

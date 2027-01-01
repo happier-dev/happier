@@ -1,8 +1,9 @@
+import { ActionFailureCauseV1AnswerSchema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { stripVTControlCharacters } from 'node:util';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol';
 import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '@happier-dev/protocol/account/encryptionMode';
-import { ActionFailureCauseV1Schema, parseActionExecuteFailure, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/normalizeActionExecutorThrownError';
 import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { LocalServiceEstablishmentFailureV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -45,7 +46,7 @@ export function normalizeActionExecuteResult(result: ActionExecuteResult, option
   if (!result.ok) {
     result = projectActionFailureForAgentV1(result);
     const goalControlFailure = SessionGoalControlFailureV1Schema.safeParse(result.goalControlFailure);
-    const failureCause = ActionFailureCauseV1Schema.safeParse(result.failureCause);
+    const failureCause = ActionFailureCauseV1AnswerSchema.safeParse(result.failureCause);
     const errorMessage = resolveActionFailureMessage(result.error, failureCause.success ? failureCause.data : undefined, result.errorCode, result.details, options);
     return {
       ok: false,
@@ -73,7 +74,7 @@ export function normalizeActionExecuteResult(result: ActionExecuteResult, option
       error: message ?? errorCode, ...(dataObj.details === undefined ? {} : { details: dataObj.details }) });
     const details = projected.details;
     const goalControlFailure = SessionGoalControlFailureV1Schema.safeParse(dataObj.goalControlFailure);
-    const failureCause = ActionFailureCauseV1Schema.safeParse(dataObj.failureCause);
+    const failureCause = ActionFailureCauseV1AnswerSchema.safeParse(dataObj.failureCause);
     const errorMessage = resolveActionFailureMessage(message === undefined && projected.error === errorCode ? undefined : projected.error,
       failureCause.success ? failureCause.data : undefined, errorCode, details, options);
     return {

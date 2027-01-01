@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { ARTIFACT_UPDATE_ACTION_ID_V1, isArtifactLocalBinaryTransferActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { isSocialScheduledPostActionIdV1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
 import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -1219,7 +1220,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
             throw failWorkflowApproval(executorFailure(actionId, result));
         }
 
-        const deferredApproval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+        const deferredApproval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
         if (deferredApproval.success) {
             if (deferredApproval.data.actionId !== actionId) {
                 throw new PluginError({

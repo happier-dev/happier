@@ -1,4 +1,4 @@
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { FILESYSTEM_BROWSER_ACTION_IDS_V1, FilesystemEffectFailureDetailsV1Schema, FilesystemMutationOutputSchema, type FilesystemActionId, type FilesystemMutationActionId } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions';
@@ -97,7 +97,7 @@ export async function invokeWorkspaceFileSystemMutation(
 ): Promise<WorkspaceFileSystemMutationResponse> {
     const result = await invokeWorkspaceFileSystemAction(target, actionId, input, options);
     if (!result.ok) return projectWorkspaceFileSystemActionFailure(result);
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
     if (approval.success) return { success: false, errorCode: 'approval_required',
         error: 'The Action awaits approval.', approvalArtifactId: approval.data.artifactId };
     const parsed = FilesystemMutationOutputSchema.safeParse(result.result);

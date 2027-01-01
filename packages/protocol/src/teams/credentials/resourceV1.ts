@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { TeamComputePermissionSourceV1Schema } from '../../machines/managed/homeComputeV1.js';
 import { ConnectedAccountDirectExportProjectionV1Schema } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
@@ -546,7 +547,7 @@ const sourceOwnerDisplayNameV1Schema = lazyZodSchema(() => z._default(
   z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(120))), null,
 ));
 
-export const TeamCredentialResourceSummaryV1Schema = lazyZodSchema(() => z.strictObject({
+export const TeamCredentialResourceSummaryV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   id: z.string(), teamId: z.nullable(z.string()), custodianAccountId: z.string(),
   /** Human label for the source owner; the stable Account id remains above. */
   sourceOwnerDisplayName: sourceOwnerDisplayNameV1Schema,
@@ -610,7 +611,7 @@ export const TeamCredentialResourceSummaryV1Schema = lazyZodSchema(() => z.stric
   if (value.sourcePresentation === null && value.readiness.kind === 'available') {
     context.addIssue({ code: 'custom', path: ['sourcePresentation'], message: 'An available resource must have a current source presentation' });
   }
-})));
+}))));
 
 /** Closed manager/source-owner projection; never use it for recipient discovery. */
 export const TeamCredentialResourceAdministrationV1Schema = TeamCredentialResourceSummaryV1Schema;

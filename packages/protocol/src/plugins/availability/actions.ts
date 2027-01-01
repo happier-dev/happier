@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { ContentPublicKeyFingerprintSchema } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID, PLUGIN_PROJECT_SCOPE_SET_ACTION_ID } from '../../actions/pluginAccountAdministrationActionIds.js';
@@ -307,10 +308,10 @@ export const PluginAvailabilityReleasePublishActionInputV1Schema = lazyZodSchema
 }));
 export type PluginAvailabilityReleasePublishActionInputV1 = z.infer<typeof PluginAvailabilityReleasePublishActionInputV1Schema>;
 
-export const PluginAvailabilityReleasePublishActionOutputV1Schema = lazyZodSchema(() => z.strictObject({
-  facts: PluginReleaseFactsV1Schema,
+export const PluginAvailabilityReleasePublishActionOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
+  facts: exactAnswerPart(PluginReleaseFactsV1Schema),
   outcome: z.enum(['created', 'rejoined']),
-}));
+})));
 export type PluginAvailabilityReleasePublishActionOutputV1 = z.infer<typeof PluginAvailabilityReleasePublishActionOutputV1Schema>;
 
 /**
@@ -334,10 +335,10 @@ export const PluginAvailabilityMaterializationsReportActionInputV1Schema = lazyZ
 }));
 export type PluginAvailabilityMaterializationsReportActionInputV1 = z.infer<typeof PluginAvailabilityMaterializationsReportActionInputV1Schema>;
 
-export const PluginAvailabilityMaterializationsReportActionOutputV1Schema = lazyZodSchema(() => z.strictObject({
+export const PluginAvailabilityMaterializationsReportActionOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   revision: z.nullable(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
   outcome: z.enum(['replaced', 'rejoined', 'conflict']),
-}));
+})));
 export type PluginAvailabilityMaterializationsReportActionOutputV1 = z.infer<typeof PluginAvailabilityMaterializationsReportActionOutputV1Schema>;
 
 export const PluginAvailabilityMaterializationsReadActionInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -347,7 +348,7 @@ export const PluginAvailabilityMaterializationsReadActionInputV1Schema = lazyZod
 export type PluginAvailabilityMaterializationsReadActionInputV1 = z.infer<typeof PluginAvailabilityMaterializationsReadActionInputV1Schema>;
 
 export const PluginAvailabilityMaterializationsReadActionOutputV1Schema: typeof PluginAccountAvailabilityMaterializationsReadResponseV1Schema =
-  lazyZodSchema(() => PluginAccountAvailabilityMaterializationsReadResponseV1Schema);
+  createAnswerReadSchema(lazyZodSchema(() => PluginAccountAvailabilityMaterializationsReadResponseV1Schema));
 export type PluginAvailabilityMaterializationsReadActionOutputV1 = z.infer<typeof PluginAvailabilityMaterializationsReadActionOutputV1Schema>;
 
 /**
@@ -501,10 +502,10 @@ function isHttpsCapabilityUrl(value: string): boolean {
   }
 }
 
-export const PluginAvailabilityUiArtifactBrowserFrameIssueActionOutputV1Schema = lazyZodSchema(() => z.strictObject({
+export const PluginAvailabilityUiArtifactBrowserFrameIssueActionOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   url: z.string().check(z.trim(), z.minLength(1), z.maxLength(16 * 1024), z.refine(isHttpsCapabilityUrl, 'Expected an HTTPS Artifact capability URL without credentials, query, or fragment')),
   expiresAt: z.number().check(z.int(), z.positive()),
-}));
+})));
 export type PluginAvailabilityUiArtifactBrowserFrameIssueActionOutputV1 = z.infer<typeof PluginAvailabilityUiArtifactBrowserFrameIssueActionOutputV1Schema>;
 
 export const PluginAvailabilityUiArtifactRemoveActionInputV1Schema =

@@ -11,7 +11,7 @@ import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { ExecutionRunListResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { t } from '@/text';
 import { Modal } from '@/modal';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { DaemonLocalServiceLauncherStartRequestV1Schema, DaemonLocalServiceLauncherStartResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { createUiRunStartContentPorts, createUiStartToolServerReader, prepareUiWorkflowStartContent, readUiStartGitIdentity } from '@/sync/ops/actions/readUiStartContentOmissions';
@@ -46,7 +46,7 @@ import { isMachineTerminalStreamActionIdV1, isSessionShellTargetV1 } from '@happ
 import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, projectSessionSpawnHomeV2, readAuthoredSessionStartSettingsV1, type SessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { SessionSpawnNewHomeActionSuccessV1Schema, SessionSpawnNewResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionSpawnNewHomeActionSuccessV1Schema, SessionSpawnNewResultV1AnswerSchema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createHomeSessionPictureUpload, type HomeSessionPictureSubmission } from './homeSessionInputPictures';
@@ -4007,7 +4007,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     if (databaseFindingAlertsInactive && initial.ok
         && (DaemonLocalServiceLauncherStartResponseV1Schema.safeParse(initial.result).data?.status === 'succeeded'
             || LocalServiceActionResultV1Schema.safeParse(initial.result).data?.status === 'succeeded'
-            || ActionApprovalRequestCreatedResultSchema.safeParse(initial.result).success)) {
+            || ActionApprovalRequestCreatedResultAnswerSchema.safeParse(initial.result).success)) {
         account.assertCurrent();
         params.signal?.throwIfAborted();
         Modal.alert(t('workflows.problem.databaseFindingAlertsInactive'));
@@ -4071,7 +4071,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const authorization = spawnAuthorization;
         const installation = authorization?.installationRecipient;
         if (!authorization || !installation || !result.ok) return result;
-        const receipt = SessionSpawnNewResultV1Schema.safeParse(result.result);
+        const receipt = SessionSpawnNewResultV1AnswerSchema.safeParse(result.result);
         if (!receipt.success || receipt.data.type !== 'pending' || receipt.data.outcome !== 'accepted' || !receipt.data.sessionId) return result;
         const { sessionId } = receipt.data;
         if (readCommittedSession) {

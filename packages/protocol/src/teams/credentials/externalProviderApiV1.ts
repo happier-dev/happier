@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../../connect/connectedServiceUxDiagnostics.js';
@@ -169,7 +170,7 @@ export type TeamCredentialExternalProviderModelCatalogAuthorizationV1 = z.infer<
   typeof TeamCredentialExternalProviderModelCatalogAuthorizationV1Schema
 >;
 
-export const TeamCredentialExternalProviderAdmissionResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+export const TeamCredentialExternalProviderAdmissionResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({
     ok: z.literal(true),
     resourceId: ExternalProviderIdentityV1Schema,
@@ -201,7 +202,7 @@ export const TeamCredentialExternalProviderAdmissionResponseV1Schema = lazyZodSc
       context.addIssue({ code: 'custom', path: ['usageLimit'], message: 'usageLimit requires an exhausted Team credential limit' });
     }
   })),
-]));
+])));
 export type TeamCredentialExternalProviderAdmissionV1 = z.infer<typeof TeamCredentialExternalProviderAdmissionV1Schema>;
 export type TeamCredentialExternalProviderAdmissionResponseV1 = z.infer<typeof TeamCredentialExternalProviderAdmissionResponseV1Schema>;
 
@@ -245,10 +246,10 @@ export type TeamCredentialExternalProviderTerminalUsageV1 = z.infer<
   typeof TeamCredentialExternalProviderTerminalUsageV1Schema
 >;
 
-export const TeamCredentialExternalProviderTerminalUsageResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+export const TeamCredentialExternalProviderTerminalUsageResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({ ok: z.literal(true), usageEventId: ExternalProviderIdentityV1Schema, created: z.boolean() }),
   z.strictObject({ ok: z.literal(false), reasonCode: z.enum(['invalid_request', 'terminal_usage_mismatch']) }),
-]));
+])));
 export type TeamCredentialExternalProviderTerminalUsageResponseV1 = z.infer<
   typeof TeamCredentialExternalProviderTerminalUsageResponseV1Schema
 >;
@@ -265,7 +266,7 @@ export const TeamCredentialResourceTestAdmissionV1Schema = lazyZodSchema(() => z
   requestFacts: ProviderBrokerRequestFactsV1Schema,
 }));
 
-export const TeamCredentialResourceTestAdmissionResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+export const TeamCredentialResourceTestAdmissionResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({
     ok: z.literal(true),
     resourceId: ExternalProviderIdentityV1Schema,
@@ -292,7 +293,7 @@ export const TeamCredentialResourceTestAdmissionResponseV1Schema = lazyZodSchema
       context.addIssue({ code: 'custom', path: ['usageLimit'], message: 'usageLimit requires an exhausted Team credential limit' });
     }
   })),
-]));
+])));
 export type TeamCredentialResourceTestAdmissionV1 = z.infer<typeof TeamCredentialResourceTestAdmissionV1Schema>;
 export type TeamCredentialResourceTestAdmissionResponseV1 = z.infer<typeof TeamCredentialResourceTestAdmissionResponseV1Schema>;
 

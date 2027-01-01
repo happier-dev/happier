@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DiscussionAddressV1Schema, DiscussionMessageIdSchema, DiscussionMessageRefV1Schema } from '../discussions/references.js';
@@ -36,7 +37,7 @@ const CaptureStepSchema = lazyZodSchema(() => z.strictObject({
   perRun: z.boolean(), participantInputName: z.optional(z.string()),
   participant: z.optional(AuthoredExecutableParticipantSelectionV1Schema),
 }));
-export const WorkflowDefinitionCaptureResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowDefinitionCaptureResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   status: z.enum(['ready', 'needs_review']), name: z.string(),
   definition: z.nullable(WorkflowDefinitionV1Schema),
   steps: z.array(CaptureStepSchema),
@@ -47,7 +48,7 @@ export const WorkflowDefinitionCaptureResultV1Schema = lazyZodSchema(() => z.str
 }).check(z.refine(value => value.status === 'ready'
   ? value.definition !== null && value.unresolved.length === 0
   : value.definition === null && value.unresolved.length > 0,
-  'Only a resolved capture has an executable draft')));
+  'Only a resolved capture has an executable draft'))));
 export type WorkflowDefinitionCaptureResultV1 = z.infer<typeof WorkflowDefinitionCaptureResultV1Schema>;
 
 const reviewCaptureId = () => z.string().check(z.minLength(1));
@@ -67,7 +68,7 @@ export const WorkflowReviewCaptureReasonV1Schema = lazyZodSchema(() => z.enum([
   'protected_operand', 'session_operand_unavailable', 'needs_check',
 ]));
 
-export const WorkflowReviewCaptureResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowReviewCaptureResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   kind: z.literal('review'),
   drafts: z.array(z.strictObject({
     scenario: reviewCaptureScenario(),
@@ -90,7 +91,7 @@ export const WorkflowReviewCaptureResultV1Schema = lazyZodSchema(() => z.strictO
       expected: z.optional(z.string()),
     })),
   })),
-}));
+})));
 export type WorkflowReviewCaptureResultV1 = z.infer<typeof WorkflowReviewCaptureResultV1Schema>;
 
 export const WorkflowCaptureActionRequestV1Schema = lazyZodSchema(() => z.union([

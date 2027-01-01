@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -56,10 +57,10 @@ export function isDeploymentAppEnrollmentCorrelationV1(
   return 'source' in value && value.source === 'deploymentApp';
 }
 
-export const DeploymentAppEnrollmentAdmissionResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const DeploymentAppEnrollmentAdmissionResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   ok: z.literal(true), enrollment: DeploymentAppEnrollmentCorrelationV1Schema,
   enrollmentAccountId: id(), machineId: z.optional(id()),
-}));
+})));
 
 /** The approved Run's ciphertext and recipient proof travel on the existing private enrollment stdin. */
 export const ManagedRestrictedRunDeliveryV1Schema = lazyZodSchema(() => z.strictObject({

@@ -4,9 +4,10 @@ import { readRecord } from '../../inputs/inputRecords.js';
 import { readSessionBotFromMetadataV1, readSessionBotSettingsV1, SESSION_BOT_SETTING_IDS_V1, SessionBotSettingsChangeV1Schema } from '../../sessions/identity/sessionBotV1.js';
 import { readSessionOwnLeveledSettingV1, readSessionStartLeveledSettingV1 } from '../../sessions/metadata/sessionMetadataSchemasV1.js';
 import type { LeveledSettingIdV1 } from '../../teams/leveledSettingsV1.js';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '../actionApprovalRequestCreatedResultV1.js';
 import { projectStoredAccountSettingsV1 } from '../../account/settings/accountSettings.js';
 import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema, HomeSessionDefaultsProjectionV1Schema } from '../../home/governance/projection.js';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '../actionExecutionResult.js';
+import { ActionExecuteFailureSchema } from '../actionExecutionResult.js';
 import { ProjectSessionDefaultsGetOutputV1Schema } from '../../projects/loadManagedSessionDefaultsContextV1.js';
 import { ProjectOrganizationUpdateOutputV1Schema } from '../../projects/projectOrganizationV1.js';
 import { ProjectSourcesUpdateOutputV1Schema } from '../../projects/sources/projectSourceV1.js';
@@ -215,7 +216,7 @@ export async function executeLeveledHomeSetting(params: LeveledSettingActionPara
     sessionDefaults: { ...policy.sessionDefaults, settings: settings ?? {} },
   } });
   if (!result.ok) return result;
-  const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+  const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
   if (pending.success) return pending.data;
   const saved = HomeGovernancePolicyProjectionV1Schema.parse(result.result);
   return describe(saved.sessionDefaults, saved.revision);
@@ -276,7 +277,7 @@ export async function executeLeveledProjectSetting(params: LeveledSettingActionP
       projectRef, expectedRevision: sessionDefaults.expectedRevision, sessionDefaults,
     } });
     if (!result.ok) return result;
-    const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+    const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
     if (pending.success) return pending.data;
     const write = ProjectOrganizationUpdateOutputV1Schema.parse(result.result);
     if (!write.ok) return { ok: false as const, error: write.errorCode, errorCode: write.errorCode, details: write };
@@ -288,7 +289,7 @@ export async function executeLeveledProjectSetting(params: LeveledSettingActionP
     serverId, sourceId: snapshot.source.id, expectedRevision: snapshot.source.revision, patch: { sessionDefaults },
   } });
   if (!result.ok) return result;
-  const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+  const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
   if (pending.success) return pending.data;
   const write = ProjectSourcesUpdateOutputV1Schema.parse(result.result);
   if (!write.ok) return { ...write, errorCode: write.error, details: write };

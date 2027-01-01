@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 
 import {
     ConnectedServiceAuthGroupIdSchema,
@@ -220,10 +220,10 @@ export const ConnectedServiceCredentialMutationResponseV1Schema = lazyZodSchema(
     ConnectedServiceCredentialMutationSupersededV1Schema,
 ]));
 export type ConnectedServiceCredentialMutationResponseV1 = z.infer<typeof ConnectedServiceCredentialMutationResponseV1Schema>;
-export const ConnectedServiceCredentialCompatibleMutationResponseV1Schema = lazyZodSchema(() => z.union([
+export const ConnectedServiceCredentialCompatibleMutationResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
     ConnectedServiceCredentialCompatibleMutationSuccessV1Schema,
     ConnectedServiceCredentialMutationSupersededV1Schema,
-]));
+])));
 export type ConnectedServiceCredentialCompatibleMutationResponseV1 =
     z.infer<typeof ConnectedServiceCredentialCompatibleMutationResponseV1Schema>;
 

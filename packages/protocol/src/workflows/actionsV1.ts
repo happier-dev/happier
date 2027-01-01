@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { RegistryItemPointerV1Schema } from '../registries/registryContentRefV1.js';
 import { LeveledSettingChoicesV1Schema } from '../teams/leveledSettingsV1.js';
 import { WorkflowStarterOriginV1Schema } from './workflowStarterOriginV1.js';
@@ -1210,10 +1211,10 @@ export const WorkflowRunOwnerCancelResultV1Schema = lazyZodSchema(() => z.strict
 }));
 export type WorkflowRunOwnerCancelResultV1 = z.infer<typeof WorkflowRunOwnerCancelResultV1Schema>;
 
-export const WorkflowRunCancelResultV1Schema = lazyZodSchema(() => z.union([
+export const WorkflowRunCancelResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   WorkflowRunOwnerCancelResultV1Schema,
   z.strictObject({ intent: z.enum(['cancel_requested', 'cancelled']) }),
-]));
+])));
 
 export const WorkflowInvocationListRequestV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowRunIdV1Schema, cursor: zMini.optional(CursorSchema), limit: z.optional(PositivePagePreferenceSchema),
@@ -1370,7 +1371,7 @@ const WorkflowDefinitionLibraryHeaderV1Schema = lazyZodSchema(() => (<T extends 
   /** Earliest enabled occurrence supplied by the Automation scheduler, never calculated by a reader. */
   nextRunAt: z.nullable(z.number().check(z.int(), z.nonnegative(), z.int())),
 })));
-export const WorkflowDefinitionListResultV1Schema = lazyZodSchema(() => z.strictObject({ definitions: z.array(z.discriminatedUnion('contentStatus', [
+export const WorkflowDefinitionListResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ definitions: z.array(z.discriminatedUnion('contentStatus', [
   (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.extend(WorkflowDefinitionLibraryHeaderV1Schema, { contentStatus: z.literal('available'), stepCount: z.number().check(z.int(), z.nonnegative(), z.int()), destinations: zMini.optional(WorkflowDestinationsV1Schema) })),
   (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.extend(WorkflowDefinitionLibraryHeaderV1Schema, { contentStatus: z.literal('unavailable'), stepCount: z.null(),
     revision: zMini.nullable(WorkflowArtifactRevisionV1Schema), metadata: zMini.nullable(WorkflowDefinitionMetadataV1Schema),
@@ -1378,9 +1379,9 @@ export const WorkflowDefinitionListResultV1Schema = lazyZodSchema(() => z.strict
 ])), pluginWorkflows: z.optional(z.array(WorkflowPluginSourceV1Schema)), repoWorkflows: z.optional(z.array(WorkflowRepositoryDefinitionSummaryV1Schema)),
   repoWorkflowsTruncated: z.optional(z.literal(true)),
   /** Where the listed files stand, as a Run started from them records it. Absent without a known branch. */
-  repoSource: z.optional(WorkflowListedRepositoryLocationV1Schema), nextCursor: zMini.optional(CursorSchema) }));
+  repoSource: z.optional(WorkflowListedRepositoryLocationV1Schema), nextCursor: zMini.optional(CursorSchema) })));
 export const WorkflowDefinitionGetRequestV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema }));
-export const WorkflowDefinitionGetResultV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema, revision: WorkflowArtifactRevisionV1Schema, definition: WorkflowDefinitionV1Schema, editability: z.optional(WorkflowDefinitionEditabilityV1Schema), destinations: zMini.optional(WorkflowDestinationsV1Schema), metadata: WorkflowDefinitionMetadataV1Schema, access: ArtifactCallerAccessV1Schema, savedBy: zMini.optional(WorkflowDefinitionSavedByV1Schema), savedAt: z.optional(z.number().check(z.int(), z.nonnegative())) }));
+export const WorkflowDefinitionGetResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema, revision: WorkflowArtifactRevisionV1Schema, definition: WorkflowDefinitionV1Schema, editability: z.optional(WorkflowDefinitionEditabilityV1Schema), destinations: zMini.optional(WorkflowDestinationsV1Schema), metadata: WorkflowDefinitionMetadataV1Schema, access: ArtifactCallerAccessV1Schema, savedBy: zMini.optional(WorkflowDefinitionSavedByV1Schema), savedAt: z.optional(z.number().check(z.int(), z.nonnegative())) })));
 export const WorkflowRepositoryDefinitionGetRequestV1Schema = lazyZodSchema(() => z.strictObject({
   workflow: WorkflowRepositoryRefV1Schema,
   commit: z.optional(ScmCommitOidSchema),
@@ -1451,10 +1452,10 @@ export type WorkflowRepositoryDefinitionSummaryV1 = z.infer<typeof WorkflowRepos
 export type WorkflowRepositoryDefinitionUpdateRequestV1 = z.infer<typeof WorkflowRepositoryDefinitionUpdateRequestV1Schema>;
 export type WorkflowRepositoryDefinitionUpdateResultV1 = z.infer<typeof WorkflowRepositoryDefinitionUpdateResultV1Schema>;
 export const WorkflowDefinitionDeleteRequestV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema }));
-export const WorkflowDefinitionDeleteResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowDefinitionDeleteResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   deleted: z.literal(true), definitionId: WorkflowDefinitionIdV1Schema,
   postWriteFailure: z.optional(ActionExecuteFailureSchema),
-}));
+})));
 export const WorkflowDefinitionImportRequestV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ json: z.string() }), z.strictObject({ yaml: z.string() }),
 ]));
@@ -1468,13 +1469,13 @@ export const WorkflowDefinitionExportRequestV1Schema = lazyZodSchema(() => z.uni
   z.strictObject({ workflow: WorkflowCatalogRefV1Schema, format: z.optional(z.literal('yaml')) }),
   z.strictObject({ draft: WorkflowIngressCarrierV1Schema, ...WorkflowDocumentAuthoredDetailsV1Schema.shape, format: z.optional(z.literal('yaml')) }),
 ]));
-export const WorkflowDefinitionExportResultV1Schema = lazyZodSchema(() => z.union([
+export const WorkflowDefinitionExportResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({
     definitionId: WorkflowDefinitionIdV1Schema, revision: WorkflowArtifactRevisionV1Schema,
     metadata: WorkflowDefinitionMetadataV1Schema, document: WorkflowDocumentV1Schema, json: z.string(), yaml: z.optional(z.string()),
   }),
   z.strictObject({ document: WorkflowDocumentV1Schema, json: z.string(), yaml: z.optional(z.string()) }),
-]));
+])));
 
 export { WORKFLOW_ACTION_IDS_V1, type WorkflowActionIdV1 };
 export function workflowActionAddressesRepositoryV1(actionId: WorkflowActionIdV1, input: unknown): boolean {

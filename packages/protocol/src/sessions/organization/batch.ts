@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -59,7 +60,7 @@ export const SessionOrganizationBatchEntityResultV1Schema = lazyZodSchema(() => 
 ]));
 
 /** Results keep request order; a refused entity never fails its siblings. */
-export const SessionOrganizationBatchResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionOrganizationBatchResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   results: z.array(z.discriminatedUnion('ok', [
     z.strictObject({ sessionId: z.string(), ok: z.literal(true), result: SessionOrganizationBatchEntityResultV1Schema }),
     z.strictObject({
@@ -69,7 +70,7 @@ export const SessionOrganizationBatchResponseV1Schema = lazyZodSchema(() => z.st
       limit: z.optional(z.int()),
     }),
   ])),
-}));
+})));
 export type SessionOrganizationBatchResponseV1 = z.infer<typeof SessionOrganizationBatchResponseV1Schema>;
 
 export type SessionOrganizationBatchResultV1 = SessionOrganizationBatchResponseV1['results'][number];

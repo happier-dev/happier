@@ -1,6 +1,7 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { collectRoleTeamReferencesV1 } from '@happier-dev/protocol/artifacts/teamArtifactReferenceV1';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
-import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode,
+import { isActionApprovalDeclinedErrorCode,
   type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
@@ -25,7 +26,7 @@ export async function reportRoleSaveResult(
   invalidateCatalog = true,
 ): Promise<boolean> {
   if (result.ok) {
-    if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return false;
+    if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) return false;
     if (invalidateCatalog) invalidateRoleCatalog();
     return true;
   }

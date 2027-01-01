@@ -1,6 +1,6 @@
 import { MachinePoolCapacityWaitV1Schema } from '../../machines/pools/v1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { exactAnswerPart } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { ScmWorktreeIncludeSummarySchema } from '../../scm/worktrees.js';
 import { ActionFailureCauseV1Schema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '../../rpc/errorIdentity.js';
@@ -281,6 +281,8 @@ export const SessionSpawnNewResultV1Schema = lazyZodSchema(() => z.union([
     details: SessionManagerRefusalV1Schema, effectAttempted: z.literal(false),
   }).check(z.refine(value => value.code === value.details.error, { path: ['code'] })),
 ]));
+export const SessionSpawnNewResultV1AnswerSchema: typeof SessionSpawnNewResultV1Schema =
+  createAnswerReadSchema(SessionSpawnNewResultV1Schema);
 export type SessionSpawnNewResultV1 = z.infer<typeof SessionSpawnNewResultV1Schema>;
 
 export const SessionSpawnNewMachineActionResultV1Schema = lazyZodSchema(() => z.union([

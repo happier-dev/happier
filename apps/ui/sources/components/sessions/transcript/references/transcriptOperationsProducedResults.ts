@@ -1,5 +1,5 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { Message, ToolCall } from '@happier-dev/session-core/messages';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionOperationCompletionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { WaitActionResultV1Schema } from '@happier-dev/protocol/actions/specs/wait';
@@ -92,7 +92,7 @@ function extractCompletedToolCallResults(tool: ToolCall): CachedToolExtraction {
             if (!isRecord(value)) continue;
 
             if (value.kind === 'approval_request_created' && typeof value.artifactId === 'string') {
-                const approval = ActionApprovalRequestCreatedResultSchema.safeParse(value);
+                const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(value);
                 if (approval.success) {
                     (approvals ??= []).push(approval.data);
                 }

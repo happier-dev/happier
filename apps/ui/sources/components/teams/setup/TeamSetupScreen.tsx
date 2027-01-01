@@ -1,8 +1,9 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { View, type ViewStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { ProjectSourceOnboardingTaskSelectionV1 } from '@happier-dev/protocol/projects/sources/projectSourceOnboardingTaskV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -115,7 +116,7 @@ function readTeamSetupRunState(batch: TeamSetupBatch | null): TeamSetupRunState 
   if (batch.running) return { kind: 'running', operationId };
   const failure = machine && !machine.ok ? machine : batch.settlement?.machineSettlement;
   if (failure || !batch.settlement) return { kind: 'stopped', operationId, failure: failure ?? null };
-  const approval = machine?.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(machine.result) : null;
+  const approval = machine?.ok ? ActionApprovalRequestCreatedResultAnswerSchema.safeParse(machine.result) : null;
   if (approval?.success) return { kind: 'approval', operationId: null, artifactId: approval.data.artifactId };
   return { kind: 'done', operationId, completed: batch.completed };
 }

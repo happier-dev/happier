@@ -20,7 +20,7 @@ import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approva
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { logger } from '@/ui/logger';
 import type { ActionSpec, ActionSpecSurfaceBindings, ActionSurfaceBindingContext } from '@happier-dev/protocol/actions/actionSpecs';
-import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionSpawnNewResultV1AnswerSchema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionFollowSourceKeyPreparationResultV1Schema, SESSION_FOLLOW_SOURCE_KEY_PREPARATION_WAITING_ACTION_ERROR_V1, projectSessionFollowSourceKeyPreparationAfterSetV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { ProjectWorkerDependencyV1Schema } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
@@ -216,7 +216,7 @@ export function unwrapActionResultForRpc(actionId: ActionId, result: ActionExecu
         && result.errorCode === SESSION_FOLLOW_SOURCE_KEY_PREPARATION_WAITING_ACTION_ERROR_V1
         && readObjectValue(result.details, 'status') === 'waiting'
         && readObjectValue(result.details, 'edgeCommitted') === true) {
-        const source = SessionSpawnNewResultV1Schema.safeParse(readObjectValue(result.details, 'source'));
+        const source = SessionSpawnNewResultV1AnswerSchema.safeParse(readObjectValue(result.details, 'source'));
         const preparation = SessionFollowSourceKeyPreparationResultV1Schema.safeParse({
             kind: 'waiting', reason: readObjectValue(result.details, 'reason'),
         });

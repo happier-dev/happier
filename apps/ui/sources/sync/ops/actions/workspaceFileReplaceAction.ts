@@ -1,5 +1,5 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { WorkspaceFilesReplaceActionOutputSchema } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { DaemonWorkspaceFileReplaceApplyResponseSchema, type DaemonWorkspaceFileReplaceApplyResponse } from '@happier-dev/protocol/machines/workspaceFiles';
@@ -120,7 +120,7 @@ export function createUiWorkspaceFileReplaceAction(accountContext?: LazyActionAc
                 actionCaller: admitted.invocation.caller,
                 authority: invocation.data.authority, invocation: invocation.data, ...(signal ? { signal } : {}) });
             if (!execution.ok) return execution;
-            const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+            const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(execution.result);
             if (approval.success) return approval.data;
             return await settleUiWorkspaceFileReplaceResult(account, input, execution.result, admitted.requestId, signal, context.signal);
         });
@@ -151,7 +151,7 @@ export function createUiLanguageIntelligenceApplyAction(account?: LazyActionAcco
                 authority: admitted.invocation.authority, invocation: admitted.invocation, ...(signal ? { signal } : {}) });
             if (!execution) return failure('admission_unavailable');
             if (!execution.ok) return execution;
-            const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+            const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(execution.result);
             if (approval.success) return approval.data;
             return settleUiLanguageIntelligenceApplyResult(live, { machineId, rootPath: request.rootPath }, execution.result);
         });

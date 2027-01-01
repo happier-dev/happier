@@ -1,5 +1,5 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import {
-    ActionApprovalRequestCreatedResultSchema,
     type ActionApprovalRequestCreatedResult,
     type ActionExecuteFailure,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -78,7 +78,7 @@ type PublishArguments = [
 ];
 
 function isApproval(value: unknown): value is ActionApprovalRequestCreatedResult {
-    return ActionApprovalRequestCreatedResultSchema.safeParse(value).success;
+    return ActionApprovalRequestCreatedResultAnswerSchema.safeParse(value).success;
 }
 
 function readRecordResult<T>(response: RecordActionResult<T>): PageEditorRecordResult<T> {

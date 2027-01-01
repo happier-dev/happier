@@ -1,6 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/executor/types';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProjectWorkerActionOutputSchemasV1, type ProjectWorkerActionIdV1, type ProjectWorkerActionInputV1, type ProjectWorkerActionOutputV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import { randomUUID } from '@/platform/randomUUID';
 import { executeDefaultActionInCapturedAccount } from '@/sync/ops/actions/lazyDefaultActionExecutor';
@@ -51,7 +51,7 @@ export async function executeProjectWorkerActionV1<TActionId extends ProjectWork
                     actionRequestId: requestId, ...(options?.signal ? { signal: options.signal } : {}),
                 });
                 if (!outcome.ok) return { ok: false, error: new ProjectWorkerActionError(outcome) };
-                const approval = ActionApprovalRequestCreatedResultSchema.safeParse(outcome.result);
+                const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(outcome.result);
                 if (!approval.success) return parseReceipt(outcome.result);
                 if (!options?.onApprovalPending) throw new ProjectWorkerActionError('approval_required', approval.data.artifactId);
                 options.onApprovalPending(createActionApprovalContinuation({

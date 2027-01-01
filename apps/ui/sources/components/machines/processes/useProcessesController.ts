@@ -1,5 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
-import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   MachineProcessesActionResultV1Schema,
   MachineProcessesCheckResultV1Schema,
@@ -191,7 +192,7 @@ function readActionResult<T>(
 > {
   if (!outcome.ok) return { kind: isActionApprovalDeclinedErrorCode(outcome.errorCode) || outcome.errorCode === 'cancelled' ? 'declined' : 'failed' };
   if (
-    ActionApprovalRequestCreatedResultSchema.safeParse(outcome.result).success
+    ActionApprovalRequestCreatedResultAnswerSchema.safeParse(outcome.result).success
   )
     return { kind: 'approval' };
   const parsed = parse(outcome.result);

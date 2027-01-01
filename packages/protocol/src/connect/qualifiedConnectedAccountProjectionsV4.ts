@@ -1,7 +1,7 @@
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 import { MachineTargetV1Schema } from '../machines/machineAccessV1.js';
 import { ConnectedServiceCredentialKindSchema } from './connectedServiceCredentialKind.js';
@@ -82,11 +82,11 @@ export const QualifiedConnectedServiceUsageSourceV4Schema = lazyZodSchema(() => 
   z.strictObject({ ref: asProtocolZod(QualifiedConnectedAccountRefSchema), bindingKind: z.literal('group_member'), groupId: ConnectedServiceAuthGroupIdSchema, groupGeneration: z.optional(z.number().check(z.int(), z.nonnegative())) }),
 ]));
 export const ProviderAccountUsageEncryptedContentV4Schema = lazyZodSchema(() => z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1)), subscription: zMini.optional(SealedProviderAccountSubscriptionV1Schema), recoveryCreditDetails: zMini.optional(SealedProviderAccountUsageRecoveryCreditDetailsV1Schema) }));
-export const QualifiedProviderAccountUsageRecordResponseV4Schema = lazyZodSchema(() => z.strictObject({
+export const QualifiedProviderAccountUsageRecordResponseV4Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   content: z.discriminatedUnion('t', [StoredJsonContentEnvelopeSchema._zod.def.options[0], ProviderAccountUsageEncryptedContentV4Schema]),
   metadata: z.strictObject({ fetchedAt: z.number().check(z.int(), z.nonnegative()), staleAfterMs: z.number().check(z.int(), z.nonnegative()), status: z.enum(['ok', 'unavailable', 'estimated', 'error']), refreshRequestedAt: z.optional(z.number().check(z.int(), z.nonnegative())) }),
   sources: z.array(QualifiedConnectedServiceUsageSourceV4Schema),
-}));
+})));
 const QualifiedConnectedAccountServiceRefZodSchema = asProtocolZod(
   QualifiedConnectedAccountServiceRefSchema,
 );
@@ -482,13 +482,13 @@ export const QualifiedConnectedAccountGroupDeleteV4Schema = lazyZodSchema(() => 
 }));
 
 /** Every group the Account holds. */
-export const QualifiedConnectedAccountGroupListResponseV4Schema = lazyZodSchema(() => z.strictObject({
+export const QualifiedConnectedAccountGroupListResponseV4Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   groups: z.array(QualifiedConnectedAccountGroupV4Schema),
-}));
+})));
 
-export const QualifiedConnectedAccountGroupResponseV4Schema = lazyZodSchema(() => z.strictObject({
-  group: QualifiedConnectedAccountGroupV4Schema,
-}));
+export const QualifiedConnectedAccountGroupResponseV4Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
+  group: exactAnswerPart(QualifiedConnectedAccountGroupV4Schema),
+})));
 
 /**
  * A V4 account is eligible to authorize a current purpose only while its

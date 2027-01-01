@@ -15,8 +15,10 @@ describe('entry history contract', () => {
         expect(scm.ScmHistoryEntriesInputV1Schema.safeParse({ ...input, headOid: 'branch' }).success).toBe(false);
         const result = { success: true, headOid: 'a'.repeat(40), entries: [{ path: 'a', kind: 'none' }, { path: 'b', kind: 'unavailable', reason: 'shallow_history' }] };
         expect(scm.ScmHistoryEntriesResponseSchema.safeParse(result).success).toBe(true);
-        expect(scm.ScmHistoryEntriesResponseSchema.safeParse({ ...result, entries: [{ path: 'a', kind: 'none', commit: {} }] }).success).toBe(false);
+        expect(scm.ScmHistoryEntriesResponseSchema.parse({ ...result, entries: [{ path: 'a', kind: 'none', commit: {} }] })).toEqual({ ...result, entries: [{ path: 'a', kind: 'none' }] });
         expect(scm.ScmHistoryEntriesResponseSchema.safeParse({ ...result, entries: [{ path: 'a', kind: 'unavailable' }] }).success).toBe(false);
-        expect(scm.ScmHistoryEntriesResponseSchema.safeParse({ ...result, entries: [{ path: 'a', kind: 'commit', commit: { oid: 'a'.repeat(40), subject: 'hello', authorName: 'Author', committedAt: 123, email: 'private' } }] }).success).toBe(false);
+        const commit = { oid: 'a'.repeat(40), subject: 'hello', authorName: 'Author', committedAt: 123 };
+        expect(scm.ScmHistoryEntriesResponseSchema.parse({ ...result, entries: [{ path: 'a', kind: 'commit', commit: { ...commit, email: 'private' } }] }))
+            .toEqual({ ...result, entries: [{ path: 'a', kind: 'commit', commit }] });
     });
 });

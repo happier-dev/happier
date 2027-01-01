@@ -1,4 +1,4 @@
-import { exactAnswerPart } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { LocalServiceStartFailureDetailsV1Schema } from '../../local/services/launcher/v1.js';
 import { DeploymentReceiptSettlementFailureDetailsV1Schema, readDeploymentReceiptFailureCodeV1 } from '../../deployments/deploymentReceiptResultV1.js';
@@ -936,10 +936,10 @@ export type ActionOperationListV2Request = z.infer<typeof ActionOperationListV2R
 export const ActionOperationListV1ResponseSchema: z.ZodMiniObject<{
     items: z.ZodMiniArray<typeof ActionOperationSnapshotV1Schema>;
     nextCursor: z.ZodMiniNullable<typeof ActionOperationIdentifierV1Schema>;
-}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
+}, z.core.$strict> = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   items: z.array(ActionOperationSnapshotV1Schema),
   nextCursor: z.nullable(ActionOperationIdentifierV1Schema),
-}));
+})));
 export type ActionOperationListV1Response = z.infer<typeof ActionOperationListV1ResponseSchema>;
 
 export const ActionOperationGetV1RequestSchema = lazyZodSchema(() => z.strictObject({
@@ -988,12 +988,12 @@ export const ActionOperationCancelV1RequestSchema = lazyZodSchema(() => z.strict
 }));
 export type ActionOperationCancelV1Request = z.infer<typeof ActionOperationCancelV1RequestSchema>;
 
-export const ActionOperationCancelV1ResponseSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+export const ActionOperationCancelV1ResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('unsupported') }),
   z.strictObject({ kind: z.literal('requested') }),
   z.strictObject({ kind: z.literal('already_settled') }),
   ActionOperationNotFoundV1Schema,
-]));
+])));
 export type ActionOperationCancelV1Response = z.infer<typeof ActionOperationCancelV1ResponseSchema>;
 
 /** Observation projections preserve a settled state while admitting newer owner receipt facts. */

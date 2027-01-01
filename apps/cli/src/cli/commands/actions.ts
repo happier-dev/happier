@@ -1,4 +1,5 @@
 import { MACHINE_STORAGE_CATEGORY_LIST_ACTION_ID } from '@happier-dev/protocol/actions/specs/storageActionIdsV1';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { usesBrowserActionSessionTarget } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { isDeploymentCiStepCommand } from '../actions/discoveryRouting';
 import { randomUUID } from 'node:crypto';
@@ -13,7 +14,7 @@ import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@ha
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isSessionBoardReadOrUpsertActionIdV1 } from '@happier-dev/protocol/sessions/board/actionIds';
 import type { ActionDefinitionV1, ActionExecuteResult, ActionSpec, SignedRootActionId } from '@happier-dev/protocol';
-import { ActionApprovalRequestCreatedResultSchema, parseActionExecuteFailure, withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PQ_ACCOUNT_FOREIGN_MACHINE, TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { throwCliActionFailure as throwActionFailure } from './session/shared/cliActionFailureError';
 import { ACTION_CLI_PROJECT_TARGET_VALUE_FLAGS, readActionCliExecutionTarget } from '@/cli/actions/executionTarget';
@@ -866,7 +867,7 @@ async function execute(
   })) return;
   const receipt = readRecord(data);
   const pending = receipt.actionId === SECRET_REQUEST_ACTION_ID_V1
-    ? ActionApprovalRequestCreatedResultSchema.safeParse(data).data
+    ? ActionApprovalRequestCreatedResultAnswerSchema.safeParse(data).data
     : undefined;
   if (pending && pending.artifactId === receipt.artifactId) {
     const server = fixedServer ?? currentServer;

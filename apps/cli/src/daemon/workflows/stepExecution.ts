@@ -32,7 +32,7 @@ import {
   buildWorkflowSessionInputAdmissionV2,
 } from '@/session/services/sessionInputAdmissionIdentity';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { ExecutionRunGetResponseSchema, type ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunGetResponseSchema, type ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { decodeExecutionRunResultObservation } from '@happier-dev/protocol/execution/runs/resultContract';
 import { resolveWorkflowStepResultContractV1, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import { isWorkflowJsonObject } from './workflowValues';
@@ -398,7 +398,7 @@ export async function observeWorkflowDetachedExecutionRunInput(params: Readonly<
   /** Only exact-input evidence may reach the current Workflow claim's writer. */
   onRunObserved?: (run: ReturnType<typeof ExecutionRunGetResponseSchema.parse>['run']) => Promise<void>;
 }>): Promise<WorkflowDetachedExecutionRunObservation> {
-  const response = ExecutionRunGetResponseSchema.parse(await params.get({
+  const response = ExecutionRunGetResponseAnswerSchema.parse(await params.get({
     runId: params.runId,
     includeStructured: false,
   }));

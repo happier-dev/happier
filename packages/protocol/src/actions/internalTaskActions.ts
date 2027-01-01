@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { INTERNAL_TASK_ACTION_IDS } from './internalTaskActionIdsV1.js';
 export { INTERNAL_TASK_ACTION_IDS } from './internalTaskActionIdsV1.js';
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
@@ -173,17 +174,17 @@ const unavailable = z.strictObject({ status: z.literal('unavailable') });
 const failed = z.strictObject({ status: z.literal('failed'), reason: z.string() });
 const refused = z.strictObject({ status: z.literal('refused'), reason: z.string() });
 const startRefused = lazyZodSchema(() => z.extend(refused, { baseUnavailable: z.optional(InternalTaskBaseUnavailableV1Schema) }));
-export const InternalTaskListOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('ok'), scope: InternalTaskScopeSchema, todos: z.array(InternalTaskSnapshotSchema), undoneOrder: z.array(z.string()), completedOrder: z.array(z.string()),
+export const InternalTaskListOutputSchema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('ok'), scope: InternalTaskScopeSchema, todos: z.array(exactAnswerPart(InternalTaskSnapshotSchema)), undoneOrder: z.array(z.string()), completedOrder: z.array(z.string()),
     descendantsOf: z.optional(z.extend(TaskResourceAddressV1Schema, { complete: z.boolean(), claimedByOfferRecipient: z.optional(z.literal(true)) })),
     unavailableTasks: z.optional(z.array(TaskResourceUnavailableV1Schema)), labelCatalog: z.optional(z.array(TodoLabelColorV1Schema)),
     unknownSpendingLimits: z.optional(z.array(TaskResourceAddressV1Schema)),
     manualStartOnlyTasks: z.optional(z.array(TaskResourceAddressV1Schema)),
     notReadyTasks: z.optional(z.array(z.extend(TaskResourceAddressV1Schema, { reason: asProtocolZod(TodoReadinessReasonV1ProtocolSchema) }))) }),
   unavailable, failed, refused,
-]));
+])));
 const taskMutationApplied = lazyZodSchema(() => z.strictObject({
-  status: z.literal('applied'), scope: InternalTaskScopeSchema, todo: InternalTaskSnapshotSchema,
+  status: z.literal('applied'), scope: InternalTaskScopeSchema, todo: exactAnswerPart(InternalTaskSnapshotSchema),
 }));
 const taskMutationFailures = [unavailable, failed, refused, z.strictObject({ status: z.literal('uncertain'), reason: z.string() })] as const;
 export const InternalTaskMutationOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
@@ -204,14 +205,14 @@ const internalTaskTakeMutationOutputSchema = lazyZodSchema(() => z.discriminated
   }), ...taskMutationFailures,
 ]));
 // A failed proposal doesn't change or downgrade the Task write.
-export const InternalTaskTransitionOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const InternalTaskTransitionOutputSchema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.extend(taskMutationApplied, {
     ...takeReply(),
     taskStartBase: z.optional(InternalTaskStartBaseV1Schema),
     unknownSpendingLimits: z.optional(z.array(TaskResourceAddressV1Schema)),
     discussionDraftFailure: z.optional(z.strictObject({ errorCode: z.string(), error: z.string() })),
   }), unavailable, failed, startRefused, taskMutationFailures[3],
-]));
+])));
 export const InternalTaskPlanCreateAppliedSchema = lazyZodSchema(() => z.strictObject({
   status: z.literal('plan_applied'), scope: InternalTaskScopeSchema,
   /** The job that holds the Tasks; a single proposed Task has none. */

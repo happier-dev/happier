@@ -3,7 +3,7 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import type { VoiceAfterCallNotification } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/attentionPolicyIngress';
 import { deriveAccountRemoteAlertPolicyV1, resolveRemoteAlertPolicyDecision } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
-import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { hasTerminalPrimaryTurnStatusV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
 import { SessionStatusActionResultV1Schema } from '@happier-dev/protocol/sessions/control/contract';
@@ -78,7 +78,7 @@ export async function armVoiceAfterCallFollow(input: AfterCallFollow): Promise<{
         if (runId) {
             const result = await execute(EXECUTION_RUN_GET_ACTION_ID_V1, { sessionId, runId }, context);
             if (!result.ok) return result;
-            const read = ExecutionRunGetResponseSchema.safeParse(result.result);
+            const read = ExecutionRunGetResponseAnswerSchema.safeParse(result.result);
             if (!read.success) return unavailable('execution_run_get_result_invalid');
             if (isExecutionRunTerminalStatus(read.data.run.status)) return { notification: 'already_finished' };
         } else {

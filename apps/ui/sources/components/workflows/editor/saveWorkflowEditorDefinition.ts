@@ -1,8 +1,8 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { WORKFLOW_STORE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowActionOutputSchemasV1, WorkflowDefinitionCreateResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
 import { WorkflowDraftMutationResultV1Schema, type WorkflowDraftSaveInputV1 } from '@happier-dev/protocol/actions/workflowAuthoringAction';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WORKFLOW_STORE_SETUP_ROOT_CONFLICT_V1 } from '@happier-dev/protocol/workflows/workflowStoreActionsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
@@ -37,7 +37,7 @@ export type PendingWorkflowDefinitionCreate = Readonly<{
 
 export function parseMountedWorkflowDraftMutation(value: unknown) {
     const mutation = WorkflowDraftMutationResultV1Schema.safeParse(value);
-    return mutation.success ? mutation.data : ActionApprovalRequestCreatedResultSchema.parse(value);
+    return mutation.success ? mutation.data : ActionApprovalRequestCreatedResultAnswerSchema.parse(value);
 }
 
 export async function saveMountedWorkflowDraft(accountLifetime: ServerAccountScopeLifetime,

@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import type { SessionManagerRefusalV1 } from '../follow/sessionManagerV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SCM_OPERATION_ERROR_CODES } from '../../scm/operationError.js';
@@ -72,7 +73,7 @@ export type SessionCreationPreparedCheckoutV1 = z.infer<
   typeof SessionCreationPreparedCheckoutV1Schema
 >;
 
-export const SessionCreationTargetPreparationResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+export const SessionCreationTargetPreparationResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({
     ok: z.literal(true),
     directory: SessionDirectoryPathIntentV1Schema,
@@ -94,7 +95,7 @@ export const SessionCreationTargetPreparationResultV1Schema = lazyZodSchema(() =
     /** The requester's typed isolation refusal and remedy; PluginError RPC replies drop details. */
     launchError: z.optional(SessionSpawnLaunchErrorV1Schema),
   }),
-]));
+])));
 export type SessionCreationTargetPreparationResultV1 = z.infer<
   typeof SessionCreationTargetPreparationResultV1Schema
 >;

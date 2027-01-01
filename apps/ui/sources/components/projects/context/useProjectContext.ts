@@ -1,5 +1,5 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProjectContextUpdateOutputV1Schema, type ProjectContextIntentV1 } from '@happier-dev/protocol/projects/projectContextV1';
 import type { ProjectSourceAttachmentIntentV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { PromptStackEntryV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
@@ -52,7 +52,7 @@ export type ProjectContextModel = Readonly<{
 
 function readPersonalOutcome(result: ActionExecuteResult): ProjectContextOutcome {
     if (!result.ok) return 'refused';
-    if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return 'pending';
+    if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) return 'pending';
     const output = ProjectContextUpdateOutputV1Schema.safeParse(result.result);
     if (!output.success) return 'refused';
     if (output.data.ok) return 'applied';
@@ -180,7 +180,7 @@ export function useProjectContext(
             const result = await executePersonal({ kind: 'attach', entry }, row?.revision ?? 'absent', account);
             if (!result) return projectReviewInstructionRefusal('project_context_unavailable');
             if (!result.ok) return projectReviewInstructionRefusal(result.errorCode);
-            if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return projectReviewInstructionRefusal('approval_pending');
+            if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) return projectReviewInstructionRefusal('approval_pending');
             const output = ProjectContextUpdateOutputV1Schema.safeParse(result.result);
             if (!output.success) return projectReviewInstructionRefusal('project_context_unavailable');
             if (output.data.ok) return { kind: 'saved' };

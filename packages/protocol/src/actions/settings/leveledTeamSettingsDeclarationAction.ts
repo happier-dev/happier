@@ -1,9 +1,9 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '../actionApprovalRequestCreatedResultV1.js';
 import { TeamGroupV1Schema } from '../../teams/group.js';
 import type { LeveledSettingChoicesV1 } from '../../teams/leveledSettingsV1.js';
 import type { ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
 import { TeamSummaryV1Schema, type TeamSummaryV1 } from '../../teams/projections.js';
 import { TeamPolicySetInputV1Schema } from '../../teams/team.js';
-import { ActionApprovalRequestCreatedResultSchema } from '../actionExecutionResult.js';
 import {
   changeLeveledSettingChoice,
   describeLeveledSettingChoice,
@@ -56,7 +56,7 @@ export async function executeLeveledTeamSettingDeclaration(params: LeveledSettin
   const input = { v: 1 as const, teamId: target.teamId, includeManagedDefaultsRevision: true as const };
   const read = await execute({ actionId: 'teams.get', context, input });
   if (!read.ok) return read;
-  const pendingRead = ActionApprovalRequestCreatedResultSchema.safeParse(read.result);
+  const pendingRead = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(read.result);
   if (pendingRead.success) return pendingRead.data;
   const team = TeamSummaryV1Schema.parse(read.result);
   if (team.id !== target.teamId || team.policy.managedDefaultsRevision === undefined) return unavailable;
@@ -65,7 +65,7 @@ export async function executeLeveledTeamSettingDeclaration(params: LeveledSettin
     if (target.kind === 'group') {
       const group = await execute({ actionId: 'teams.groups.get', context, input: { v: 1, teamId: target.teamId, groupId: target.groupId } });
       if (!group.ok) return group;
-      const pendingGroup = ActionApprovalRequestCreatedResultSchema.safeParse(group.result);
+      const pendingGroup = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(group.result);
       if (pendingGroup.success) return pendingGroup.data;
       const found = TeamGroupV1Schema.parse(group.result);
       if (found.id !== target.groupId || found.teamId !== target.teamId) return unavailable;
@@ -85,7 +85,7 @@ export async function executeLeveledTeamSettingDeclaration(params: LeveledSettin
     },
   }) });
   if (!write.ok) return write;
-  const pending = ActionApprovalRequestCreatedResultSchema.safeParse(write.result);
+  const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(write.result);
   if (pending.success) return pending.data;
   const updated = TeamSummaryV1Schema.parse(write.result);
   if (updated.id !== target.teamId || updated.policy.managedDefaultsRevision === undefined) return unavailable;

@@ -1,3 +1,4 @@
+import { ActionFailureCauseV1AnswerSchema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { buildAccountChangeRowsSocketAuthV1 } from '@happier-dev/protocol/changes';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
@@ -50,7 +51,7 @@ import {
     type SocketRpcAuthorizationContext,
 } from '@happier-dev/protocol/rpc';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
-import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveDesktopUiActionClientRpcMethod, type UiActionDispatchRequestV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import {
     SocketRpcAnsweringClientCandidatesV1Schema,
@@ -2670,7 +2671,7 @@ class ApiSocket {
             if (accepted.effect) context?.afterResponse?.(accepted.effect);
             return response;
         } catch (error) {
-            const forwardedCause = ActionFailureCauseV1Schema.safeParse(
+            const forwardedCause = ActionFailureCauseV1AnswerSchema.safeParse(
                 error && typeof error === 'object' && 'failureCause' in error ? error.failureCause : undefined,
             );
             const response = {

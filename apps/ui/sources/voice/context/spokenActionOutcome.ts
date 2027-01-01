@@ -1,8 +1,9 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { DECISION_ACTION_IDS, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, isComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
 import { SETTINGS_DECLARATION_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { VOICE_BRIEF_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
-import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { voiceSendAskWhichSession } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { ScmOperationOutcomeSchema } from '@happier-dev/protocol/scm/operationOutcome';
 import { ApprovalRequestStatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -112,7 +113,7 @@ export function resolveOpenRequestOutcome(result: unknown, browserOnly = false):
   const envelope = record(result);
   if (envelope?.ok !== true) return null;
   const { body, ask } = readOwnerOutput(envelope);
-  const request = ActionApprovalRequestCreatedResultSchema.safeParse(body);
+  const request = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(body);
   if (!request.success) return null;
   const shareUse = isVoiceShareUseApprovalId(request.data.artifactId);
   if (browserOnly && !request.data.browserForm && !shareUse) return null;

@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { isNextTurnHostInput, isPendingToldElsewhere } from '@/sync/domains/session/input/hostAuthoredInput';
 import { useProjectSessionDefaults, useProjectSessionDefaultsSelection } from '@/hooks/projects/useProjectSessionDefaults';
 import { useSessionAcceptedWorkspaceRef } from '@/sync/store/hooks';
@@ -311,7 +312,7 @@ import { submitVoiceComposerText } from "@/voice/binding/submitVoiceComposerText
 import { createDefaultActionExecutor } from "@/sync/ops/actions/defaultActionExecutor";
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { createFrontDoorActionExecute } from "@/sync/ops/actions/frontDoorRuntimeActionExecutor";
-import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1 } from "@happier-dev/protocol/actions/actionExecutionResult";
+import { isActionOutcomeUnknownErrorCodeV1 } from "@happier-dev/protocol/actions/actionExecutionResult";
 import { PendingResetStartSetResultV1Schema } from "@happier-dev/protocol/sessions/pending/pendingRequestedActionV1";
 import { usageResetStartFailureMessage } from "@/components/settings/usage/widgets/plans/usageResetStartFailure";
 import { executeSessionComposerResolution } from "@/sync/domains/input/slashCommands/executeSessionComposerResolution";
@@ -791,7 +792,7 @@ export function useSessionComposerController({
         if (!lifetime?.isCurrent() || !composerPresentationMountedRef.current) return;
         const pendingApproval = error instanceof HappyError
             && error.code === 'approval_request_created'
-            && ActionApprovalRequestCreatedResultSchema.safeParse(error.details).success;
+            && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(error.details).success;
         if (pendingApproval) Modal.alert(t('approvals.title'), getErrorMessage(error) || t('errors.failedToSendMessage'));
         else if (isComposerHomeUnreachable(error) && reportHomeUnansweredRef.current(true)) return;
         else alertComposerError(error, stopRetry, machine, homePicture);
@@ -5925,7 +5926,7 @@ export function useSessionComposerController({
                     const input = readSelectableModelActionInput(ref, undefined, connectedAccountBinding);
                     if (!input) return { ok: false, errorCode: 'target_unavailable', error: 'model_selection_unavailable' };
                     const outcome = await executeOrdinaryChildAction('session.model.set', input);
-                    if (!outcome.ok || effort === undefined || ActionApprovalRequestCreatedResultSchema.safeParse(outcome.result).success) {
+                    if (!outcome.ok || effort === undefined || ActionApprovalRequestCreatedResultAnswerSchema.safeParse(outcome.result).success) {
                         return outcome;
                     }
                     return executeOrdinaryChildAction(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, buildExistingSessionConfigOptionActionInput({
@@ -9809,7 +9810,7 @@ export function useSessionComposerController({
                                 }
                                 if (!outboundAccountLifetime.isCurrent() || composerPluginActionScopeSignal.aborted
                                     || cancellation.signal.aborted) return { status: 'rejected' };
-                                if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
+                                if (result.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) {
                                     Modal.alert(t('usage.board.plans.resetStartTitle'), t('usage.board.plans.waitingApproval'));
                                     return { status: 'rejected' };
                                 }

@@ -12,7 +12,7 @@ import { shareStatementAdmitsAudienceAccountV1 } from '@happier-dev/protocol/tea
 import { sealSessionDataKeyEnvelopeItemV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
 import { runSessionDataKeyPreparationPass } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass';
 import type { PatchSessionDataKeyEnvelopesV1, SessionDataKeyEnvelopeItemV1, SessionDataKeyPreparationPassResult, OperationUpdateRequiredV1, SessionAccessErrorCodeV1, SessionInitialAccessDraftV1, SessionInitialAccessMaterializedV1 } from '@happier-dev/protocol';
-import { OperationUpdateRequiredV1Schema } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
+import { OperationUpdateRequiredV1AnswerSchema } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import axios from '@/api/client/credentialAxios';
 import { carryServerRetryAfter } from '@/api/client/classifyServerEndpointError';
@@ -294,7 +294,7 @@ export function readSessionTeamCredentialBindingUpdateRequiredError(body: unknow
   if (body === null || typeof body !== 'object' || Array.isArray(body)) return null;
   const { error, ...details } = body as Record<string, unknown>;
   if (error !== 'update_required') return null;
-  const parsed = OperationUpdateRequiredV1Schema.safeParse(details);
+  const parsed = OperationUpdateRequiredV1AnswerSchema.safeParse(details);
   if (
     !parsed.success
     || parsed.data.operation !== 'session.spawn_new'

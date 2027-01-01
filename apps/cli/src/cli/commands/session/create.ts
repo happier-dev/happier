@@ -4,11 +4,10 @@ import { randomUUID } from 'node:crypto';
 import { resolveSessionSpawnCreationKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionInputResultGetResultV1Schema, type SessionInputResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputResultV1';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import {
+import { SessionSpawnNewResultV1AnswerSchema,
   readSessionSpawnNewActionResultV1,
   type SessionSpawnNewInitialInputDispositionV1,
   SessionSpawnNewMachineActionResultV1Schema,
-  SessionSpawnNewResultV1Schema,
 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { invalidCommandArguments, hasFlag } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, writeJsonStdout, writeLineAndWaitForStdout } from '@/cli/output/jsonEnvelope';
@@ -239,7 +238,7 @@ export async function cmdSessionCreate(
   const result = normalizeActionExecuteResult(actionRes, { modelId: spawnRequest.modelId });
   if (!result.ok) {
     const isAmbiguousSpawn = hasSpawnNonce(result.details);
-    const spawnFailure = SessionSpawnNewResultV1Schema.safeParse(result.details).data;
+    const spawnFailure = SessionSpawnNewResultV1AnswerSchema.safeParse(result.details).data;
     const launchError = spawnFailure?.type === 'error' && 'launchError' in spawnFailure
       ? spawnFailure.launchError : undefined;
     const committedSession = spawnRequest.initialInput && launchError?.code === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT

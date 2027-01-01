@@ -4,7 +4,7 @@ import axios from '@/api/client/credentialAxios';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { readCurrentSessionGoalConditionAnswersV1, readSessionWorkStatePrimaryGoalV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { SessionTurnInitiatorV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
-import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageAnalyticsQueryResponseAnswerSchema, UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import type { UsageAnalyticsQueryRequest } from '@happier-dev/protocol';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/specs/session/transcript';
@@ -55,7 +55,7 @@ async function readUsage(params: ContextReaderParams, sessionId: string, startMs
     ...(params.signal ? { signal: params.signal } : {}), validateStatus: () => true,
   });
   if (response.status !== 200) throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
-  const query = UsageAnalyticsQueryResponseSchema.parse(response.data);
+  const query = UsageAnalyticsQueryResponseAnswerSchema.parse(response.data);
   const tokensUsed = resolveUsageMeasuredTokens(query.totals.tokens).total;
   return query.totals.eventCount === 0 || tokensUsed === null ? { kind: 'unavailable' }
     : { kind: 'accounted', tokensUsed };

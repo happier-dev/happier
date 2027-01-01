@@ -1,4 +1,5 @@
-import { ActionApprovalRequestCreatedResultSchema, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ARTIFACT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactBlobReferenceV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -86,7 +87,7 @@ async function saveCopyInLetter({ artifactId, revision, sha256, afterSha256 }: W
             const after = await readLetter().catch(() => null);
             return after?.saved ? null : saved.errorCode ?? 'office_edit_unavailable';
         }
-        if (ActionApprovalRequestCreatedResultSchema.safeParse(saved.result).success) return 'approval_required';
+        if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(saved.result).success) return 'approval_required';
         return ArtifactActionOutputSchemasV1[ARTIFACT_UPDATE_ACTION_ID_V1].safeParse(saved.result).success ? null : 'office_edit_unavailable';
     } finally {
         account.dispose();

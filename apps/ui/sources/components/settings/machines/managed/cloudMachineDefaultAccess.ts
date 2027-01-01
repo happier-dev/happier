@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1, CloudMachineDefaultAccessV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { CloudMachineDefaultAccessV1AnswerSchema, ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -24,7 +24,7 @@ export async function requestCloudMachineDefaultAccess(account: ServerAccountSco
             }, { retry: 'none' });
         if (next === undefined && (response.status === 404 || response.status === 403)) return null;
         if (!response.ok) throw new Error('Cloud Machine default request failed');
-        return CloudMachineDefaultAccessV1Schema.parse(await response.json()).cloudMachineDefaultAccess;
+        return CloudMachineDefaultAccessV1AnswerSchema.parse(await response.json()).cloudMachineDefaultAccess;
     });
 }
 

@@ -1,6 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { MachineVitalsAlertsPolicyV1Schema, MachineVitalsAlertsPolicyPatchV1Schema } from '../vitals/machineVitalsAlertsV1.js';
 import { MachineStoragePolicyV1Schema, MachineStoragePolicyPatchV1Schema } from '../../storage/storageV1.js';
@@ -73,10 +73,10 @@ export const MachineResourcesPolicyGetResultV1Schema = lazyZodSchema(() => z.uni
   z.strictObject({ status: z.enum(['locked', 'invalid', 'unavailable']) }),
 ]));
 export type MachineResourcesPolicyGetResultV1 = z.infer<typeof MachineResourcesPolicyGetResultV1Schema>;
-export const MachineResourcesPolicyMutationResultV1Schema = lazyZodSchema(() => z.union([
+export const MachineResourcesPolicyMutationResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ status: z.enum(['applied', 'unchanged', 'conflict']), policy: MachineResourcesPolicyV1Schema, revision: z.number().check(z.int(), z.nonnegative()) }),
   z.strictObject({ status: z.enum(['unavailable', 'unsupported']), reason: z.string().check(z.minLength(1)) }),
-]));
+])));
 export type MachineResourcesPolicyMutationResultV1 = z.infer<typeof MachineResourcesPolicyMutationResultV1Schema>;
 export type MachineAgentSessionCleanupChangeV1 = Readonly<{ agentId: string; olderThanDays: number | null }>;
 const definition = { field: 'resourcesPolicyV1', storedSchema: MachineResourcesPolicyV1StoredSchema,

@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -47,11 +48,11 @@ export const ProviderOffersQueryV1Schema = lazyZodSchema(() =>
 );
 export type ProviderOffersQueryV1 = z.infer<typeof ProviderOffersQueryV1Schema>;
 
-export const ProviderOffersResponseV1Schema = lazyZodSchema(() =>
+export const ProviderOffersResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() =>
   z.strictObject({
     offers: z.array(PublicProviderOfferV1Schema),
   }),
-);
+));
 export type ProviderOffersResponseV1 = z.infer<
   typeof ProviderOffersResponseV1Schema
 >;

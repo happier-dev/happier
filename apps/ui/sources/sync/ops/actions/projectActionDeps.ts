@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { PROJECT_ACTION_INPUT_SCHEMAS_V1, PROJECT_ACTION_OUTPUT_SCHEMAS_V1, PROJECT_FINITE_ACTION_RPC_METHODS_V1,
     readProjectSetupTrustRequestOperationV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -122,7 +123,7 @@ export function createUiProjectAction(account?: LazyActionAccountContext): NonNu
                         ...(invocation ? { invocation } : {}), ...(context.signal ? { signal: context.signal } : {}) });
                     account.assertResultCurrent(getActionSpec(actionId).sideEffectClass);
                     if (!execution.ok) return execution;
-                    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+                    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(execution.result);
                     if (approval.success && approval.data.actionId === actionId) return approval.data;
                     const result = PROJECT_ACTION_OUTPUT_SCHEMAS_V1[actionId].safeParse(execution.result);
                     return result.success ? result.data : { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };

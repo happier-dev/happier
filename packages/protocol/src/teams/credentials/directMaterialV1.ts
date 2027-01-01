@@ -1,7 +1,7 @@
 import { SignedBrokerPermissionV1Schema } from '../../broker/brokerPermissionV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { PlannedSessionTeamCredentialContextV1Schema } from './resourceV1.js';
 
 import {
@@ -422,14 +422,14 @@ export const TeamCredentialDirectMaterialWithdrawRequestV1Schema = lazyZodSchema
 export type TeamCredentialDirectMaterialWithdrawRequestV1 = z.infer<
   typeof TeamCredentialDirectMaterialWithdrawRequestV1Schema
 >;
-export const TeamCredentialDirectMaterialWithdrawResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const TeamCredentialDirectMaterialWithdrawResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   status: z.literal('withdrawn'),
-}));
+})));
 export type TeamCredentialDirectMaterialWithdrawResponseV1 = z.infer<
   typeof TeamCredentialDirectMaterialWithdrawResponseV1Schema
 >;
 
-export const TeamCredentialDirectMaterialUpsertResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const TeamCredentialDirectMaterialUpsertResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   results: z.array(z.discriminatedUnion('status', [
     z.strictObject({
       status: z.literal('stored'),
@@ -444,7 +444,7 @@ export const TeamCredentialDirectMaterialUpsertResponseV1Schema = lazyZodSchema(
       reason: z.union([DirectMaterialUnavailableReasonSchema, z.literal('broker_operation_unavailable')]),
     }),
   ])).check(z.maxLength(100)),
-}));
+})));
 export type TeamCredentialDirectMaterialUpsertResponseV1 = z.infer<
   typeof TeamCredentialDirectMaterialUpsertResponseV1Schema
 >;

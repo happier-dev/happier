@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { ComposerCapabilitiesV1} from '@happier-dev/protocol/plugins/ui/composer';
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import type { PendingMessageWithdrawOutcomeV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
@@ -6,7 +7,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import type { createDefaultActionExecutor, UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { awaitActionApprovalResult, createActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionPendingWithdrawResultV1Schema } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 
 import {
@@ -122,7 +123,7 @@ export async function withdrawPendingMessageToComposerWithActionApproval(
                     ...(input.signal ? { signal: input.signal } : {}),
                 });
                 if (!executed.ok) return { ...unknown(), failure: executed };
-                const deferred = ActionApprovalRequestCreatedResultSchema.safeParse(executed.result);
+                const deferred = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(executed.result);
                 if (deferred.success) {
                     if (deferred.data.actionId !== 'session.pending.withdraw' || !input.isCurrent()) return unknown();
                     input.registerApproval(createActionApprovalContinuation<unknown, 'session.pending.withdraw'>({

@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
@@ -118,7 +119,6 @@ import {
     type PluginSurfaceHostApiV1,
 } from './createPluginSurfaceHostApi';
 import type { CurrentUiContextAgentEdit, CurrentUiContextAgentEditOutcome, CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
     createPluginSurfaceActionHostApi,
@@ -1144,7 +1144,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             return { refused: presentActionExecutionFailure(failure,
                 t('artifacts.browser.proposal.actionFailed'), { pluginId: surfaceContext.pluginId }).reason };
         }
-        if (ActionApprovalRequestCreatedResultSchema.safeParse(result).success) return 'approvalRequested';
+        if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result).success) return 'approvalRequested';
         if (direction === 'undo' && agentEdit === selected) agentEdit = { ...selected, undoSettled: true };
         deliver({ action: published.action, input: published.input, result }, sessionId);
         return 'done';

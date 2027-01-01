@@ -1,6 +1,7 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { shallow } from 'zustand/vanilla/shallow';
 import { USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID, USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_ROOT_SET_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID, USAGE_SOURCE_HISTORY_DELETE_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
-import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult,
+import { type ActionApprovalRequestCreatedResult,
     type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildUsageSourceDismissalsKvKey, isDismissibleUsageSource, UsageSourceDeleteLocalSettlementV1Schema,
     type UsageSourceDeleteLocalSettlementV1, USAGE_SOURCE_ACTION_INPUT_SCHEMAS, USAGE_SOURCE_CONSENT_DISCLOSURE,
@@ -213,7 +214,7 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
                 } else publishFailure(actionId, sourceId, result);
                 return result;
             }
-            const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+            const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
             if (approval.success) {
                 if (approval.data.actionId !== actionId) {
                     const invalid = failure(isRead(actionId) ? 'usage_source_response_invalid' : 'usage_source_mutation_outcome_unknown');

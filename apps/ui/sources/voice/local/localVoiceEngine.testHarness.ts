@@ -56,7 +56,7 @@ import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema, SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { projectSessionSpawnNewActionResultV1, SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionSpawnNewResultV1AnswerSchema, projectSessionSpawnNewActionResultV1, SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { buildSessionTurnsProjectionV1, type SessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import type { Message } from '@happier-dev/session-core/messages';
@@ -791,7 +791,7 @@ async function createLocalVoiceAccountHarness() {
                     publishLocalVoiceBoundaryEvent(`rpc:${RPC_METHODS.SESSION_SPAWN_NEW}`);
                     const result = await responding;
                     const failed = ActionExecuteFailureSchema.safeParse(result);
-                    return failed.success ? failed.data : projectSessionSpawnNewActionResultV1(SessionSpawnNewResultV1Schema.parse(result));
+                    return failed.success ? failed.data : projectSessionSpawnNewActionResultV1(SessionSpawnNewResultV1AnswerSchema.parse(result));
                 },
                 failure(result) {
                     const failed = ActionExecuteFailureSchema.safeParse(result);

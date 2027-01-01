@@ -1,7 +1,7 @@
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema } from '../json/storedReadSchema.js';
 import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 
@@ -230,10 +230,10 @@ export function openAutomationRunFailureDetailStoredEnvelopeV1(params: Readonly<
 }
 
 /** Exact storage refusal sidecar, disclosed only to the Run owner. */
-export const AutomationRunPreExecutionFailureV1Schema = lazyZodSchema(() => z.strictObject({
+export const AutomationRunPreExecutionFailureV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   automationId: asProtocolZod(AutomationIdV1Schema),
   envelope: z.nullable(z.string()),
-}));
+})));
 export type AutomationRunPreExecutionFailureV1 = z.infer<typeof AutomationRunPreExecutionFailureV1Schema>;
 
 export type AutomationRunPreExecutionFailureDetailCodeV1 = 'target_unavailable' | 'invalid_input' | typeof SAVED_CONTENT_AUTHORSHIP_REQUIRED;

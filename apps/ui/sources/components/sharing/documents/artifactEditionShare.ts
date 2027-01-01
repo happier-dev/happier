@@ -1,5 +1,5 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import {
-    ActionApprovalRequestCreatedResultSchema,
     isActionOutcomeUnknownErrorCodeV1,
     parseActionExecuteFailure,
     projectUnexpectedActionFailureV1,
@@ -71,7 +71,7 @@ export function createArtifactEditionShare(edition: Readonly<{
         const refuse = (code: string) => fail({ ok: false, errorCode: code, error: code });
         function stopped(result: ActionExecuteResult): EditionShareResult | undefined {
             if (!result.ok) return fail(result);
-            return ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success
+            return ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success
                 ? fail({ ok: false, errorCode: 'approval_required', error: 'approval_required', effectAttempted: false }) : undefined;
         }
         try {

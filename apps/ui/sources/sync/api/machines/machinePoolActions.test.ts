@@ -20,11 +20,12 @@ describe('machinePoolActions', () => {
 
     it('opts into load limits without changing the legacy Home request body', async () => {
         const request = vi.fn<ServerFetch>().mockResolvedValueOnce(Response.json({ pools: [] }))
-            .mockResolvedValueOnce(Response.json({ pools: [], loadLimitsSupported: true }));
+            .mockResolvedValueOnce(Response.json({ pools: [], loadLimitsSupported: true, future: true,
+                memberEligibility: [{ machineId: 'machine', eligible: true, future: true }] }));
         const client = createMachinePoolActionClient({ request });
         await expect(client.execute('machines.pools.list', {}, { serverId: 'old-home' })).resolves.toEqual({ pools: [] });
         await expect(client.execute('machines.pools.list', {}, { serverId: 'new-home' }))
-            .resolves.toEqual({ pools: [], loadLimitsSupported: true });
+            .resolves.toEqual({ pools: [], loadLimitsSupported: true, memberEligibility: [{ machineId: 'machine', eligible: true }] });
         for (const [, init] of request.mock.calls) {
             expect(new Headers(init?.headers).get('accept')).toBe('application/json; happier-pool-load-limits=1');
             expect(init?.body).toBe('{}');

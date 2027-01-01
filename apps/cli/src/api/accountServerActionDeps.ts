@@ -756,8 +756,8 @@ export function createAccountServerActionDeps(input: Readonly<{
       const { refusal, kind, errorCode } = classifyUsageHomeHttpFailure(dispatched.response.status, dispatched.response.data);
       return refusal ?? (kind === 'auth' ? homeAuthenticationRefused() : failure(errorCode ?? 'usage_prices_read_failed'));
     }
-    const { UsageModelPriceCatalogSchema } = await import('@happier-dev/protocol/usage/usageModelPriceSchemas');
-    const parsed = UsageModelPriceCatalogSchema.safeParse(dispatched.response.data);
+    const { UsageModelPriceCatalogAnswerSchema } = await import('@happier-dev/protocol/usage/usageModelPriceSchemas');
+    const parsed = UsageModelPriceCatalogAnswerSchema.safeParse(dispatched.response.data);
     return parsed.success ? parsed.data : failure(refresh ? 'outcome_unknown' : 'usage_price_catalog_invalid');
   };
   const admitUsageAccountRead = async (context: ActionExecutorContext): Promise<ActionExecuteFailure | null> => {

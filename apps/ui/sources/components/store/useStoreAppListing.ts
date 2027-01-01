@@ -1,10 +1,11 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import type { DeploymentEnvironmentTabV1 } from '@happier-dev/deployments';
 import { readDeploymentPartialResult, deploymentPartialRecoveryTab, type DeploymentPartialResult } from '@/components/projects/deployments/deploymentActionOutcome';
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { type DeploymentPublishPrepareInputV1, type DeploymentPublishPrepareResultV1 } from '@happier-dev/protocol/deployments/deploymentPublishPreparationV1';
 import { type DeploymentTemplateRefV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
-import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult,
+import { type ActionApprovalRequestCreatedResult,
     type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -241,7 +242,7 @@ export function useStoreAppListing(input: Readonly<{
                     expectedAccountId: input.lifetime.scope.accountId, signal,
                 });
                 if (!result.ok) return retainFailure(result);
-                const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result).data;
+                const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).data;
                 if (approval) return {
                     ...approval,
                     continueWith: onSettled => createActionApprovalContinuation({

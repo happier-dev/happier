@@ -1056,7 +1056,7 @@ describe('Discussion UI Action adapter', () => {
                 const response = await transport.request(path, init);
                 const page = DiscussionListResponseV1Schema.parse(await response.json());
                 const row = page.discussions[0]!;
-                return json({ ...page, discussions: [row, { ...row, id: 'older-unreadable',
+                return json({ ...page, future: true, discussions: [{ ...row, future: true }, { ...row, id: 'older-unreadable',
                     dataEncryptionKey: unopenableEnvelope, ...(row.firstMessage ? { firstMessage: { ...row.firstMessage, discussionId: 'older-unreadable' } } : {}) }] });
             }, accountMode: 'e2ee', encryption, availability: 'available' });
             const readPage = (anchorDocArtifactId?: string) => read({ actionId: 'discussion.list', context,

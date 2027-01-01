@@ -1,5 +1,5 @@
 import { resolveSessionPlanModeId, type AgentSessionModeDescriptor } from '@happier-dev/agents/sessionModes';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isExternalRestrictedApprovalProfileIdV1, workflowTriggerRequiresAskV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
@@ -120,7 +120,7 @@ export async function askBeforeSessionStepInput(action: WorkflowActionExecutor, 
   if (prepared.kind === 'ready') return null;
   if (!prepared.result.ok) return { kind: 'failed', code: prepared.result.errorCode,
     ...(prepared.result.failureCause ? { failureCause: prepared.result.failureCause } : {}) };
-  const question = ActionApprovalRequestCreatedResultSchema.safeParse(prepared.result.result);
+  const question = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(prepared.result.result);
   if (!question.success) return { kind: 'failed', code: 'invalid_action_output' };
   await params.onExecutionObservation?.({ execution: { kind: 'action', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
     actionRequestId: context.actionRequestId, localInputId: deriveWorkflowSessionInputLocalIdV2(inputOf(params)),

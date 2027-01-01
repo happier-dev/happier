@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { type core, z } from '../zodRuntimePolicy.js';
 
@@ -59,4 +60,6 @@ export const DeploymentPageEditRevisionV1Schema = lazyZodSchema(() => z.strictOb
     /** The site owner is responsible for module initialization effects. Put managed effects in start and release them in cleanup. */
     script: z.optional(nonempty()),
 }));
+export const DeploymentPageEditRevisionV1AnswerSchema: typeof DeploymentPageEditRevisionV1Schema =
+  createAnswerReadSchema(DeploymentPageEditRevisionV1Schema);
 export type DeploymentPageEditRevisionV1 = z.infer<typeof DeploymentPageEditRevisionV1Schema>;

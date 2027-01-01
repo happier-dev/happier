@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { KeptWorkflowWorkSettingsV1Schema } from '../workflows/armedWorkflowCopyV1.js';
 import { ManagedSessionDefaultsContextV1Schema } from '../teams/managedDefaults.js';
 import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '../machines/managed/managedRefusalCodeV1.js';
@@ -1269,9 +1270,9 @@ export const AutomationTriggerEventDeclarationsRequestSchema = lazyZodSchema(() 
   triggerEventDeclarations: z.array(WorkflowIntendedPluginEventV1Schema),
 }));
 export type AutomationTriggerEventDeclarationsRequest = z.infer<typeof AutomationTriggerEventDeclarationsRequestSchema>;
-export const AutomationTriggerEventDeclarationsResponseSchema = lazyZodSchema(() => z.strictObject({
+export const AutomationTriggerEventDeclarationsResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   triggerEvents: z.array(WorkflowTriggerEventDeclarationV1Schema),
-}));
+})));
 export type AutomationTriggerEventDeclarationsResponse = z.infer<typeof AutomationTriggerEventDeclarationsResponseSchema>;
 
 /** Explicit private-content demand; ordinary definition queries remain bodyless summaries. */
@@ -1296,11 +1297,11 @@ export const AutomationDefinitionDetailsResponseSchema: z.ZodMiniObject<{
     legacySessionLifecycleSelections: z.ZodMiniOptional<z.ZodMiniArray<typeof AutomationLegacySessionLifecycleSelectionsV1Schema>>;
     automations: z.ZodMiniArray<typeof AutomationDefinitionDetailSchema>;
     nextCursor: z.ZodMiniNullable<typeof OPAQUE_CURSOR_SCHEMA>;
-}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
+}, z.core.$strict> = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   legacySessionLifecycleSelections: z.optional(z.array(AutomationLegacySessionLifecycleSelectionsV1Schema)),
   automations: z.array(AutomationDefinitionDetailSchema).check(z.maxLength(AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS)),
   nextCursor: z.nullable(OPAQUE_CURSOR_SCHEMA),
-}));
+})));
 export type AutomationDefinitionDetailsResponse = z.infer<typeof AutomationDefinitionDetailsResponseSchema>;
 
 export const AutomationDefinitionListResponseSchema: z.ZodMiniObject<{
@@ -1310,7 +1311,7 @@ export const AutomationDefinitionListResponseSchema: z.ZodMiniObject<{
     attached: z.ZodMiniOptional<typeof WorkflowAttachedTriggerPageV1Schema.shape.attached>;
     skippedNotSharedCount: z.ZodMiniOptional<typeof WorkflowAttachedTriggerPageV1Schema.shape.skippedNotSharedCount>;
     nextCursor: zMini.ZodMiniNullable<typeof OPAQUE_CURSOR_SCHEMA>;
-}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
+}, z.core.$strict> = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   automations: z.array(AutomationDefinitionListItemSchema).check(z.maxLength(AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS)),
   /** Compact owned + shared Workflow trigger summaries when requested via `workflowSummaries: true`. */
   workflowSummaries: z.optional(z.array(WorkflowTriggerSummaryV1Schema)),
@@ -1319,7 +1320,7 @@ export const AutomationDefinitionListResponseSchema: z.ZodMiniObject<{
   attached: z.optional(WorkflowAttachedTriggerPageV1Schema.shape.attached),
   skippedNotSharedCount: z.optional(WorkflowAttachedTriggerPageV1Schema.shape.skippedNotSharedCount),
   nextCursor: zMini.nullable(OPAQUE_CURSOR_SCHEMA),
-}));
+})));
 export type AutomationDefinitionListResponse = z.infer<typeof AutomationDefinitionListResponseSchema>;
 
 export const DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE = 4;
@@ -2027,7 +2028,7 @@ const AutomationV3RunListItemShape = lazyDefinition(() => ({
   state: AutomationRunStateV3Schema,
   /** Canonical Workflow lifecycle when this retained row belongs to a Workflow Run. */
   workflowRunState: z.optional(WorkflowRunStateV1Schema),
-  cause: AutomationRunCauseSchema,
+  cause: exactAnswerPart(AutomationRunCauseSchema),
   dueAt: TIMESTAMP_SCHEMA,
   claimedAt: z.nullable(TIMESTAMP_SCHEMA),
   startedAt: z.nullable(TIMESTAMP_SCHEMA),
@@ -2166,11 +2167,11 @@ export type AutomationV3RunDetail = z.infer<typeof AutomationV3RunDetailSchema>;
 /** Canonical public Run-list/API page bound. */
 export const AUTOMATION_V3_RUN_LIST_MAX_ITEMS = 100;
 
-export const AutomationV3RunListResponseSchema = lazyZodSchema(() => z.strictObject({
+export const AutomationV3RunListResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   runs: z.array(AutomationV3RunListItemSchema).check(z.maxLength(AUTOMATION_V3_RUN_LIST_MAX_ITEMS)),
   nextCursor: z.nullable(z.string()),
   dispositions: z.optional(z.array(AutomationTriggerDispositionEntryV1Schema)),
-}));
+})));
 export type AutomationV3RunListResponse = z.infer<typeof AutomationV3RunListResponseSchema>;
 
 export const AUTOMATION_V3_SCHEDULE_SPENDING_USAGE_PATH = '/v3/automations/:id/triggers/:triggerId/spending-usage';
@@ -2237,20 +2238,20 @@ export const AutomationV3RunUndoSkipRequestSchema = lazyZodSchema(() => z.strict
   expectedRevision: AutomationV3RunReplyHandoffRedeliverRequestSchema.shape.expectedRevision,
 }));
 
-export const AutomationV3RunMutationResponseSchema = lazyZodSchema(() => z.strictObject({
+export const AutomationV3RunMutationResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   run: AutomationV3RunListItemSchema,
-  workflowRun: z.optional(AutomationWorkflowRunCorrespondenceSchema),
+  workflowRun: z.optional(exactAnswerPart(AutomationWorkflowRunCorrespondenceSchema)),
 }).check(z.superRefine((value, context) => {
   addWorkflowRunCorrespondenceIssue({ id: value.run.id, workflowRun: value.workflowRun }, context);
-})));
+}))));
 export type AutomationV3RunMutationResponse = z.infer<typeof AutomationV3RunMutationResponseSchema>;
 
-export const AutomationDeleteResponseSchema = lazyZodSchema(() => z.strictObject({
+export const AutomationDeleteResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   ok: z.literal(true),
   /** The live templateVersion removed by deletion; older servers omit this evidence. */
   managedGithubRepositoryHookRemovalError: z.optional(z.string()),
   removedRevision: z.optional(z.number().check(z.int(), z.nonnegative(), z.int())),
-}));
+})));
 export type AutomationDeleteResponse = z.infer<typeof AutomationDeleteResponseSchema>;
 
 /** The Home's own trigger for a check, with what its worker keeps about it. */

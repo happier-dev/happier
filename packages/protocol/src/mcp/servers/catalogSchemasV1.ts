@@ -1,6 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { createStoredReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { McpServerCatalogEntryV1Schema, McpServerRuleV1Schema, McpServerPluginSettingsMapV1Schema,
   McpServerToolSettingsPatchV1Schema, McpServerToolsSnapshotV1Schema, refineMcpServerCatalogV1 } from './settingsV1.js';
@@ -65,6 +65,8 @@ export const McpServerCatalogRowMutationResponseV1Schema = lazyZodSchema(() => z
   z.strictObject({ status: z.literal('conflict'), revision: z.number().check(z.int(), z.minimum(-1)) }),
   z.strictObject({ status: z.literal('settings-conflict'), revision }), McpServerCatalogRowFailureV1Schema,
 ]));
+export const McpServerCatalogRowMutationResponseV1AnswerSchema: typeof McpServerCatalogRowMutationResponseV1Schema =
+  createAnswerReadSchema(McpServerCatalogRowMutationResponseV1Schema);
 export type McpServerCatalogRowMutationResponseV1 = z.infer<typeof McpServerCatalogRowMutationResponseV1Schema>;
 /** The already-captured Home/Account identity, not a transport endpoint or new id. */
 export const McpServerCatalogScopeV1Schema = lazyZodSchema(() => z.strictObject({

@@ -1,10 +1,10 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1,
     SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1,
     type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionAddressV1';
 import {
-    ActionApprovalRequestCreatedResultSchema,
     parseActionExecuteFailure,
     projectUnexpectedActionFailureV1,
     type ActionExecuteResult,
@@ -63,7 +63,7 @@ function projectRow(target: BulkChangeTarget, actionId: ActionId, result: Action
             : outcome.status === 'unconfirmed' ? 'unconfirmed' : 'failed';
         return { target, actionId, result, state, code: result.errorCode, reason: result.error };
     }
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
     if (approval.success) return { target, actionId, result, state: 'approval_pending', code: 'approval_request_created' };
     const value = readRecord(result.result);
     if (actionId === SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 && value.ok === true && value.action === 'unchanged') {

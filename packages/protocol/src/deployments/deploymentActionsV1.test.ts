@@ -1497,7 +1497,8 @@ describe('deployment target link identity and readable-scope transport', () => {
     expect(DeploymentTargetLinksListInputV1Schema.safeParse({ serverId: 'home', scope: { kind: 'group', teamId: 'team', groupId: 'group' } }).success).toBe(false);
     const page = { ok: true, items: [], nextCursor: 'next-readable-link', coverage: 'partial' };
     expect(DeploymentTargetLinksListResultV1Schema.parse(page)).toEqual(page);
-    expect(DeploymentTargetLinksListResultV1Schema.safeParse({ ...page, providerIdentity: 'private' }).success).toBe(false);
+    expect(DeploymentTargetLinksListResultV1Schema.safeParse({ ...page, coverage: 'unsupported' }).success).toBe(false);
+    expect(DeploymentTargetLinksListResultV1Schema.parse({ ...page, providerIdentity: 'private' })).toEqual(page);
   });
 });
 

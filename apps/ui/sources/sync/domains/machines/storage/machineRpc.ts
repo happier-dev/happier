@@ -1,15 +1,17 @@
-import {
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { PileApplyResultV1AnswerSchema, DiskScanStateV1AnswerSchema,
     StoragePathCapacityV1Schema, type StoragePathCapacityV1,
     HappierStorageSummaryV1Schema, MachineStorageCategoryListResultV1Schema,
     MachineStorageWatchInputV1Schema, MachineStorageWatchResultV1Schema,
     type HappierStorageCategoryIdV1, type HappierStorageSummaryV1, type MachineStorageCategoryListResultV1, type MachineStorageWatchResultV1,
-    MachineStoragePileResultV1Schema, PileReviewV1Schema, PileApplyResultV1Schema, TrashEmptyResultV1Schema, TrashRestoreResultV1Schema,
+    MachineStoragePileResultV1Schema, PileReviewV1Schema, TrashEmptyResultV1Schema, TrashRestoreResultV1Schema,
     MachineStorageItemsListResultV1Schema, MachineStorageSuggestionsDeclineResultV1Schema,
     type MachineStoragePileResultV1, type MachineStoragePileSetInputV1, type MachineStorageItemsCheckInputV1,
     type MachineStorageTrashMoveInputV1, type MachineStorageDeleteNowInputV1, type MachineStorageTrashEmptyInputV1,
     type MachineStorageTrashRestoreInputV1, type MachineStorageWorktreesListInputV1, type MachineStorageSuggestionsListInputV1,
     type MachineStorageSuggestionsDeclineInputV1,
-    DiskScanStateV1Schema, MachineStorageScanGetResultV1Schema, type DiskScanStateV1, type MachineStorageScanGetResultV1,
+    MachineStorageScanGetResultV1Schema, type DiskScanStateV1, type MachineStorageScanGetResultV1,
     type MachineStorageScanStartInputV1, type MachineStorageScanGetInputV1, type MachineStorageScanCancelInputV1,
     type MachineStorageScanSkipInputV1, type MachineStorageProtectedAddInputV1,
     type MachineStorageItemsListResultV1, type PileReviewV1, type PileApplyResultV1, type TrashRestoreResultV1, type TrashEmptyResultV1,
@@ -18,7 +20,7 @@ import {
 import { MachineResourcesPolicyMutationResultV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { createRpcCallError, isRpcMethodNotFoundResult } from '@happier-dev/protocol/rpcErrors';
-import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -93,7 +95,7 @@ async function result<T>(input: MachineStorageReadInput, request: () => Promise<
         if (typeof raw === 'object' && raw !== null && 'status' in raw && raw.status === 'unavailable'
             && 'reason' in raw && raw.reason === 'policy_unavailable') return { ok: false, reason: 'policy_unavailable' };
         // The Action's own approval setting asked first: it runs once someone approves it.
-        if (ActionApprovalRequestCreatedResultSchema.safeParse(raw).success) return { ok: false, reason: 'approval_requested' };
+        if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(raw).success) return { ok: false, reason: 'approval_requested' };
         const parsed = parse(raw);
         return parsed.success ? { ok: true, value: parsed.data } : { ok: false, reason: 'invalid_response' };
     } catch (error) {
@@ -141,7 +143,7 @@ export function requestMachineStorageAction<T>(
 }
 
 export function fetchMachineStorageSummaryViaAction(input: MachineStorageReadInput): Promise<MachineStorageResult<HappierStorageSummaryV1>> {
-    return result(input, () => execute(input, 'machines.storage.summary.get'), raw => HappierStorageSummaryV1Schema.safeParse(raw));
+    return result(input, () => execute(input, 'machines.storage.summary.get'), raw => answerReader(HappierStorageSummaryV1Schema).safeParse(raw));
 }
 export function fetchMachineStoragePathCapacityViaAction(input: MachineStorageReadInput & Readonly<{ path: string }>): Promise<MachineStorageResult<StoragePathCapacityV1>> {
     return result(input, () => execute(input, 'machines.storage.path.capacity.get', { path: input.path }), raw => StoragePathCapacityV1Schema.safeParse(raw));
@@ -150,7 +152,7 @@ export function fetchMachineStorageCategoryViaAction(input: MachineStorageCatego
     return result(input, () => execute(input, 'machines.storage.category.list', { categoryId: input.categoryId, ...(input.cursor ? { cursor: input.cursor } : {}), ...(input.storageOpen ? { storageOpen: true } : {}) }), raw => MachineStorageCategoryListResultV1Schema.safeParse(raw));
 }
 export function refreshMachineStorageSizeViaAction(input: MachineStorageRefreshInput): Promise<MachineStorageResult<HappierStorageSummaryV1>> {
-    return result(input, () => execute(input, 'machines.storage.size.refresh', input.categoryId ? { categoryId: input.categoryId } : {}), raw => HappierStorageSummaryV1Schema.safeParse(raw));
+    return result(input, () => execute(input, 'machines.storage.size.refresh', input.categoryId ? { categoryId: input.categoryId } : {}), raw => answerReader(HappierStorageSummaryV1Schema).safeParse(raw));
 }
 export function fetchMachineStoragePileViaAction(input: MachineStorageListInput) {
     return result(input, () => execute(input, 'machines.storage.pile.get', input.storageOpen ? { storageOpen: true } : {}), raw => MachineStoragePileResultV1Schema.safeParse(raw));
@@ -167,10 +169,10 @@ export function checkMachineStorageItemsViaAction(input: ScopedInput<MachineStor
     return result(input, () => execute(input, 'machines.storage.items.check', fields(input)), raw => PileReviewV1Schema.safeParse(raw));
 }
 export function moveMachineStorageToTrashViaAction(input: ScopedInput<MachineStorageTrashMoveInputV1>) {
-    return result(input, () => execute(input, 'machines.storage.trash.move', fields(input)), raw => PileApplyResultV1Schema.safeParse(raw));
+    return result(input, () => execute(input, 'machines.storage.trash.move', fields(input)), raw => PileApplyResultV1AnswerSchema.safeParse(raw));
 }
 export function deleteMachineStorageNowViaAction(input: MachineStorageDeleteNowInput) {
-    return result(input, () => execute(input, 'machines.storage.deleteNow', fields(input)), raw => PileApplyResultV1Schema.safeParse(raw));
+    return result(input, () => execute(input, 'machines.storage.deleteNow', fields(input)), raw => PileApplyResultV1AnswerSchema.safeParse(raw));
 }
 export function emptyMachineStorageTrashViaAction(input: ScopedInput<MachineStorageTrashEmptyInputV1>) {
     return result(input, () => execute(input, 'machines.storage.trash.empty', fields(input)), raw => TrashEmptyResultV1Schema.safeParse(raw));
@@ -200,13 +202,13 @@ export function fetchMachineStorageScanViaAction(input: MachineStorageScanInput)
     return result(input, () => execute(input, 'machines.storage.scan.get', fields(input)), raw => MachineStorageScanGetResultV1Schema.safeParse(raw));
 }
 export function startMachineStorageScanViaAction(input: MachineStorageScanStartInput) {
-    return result(input, () => execute(input, 'machines.storage.scan.start', fields(input)), raw => DiskScanStateV1Schema.safeParse(raw));
+    return result(input, () => execute(input, 'machines.storage.scan.start', fields(input)), raw => DiskScanStateV1AnswerSchema.safeParse(raw));
 }
 export function cancelMachineStorageScanViaAction(input: MachineStorageScanCancelInput) {
-    return result(input, () => execute(input, 'machines.storage.scan.cancel', fields(input)), raw => DiskScanStateV1Schema.safeParse(raw));
+    return result(input, () => execute(input, 'machines.storage.scan.cancel', fields(input)), raw => DiskScanStateV1AnswerSchema.safeParse(raw));
 }
 export function skipMachineStorageScanPathViaAction(input: MachineStorageScanSkipInput) {
-    return result(input, () => execute(input, 'machines.storage.scan.skip', fields(input)), raw => DiskScanStateV1Schema.safeParse(raw));
+    return result(input, () => execute(input, 'machines.storage.scan.skip', fields(input)), raw => DiskScanStateV1AnswerSchema.safeParse(raw));
 }
 export function addMachineStorageProtectedFolderViaAction(input: ScopedInput<MachineStorageProtectedAddInputV1>) {
     return result(input, () => execute(input, 'machines.storage.protected.add', fields(input)), raw => MachineResourcesPolicyMutationResultV1Schema.safeParse(raw));

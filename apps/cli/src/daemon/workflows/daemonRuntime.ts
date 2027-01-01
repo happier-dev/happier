@@ -47,7 +47,7 @@ import { readWorkflowRunLeafStartRequestV1 } from '@happier-dev/protocol/workflo
 import { readActionCompletionRunObservationV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import type { ActionCompletionOperation, ActionCompletionRun } from '@happier-dev/protocol/actions/actionCompletion';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2, ActionOperationCancelV1ResponseSchema, ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
-import { ExecutionRunWaitResultSchema, ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import {
   CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
   ConversationPermissionMediationSourceCurrentnessResultV1Schema,
@@ -1004,7 +1004,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               if (run.observation) {
                 const raw = await requestActionRun(actionExecutor, input, 'execution.run.get',
                   { runId: run.runId, includeStructured: true, waitForOutput: run.observation }, observation.signal, run.sessionId);
-                const observed = ExecutionRunGetResponseSchema.safeParse(raw);
+                const observed = ExecutionRunGetResponseAnswerSchema.safeParse(raw);
                 if (!observed.success || observed.data.run.runId !== run.runId) {
                   const error = parseActionExecuteFailure(raw)?.errorCode;
                   return error === 'execution_run_not_found' ? { kind: 'outcome_uncertain', code: error }

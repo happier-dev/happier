@@ -1,6 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { SHARED_SAVED_SECRET_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { resumeActionExecutionResult } from '@/components/approvals/actionApprovalContinuation';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
@@ -45,7 +45,7 @@ export function usePluginSurfaceActionApproval(input: Readonly<{
         });
         const observe = async (operation: ReturnType<typeof executor>, [actionId, , context]: Parameters<typeof executor>) => {
             const result = await operation;
-            const receipt = result.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(result.result) : null;
+            const receipt = result.ok ? ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result) : null;
             if (!receipt?.success) return result;
             const signal = context?.signal;
             if (actionId === SHARED_SAVED_SECRET_CREATE_ACTION_ID_V1 && context?.actionCaller?.kind === 'plugin') {

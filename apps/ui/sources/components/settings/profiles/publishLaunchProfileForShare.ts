@@ -1,4 +1,5 @@
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { LaunchProfileArtifactReferenceV1Schema } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -30,7 +31,7 @@ export async function publishLaunchProfileForShare(
         const secretValues = result.errorCode === 'profile_contains_secret_values' || result.error === 'profile_contains_secret_values';
         return secretValues ? { kind: 'secretValues' } : { kind: 'failed', failure: result };
     }
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
     if (approval.success) return { kind: 'awaitingApproval', approvalArtifactId: approval.data.artifactId };
     const published = LaunchProfileArtifactReferenceV1Schema.safeParse(result.result);
     return published.success ? { kind: 'published', artifactId: published.data.artifactId } : { kind: 'failed' };

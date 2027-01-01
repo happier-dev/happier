@@ -49,7 +49,7 @@ describe('Artifact read acquisition', () => {
     it('separates concurrent header and full demands while sharing each exact header set', async () => {
         const issued: unknown[] = [];
         const release = createDeferred<void>();
-        const artifact = { id: ids[0]!, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
+        const artifact = { id: ids[0]!, ownerAccountId: 'owner', owner: { kind: 'account', accountId: 'owner', future: true }, access: 'owner', encryptionMode: 'plain',
             publicAudience: 'none', sharedWithOthers: false, header: encodePlainArtifactStoredContent({ title: 'Header' }),
             headerVersion: 1, bodyVersion: 1, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             seq: 1, createdAt: 1, updatedAt: 1 };
@@ -63,9 +63,9 @@ describe('Artifact read acquisition', () => {
             issued.push(input);
             await release.promise;
             return input.projection === 'headers'
-                ? Response.json({ projection: 'headers', items: [{ artifactId: artifact.id, ok: true, artifact }] })
-                : Response.json({ items: [{ artifactId: artifact.id, ok: true,
-                    artifact: { ...artifact, body: encodePlainArtifactStoredContent({ body: 'Full' }) }, recipientCensus: null }] });
+                ? Response.json({ future: true, projection: 'headers', items: [{ future: true, artifactId: artifact.id, ok: true, artifact: { ...artifact, future: true } }] })
+                : Response.json({ future: true, items: [{ future: true, artifactId: artifact.id, ok: true,
+                    artifact: { ...artifact, future: true, body: encodePlainArtifactStoredContent({ body: 'Full' }) }, recipientCensus: null }] });
         });
         let admittedItems = 0;
         const observeInput = (value: unknown) => {
@@ -92,6 +92,11 @@ describe('Artifact read acquisition', () => {
             expect(issued).toHaveLength(2);
             expect(issued).toEqual(expect.arrayContaining([{ artifactIds: [artifact.id], projection: 'headers' }, { artifactIds: [artifact.id] }]));
             expect(headerItems).toEqual(duplicateItems);
+            for (const [item] of [headerItems, fullItems]) {
+                expect(item).not.toHaveProperty('future');
+                expect(item).not.toHaveProperty('artifact.future');
+                expect(item).toHaveProperty('artifact.owner', { kind: 'account', accountId: 'owner' });
+            }
             expect(headerItems[0]).not.toHaveProperty('recipientCensus');
             expect(headerItems[0]).not.toHaveProperty('artifact.body');
             expect(fullItems[0]).toHaveProperty('artifact.body');
@@ -100,6 +105,16 @@ describe('Artifact read acquisition', () => {
             // Each public caller is admitted; owned partitions do not re-admit IDs.
             expect(admittedItems).toBe(3);
         } finally { entry.mockRestore(); partition.mockRestore(); }
+    });
+
+    it('refuses a full read with an incompatible projection', async () => {
+        const [artifactId] = ids;
+        const readTransport = capturedRead(async () => Response.json({
+            projection: 'headers',
+            items: [{ artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false }],
+        }));
+        await expect(fetchArtifactReadBatch({ token: 'same-authority' }, [artifactId!], { readTransport }))
+            .rejects.toMatchObject({ code: 'artifact_content_unavailable' });
     });
 
     it('keeps acceptance-demanding header refresh separate from an in-flight header read without it', async () => {

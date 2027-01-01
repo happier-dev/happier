@@ -2,7 +2,7 @@ import { ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema, type ProviderDe
 import type { ProviderSettingsV1 } from '../settings/v1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { PluginJsonValueV2Schema } from '../../plugins/contributions/jsonSchema.js';
 import { ProviderSettingsV1BaseSchema, isCanonicalProviderSavedSecretIdV1, refineProviderSettingsV1 } from '../settings/v1.js';
@@ -41,10 +41,10 @@ const revision = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), 
 export const ProviderConnectionsRowFailureV1Schema = lazyZodSchema(() => z.strictObject({
   status: z.enum(['account-not-found', 'account-inconsistent', 'account-mode-mismatch', 'invalid-stored-content']), reason: z.optional(z.string()),
 }));
-export const ProviderConnectionsRowReadResponseV1Schema = lazyZodSchema(() => z.union([
+export const ProviderConnectionsRowReadResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('present'), revision, content: StoredProviderConnectionsContentV1Schema }),
   z.strictObject({ status: z.literal('absent') }), z.strictObject({ status: z.literal('deleted'), revision }), ProviderConnectionsRowFailureV1Schema,
-]));
+])));
 export const ProviderConnectionsRowMutationV1Schema = lazyZodSchema(() => z.strictObject({
   expectedRevision: z.union([revision, z.literal('absent')]), content: z.nullable(ProviderConnectionsContentV1Schema), sourceSettingsVersion: z.optional(revision),
   referencedSavedSecretIds: z.array(z.string().check(z.refine(isCanonicalProviderSavedSecretIdV1, 'SavedSecret reference must be canonical'))),
@@ -62,12 +62,12 @@ export const ProviderConnectionsRowMutationV1Schema = lazyZodSchema(() => z.stri
   }
 })));
 export type ProviderConnectionsRowMutationV1 = z.infer<typeof ProviderConnectionsRowMutationV1Schema>;
-export const ProviderConnectionsRowMutationResponseV1Schema = lazyZodSchema(() => z.union([
+export const ProviderConnectionsRowMutationResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('updated'), revision, cursor: revision }),
   z.strictObject({ status: z.literal('conflict'), revision: z.number().check(z.int(), z.minimum(-1)) }), ProviderConnectionsRowFailureV1Schema,
   z.strictObject({ status: z.literal('settings-conflict'), revision }),
   z.strictObject({ status: z.literal('invalid-reference') }),
-]));
+])));
 
 export type ProviderConnectionsCatalogSnapshotV1 =
   | Readonly<{ status: 'loading' }>

@@ -1,4 +1,5 @@
-import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1AnswerSchema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
+import { type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE, HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER,
     parseHostedTermsOptInContextsHeader } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
@@ -114,7 +115,7 @@ export async function readAutomationJsonOrThrow(response: Response): Promise<unk
                 details = { reason: targetDetails.reason };
                 if (targetDetails.reason === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 && typeof record?.message === 'string') message = record.message;
             }
-            const parsedCause = ActionFailureCauseV1Schema.safeParse(record?.failureCause);
+            const parsedCause = ActionFailureCauseV1AnswerSchema.safeParse(record?.failureCause);
             if (parsedCause.success) failureCause = parsedCause.data;
         } catch {
             // ignore

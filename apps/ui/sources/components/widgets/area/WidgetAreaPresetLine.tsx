@@ -1,9 +1,9 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   WidgetAreaPresetResultV1Schema,
   WidgetSurfaceReadV1Schema,
@@ -67,7 +67,7 @@ export function WidgetAreaPresetLine(
       };
       const result = await (props.presetActions ? props.presetActions.resetPreset(surface) : resetUnbound());
       const pending = (result: ActionExecuteResult) => {
-        if (!result.ok || !ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return false;
+        if (!result.ok || !ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) return false;
         publishPresentationNotice({ key: `widget-area-preset:${preset.id}`, severity: 'info', message: t('widgetAdd.areaApprovalPending') });
         return true;
       };

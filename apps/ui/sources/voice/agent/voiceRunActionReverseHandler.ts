@@ -1,8 +1,9 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { VoiceRunActionDispatchRequestV1Schema, UiActionDispatchResultV1Schema,
   voiceRunActionClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { projectKnownAccountAuthorityRetirementReceipt } from '@happier-dev/protocol/actions/accountAuthorityRetirement';
@@ -79,7 +80,7 @@ export function createVoiceRunActionReverseHandler(handle: VoiceAgentHandle, con
         const result = UiActionDispatchResultV1Schema.safeParse({ v: 1, execution: canonicalExecution });
         if (!result.success) return failure('invalid_action_output');
         const initial = result.data.execution;
-        const approval = initial.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(initial.result) : null;
+        const approval = initial.ok ? ActionApprovalRequestCreatedResultAnswerSchema.safeParse(initial.result) : null;
         const resumeHome = async (scope: ServerAccountScope) => {
           const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
           try {

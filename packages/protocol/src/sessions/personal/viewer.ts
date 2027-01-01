@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -41,6 +42,8 @@ export const SessionViewerProjectionV1Schema = lazyZodSchema(() => z.object({
   follow: SessionFollowFactsV1Schema,
   notification: SessionEffectiveNotificationV1Schema,
 }));
+export const SessionViewerProjectionV1AnswerSchema: typeof SessionViewerProjectionV1Schema =
+  createAnswerReadSchema(SessionViewerProjectionV1Schema);
 
 export type SessionViewerProjectionV1 = Readonly<{
   readState: ViewerReadStateV1;

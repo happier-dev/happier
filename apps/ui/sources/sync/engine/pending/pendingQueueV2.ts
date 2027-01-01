@@ -1,3 +1,4 @@
+import { ActionFailureCauseV1AnswerSchema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { EncryptionPolicyRejectionCodeSchema } from '@happier-dev/protocol/features/payload/capabilities/encryptionCapabilities';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
@@ -10,7 +11,7 @@ import { pendingQueuePath } from '@/sync/api/session/pendingQueuePath';
 import { isApprovalResultLocalIdV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { AgentSessionSelectionV1 } from '@happier-dev/protocol/runtime';
 import type { SignedBrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
-import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
@@ -828,7 +829,7 @@ async function readPendingAdmissionRejectionError(response: Response) {
     const code = SessionInputAdmissionRejectionCodeV1Schema.safeParse(body.code).data
         ?? EncryptionPolicyRejectionCodeSchema.safeParse(body.code).data;
     if (!code) return null;
-    const cause = ActionFailureCauseV1Schema.safeParse(body.failureCause);
+    const cause = ActionFailureCauseV1AnswerSchema.safeParse(body.failureCause);
     return createActionExecuteFailureError({ ok: false, errorCode: code, error: code,
         ...(response.status === 403 ? { effectAttempted: false } : {}),
         ...(cause.success ? { failureCause: cause.data } : {}),

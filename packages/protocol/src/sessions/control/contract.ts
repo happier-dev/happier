@@ -1,6 +1,6 @@
 import { ApprovalProfileSessionAttentionDecisionV1Schema } from '../../actions/approvalProfiles.js';
 import { SessionPeerWakeV1Schema } from '../awareness/projectionV1.js';
-import { optionalAnswerSection } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, optionalAnswerSection } from '../../json/storedReadSchema.js';
 import { SessionControlErrorCodeSchema } from './errorCode.js';
 export { SessionControlErrorCodeSchema, type SessionControlErrorCode } from './errorCode.js';
 import { SessionBotPausedAtV1Schema } from '../identity/sessionBotV1.js';
@@ -594,13 +594,13 @@ export const SessionLookupExternalIdentityV2Schema = lazyZodSchema(() => z.stric
   }));
 export type SessionLookupExternalIdentityV2 = z.infer<typeof SessionLookupExternalIdentityV2Schema>;
 
-export const SessionLookupByTagsResponseV2Schema = lazyZodSchema(() => z.strictObject({
+export const SessionLookupByTagsResponseV2Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     sessions: z.array(V2SessionRecordSchema).check(z.maxLength(SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2)),
     /** Present exactly when the request set `matchExternalIdentity`; one entry per returned row. */
     externalIdentities: z.optional(z.array(SessionLookupExternalIdentityV2Schema).check(z.maxLength(SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2))),
   }).check(z.refine(({ externalIdentities, sessions }) =>
     sessions.length <= resolveSessionLookupByTagsLimitV2(externalIdentities !== undefined),
-    { path: ['sessions'], message: 'Too many Sessions for a creation-tag lookup' })));
+    { path: ['sessions'], message: 'Too many Sessions for a creation-tag lookup' }))));
 export type SessionLookupByTagsResponseV2 = z.infer<typeof SessionLookupByTagsResponseV2Schema>;
 
 /**
@@ -628,10 +628,10 @@ export const SessionExternalIdentityClaimResponseV1Schema = lazyZodSchema(() => 
 export type SessionExternalIdentityClaimResponseV1 = z.infer<typeof SessionExternalIdentityClaimResponseV1Schema>;
 
 /** 409 typed refusal: `taken` = another Session of the Account holds the identity. */
-export const SessionExternalIdentityClaimConflictV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionExternalIdentityClaimConflictV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     code: z.literal('session_external_identity_conflict'),
     reason: z.literal('taken'),
-  }));
+  })));
 export type SessionExternalIdentityClaimConflictV1 = z.infer<typeof SessionExternalIdentityClaimConflictV1Schema>;
 
 /**
@@ -710,11 +710,11 @@ const V2SessionStatusRecordSchema = lazyZodSchema(() => z.strictObject({
     pendingBlockedCount: z.number(),
     pendingVersion: z.number(),
 }));
-export const V2SessionStatusByIdResponseSchema = lazyZodSchema(() => z.strictObject({
+export const V2SessionStatusByIdResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     session: V2SessionStatusRecordSchema,
     accessKey: z.optional(z.strictObject({ machineEnvelope: z.nullable(z.string()) })),
     restrictedRuntimeAdmission: z.optional(z.strictObject({ v: z.literal(1) })),
-}));
+})));
 
 export const V2SessionByIdNotFoundSchema = lazyZodSchema(() => z.strictObject({
   error: z.literal('Session not found'),

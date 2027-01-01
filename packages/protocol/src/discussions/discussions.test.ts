@@ -822,13 +822,13 @@ describe('session discussion API schemas', () => {
       message: { ...message, accountActor: undefined },
       messageSeq: 1,
     }).success).toBe(false);
-    expect(DiscussionPostResponseV1Schema.safeParse({
+    expect(DiscussionPostResponseV1Schema.parse({
       message: {
         ...message,
         accountActor: { v: 1, accountId: 'account-1', profile: null, email: 'private@example.test' },
       },
       messageSeq: 1,
-    }).success).toBe(false);
+    })).toEqual(value);
     expect(DiscussionPostResponseV1Schema.safeParse({
       message: {
         ...message,

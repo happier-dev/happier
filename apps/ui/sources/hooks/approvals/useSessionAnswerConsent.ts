@@ -1,8 +1,8 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { useCallback } from 'react';
 import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -70,7 +70,7 @@ export function useSessionAnswerConsent(target: SessionAddress) {
                     ? { scope: proposal.scope, instruction: proposal.sentence } : {}),
             });
             if (!row.ok) return { ok: false, stage: 'consent', failure: row };
-            if (ActionApprovalRequestCreatedResultSchema.safeParse(row.result).success) return consentFailure('approval_request_created');
+            if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(row.result).success) return consentFailure('approval_request_created');
         } catch (error) {
             if (error instanceof SessionSnapshotReadError && !error.cause) return consentFailure(error.errorCode);
             return { ok: false, stage: 'consent', failure: { ok: false, ...normalizeActionExecutorThrownError(error) } };
@@ -80,7 +80,7 @@ export function useSessionAnswerConsent(target: SessionAddress) {
                 sessionId, ...question, answerConsentOutcome: choice.mode === 'allowed' ? 'allowed' : 'keep_asking',
             }, { retainEffectResult: true });
             if (!answer.ok) return { ok: false, stage: 'answer', mode: choice.mode, failure: answer };
-            if (ActionApprovalRequestCreatedResultSchema.safeParse(answer.result).success) {
+            if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(answer.result).success) {
                 return { ok: false, stage: 'answer', mode: choice.mode,
                     failure: { ok: false, errorCode: 'approval_request_created', error: 'approval_request_created', effectAttempted: false } };
             }

@@ -1,6 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { exactAnswerPart } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { AnyClientUpgradeRequiredV1Schema, type AnyClientUpgradeRequiredV1 } from '../../clientCompatibility/upgradeRequiredV1.js';
 import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from '../../compat/operationUpdateRequiredV1.js';
 import { V2SessionByIdResponseSchema, type V2SessionByIdResponse } from '../control/contract.js';
@@ -179,7 +179,7 @@ export type SessionWorkTimelinePageV1 = {
   personInputs: { locator: SessionWorkTimelineLocatorV1; at: number }[];
 };
 
-export const SessionWorkTimelinePageV1Schema: z.ZodMiniType<SessionWorkTimelinePageV1> = lazyZodSchema(() => {
+export const SessionWorkTimelinePageV1Schema: z.ZodMiniType<SessionWorkTimelinePageV1> = createAnswerReadSchema(lazyZodSchema(() => {
   const timestamp = z.number().check(z.int(), z.nonnegative());
   const locator = z.strictObject({
     sessionId: z.string(),
@@ -221,4 +221,4 @@ export const SessionWorkTimelinePageV1Schema: z.ZodMiniType<SessionWorkTimelineP
     ])),
     personInputs: z.array(z.strictObject({ locator, at: timestamp })),
   });
-});
+}));

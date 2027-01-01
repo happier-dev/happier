@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { HARD_OPENABLE_CONTENT_MAX_BYTES_V1 } from '@happier-dev/protocol/plugins/openableContent';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { RPC_ERROR_CODES, type WorkspaceStatFileResponse } from '@happier-dev/protocol/rpc';
@@ -22,7 +23,6 @@ import { runTransferFinalizeRecovery } from '@/components/transfers/recovery/run
 import { t } from '@/text';
 import { isTransferFinalizeRecoveryFailure, type TransferFinalizeRecoveryContinuation } from '@/sync/domains/transfers/runtime/transferRuntime';
 import type { WorkspaceFileUploadFinalizeResponse } from '@/sync/domains/transfers/runtime/transferRuntime/families/workspaceFileTransfers';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     FilesystemReadFileOutputSchema,
     FilesystemWriteFileOutputSchema,
@@ -303,14 +303,14 @@ export async function workspaceWriteFile(
         } finally { recoveryObservation.dispose(); }
     } } : {}) });
     let result = await observeTransferOperation(operation, options?.signal);
-    if (account && options?.onApprovalPending && result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
+    if (account && options?.onApprovalPending && result.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) {
         result = await withActionAccountRequestSignal({ accountLifetime: account.accountOnlyLifetime }, options.signal ?? undefined,
             signal => resumeActionExecutionResult({ result, actionId: 'daemon.filesystem.writeFile', actionInput: input,
                 scope: { serverId: account.serverId, accountId: account.accountId }, signal,
                 onApprovalPending: options.onApprovalPending! }));
     }
     if (!result.ok) return classifyWorkspaceWriteFileFailure(projectWorkspaceFileSystemActionFailure(result));
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
     if (approval.success) return classifyWorkspaceWriteFileFailure({ success: false, error: 'The Action awaits approval.', errorCode: 'approval_required', approvalArtifactId: approval.data.artifactId });
     const response = FilesystemWriteFileOutputSchema.safeParse(result.result);
     if (!response.success) return classifyWorkspaceWriteFileFailure({ success: false, error: 'The filesystem Action response could not be validated.', errorCode: 'invalid_action_output' });

@@ -1,9 +1,10 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { readRoleInlineInstructionsV1, replaceRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
-import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { RoleInstructionsOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import type {
   RoleArtifactV1,
@@ -128,7 +129,7 @@ async function sendRoleCopy(role: RoleArtifactV1, scope: ServerAccountScope): Pr
     const result = await executePortableExport('artifact.export', { portable: { kind: 'role', document: role } },
       { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId });
     if (!result.ok && isActionApprovalDeclinedErrorCode(result.errorCode)) return;
-    if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return;
+    if (result.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) return;
     if (!result.ok) throw new Error(result.error);
   } catch {
     Modal.alert(t('roles.settings.sendCopyFailed'));

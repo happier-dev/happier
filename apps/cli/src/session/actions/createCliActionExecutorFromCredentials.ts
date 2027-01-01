@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { readActiveMachineId, readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { startsRunsFromOwnDeviceV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -192,7 +193,7 @@ import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPaylo
 import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
 import { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
 import { FilesystemPreparedCopyInputSchema, FilesystemTargetCopyInputSchema, FilesystemUploadOutputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema,
+import { ActionExecuteFailureSchema,
   type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readExternalActionRequesterPolicy, resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
@@ -2414,7 +2415,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                     surface: 'cli', authority: 'present_user', serverIdentityId: context.serverIdentityId, actionRequestId: childRequestId,
                     externalActionTarget: { kind: 'machine', machineId: targetMachineId }, ...(signal ? { signal } : {}),
                   });
-                  if (!spawned.ok || ActionApprovalRequestCreatedResultSchema.safeParse(spawned.result).success) return spawned;
+                  if (!spawned.ok || ActionApprovalRequestCreatedResultAnswerSchema.safeParse(spawned.result).success) return spawned;
                   const result = SessionSpawnNewActionResultV1Schema.safeParse(spawned.result);
                   if (!result.success) return actionFailure('invalid_action_transport_output');
                   if (result.data.type === 'error') return projectSessionSpawnNewRefusalFailureV1(result.data);
@@ -3603,7 +3604,7 @@ export function createCliActionExecutorFromCredentials(params: Parameters<typeof
               // Deferred approval is preserved without preparing a source.
               const admission = await executeDestination('daemon.filesystem.copy', parsed, concreteContext);
               if (!admission.ok) return admission;
-              if (ActionApprovalRequestCreatedResultSchema.safeParse(admission.result).success) return admission;
+              if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(admission.result).success) return admission;
               const receipt = FilesystemUploadOutputSchema.parse(admission.result);
               if (!receipt.success || receipt.status !== 'accepted') return admission;
               preparedAdmission = receipt;

@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { randomUUID } from 'node:crypto';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
@@ -8,7 +9,7 @@ import { DeploymentObservationGetInputV1Schema, DeploymentObservationGetResultV1
 import { DeploymentTeardownDetachInputV1Schema, type DeploymentTeardownRequestInputV1 } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { HostReviewedChildInvocationV1, HostReviewedChildrenPlanV1, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { createActionExecuteFailureError, ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1,
+import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1,
     type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { deploymentInProgressStates, isDeploymentSettledV1, DeploymentProviderTeardownContentV1Schema, type DeploymentProviderTeardownContentV1, DeploymentPlatformContentV1Schema, resolveDeploymentSourceMethodV1, type DeploymentPlatformContentV1, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentReceiptFailureV1 } from '@happier-dev/deployments/contracts/v1';
@@ -922,7 +923,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                         failure: failureContent.failure,
                     } satisfies DeploymentExecutionFailureDetailsV1 };
                 }
-                const deferred = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+                const deferred = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
                 if (deferred.success) return refuse('action_interactive_review_required');
                 const observation = readPlatformDeploymentProgress(result.result);
                 if (!observation.success || role === 'observe' && receipt!.deployment.operation !== 'teardown'
