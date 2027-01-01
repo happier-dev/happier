@@ -637,6 +637,14 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     let elapsedMs = 0;
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + elapsedMs);
     let composed: Awaited<ReturnType<typeof environment.createRuntime>> | undefined;
+    let activated = false;
+    const coldStart = createVoiceSessionLifecycleController({
+      getRegistry: () => {
+        const registry = getVoiceAdapterRegistry();
+        return { ...registry, get: (id: string) => activated ? registry.get(id) : null };
+      },
+      activateProvider: async () => { activated = true; },
+    });
     try {
       let catalog = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
       const link = createAccountProviderActionExecuteV1({
@@ -685,7 +693,11 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       } } });
 
       composed = await environment.createRuntime(browser);
-      await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '' });
+      await environment.selectConnectedAccount(null);
+      storage.getState().applyMachines([], true, { sourceServerId: getActiveServerSnapshot().serverId });
+      coldStart.setConfiguredProviderId(providerId);
+      await coldStart.toggle(null);
+      expect(coldStart.getSnapshot()).toMatchObject({ status: 'connected' });
       expect(composed.runtime.adapter.getSnapshot()).toMatchObject({ status: 'connected' });
       expect(handshakes).toEqual([{ url: '/voice/realtime?model=gpt-realtime', protocols: ['realtime', `openai-insecure-api-key.${bearer}`] }]);
       expect(hostedVadBoundary.start).not.toHaveBeenCalled();
@@ -884,7 +896,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
           }, { timeout: 5_000 });
         };
       }, 'Gateway Realtime · Loopback voice');
-      await composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
+      await coldStart.stop(composed.controlSessionId);
       await changeImageInput('unknown');
 
       const { adapter } = composed.runtime;
@@ -977,6 +989,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     } finally {
       for (const source of context.sources) source.onended?.();
       clock.mockRestore();
+      await coldStart.dispose();
       await composed?.runtime.dispose();
       composed?.hostLease.revoke();
       browser.restore();

@@ -257,8 +257,9 @@ export const VoiceSetupBlockProjection = React.memo(function VoiceSetupBlockProj
     const observeHistory = voiceEnabled && dismissalSettled && !dismissed && props.shared === undefined;
     const conversation = useVoiceHomeConversationAddress();
     const { messages } = useVoiceSetupConversationMessages(observeHistory ? conversation : null);
-    const finishedCall = useFinishedVoiceCall(observeHistory);
-    const complete = React.useMemo(() => finishedCall || hasRetainedVoiceInputAndReply(messages), [finishedCall, messages]);
+    const currentCallComplete = React.useMemo(() => hasRetainedVoiceInputAndReply(messages), [messages]);
+    const finishedCall = useFinishedVoiceCall(observeHistory && !currentCallComplete);
+    const complete = currentCallComplete || finishedCall;
     const [panelOpen, setPanelOpen] = React.useState(false);
     const presentation = React.useMemo(
         () => props.presentation ?? { panelOpen, setPanelOpen },

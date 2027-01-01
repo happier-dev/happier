@@ -33,6 +33,8 @@ import { getConnectedAccountCatalogValue } from '@/sync/store/settings/connected
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { getBundledVoiceProviderEntry, isBundledAgentSessionRealtimeProvider } from '@/voice/registry/internalContributions';
+import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
+import { isVoiceProviderSettingsProjectionCurrent, projectVoiceProviderSettings } from '@/voice/registry/providerRegistry';
 import { resolveVoiceConversationAdapterMachineReadiness } from '@/voice/registry/readiness';
 import { projectVoiceExecutionMachineReadiness, resolveVoiceExecutionMachineSelectionFromState } from '@/voice/settings/executionMachine';
 import { recoverVoiceExecutionMachine } from '@/voice/runtime/execution/recoverVoiceExecutionMachine';
@@ -1101,8 +1103,13 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             ? createDefaultVoiceProviderRegistry().get(providerId) : null;
         const entry = machine && providerId && providerId !== 'off'
             ? catalogEntry ?? getBundledVoiceProviderEntry(providerId) : null;
+        const projectedSettings = entry
+            ? projectVoiceProviderSettings(entry, voiceSettingsParse(state.settings.voiceSettingsV1).providers[entry.providerId] ?? null)
+            : null;
+        const settings = isVoiceProviderSettingsProjectionCurrent(projectedSettings) ? projectedSettings : null;
         let credentialSourceKind: ReturnType<typeof resolveConversationCredentialSourceKind> = null;
-        if (machine && entry?.kind === 'voice.conversation-provider.v1' && entry.declaration?.credentials) {
+        if (entry?.kind === 'voice.conversation-provider.v1' && entry.declaration?.credentials
+            && settings?.requirements?.includes('credential') !== false) {
             const scope = selectActiveServerAccountScopeForServer(state.settingsScope, getAppliedActiveServerSnapshot().serverId);
             const purposes = getConnectedAccountCatalogValue(scope, 'purposes');
             try {
@@ -1117,6 +1124,8 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             ? resolveVoiceConversationAdapterMachineReadiness({
                 entry,
                 credentialSourceKind,
+                modeId: settings?.modeId,
+                settingsRequirements: settings?.requirements,
                 role: 'realtime_conversation',
                 executionMachine: projectVoiceExecutionMachineReadiness(machine.kind, machine.kind === 'none' ? null : machine.machineId),
             }) : null;

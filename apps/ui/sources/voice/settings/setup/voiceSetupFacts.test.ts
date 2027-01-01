@@ -136,6 +136,14 @@ describe('Voice setup try turn', () => {
         expect(readVoiceSetupTryTurn({ messages: [answer, said, first], pending: [], since: 50 })).toEqual({ said: queued.text, reply: answer.text });
     });
 
+    it('does not present a reply to the next typed question as the reply to spoken input', () => {
+        const spoken: Message = { ...user, createdAt: 100, seq: 1, meta: spokenMeta };
+        const typed: Message = { ...user, id: 'typed', createdAt: 110, seq: 2, meta: typedMeta, text: 'Different question' };
+        const typedReply: Message = { ...reply, createdAt: 120, seq: 3, meta: undefined, text: 'Answer to the typed question' };
+        expect(readVoiceSetupTryTurn({ messages: [spoken, typed, typedReply], pending: [], since: 50 }))
+            .toEqual({ said: spoken.text, reply: null });
+    });
+
     it('never lights the phrase from typed input or from an earlier call', () => {
         const typed: Message = { ...user, id: 'typed', createdAt: 100, text: 'what are my sessions doing', meta: typedMeta } as Message;
         const earlier: Message = { ...user, id: 'earlier', createdAt: 10, meta: spokenMeta } as Message;

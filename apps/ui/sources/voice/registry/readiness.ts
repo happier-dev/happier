@@ -177,10 +177,12 @@ export function resolveVoiceConversationAdapterMachineReadiness(input: Readonly<
   role: VoiceReadinessRole;
   executionMachine: VoiceReadinessFact | undefined;
   credentialSourceKind?: VoiceProviderCredentialSourceKind | null;
+  modeId?: string | null;
+  settingsRequirements?: readonly VoiceReadinessRequirement[];
 }>): VoiceRoleReadiness | null {
-  // The adapter-only admission path has no selected-mode requirements yet. Placement
-  // still comes from the same owner as the full Settings/readiness projection.
-  if (!input.entry || !projectVoiceProviderRequirements(input.entry, null, input.credentialSourceKind, [])?.includes('execution_machine')) return null;
+  if (!input.entry || !projectVoiceProviderRequirements(
+    input.entry, input.modeId, input.credentialSourceKind, input.settingsRequirements ?? [],
+  )?.includes('execution_machine')) return null;
   return projectVoiceReadinessRequirement(input.role, input.entry.providerId, 'execution_machine', input.executionMachine);
 }
 

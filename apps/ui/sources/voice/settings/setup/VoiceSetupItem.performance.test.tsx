@@ -181,6 +181,19 @@ describe('Home Voice setup demand', () => {
         expect(appState).toHaveBeenCalledTimes(0);
         expect(catalog).toHaveBeenCalledTimes(0);
         const { act } = await import('react-test-renderer');
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const { serverId } = account.scope;
+        const readRow = vi.fn(() => false);
+        const rows = Object.fromEntries(Array.from({ length: 200 }, (_, index) => {
+            const id = 'unrelated-home-row-' + index;
+            const row = buildSessionListRenderableFromSession(createSessionFixture({ id, serverId }));
+            return [id, { ...row, metadata: { ...row.metadata!, get hiddenSystemSession() { return readRow(); } } }];
+        }));
+        await act(async () => storage.setState(state => ({
+            sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [serverId]: rows },
+        })));
+        expect(readRow).not.toHaveBeenCalled();
+
         await act(async () => screen.update(renderProjection(true)));
         await vi.waitFor(() => expect(microphone.read).toHaveBeenCalledTimes(1));
         expect(catalog).toHaveBeenCalled();
