@@ -1,7 +1,7 @@
 // Software factory, as a living diagram (R10-ROLLOUT-1). Research: lanes/features-a-people-agents.md § Software factory (and
 // § Workflows), features-c § 1 Deployments and § 6 Reviews. Truth notes: Orchestrate this on a PRs & Issues entry opens a
-// Coordinator Session with the issue attached and an editable brief; Plan with a panel is a built-in Workflow (planners in
-// parallel, a synthesis); the Coordinator delegates to worker Sessions whose results return to the lead thread; Review &
+// lead Session with the issue attached and an editable brief; Plan with a panel is a built-in Workflow (planners in
+// parallel, a synthesis); the lead delegates to worker Sessions whose results return to the lead thread; Review &
 // converge verifies findings and sends them back for a fix pass until a round is clean; Open a pull request checks readiness
 // first; a preview Environment shows its address and health before the project's Deployments flow; deploys are Actions, so the
 // person's approval settings decide whether Production asks first. Every picture is a real capture; two steps have no capture
@@ -13,7 +13,7 @@ const tall = (stem, crop, spot, label) => ({ src: REAL + stem, w: 393, h: 852, c
 export default {
   kind: 'journey',
   title: 'From an issue to production, with a say where you want&nbsp;one.',
-  lede: 'Hand an issue to a Coordinator. A panel plans it, workers build it in parallel, reviewers check it, and it ships through a pull request and a live preview. You decide at the steps you chose, and read about the rest.',
+  lede: 'Hand an issue to a lead. A panel plans it, workers build it in parallel, reviewers check it, and it ships through a pull request and a live preview. You decide at the steps you chose, and read about the rest.',
   docs: 'https://docs.happier.dev',
 
   /* Act 1 · understand it */
@@ -26,7 +26,7 @@ export default {
     modeLabel: 'At the plan and before Production',
     actors: {
       issue: { fig: 'icon:issue', size: 52, sizeN: 30, at: [80, 300], atN: [180, 58], label: 'Checkout stalls', labelN: 'The issue', sub: 'PRs & Issues' },
-      coord: { fig: 'mark:claude', size: 76, sizeN: 44, at: [270, 300], atN: [180, 200], label: 'Coordinator', sub: 'Claude Code' },
+      coord: { fig: 'mark:claude', size: 76, sizeN: 44, at: [270, 300], atN: [180, 200], label: 'Lead session', labelN: 'Lead', sub: 'Claude Code' },
       you: { fig: 'person:you@happier', size: 58, sizeN: 36, at: [120, 500], atN: [42, 75], label: 'You', sub: 'your phone' },
       panel: { fig: 'icon:plan', size: 50, sizeN: 30, at: [270, 88], atN: [318, 75], label: 'Plan with a panel', labelN: 'Panel', sub: 'Claude · Codex · Antigravity', subN: '3 planners', from: 1 },
       w1: { fig: 'mark:codex', size: 52, sizeN: 32, at: [490, 165], atN: [70, 330], label: 'Worker', sub: 'restore path', from: 2 },
@@ -48,7 +48,7 @@ export default {
     },
     steps: [
       { id: 'issue', label: 'Issue', icon: 'issue', title: 'Start from the issue',
-        say: 'Pick the bug in PRs & Issues and choose Orchestrate this. A Coordinator session opens with the issue attached and a brief you can edit before anything runs.',
+        say: 'Pick the bug in PRs & Issues and choose Orchestrate this. A lead session opens with the issue attached and a brief you can edit before anything runs.',
         focus: ['issue', 'coord', 'you'],
         flows: [
           { link: 'lyc', dir: 1, kind: 'job', at: 0.2, label: 'Orchestrate this' },
@@ -58,7 +58,7 @@ export default {
         shot: { cap: 'triage.hero', crop: '319,222,1409,660', alt: 'PRs and Issues: a review request, two assigned issues and Checkout stalls after a workspace switch, 84 occurrences.', narrow: { crop: '319,515,1162,350' } },
         cap: 'The issue, waiting in PRs & Issues.' },
       { id: 'plan', label: 'Plan', icon: 'plan', title: 'A panel plans it',
-        say: 'Plan with a panel asks three planners for approaches in parallel and merges the strongest ideas into one plan. The Coordinator goes ahead with it and shares it with you.',
+        say: 'Plan with a panel asks three planners for approaches in parallel and merges the strongest ideas into one plan. The lead goes ahead with it and shares it with you.',
         focus: ['coord', 'panel', 'you'],
         flows: [
           { link: 'lp', dir: 1, kind: 'job', at: 0.2, label: 'three planners', shift: 0.05 },
@@ -87,7 +87,7 @@ export default {
           ],
         } },
       { id: 'build', label: 'Build', icon: 'subagents', title: 'Workers build it in parallel',
-        say: 'The Coordinator hands each part of the plan to a worker session, Codex on the restore path and Antigravity on the loading state. Their results come back to the lead thread.',
+        say: 'The lead hands each part of the plan to a worker session, Codex on the restore path and Antigravity on the loading state. Their results come back to the lead thread.',
         focus: ['coord', 'w1', 'w2'],
         flows: [
           { link: 'l1', dir: 1, kind: 'job', at: 0.2, label: 'restore path', shift: -0.2 }, { link: 'l2', dir: 1, kind: 'job', at: 0.5, label: 'loading state', side: -1, shift: -0.2 },
@@ -158,7 +158,7 @@ export default {
         } },
     ],
   },
-  recap: 'In one breath: an issue becomes a Coordinator session, a panel plans it, workers build it in parallel and reviewers check it. <span>Then a pull request, a live preview and Production, with you deciding at the plan and before Production, or reading about it after.</span>',
+  recap: 'In one breath: an issue becomes a lead session, a panel plans it, workers build it in parallel and reviewers check it. <span>Then a pull request, a live preview and Production, with you deciding at the plan and before Production, or reading about it after.</span>',
 
   /* Act 2 · watch it happen once (real screens only) */
   story: {
@@ -167,7 +167,7 @@ export default {
     note: 'The project and the people are made up. Every screen is the app’s own design. In this story Production asks first.',
     beats: [
       { time: '1:05 PM', station: 'Issue', title: 'It starts from the issue.',
-        line: 'Checkout stalls after a workspace switch, 84 times today. You choose Orchestrate this, and a Coordinator opens with the issue attached.',
+        line: 'Checkout stalls after a workspace switch, 84 times today. You choose Orchestrate this, and a lead session opens with the issue attached.',
         desk: wide('triage.hero', [155, 250, 640, 220], [160, 398, 630, 32], 'The issue'),
         phone: tall('triage.hero.screen', [0, 150, 393, 320], [0, 396, 393, 54], 'The issue') },
       { time: '1:40 PM', station: 'Build', title: 'Workers take a part each.',
@@ -201,7 +201,7 @@ export default {
       ] },
       { key: 'plan', q: 'Who plans it?', fact: 'Plan', options: [
         { id: 'panel', label: 'A panel of three', value: 'Claude, Codex, Antigravity', icon: 'plan', say: 'Three planners propose in parallel and one plan comes out of it.' },
-        { id: 'lead', label: 'The Coordinator', value: 'The Coordinator', icon: 'agent', say: 'The Coordinator writes the plan itself.' },
+        { id: 'lead', label: 'The lead', value: 'The lead', icon: 'agent', say: 'The lead writes the plan itself.' },
       ] },
       { key: 'say', q: 'Where do you decide?', fact: 'You decide', options: [
         { id: 'auto', label: 'I read it after', value: 'Read it after', icon: 'bot', mode: 'auto', say: 'Agents carry it to Production within your settings and tell you what shipped.' },
@@ -220,8 +220,8 @@ export default {
     lede: 'Point at one to see where it lives in the diagram. Each part is a feature of its own.',
     groups: [
       { title: 'Start and plan', items: [
-        { t: 'Start from the issue', d: 'Orchestrate this opens a Coordinator session with the issue attached.', icon: 'issue', lights: ['issue', 'coord', 'you'] },
-        { t: 'A brief you can edit', d: 'Change what the Coordinator is asked to do before it starts.', icon: 'markdown', lights: ['you', 'coord'] },
+        { t: 'Start from the issue', d: 'Orchestrate this opens a lead session with the issue attached.', icon: 'issue', lights: ['issue', 'coord', 'you'] },
+        { t: 'A brief you can edit', d: 'Change what the lead is asked to do before it starts.', icon: 'markdown', lights: ['you', 'coord'] },
         { t: 'Plan with a panel', d: 'Planners propose in parallel; one synthesis comes back.', icon: 'plan', lights: ['coord', 'panel'] },
       ] },
       { title: 'Build and check', items: [

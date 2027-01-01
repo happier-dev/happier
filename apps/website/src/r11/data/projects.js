@@ -256,7 +256,7 @@ export default {
           pic: {
             ...FIRST_DAY('project-defaults', [2880, 2258]),
             crop: [904, 318, 1726, 1390],
-            narrow: { ...FIRST_DAY('phone-defaults', [972, 1476]), crop: [0, 0, 972, 1000], alt: 'Session defaults on a phone: start as Web review, use subagents from Web.' },
+            narrow: { ...FIRST_DAY('phone-defaults', [972, 1422]), crop: [0, 0, 972, 1000], alt: 'Session defaults on a phone: start as Web review, use subagents from Web.' },
             alt: 'Session defaults of acme/web for the Acme team: start as Web review, use subagents from Web, and three crews listed first.',
           },
         },

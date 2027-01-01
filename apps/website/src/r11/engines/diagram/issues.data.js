@@ -181,7 +181,7 @@ export default {
         { t: 'Attach it to a message', d: 'Hand an agent the entry itself, not a link it has to fetch.', icon: 'file', lights: ['you', 'agent'] },
         { t: 'Investigate on its own', d: 'An Action you set up can start an investigation when an error escalates.', icon: 'workflow', lights: ['inv', 'agent'] },
         { t: 'Walk through a pull request', d: 'Read its changes in a session that already knows the source.', icon: 'review', lights: ['gh', 'agent'] },
-        { t: 'Orchestrate this', d: 'A Coordinator session plans a bigger issue and hands out the parts.', icon: 'subagents', lights: ['list', 'agent'] },
+        { t: 'Orchestrate this', d: 'A lead session plans a bigger issue and hands out the parts.', icon: 'subagents', lights: ['list', 'agent'] },
       ] },
       { title: 'Keep the thread', items: [
         { t: 'Linked for good', d: 'Sessions and pull requests stay linked to the entry that started them.', icon: 'branch', lights: ['list', 'agent', 'pr'] },

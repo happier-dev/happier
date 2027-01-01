@@ -1146,7 +1146,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     id: 'team-first-day/project-defaults',
                     size: [2880, 2258],
                     crop: [860, 240, 1760, 1450],
-                    phone: [{ id: 'team-first-day/phone-defaults', height: 492 }],
+                    phone: [{ id: 'team-first-day/phone-defaults', height: 474 }],
                     alt: 'Session defaults for acme/web, for the Acme team: start as Web review, use subagents from Web, and three crews listed first.',
                 },
             },
