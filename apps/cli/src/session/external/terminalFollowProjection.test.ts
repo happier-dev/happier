@@ -218,6 +218,53 @@ describe('createExternalSessionTerminalFollowProjector', () => {
     await expect(publishDerived(oldResult)).rejects.toMatchObject({ name: 'AbortError' });
   });
 
+  it('stores the terminal question before its answer even when Home takes longer to store the question', async () => {
+    const stored: string[] = [];
+    let userDelivery: Promise<void> | undefined;
+    const session = {
+      sessionId: 'session-1',
+      async enqueueUserTextMessageCommitted(_text: string, options: CommittedTranscriptMessageOptions) {
+        userDelivery = new Promise<void>(resolve => setImmediate(() => {
+          stored.push(options.localId);
+          resolve();
+        }));
+        if (options.admission?.requireDelivery) {
+          await userDelivery;
+          return { persisted: true, delivered: true };
+        }
+        return { persisted: true, delivered: false };
+      },
+      async enqueueAgentMessageCommitted(_provider: unknown, _body: unknown, options: CommittedTranscriptMessageOptions) {
+        stored.push(options.localId);
+        return { persisted: true, delivered: true };
+      },
+    };
+    const publish = createExternalSessionTerminalFollowProjector({
+      sessionId: session.sessionId,
+      agentId: 'claude',
+      observeSourceTranscript: async ({ publishHistorical }) => {
+        await publishHistorical?.({
+          kind: 'transcript-message-committed', role: 'user', messageId: 'question',
+          emittedAtMs: 20, text: 'What did you find?',
+        });
+      },
+      projectRuntimeEvent: (event, admission, source) => projectRuntimeTranscriptEvent({
+        session, provider: 'claude', event, admission, ...source,
+      }),
+    });
+    await publish({
+      kind: 'data', providerSessionId: 'native-1', fromCursor: 'history-end', nextCursor: 'new-turn',
+      items: [
+        { id: 'terminal-user', timestampMs: 20, kind: 'source_observation', data: { type: 'user' } },
+        { id: 'answer', timestampMs: 21, kind: 'agent', data: {
+          role: 'agent', content: { type: 'text', text: 'Three results.' },
+        } },
+      ],
+    }, { signal: new AbortController().signal });
+    await userDelivery;
+    expect(stored).toEqual(['question', 'answer']);
+  });
+
   it('projects canonical agent envelopes and suppresses explicitly classified host prompt echoes', async () => {
     const projected: AgentSessionRuntimeEvent[] = [];
     const projectRuntimeEvent = vi.fn(async (event: AgentSessionRuntimeEvent) => {

@@ -259,11 +259,15 @@ export function createExternalSessionTerminalFollowProjector(params: Readonly<{
               if (!observing && !sourceLifetime) throw new Error('external_session_terminal_source_binding_unavailable');
               const custody = observing ? admission : sourceLifetime && { signal: sourceLifetime };
               custody?.signal.throwIfAborted();
+              // The provider observes terminal input here so it can exclude App prompt echoes.
+              // Its current question must enter the same ordered lane as the answer.
+              const currentQuestion = observing && event.phase !== 'initial_replay'
+                && historicalEvent.kind === 'transcript-message-committed' && historicalEvent.role === 'user';
               await project(parseRuntimeTranscriptEvent({
                 ...historicalEvent,
                 sessionId: params.sessionId,
                 sequence: sequence + 1,
-              }), { historicalSource: true }, custody);
+              }), currentQuestion ? undefined : { historicalSource: true }, custody);
             },
           });
         } finally {
