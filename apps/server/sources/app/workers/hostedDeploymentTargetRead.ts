@@ -1,6 +1,10 @@
+import { PROVIDER_REDACTION_REPLACEMENT, redactPluginInvocationResultData } from '@happier-dev/cli-common/plugins/http';
+import { DeploymentLogsReadSuccessV1Schema } from '@happier-dev/protocol/deployments/deploymentReadsV1';
+import type { DeploymentTargetRuntimeRoleInputSchemasV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { bindHostedDeploymentBearer, createFetchPluginHttpRuntime, type HttpService } from '@happier-dev/cli-common/plugins/http';
 import type { DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { z } from 'zod';
 
 import type { OutboundIdentityFetch } from '@/app/net/outboundIdentityFetch';
 import { projectHostedDeploymentLifecycleOperands } from '@/app/deployments/hostedDeploymentOperationContract';
@@ -33,6 +37,25 @@ export function runHostedDeploymentLifecycle(
     const operands = projectHostedDeploymentLifecycleOperands(operation, receipt, providerDeploymentId);
     const http = createHostedDeploymentHttp(readPlatformDeploymentTarget(target), secret, fetchProvider);
     return runPlatformTargetRole(target, role, operands, { http, signal, now: Date.now });
+}
+
+export async function runHostedDeploymentBuildLogs(
+    target: PlatformDeploymentTargetKey,
+    operands: Omit<z.input<(typeof DeploymentTargetRuntimeRoleInputSchemasV1)['logs.build']>, 'credentialRef'>,
+    secret: string, signal: AbortSignal, fetchProvider: OutboundIdentityFetch['fetch'] = globalThis.fetch,
+) {
+    try {
+        signal.throwIfAborted();
+        const http = createHostedDeploymentHttp(readPlatformDeploymentTarget(target), secret, fetchProvider);
+        const logs = await runPlatformTargetRole(target, 'logs.build', operands, { http, signal, now: Date.now });
+        const { environmentId, deploymentId, targetLinkId } = operands;
+        return DeploymentLogsReadSuccessV1Schema.parse({ ok: true, kind: 'build', environmentId, deploymentId,
+            targetLinkId, logs: redactPluginInvocationResultData(logs,
+                text => text.replaceAll(secret, PROVIDER_REDACTION_REPLACEMENT)) });
+    } catch (error) {
+        const code = signal.aborted ? 'cancelled' : isPluginError(error) ? error.code : 'deployment_log_unavailable';
+        return { ok: false as const, error: code, errorCode: code };
+    }
 }
 
 function asksPublicAddress(input: Parameters<HttpService['request']>[0], hostSuffix: string | undefined): boolean {

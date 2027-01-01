@@ -1,7 +1,14 @@
+import { randomBytes } from 'node:crypto';
+import { BROKER_BUILD_LOG_ANSWER_KIND_V1, BROKER_PERSON_JOB_ANSWER_KIND_V1, BrokerBuildLogAnswerKeyV1Schema, computeBrokerBuildLogAnswerBindingV1,
+    createBrokerBuildLogSealContextV1, createBrokerBuildLogSigningInputV1, readBrokerBuildLogReaderAddressV1,
+    type BrokerBuildLogReadV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { hasValidBrokerPressTime, readBrokerOwnerV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { sealBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { DeploymentHostedStopIntentV1Schema, projectHostedDeploymentOperationV1, projectHostedDeploymentSourceIntentV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod/mini';
-import { isDeepStrictEqual } from 'node:util';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
@@ -22,7 +29,7 @@ import {
     DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetVariablesReadResultV1Schema, DeploymentTargetVariablesSyncResultV1Schema, projectDeploymentTargetVariableChangesV1,
 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { isPrivateBrokerEffectPendingV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
-import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_LOGS_READ_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
     DeploymentNativePreviewBrokerInputV1Schema,
     DeploymentTargetHostedOptionsResultV1Schema,
@@ -35,14 +42,14 @@ import { BrokerHostedPushAdmissionV1Schema, type BrokerHostedPushApprovalV1, typ
 
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import type { OutboundIdentityFetch } from '@/app/net/outboundIdentityFetch';
-import { createHostedDeploymentHttp, prepareHostedDeploymentTargetRead, runHostedDeploymentLifecycle } from '@/app/workers/hostedDeploymentTargetRead';
+import { createHostedDeploymentHttp, prepareHostedDeploymentTargetRead, runHostedDeploymentBuildLogs, runHostedDeploymentLifecycle } from '@/app/workers/hostedDeploymentTargetRead';
 import { isPlatformDeploymentTargetKey, platformTargetSupportsRole, readPlatformDeploymentContributionKey, readPlatformDeploymentTarget, runPlatformTargetRole } from '@/app/workers/platformTargetRole';
-import { brokerDeploymentCancelRequestV1, brokerDeploymentEffectAction, brokerDeploymentEffectInputV1, brokerDeploymentEffectResultV1, hostedDeploymentTargetKeyV1 } from '../hostedDeploymentOperationContract';
+import { brokerDeploymentCancelRequestV1, brokerDeploymentEffectAction, brokerDeploymentEffectInputV1, brokerDeploymentEffectResultV1, hostedDeploymentTargetKeyV1, projectHostedDeploymentLifecycleOperands } from '../hostedDeploymentOperationContract';
 import { DeploymentHostedBrokerTargetReadV1Schema } from '@happier-dev/protocol/deployments/deploymentTargetInspectionV1';
 import { lookupHostedNativePreviewCandidates } from '../hostedDeploymentPreviewLookup';
 import { brokerSavedSecretValue, openBrokerEntrySecret, openBrokerStoredEntrySecret, readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
 import type { BrokerEntryRow, connectPrivateBrokerStore } from './privateBrokerStore';
-import { admitBrokerPress, computeBrokerPressSignatureDigest, readBrokerSignedPressDigest } from './privateBrokerJobs';
+import { admitBrokerPress, computeBrokerPressSignatureDigest, readBrokerSignedPressDigest, verifyBrokerEntryPressSignature } from './privateBrokerJobs';
 import { brokerFailure, brokerUnavailable, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
 
 const variableSecret = z.string();
@@ -133,7 +140,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
 
     const activeWebhookEffects = new Set<Promise<unknown>>();
     const drainWebhookEffects = () => Promise.allSettled(activeWebhookEffects);
-    return { press, personPress, unwrapStop, dispatchWebhook, runHostedPush, drainWebhookEffects, supportsWebhookEvent: supportsPrivatePushDeployment };
+    return { press, personPress, unwrapStop, dispatchWebhook, runHostedPush, readBuildLogs, drainWebhookEffects, supportsWebhookEvent: supportsPrivatePushDeployment };
 
     async function dispatchWebhook(
         reference: Parameters<typeof admitPrivateBrokerWebhookEvent>[1],
@@ -229,14 +236,104 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         return admissionFailure;
     }
 
+    async function readHostedPushEffect(operationId: string, homeId: string | undefined) {
+        if (!homeId) return;
+        const row = await store.readOutcome(operationId);
+        const retained = row && retainedHostedPushEffect.safeParse(row.result).data;
+        if (row && retained?.effect.operands.serverId === homeId) return { row, retained };
+    }
+
+    async function readBuildLogs({ original, reader, selection }: BrokerBuildLogReadV1, request: FastifyRequest,
+        reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch'],
+    ) {
+        const address = readBrokerBuildLogReaderAddressV1(reader);
+        const homeId = settings.authenticatedHome(request);
+        const signerUnavailable = () => reply.code(403).send(brokerFailure('broker_signer_unavailable'));
+        if (!homeId || !address || address.homeId !== homeId || selection.serverId !== homeId) return signerUnavailable();
+        const operationId = 'press' in original ? original.press.request.operationId : original.operationId;
+        if (selection.deploymentId !== operationId) return signerUnavailable();
+        const accepted = 'press' in original ? await readAcceptedEffect(original, { allowSettled: true })
+            : await readHostedPushEffect(operationId, homeId).then(pushed => {
+                const retained = pushed?.retained;
+                const outcome = retained?.outcome;
+                if (!retained || !outcome?.ok || !outcome.result.providerDeploymentId) return brokerUnavailable();
+                return { ok: true as const, effect: retained.effect, entryDigest: retained.entryDigest,
+                    providerDeploymentId: outcome.result.providerDeploymentId };
+            });
+        if (!accepted.ok) return reply.code(403).send(accepted);
+        const { effect, entryDigest, providerDeploymentId } = accepted;
+        const { operands } = effect;
+        if (operands.serverId !== homeId || operands.environmentId !== selection.environmentId
+            || (selection.targetLinkId !== undefined && operands.targetLinkId !== selection.targetLinkId)) return signerUnavailable();
+
+        let answerKey: Uint8Array | null | undefined;
+        let signature: string;
+        let entry: BrokerEntryRow | undefined;
+        if (reader.kind === 'person') {
+            const { job } = reader;
+            if (job.press.request.entries.length !== 1 || job.press.request.entries[0]?.entryDigest !== entryDigest) return signerUnavailable();
+            const admitted = await admitPrivateBrokerPersonPermission(store, job, settings);
+            if (!admitted.ok) return reply.code(403).send(admitted);
+            answerKey = admitted.answerKey;
+            signature = job.press.signature;
+            const authority = await admitBrokerPress({
+                job: { press: job.press, input: admitted.input },
+                store: { readEntries: digests => store.readEntries(digests, { exactEntry: true }) },
+                settings, authenticatedHome: homeId, operation: { actionId: DEPLOYMENT_LOGS_READ_ACTION_ID_V1 }, admittedPermission: admitted,
+            }).catch(error => {
+                admitted.answerKey.fill(0);
+                throw error;
+            });
+            if (!authority.ok || !sameStrictJsonValue(admitted.input, selection)
+                || operands.credentialPrincipal?.kind !== 'account'
+                || operands.credentialPrincipal.target.kind !== 'hosted'
+                || operands.credentialPrincipal.target.hostedCredential.teamCredentialResourceId !== job.resourceId) {
+                answerKey.fill(0);
+                return authority.ok ? signerUnavailable() : reply.code(403).send(authority);
+            }
+            [entry] = authority.entries;
+        } else {
+            const { request: proof, sealedInput } = reader;
+            signature = reader.signature;
+            if (proof.brokerId !== settings.brokerId || !sameStrictJsonValue(proof.selection, selection)
+                || !hasValidBrokerPressTime(proof, Date.now(), settings)) return signerUnavailable();
+            [entry] = await store.readEntries([entryDigest], { exactEntry: true });
+            if (!entry || entry.withdrawn) return reply.code(403).send(brokerFailure('broker_credential_withdrawn'));
+            const owner = readBrokerOwnerV1(entry.scope);
+            if (owner.kind !== 'account' || owner.accountId !== proof.accountId || entry.scope.homeId !== homeId
+                || entry.scope.brokerId !== proof.brokerId || !await verifyBrokerEntryPressSignature([entry], signature,
+                    createBrokerBuildLogSigningInputV1(proof, sealedInput))) return signerUnavailable();
+            const wrapping = readBrokerEntryWrappingKey(settings, sealedInput.keyId);
+            const opened = wrapping && await openBrokerEntrySecret(wrapping, createBrokerBuildLogSealContextV1(proof, wrapping.keyId),
+                sealedInput, BrokerBuildLogAnswerKeyV1Schema).catch(() => null);
+            answerKey = opened && decodeCanonicalBase64UrlFixedLength(opened.answerKey, 32);
+        }
+        if (!answerKey) return signerUnavailable();
+        try {
+            if (!entry || entry.withdrawn) return reply.code(403).send(brokerFailure('broker_credential_withdrawn'));
+            const secret = await openBrokerStoredEntrySecret(settings, entry.scope, entry.envelope, brokerSavedSecretValue).catch(() => null);
+            if (!secret) return reply.code(403).send(brokerFailure('broker_credential_withdrawn'));
+            const { cursor, ref, tail } = selection;
+            const { credentialRef: _credentialRef, ...address } = projectHostedDeploymentLifecycleOperands(effect,
+                { id: operationId, revision: 1, actionOperationId: operationId }, providerDeploymentId);
+            const result = await runHostedDeploymentBuildLogs(effect.target, { ...address, cursor, ref, tail },
+                secret, createRequestAbortSignal(reply), fetchProvider);
+            if (!result.ok) return reply.code(409).send(result);
+            const boundAnswer = reader.kind === 'person'
+                ? sealBrokerAnswerV1(answerKey, reader.job.press.request.operationId, BROKER_PERSON_JOB_ANSWER_KIND_V1, result, randomBytes)
+                : sealBrokerAnswerV1(answerKey, computeBrokerBuildLogAnswerBindingV1(signature), BROKER_BUILD_LOG_ANSWER_KIND_V1, result, randomBytes);
+            return { ok: true, sealedAnswer: boundAnswer };
+        } finally {
+            answerKey.fill(0);
+        }
+    }
+
     async function runHostedPush(job: BrokerHostedPushJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch'], signal: AbortSignal) {
         const { operationId } = job;
         const homeId = settings.authenticatedHome(request);
-        const row = homeId && await store.readOutcome(operationId);
-        const retained = row && retainedHostedPushEffect.safeParse(row.result).data;
-        if (!retained || !row || retained.effect.operands.serverId !== homeId) {
-            return reply.code(403).send(brokerUnavailable());
-        }
+        const pushed = await readHostedPushEffect(operationId, homeId);
+        if (!pushed) return reply.code(403).send(brokerUnavailable());
+        const { row, retained } = pushed;
         const { effect, entryDigest, outcome } = retained;
         if (job.observe || job.cancel) {
             const providerDeploymentId = outcome?.ok && outcome.result.providerDeploymentId;
@@ -369,7 +466,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         const originalPress = original.press.request;
         if (originalPress.operationId === press.operationId || originalPress.homeId !== press.homeId
             || originalPress.brokerId !== press.brokerId || originalPress.requester.accountId !== press.requester.accountId
-            || !isDeepStrictEqual(originalPress.entries, press.entries)) return reply.code(403).send(brokerUnavailable());
+            || !sameStrictJsonValue(originalPress.entries, press.entries)) return reply.code(403).send(brokerUnavailable());
         const accepted = await readAcceptedEffect(original);
         if (!accepted.ok) return reply.code(403).send(accepted);
         const { exactEntry } = accepted;
@@ -393,7 +490,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         return reply.code(result.ok ? 200 : 409).send(result);
     }
 
-    async function readAcceptedEffect(job: BrokerJobV1 | BrokerPersonJobV1) {
+    async function readAcceptedEffect(job: BrokerJobV1 | BrokerPersonJobV1, { allowSettled = false } = {}) {
         const { request, signature } = job.press;
         const digest = 'permission' in job
             ? computeBrokerPressSignatureDigest(createBrokerPersonPressSigningInputV1(request, job.permission, job.sealedInput), signature)
@@ -405,7 +502,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         if (!outcome || outcome.digest !== digest) return brokerUnavailable();
         const result = brokerDeploymentEffectResultV1.safeParse(outcome.result);
         if (!result.success || !result.data.result.providerDeploymentId
-            || !isPrivateBrokerEffectPendingV1(result.data.result.state)) return brokerUnavailable();
+            || (!allowSettled && !isPrivateBrokerEffectPendingV1(result.data.result.state))) return brokerUnavailable();
         // A retained effect follows exactly the admitted press, even after its admission lifetime.
         const operand = 'permission' in job ? await openPrivateBrokerPersonInput(job, settings) : job;
         const input = brokerDeploymentEffectInputV1.safeParse(operand?.input);

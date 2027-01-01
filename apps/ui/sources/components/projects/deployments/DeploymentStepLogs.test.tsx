@@ -560,6 +560,27 @@ it.each(['band', 'receipt'] as const)('reads the last lines of a log without ste
   }
 });
 
+it('explains why a platform build log is refused after the shared key is withdrawn', async () => {
+  const serverId = await homes.addHome({ name: 'Withdrew deployment key', serverUrl: 'https://deploy-key-withdrawn.test',
+    accountId: 'alice', serverIdentityId: `srv_${'e'.repeat(32)}`, currentAccount: true });
+  const receipt = createDeploymentReceiptDetailV1();
+  const reference = { kind: 'build' as const, environmentId: receipt.deployment.environmentId, deploymentId: receipt.deployment.id,
+    targetLinkId: receipt.deployment.targetLinkId };
+  const facts = { ...projectDeploymentReceiptFactsV1(receipt), placement: 'platform' as const, steps: [],
+    logs: [{ scope: 'operation' as const, reference, excerpt: null }] };
+  const readLogs: NonNullable<React.ComponentProps<typeof DeploymentStepLogs>['readLogs']> = async () => ({
+    ok: false, error: 'broker_credential_withdrawn', errorCode: 'broker_credential_withdrawn',
+  });
+  const screen = await renderScreen(<DeploymentStepLogs testID="withdrawn-log" title="Deploy" machineName="—" machineNames={{}}
+    machineId={undefined} steps={[]} facts={facts} running={false} serverId={serverId} readLogs={readLogs} fileStem="deploy" />);
+  try {
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('deploymentRecovery.remedy.broker_credential_withdrawn'));
+  } finally {
+    await screen.unmount();
+    await homes.reset();
+  }
+});
+
 describe('Deployment step logs on a platform receipt (TYPES-ODEPLOY TS18047)', () => {
   it.each([false, true])('keeps the mounted receipt readable when its Machine-less platform log arrives and disappears (single log: %s)', async single => {
     const receipt: DeploymentReceiptDetailV1 = createDeploymentReceiptDetailV1();

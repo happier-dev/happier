@@ -1,26 +1,34 @@
-import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
-import { PROVIDER_REDACTION_REPLACEMENT, redactPluginInvocationResultData } from '@happier-dev/cli-common/plugins/http';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { BROKER_BUILD_LOG_READ_PATH_V1, BrokerBuildLogReadSuccessV1Schema, readBrokerBuildLogReaderAddressV1,
+    type DeploymentHostedBuildLogHttpInputV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { projectHostedDeploymentRoleAddressV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
-import { DeploymentLogsReadSuccessV1Schema, type DeploymentLogsReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
-
-import { createHostedDeploymentHttp } from '@/app/workers/hostedDeploymentTargetRead';
-import { readPlatformDeploymentTarget, runPlatformTargetRole } from '@/app/workers/platformTargetRole';
+import { runHostedDeploymentBuildLogs } from '@/app/workers/hostedDeploymentTargetRead';
 import { inTx } from '@/storage/inTx';
 import { deploymentFailure, type DeploymentAuthentication } from './deploymentAdmission';
 import { admitHostedDeploymentBuildLogsInTx } from './hostedDeploymentReceiptRead';
-import { readDeploymentCredentialCustody } from './privateBroker/submitPrivateBrokerOperation';
+import { submitPrivateBrokerRequest } from './privateBroker/submitPrivateBrokerOperation';
 
-type Input = Extract<DeploymentLogsReadInputV1, { kind: 'build' }>;
+const signerUnavailable = { ok: false, error: 'broker_signer_unavailable', errorCode: 'broker_signer_unavailable' } as const;
 
 export async function readHostedDeploymentBuildLogs(accountId: string, authentication: DeploymentAuthentication,
-    input: Input, requestId: string, signal: AbortSignal) {
-    if (readDeploymentCredentialCustody() === 'broker' || input.machineId !== undefined || input.installationId !== undefined) {
+    { brokerRead, ...input }: DeploymentHostedBuildLogHttpInputV1, requestId: string, signal: AbortSignal) {
+    if (input.machineId !== undefined || input.installationId !== undefined) {
         return deploymentFailure('unsupported_action');
     }
     const { serverId, environmentId, deploymentId, cursor, ref, tail } = input;
-    const role = 'logs.build';
     const admitted = await inTx(tx => admitHostedDeploymentBuildLogsInTx(tx, accountId, authentication, input, requestId));
     if (!admitted.ok) return admitted;
+    if (admitted.kind === 'broker') {
+        if (!brokerRead) return signerUnavailable;
+        const address = readBrokerBuildLogReaderAddressV1(brokerRead);
+        if (!address || address.accountId !== accountId || address.homeId !== serverId
+            || (brokerRead.kind === 'owner' && !sameStrictJsonValue(brokerRead.request.selection, input))) {
+            return signerUnavailable;
+        }
+        return submitPrivateBrokerRequest(BROKER_BUILD_LOG_READ_PATH_V1, {
+            reader: brokerRead, selection: input, original: admitted.brokerJob,
+        }, BrokerBuildLogReadSuccessV1Schema, signal);
+    }
     const { selected, row, receipt, providerDeploymentId, environmentRevision, secret } = admitted;
     const { target, claim } = selected.target;
     const targetLinkId = selected.link.id;
@@ -30,16 +38,5 @@ export async function readHostedDeploymentBuildLogs(accountId: string, authentic
         deploymentId, expectedDeploymentRevision: row.revision, actionOperationId: receipt.operation.operands.actionOperationId,
         providerDeploymentId, cursor, ref, tail,
     };
-    try {
-        signal.throwIfAborted();
-        const http = createHostedDeploymentHttp(readPlatformDeploymentTarget(target), secret, globalThis.fetch);
-        const logs = await runPlatformTargetRole(target, role, operands, { http, signal, now: Date.now });
-        return DeploymentLogsReadSuccessV1Schema.parse({ ok: true, kind: 'build', environmentId, deploymentId,
-            targetLinkId,
-            logs: redactPluginInvocationResultData(logs, text =>
-                text.replaceAll(secret, PROVIDER_REDACTION_REPLACEMENT)) });
-    } catch (error) {
-        const code = signal.aborted ? 'cancelled' : isPluginError(error) ? error.code : 'deployment_log_unavailable';
-        return { ok: false as const, error: code, errorCode: code };
-    }
+    return runHostedDeploymentBuildLogs(target, operands, secret, signal);
 }

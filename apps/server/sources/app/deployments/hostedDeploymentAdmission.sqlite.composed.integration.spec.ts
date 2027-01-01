@@ -1461,7 +1461,7 @@ describe('hosted deployment admission', () => {
             const credential = { resourceId: randomUUID(), resourceRevision: 1 };
             const { BROKER_ENTRIES_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, HOME_BROKER_JOBS_PATH_V1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
             const { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
-            const { prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal } =
+            const { prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal, sealInstalledBrokerOperand } =
                 await import('../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming');
             const { consentDeploymentSavedSecretWithBroker, readSavedSecretBrokerEntry } =
                 await import('../../../../ui/sources/sync/ops/settings/deploymentSavedSecretBroker');
@@ -1491,7 +1491,7 @@ describe('hosted deployment admission', () => {
             try {
                 const cancellations: string[] = [];
                 const statusReads: string[] = [];
-                let providerStatus: 'unavailable' | 'BUILDING' | 'READY' = 'READY';
+                let providerStatus: 'unavailable' | 'BUILDING' | 'READY' | 'ERROR' = 'READY';
                 const variableWrites: { key: string; value: string; type: string; target: string[] }[] = [];
                 const vendorVariables = new Map<string, (typeof variableWrites)[number] & { id: string; updatedAt: number }>();
                 let disconnectBroker: (() => void) | undefined;
@@ -1551,6 +1551,13 @@ describe('hosted deployment admission', () => {
                             return Response.json({ ...apiTargets[0].respond(pathname),
                                 targets: { production: { id: 'dpl_exact', aliasAssigned: true } },
                                 lastAliasRequest: { type: 'rollback', toDeploymentId: 'dpl_exact', jobStatus: 'succeeded' } });
+                        }
+                        if (pathname === '/v3/deployments/dpl_exact/events') {
+                            expect(init?.method).toBe('GET');
+                            expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${brokerPlatformKey}`);
+                            return Response.json([{ type: 'stderr', payload: {
+                                text: `Build failed: ${brokerPlatformKey}`,
+                            } }]);
                         }
                         if (pathname.startsWith('/v13/deployments/')) {
                             statusReads.push(pathname);
@@ -1716,7 +1723,9 @@ describe('hosted deployment admission', () => {
                         configureSocket: configureConnectedServerSocketBoundary,
                         request: async (url, init) => {
                             const address = new URL(String(url));
-                            homeRequests.push(`${init?.method ?? 'GET'} ${address.pathname}`);
+                            if (address.pathname !== AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) {
+                                homeRequests.push(`${init?.method ?? 'GET'} ${address.pathname}`);
+                            }
                             const artifactRoute = address.pathname === '/v1/artifacts' || address.pathname.startsWith('/v1/artifacts/');
                             if (!artifactRoute && address.pathname !== ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1
                                 && !['/v1/deployments/', '/v1/account/saved-secrets/'].some(prefix => address.pathname.startsWith(prefix))) {
@@ -1870,14 +1879,11 @@ describe('hosted deployment admission', () => {
                         serverId: connection.serverId, environmentId: env.environmentId,
                     }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
                     expect(ordinary).not.toHaveProperty('hostedBrokerEntry');
-                    // A cold native Action reads its ordinary Environment approval scope and seeds the
-                    // Account's Before/After Action index even when no credential can be signed.
+                    // The native Action reads the ordinary Environment approval scope before the Home refuses.
                     homeRequests.length = 0;
                     await expect(appUi.deploy(deploymentInput, { confirmed: true }))
                         .rejects.toMatchObject({ code: 'broker_signer_unavailable' });
-                    expect(homeRequests).toEqual([
-                        `GET ${path}`, `GET ${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`, `POST ${path}/deploy`,
-                    ]);
+                    expect(homeRequests).toEqual([`GET ${path}`, `POST ${path}/deploy`]);
                     expect(await db.deployment.count({ where: { environmentId: env.environmentId } })).toBe(0);
                     expect(provider).not.toHaveBeenCalled();
 
@@ -2381,6 +2387,93 @@ describe('hosted deployment admission', () => {
                     }
 
                     await page.refresh({ supersede: true });
+                    let failedWorker = startDeploymentWorker();
+                    let failedDeploymentId: string;
+                    try {
+                        const failed = await deployPage();
+                        if (!failed.ok || !('deploymentId' in failed)) throw new Error(JSON.stringify(failed));
+                        failedDeploymentId = failed.deploymentId;
+                        await failedWorker.settled();
+                        const running = await db.deployment.findUniqueOrThrow({ where: { id: failedDeploymentId } });
+                        const next = readHostedDeploymentReceipt(running.acceptedHostedOperation)?.pendingAtProvider?.nextObservationAtMs;
+                        if (!next) throw new Error('Expected the failed build to reach the provider');
+                        await failedWorker.stop();
+                        providerStatus = 'ERROR';
+                        const clock = vi.spyOn(Date, 'now').mockReturnValue(next);
+                        try {
+                            failedWorker = startDeploymentWorker();
+                            await failedWorker.settled();
+                        } finally { clock.mockRestore(); }
+                    } finally {
+                        await failedWorker.stop();
+                        providerStatus = 'READY';
+                    }
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: failedDeploymentId } }))
+                        .resolves.toMatchObject({ state: 'failed' });
+                    const logSelection = { serverId, environmentId: env.environmentId, deploymentId: failedDeploymentId,
+                        targetLinkId, kind: 'build' as const, tail: true as const };
+                    const logRoute = `${path}/receipts/${failedDeploymentId}/logs`;
+                    const readBuildLog = () => appUi.readLogs(logSelection);
+                    await expect(readBuildLog()).resolves.toMatchObject({
+                        ok: true, kind: 'build', logs: { kind: 'page', page: {
+                            text: 'Build failed: [REDACTED]\n',
+                        } },
+                    });
+                    const logWire = exchange.find(({ route, method }) => route === logRoute && method === 'POST');
+                    expect(logWire).toBeDefined();
+                    expect(JSON.parse(logWire!.response)).toMatchObject({ ok: true, sealedAnswer: expect.any(String) });
+                    expect(logWire!.response).not.toContain('Build failed');
+                    expect(logWire!.response).not.toContain(brokerPlatformKey);
+                    const unsignedLogs = await post(logRoute, logSelection);
+                    expect(unsignedLogs.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
+                    const otherPersonsLogs = await post(logRoute, JSON.parse(logWire!.request), other);
+                    expect(otherPersonsLogs.json()).toMatchObject({ ok: false });
+
+                    const { BROKER_BUILD_LOG_READ_PATH_V1, BrokerBuildLogReadV1Schema,
+                        createBrokerBuildLogSealContextV1, createBrokerBuildLogSigningInputV1 } =
+                        await import('@happier-dev/protocol/broker/brokerPermissionV1');
+                    const { signAccountMlDsa65 } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+                    const logRequest = BrokerBuildLogReadV1Schema.parse(JSON.parse(String(relay.mock.calls.find(([url]) =>
+                        new URL(String(url)).pathname === BROKER_BUILD_LOG_READ_PATH_V1)?.[1]?.body)));
+                    const sendBrokerLog = (payload: unknown) => broker.app.inject({
+                        method: 'POST', url: BROKER_BUILD_LOG_READ_PATH_V1,
+                        headers: { authorization: `Bearer ${submitToken}`, 'content-type': 'application/json' }, payload: JSON.stringify(payload),
+                    });
+                    const refusedRead = { ok: false, errorCode: 'broker_signer_unavailable' };
+                    expect((await sendBrokerLog({ ...logRequest, selection: { ...logRequest.selection,
+                        deploymentId: randomUUID() } })).json()).toMatchObject(refusedRead);
+                    if (logRequest.reader.kind !== 'owner') throw new Error('Expected the credential owner’s proof');
+                    const { sealedInput, request: signedSelection } = logRequest.reader;
+                    const forgedSignature = encodeBase64(await signAccountMlDsa65(
+                        createBrokerBuildLogSigningInputV1(signedSelection, sealedInput), randomBytes(32), randomBytes), 'base64url');
+                    expect((await sendBrokerLog({ ...logRequest, reader: { ...logRequest.reader, signature: forgedSignature } })).json())
+                        .toMatchObject(refusedRead);
+                    const untrustedSelection = { ...signedSelection, accountId: stranger.id };
+                    const wrappingKey = appBroker.pin.wrappingKey;
+                    const untrustedSeed = randomBytes(32);
+                    const untrustedAnswerKey = randomBytes(32);
+                    try {
+                        const untrustedSealedInput = await sealInstalledBrokerOperand(wrappingKey,
+                            createBrokerBuildLogSealContextV1(untrustedSelection, wrappingKey.keyId),
+                            { answerKey: encodeBase64(untrustedAnswerKey, 'base64url') });
+                        if (!untrustedSealedInput) throw new Error('Expected the Home-named Account to seal its own answer key');
+                        const signature = encodeBase64(await signAccountMlDsa65(
+                            createBrokerBuildLogSigningInputV1(untrustedSelection, untrustedSealedInput), untrustedSeed, randomBytes), 'base64url');
+                        const nominatedReader = { kind: 'owner', request: untrustedSelection, signature, sealedInput: untrustedSealedInput };
+                        const refused = await sendBrokerLog({ ...logRequest, reader: nominatedReader });
+                        expect(refused.statusCode).toBe(403);
+                        expect(refused.json()).toMatchObject(refusedRead);
+                    } finally {
+                        untrustedSeed.fill(0);
+                        untrustedAnswerKey.fill(0);
+                    }
+                    const missingAnswerKey = { ...logRequest.reader, sealedInput: undefined };
+                    const noAnswer = await sendBrokerLog({ ...logRequest, reader: missingAnswerKey });
+                    expect(noAnswer.statusCode).toBe(403);
+                    expect(noAnswer.json()).toMatchObject(refusedRead);
+                    expect(noAnswer.body).not.toContain('Build failed');
+
+                    await page.refresh({ supersede: true });
                     const recovery = await deployPage();
                     if (!recovery.ok) throw new Error(JSON.stringify(recovery));
                     const deploymentId = recovery.deploymentId;
@@ -2443,6 +2536,9 @@ describe('hosted deployment admission', () => {
                     const readsAtWithdrawal = statusReads.length;
                     expect.soft(await checkStatus(), 'Check status after withdrawing the original entry')
                         .toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+                    const refusedLog = await sendBrokerLog(logRequest);
+                    expect(refusedLog.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+                    expect(refusedLog.body).not.toContain('Build failed');
                     expect(statusReads).toHaveLength(readsAtWithdrawal);
                     expect(provider.mock.calls).toHaveLength(writesBeforeCheck);
                 } finally { await broker.close(); }
@@ -2827,6 +2923,15 @@ describe('hosted deployment admission', () => {
                 const mismatch = await post(logPath, { ...logInput, targetLinkId: 'unrelated-target' });
                 expect(mismatch.statusCode).toBe(409);
                 expect(mismatch.json()).toMatchObject({ ok: false, error: 'deployment_conflict' });
+                await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee' } });
+                try {
+                    const encrypted = await post(logPath, logInput);
+                    expect(encrypted.statusCode).toBe(400);
+                    expect(encrypted.json()).toMatchObject({ ok: false, error: 'unsupported_action' });
+                    expect(provider).not.toHaveBeenCalled();
+                } finally {
+                    await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'plain' } });
+                }
                 const { route, endpoint } = await seedCurrentTarget('telegram_secret_token_v1', false,
                     { accountId: account.id, serverIdentityId: serverId });
                 const machineId = randomUUID();
@@ -3276,7 +3381,7 @@ describe('hosted deployment admission', () => {
         });
     });
 
-    it('keeps Home receipt logs closed for an end-to-end encrypted Account', async () => {
+    it('refuses a missing receipt for an end-to-end encrypted Account', async () => {
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
         vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'home');
         const recoverySecret = randomBytes(32);
@@ -3297,8 +3402,8 @@ describe('hosted deployment admission', () => {
             const deploymentId = randomUUID();
             const denied = await post(`/v1/deployments/environments/${environmentId}/receipts/${deploymentId}/logs`,
                 { serverId, environmentId, deploymentId, kind: 'build', tail: true });
-            expect(denied.statusCode).toBe(400);
-            expect(denied.json()).toMatchObject({ ok: false, error: 'unsupported_action' });
+            expect(denied.statusCode).toBe(404);
+            expect(denied.json()).toMatchObject({ ok: false, error: 'deployment_unavailable' });
             expect(provider).not.toHaveBeenCalled();
         }, 'e2ee', recoverySecret);
     });

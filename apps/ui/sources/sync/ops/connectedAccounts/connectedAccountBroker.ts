@@ -1,3 +1,4 @@
+import { DEPLOYMENT_LOGS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { verifyBrokerRentalSessionSignInPacketV1, type BrokerRentalSessionSignInDeliveryV1,
     type BrokerRentalSessionSignInRequestV1 } from '@happier-dev/protocol/broker/brokerRentalReceiptV1';
@@ -748,7 +749,7 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
             return {
                 name, ownerAccountId: permission.ownerAccountId, entryDigest: permission.entries[0]!.entryDigest,
                 async preparePress(input: Pick<Parameters<typeof prepareInstalledBrokerPersonPress>[1], 'input' | 'operationId' | 'sessionId'>
-                    & { actionId: DeploymentHostedEffectActionIdV1 }) {
+                    & { actionId: DeploymentHostedEffectActionIdV1 | typeof DEPLOYMENT_LOGS_READ_ACTION_ID_V1 }) {
                     const press = await prepareInstalledBrokerPersonPress(await authority(), {
                         ...input,
                         enrollment: { permission, signature: stored.signature }, ownerSigningPublicKey, wrappingKey,

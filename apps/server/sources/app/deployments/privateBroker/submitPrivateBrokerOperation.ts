@@ -140,6 +140,7 @@ type PrivateBrokerPath = typeof DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1 |
     | typeof import('@happier-dev/protocol/broker/brokerMachineRepairV1').BROKER_MACHINE_REPAIR_RESTART_PATH_V1
     | typeof BROKER_RENTAL_SCHEDULED_COMPLETE_PATH_V1
     | typeof import('@happier-dev/protocol/broker/brokerRentalManualCompletionV1').BROKER_RENTAL_MANUAL_COMPLETE_PATH_V1
+    | typeof import('@happier-dev/protocol/broker/brokerPermissionV1').BROKER_BUILD_LOG_READ_PATH_V1
     | typeof BROKER_ENTRIES_PATH_V1 | typeof BROKER_JOBS_PATH_V1 | typeof BROKER_WITHDRAW_ENTRY_PATH_V1
     | typeof BROKER_PROVIDER_REGISTRATIONS_PATH_V1
     | typeof BROKER_OPERATOR_APPS_PATH | typeof BROKER_STREAM_PATH

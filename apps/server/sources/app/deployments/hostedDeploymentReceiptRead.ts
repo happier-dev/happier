@@ -27,8 +27,7 @@ async function admitHostedDeploymentReceiptReadInTx(tx: Tx, accountId: string, a
     if (!loaded.ok) return loaded;
     const { owner } = loaded.admission;
     if (owner.kind === 'team') {
-        if (readDeploymentCredentialCustody() !== 'home'
-            || !canAdmitHostedTeamDeployment(authentication)
+        if (!canAdmitHostedTeamDeployment(authentication)
             || !canDeployDeploymentEnvironment(loaded.admission, loaded.row)
             || !await isTeamHostedDeploymentEnvironmentInTx(tx, owner, loaded.row)) {
             return deploymentFailure('deployment_access_denied');
@@ -36,27 +35,30 @@ async function admitHostedDeploymentReceiptReadInTx(tx: Tx, accountId: string, a
     } else if (!canAdmitHostedDeployment(owner, accountId, authentication)) {
         return deploymentFailure('deployment_access_denied');
     }
-    const account = await tx.account.findUnique({ where: { id: accountId }, select: { encryptionMode: true } });
-    const isPlainAccount = account?.encryptionMode === 'plain';
-    if (role === 'logs.build' && !isPlainAccount) return deploymentFailure('unsupported_action');
     const row = await tx.deployment.findFirst({ where: { id: deploymentId, environmentId },
         select: { id: true, environmentId: true, revision: true, actionOperationId: true, state: true,
             targetLinkId: true, acceptedHostedOperation: true } });
     if (!row) return deploymentFailure('deployment_unavailable');
     if (input.targetLinkId !== undefined && input.targetLinkId !== row.targetLinkId) return deploymentFailure('deployment_conflict');
     const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
-    if (!receipt || receipt.brokerEffect || (role === 'logs.build' && (receipt.brokerJob || receipt.brokerPush))) {
-        return deploymentFailure('unsupported_action');
-    }
+    if (!receipt || receipt.brokerEffect) return deploymentFailure('unsupported_action');
+    const brokerJob = receipt.brokerJob ?? receipt.brokerPush;
+    if (role === 'logs.build' && brokerJob) return { ok: true as const, kind: 'broker' as const, brokerJob };
+    const custody = readDeploymentCredentialCustody();
+    if (role === 'logs.build' && custody === 'broker') return deploymentFailure('unsupported_action');
+    if (owner.kind === 'team' && custody !== 'home') return deploymentFailure('deployment_access_denied');
     if (role === 'observe' && (row.state !== 'outcome_unknown' || !receipt.outcome)) return deploymentFailure('unsupported_action');
-    if (!receipt.brokerJob && !receipt.brokerPush && !isPlainAccount) return deploymentFailure('unsupported_action');
+    if (!brokerJob) {
+        const account = await tx.account.findUnique({ where: { id: accountId }, select: { encryptionMode: true } });
+        if (account?.encryptionMode !== 'plain') return deploymentFailure('unsupported_action');
+    }
     const selected = await readHostedDeploymentRoleTargetInTx(tx, accountId, loaded, row.targetLinkId, role, authentication);
     if (!selected.ok) return selected;
     const { target, claim } = selected.target;
     const original = receipt.operation.operands;
     if (receipt.target !== target || !isDeepStrictEqual(original.providerIdentity, claim.providerIdentity)
         || !isDeepStrictEqual(original.providerEnvironment, claim.providerEnvironment)) return deploymentFailure('deployment_conflict');
-    return { ok: true as const, row, receipt, selected, environmentRevision: loaded.row.revision,
+    return { ok: true as const, kind: 'target' as const, row, receipt, selected, environmentRevision: loaded.row.revision,
         providerDeploymentId: readHostedProviderDeploymentId(receipt) };
 }
 
@@ -74,7 +76,7 @@ export async function admitHostedDeploymentBuildLogsInTx(tx: Tx, accountId: stri
     input: Parameters<typeof admitHostedDeploymentReceiptReadInTx>[3], requestId: string,
 ) {
     const admitted = await admitHostedDeploymentReceiptReadInTx(tx, accountId, authentication, input, 'logs.build');
-    if (!admitted.ok) return admitted;
+    if (!admitted.ok || admitted.kind === 'broker') return admitted;
     if (!admitted.providerDeploymentId) return deploymentFailure('deployment_content_unavailable');
     const credential = await readHostedReceiptCredentialInTx(tx, accountId, input.environmentId, requestId, admitted.selected.pin);
     if (!credential.ok) return credential;
@@ -88,6 +90,7 @@ export async function observeHostedDeploymentReceipt(accountId: string, authenti
     const admitted = await inTx(async tx => {
         const admitted = await admitHostedDeploymentReceiptReadInTx(tx, accountId, authentication, input, 'observe');
         if (!admitted.ok) return admitted;
+        if (admitted.kind === 'broker') return deploymentFailure('unsupported_action');
         const { receipt, selected, providerDeploymentId } = admitted;
         if (receipt.brokerJob && receipt.brokerJob.press.request.requester.accountId !== accountId) {
             return deploymentFailure('deployment_access_denied');

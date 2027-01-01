@@ -48,6 +48,7 @@ import {
 } from './useDeploymentStepLog';
 import { useReceiptRead } from './useDeploymentReads';
 import { deploymentStepLabel } from './deploymentPresentation';
+import { readDeploymentRefusalRecoveryText } from './deploymentRecoveryText';
 
 type Row = Readonly<{ id: string; label: string; step: DeploymentStepV1 | null; log: DeploymentLogReference | null }>;
 type Filter = 'all' | 'failed';
@@ -637,7 +638,9 @@ function StepLogBody(
           kind="error"
           size="line"
           title={t('machineServices.logs.error.title')}
-          reason={machineName === null ? undefined : machineServiceLogReadFailureReason(first.error, machineName)}
+          reason={machineName === null
+            ? readDeploymentRefusalRecoveryText(first.error.code)?.remedy
+            : machineServiceLogReadFailureReason(first.error, machineName)}
           diagnosticCode={first.error.code}
           action={retry}
         />

@@ -1,3 +1,5 @@
+import { DeploymentStageLogsReadInputV1Schema } from '../deployments/deploymentReadsV1.js';
+import { DEPLOYMENT_LOGS_READ_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { MaintenanceWindowV1Schema } from '../machines/maintenanceWindowV1.js';
 import { BROKER_MACHINE_REPAIR_AUTOMATIC_ACTION_ID_V1, BrokerMachineRepairTargetV1Schema } from './brokerMachineRepairV1.js';
 import { ManagedSep3415WebhookSaveResultV1Schema } from '../automations/automationEventSetupResultV1.js';
@@ -429,6 +431,60 @@ export const BROKER_DATA_VIEW_DELIVERY_SCHEDULE_PRESS_ANSWER_KIND_V1 = 'data-vie
 export const BrokerJobRequestWithScheduleV1Schema = lazyZodSchema(() => z.union([BrokerJobV1Schema, BrokerScheduledJobV1Schema]));
 export const BrokerJobSubmissionV1Schema = lazyZodSchema(() =>
     z.union([BrokerJobRequestWithScheduleV1Schema, BrokerPersonJobV1Schema, BrokerRentalEventJobV1Schema]));
+
+export const BROKER_BUILD_LOG_READ_PATH_V1 = '/v1/private/broker/deployments/build-log';
+export const BROKER_BUILD_LOG_ANSWER_KIND_V1 = 'deployment-build-log';
+
+const buildLogOwnerRequest = lazyZodSchema(() => z.strictObject({
+    ...scope().shape,
+    accountId: BrokerPressV1Schema.shape.requester.shape.accountId,
+    issuedAt: timestamp, expiresAt: timestamp,
+    selection: DeploymentStageLogsReadInputV1Schema,
+}));
+type BuildLogOwnerRequest = z.output<typeof buildLogOwnerRequest>;
+const buildLogReader = lazyZodSchema(() => z.discriminatedUnion('kind', [
+    z.strictObject({
+        kind: z.literal('owner'), request: buildLogOwnerRequest, signature: signature(), sealedInput: BrokerSealedSecretV1Schema,
+    }),
+    z.strictObject({ kind: z.literal('person'), job: BrokerPersonJobV1Schema }),
+]));
+export const DeploymentHostedBuildLogHttpInputV1Schema = lazyZodSchema(() => z.extend(DeploymentStageLogsReadInputV1Schema, {
+    brokerRead: z.optional(buildLogReader),
+}));
+export type DeploymentHostedBuildLogHttpInputV1 = z.output<typeof DeploymentHostedBuildLogHttpInputV1Schema>;
+export const BrokerBuildLogReadV1Schema = lazyZodSchema(() => z.strictObject({
+    reader: buildLogReader,
+    selection: DeploymentStageLogsReadInputV1Schema,
+    original: z.union([BrokerJobV1Schema, BrokerPersonJobV1Schema,
+        z.strictObject({ operationId: DeploymentIdentifierV1Schema })]),
+}));
+export type BrokerBuildLogReadV1 = z.output<typeof BrokerBuildLogReadV1Schema>;
+export const BrokerBuildLogAnswerKeyV1Schema = lazyZodSchema(() => z.strictObject({ answerKey: fixedBytes(32) }));
+export const BrokerBuildLogReadSuccessV1Schema = lazyZodSchema(() => z.strictObject({
+    ok: z.literal(true), sealedAnswer: z.string().check(z.minLength(1)),
+}));
+
+export function createBrokerBuildLogSealContextV1(request: BuildLogOwnerRequest, keyId: string): Uint8Array {
+    return canonicalBytes({ domain: 'happier:broker:build-log-operand:v1', request, keyId });
+}
+
+export function createBrokerBuildLogSigningInputV1(request: BuildLogOwnerRequest, sealedInput: BrokerSealedSecretV1): Uint8Array {
+    return canonicalBytes({ domain: 'happier:broker:build-log-read:v1', request,
+        sealedInputDigest: computeBrokerSealedSecretDigestV1(sealedInput) });
+}
+
+export function computeBrokerBuildLogAnswerBindingV1(signature: string): string {
+    return computeCanonicalDomainSeparatedDigest('happier:broker:build-log-answer:v1', [signature]);
+}
+
+export function readBrokerBuildLogReaderAddressV1(reader: z.output<typeof buildLogReader>) {
+    if (reader.kind === 'owner') return { accountId: reader.request.accountId, homeId: reader.request.homeId };
+    const { request } = reader.job.press;
+    if (request.actionId === DEPLOYMENT_LOGS_READ_ACTION_ID_V1 && request.requester.sessionId === null
+        && request.schedulePermission === undefined) {
+        return { accountId: request.requester.accountId, homeId: request.homeId };
+    }
+}
 
 const encoder = new TextEncoder();
 const canonicalBytes = (value: unknown) => encoder.encode(createCanonicalJsonSigningInput(value));

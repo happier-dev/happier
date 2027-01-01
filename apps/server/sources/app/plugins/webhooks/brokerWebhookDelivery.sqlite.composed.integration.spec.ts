@@ -1,8 +1,11 @@
+import { prepareInstalledBrokerPersonPermissions, prepareInstalledBrokerPersonPress, signInstalledBrokerPermissionWithdrawal }
+    from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
 import { enrollInstalledBrokerWebhookVerifier, withdrawInstalledBrokerWebhookVerifier } from '../../../../../ui/sources/sync/api/plugins/webhooks/brokerVerifier';
 import { plainInstalledBrokerSignerKey } from '../../../../../ui/sources/sync/ops/actions/plainInstalledBrokerSigner';
 import { writeDeviceLocalStorageString } from '../../../../../ui/sources/auth/storage/deviceLocalStorage';
 import { createAccountTokenForTests } from '@/testkit/lightSqliteHarness';
 import {
+    BROKER_BUILD_LOG_READ_PATH_V1, BrokerBuildLogReadSuccessV1Schema,
     BROKER_PERMISSIONS_PATH_V1,
     BROKER_WITHDRAW_PERMISSION_PATH_V1,
     BrokerEventPermissionV1Schema,
@@ -17,13 +20,14 @@ import {
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { GITHUB_APP_BROKER_MODE_V1, GITHUB_APP_BROKER_SERVICE_V1 } from '@happier-dev/protocol/identity/githubApps';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_LOGS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { renderPrismaCompatibleSqliteDatabaseUrl } from '@happier-dev/cli-common/firstPartyRuntime/server';
 import { Pool } from 'pg';
+import { SignedBrokerEntryV1Schema } from '@happier-dev/protocol/broker/brokerEntryV1';
 import {
     BROKER_ENTRIES_PATH_V1,
     BROKER_JOBS_PATH_V1,
@@ -172,6 +176,9 @@ describe("Broker webhook delivery through the App and Home", () => {
                 return Response.json({ id: 'dpl_exact', projectId: 'prj_exact', name: 'backend',
                     target: 'production', readyState: 'READY', aliasAssigned: true, alias: ['backend.vercel.app'] });
             }
+            if (pathname === '/v3/deployments/dpl_exact/events') {
+                return Response.json([{ type: 'stdout', text: `Push build output: ${providerToken}` }]);
+            }
             if (pathname === '/v9/projects/prj_exact') return Response.json({ id: 'prj_exact', accountId: 'team_exact',
                 name: 'backend', link: { type: 'github', org: 'example', repo: 'backend', repoId: 123, productionBranch: 'main' },
                 targets: { production: { id: 'dpl_exact', aliasAssigned: true } } });
@@ -215,10 +222,10 @@ describe("Broker webhook delivery through the App and Home", () => {
             const writeBrokerEntry = async (header: Parameters<typeof createBrokerEntrySealContextV1>[0], value: Parameters<typeof sealBrokerEntrySecret>[2]) => {
                 const sealedSecret = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(header, key.keyId), value);
                 const entry = { ...header, sealedSecretDigest: computeBrokerSealedSecretDigestV1(sealedSecret) };
-                const written = await brokerPost(BROKER_ENTRIES_PATH_V1, { entry,
-                    signature: await sign(createBrokerEntrySigningInputV1(entry)), sealedSecret });
+                const signedEntry = { entry, signature: await sign(createBrokerEntrySigningInputV1(entry)) };
+                const written = await brokerPost(BROKER_ENTRIES_PATH_V1, { ...signedEntry, sealedSecret });
                 expect(written.statusCode, written.body).toBe(201);
-                return { entryDigest: computeBrokerEntryDigestV1(entry) };
+                return { entryDigest: computeBrokerEntryDigestV1(entry), signedEntry };
             };
             const { accountId: _accountId, ...permissionScope } = scope;
             const installationId = '456';
@@ -239,7 +246,8 @@ describe("Broker webhook delivery through the App and Home", () => {
             const enrollCredential = async (resourceId: string) => {
                 const header = { ...scope, entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'savedSecret',
                     ref: { savedSecret: resourceId, revision: 1 }, destination: null, ownerSigningPublicKey, settings: {} };
-                return { header, entry: await writeBrokerEntry(header, providerToken) };
+                const selected = await writeBrokerEntry(header, providerToken);
+                return { header, entry: { entryDigest: selected.entryDigest }, selected };
             };
             const resourceId = randomUUID();
             const { header: credentialHeader, entry: credential } = await enrollCredential(resourceId);
@@ -422,16 +430,20 @@ describe("Broker webhook delivery through the App and Home", () => {
             `);
             if (variant === 'shared') {
                 const secondResourceId = randomUUID();
-                const { entry } = await enrollCredential(secondResourceId);
+                const { entry, selected } = await enrollCredential(secondResourceId);
+                const teamId = randomUUID();
+                const teamCredentialResourceId = randomUUID();
                 const secondTarget = { ...target, environmentId: randomUUID(), targetLinkId: randomUUID(),
                     claim: { ...target.claim, credentialPrincipal: { ...target.claim.credentialPrincipal,
-                        target: { kind: 'hosted', hostedCredential: { resourceId: secondResourceId, resourceRevision: 1 } } } } };
+                        target: { kind: 'hosted', hostedCredential: {
+                            resourceId: secondResourceId, resourceRevision: 1, teamCredentialResourceId,
+                        } } } } };
                 const second = await enrollDeployment(secondTarget, entry);
                 const permissions = [armed, second.armed].map(response => response.json<{ permissionId: string; permissionDigest: string }>())
                     .map(({ permissionId, permissionDigest }) => ({ permissionId, permissionDigest }));
-                const verifyShared = (commit: string) => brokerPost(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, {
+                const verifyShared = (commit: string, eventPermissions = permissions) => brokerPost(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, {
                     ...permissionScope, operator: 'github', entryDigest: verifier.entryDigest,
-                    event: { accountId: account.id, endpoint: endpointPin, eventPermissions: permissions },
+                    event: { accountId: account.id, endpoint: endpointPin, eventPermissions },
                     ...evidence({ ...push, after: commit, installation: { id: Number(installationId) } }),
                 });
                 const partial = await verifyShared(sha);
@@ -462,6 +474,86 @@ describe("Broker webhook delivery through the App and Home", () => {
                 canComplete.resolve();
                 const deployed = await runPush(startedOperationId);
                 expect(deployed.statusCode, deployed.body).toBe(200);
+                if (!startedOperationId) throw new Error('Expected the retained push operation');
+                const personalTarget = { ...target, environmentId: randomUUID(), targetLinkId: randomUUID(),
+                    claim: { ...target.claim, credentialPrincipal: { ...target.claim.credentialPrincipal,
+                        target: { kind: 'hosted', hostedCredential: { resourceId: secondResourceId, resourceRevision: 1 } },
+                    } } };
+                const personalPermission = await enrollDeployment(personalTarget, entry);
+                const { permissionId, permissionDigest } = personalPermission.armed.json<{ permissionId: string; permissionDigest: string }>();
+                const admittedPersonal = await verifyShared(sha, [{ permissionId, permissionDigest }]);
+                expect(admittedPersonal.statusCode, admittedPersonal.body).toBe(200);
+                const [personalDeployment] = BrokerWebhookEventResultV1Schema.parse(admittedPersonal.json()).hostedPush ?? [];
+                if (!personalDeployment) throw new Error('Expected the retained personal push operation');
+                expect(personalDeployment.environmentId).toBe(personalTarget.environmentId);
+                const deployedPersonal = await runPush(personalDeployment.operationId);
+                expect(deployedPersonal.statusCode, deployedPersonal.body).toBe(200);
+
+                const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+                const memberSeed = randomBytes(32);
+                try {
+                    const ownerDevice = await createWebhookEnrollmentAccount(home, scope, key, signer);
+                    const memberDevice = await createWebhookEnrollmentAccount(home, { ...scope, accountId: member.id }, key, memberSeed);
+                    const [share] = (await prepareInstalledBrokerPersonPermissions(await ownerDevice.authority(),
+                        { ...ownerDevice.pin, entries: [{ ...selected, signedEntry: SignedBrokerEntryV1Schema.parse(selected.signedEntry) }] }, [{ subject: { kind: 'person', teamId,
+                            resourceId: teamCredentialResourceId, accountId: member.id,
+                            savedSecret: { resourceId: secondResourceId, resourceRevision: 1,
+                                name: { content: { t: 'plain', v: 'Push deployment credential' }, recipientEnvelope: null } },
+                            signingPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(memberSeed), 'base64url'),
+                        } }])) ?? [];
+                    if (!share?.withdrawalSeed) throw new Error('Expected a signed Team Deploy permission');
+                    const granted = await brokerPost(BROKER_PERMISSIONS_PATH_V1, share.enrollment);
+                    expect(granted.statusCode, granted.body).toBe(201);
+                    const selection = { serverId: SERVER_IDENTITY_ID, environmentId: secondTarget.environmentId,
+                        deploymentId: startedOperationId, targetLinkId: secondTarget.targetLinkId, kind: 'build', tail: true };
+                    const memberAuthority = await memberDevice.authority();
+                    const prepareRead = (input: typeof selection) => prepareInstalledBrokerPersonPress(memberAuthority, {
+                        enrollment: share.enrollment, ownerSigningPublicKey, wrappingKey: memberDevice.pin.wrappingKey,
+                        actionId: DEPLOYMENT_LOGS_READ_ACTION_ID_V1, operationId: randomUUID(), sessionId: null,
+                        input, expiresAt: Date.now() + memberDevice.pin.proofLifetimeMs,
+                    });
+                    const press = await prepareRead(selection);
+                    if (!press) throw new Error('Expected the installed Team member’s signed log read');
+                    try {
+                        const read = () => brokerPost(BROKER_BUILD_LOG_READ_PATH_V1, { original: { operationId: startedOperationId },
+                            reader: { kind: 'person', job: press.job }, selection });
+                        const sealed = await read();
+                        expect(sealed.statusCode, sealed.body).toBe(200);
+                        expect(sealed.body).not.toContain('Push build output');
+                        const { sealedAnswer } = BrokerBuildLogReadSuccessV1Schema.parse(sealed.json());
+                        expect(press.openResult({ sealedAnswer })?.result).toMatchObject({
+                            ok: true, logs: { page: { text: 'Push build output: [REDACTED]\n' } },
+                        });
+                        const personalSelection = { ...selection, environmentId: personalTarget.environmentId,
+                            deploymentId: personalDeployment.operationId, targetLinkId: personalTarget.targetLinkId };
+                        const personalPress = await prepareRead(personalSelection);
+                        if (!personalPress) throw new Error('Expected a signed log read for the personal deployment');
+                        try {
+                            const callsBeforeRead = fetchProvider.mock.calls.length;
+                            const rejected = await brokerPost(BROKER_BUILD_LOG_READ_PATH_V1, {
+                                original: { operationId: personalDeployment.operationId },
+                                reader: { kind: 'person', job: personalPress.job }, selection: personalSelection,
+                            });
+                            const providerEvents = fetchProvider.mock.calls.slice(callsBeforeRead)
+                                .map(([url]) => new URL(String(url)).pathname)
+                                .filter(path => path === '/v3/deployments/dpl_exact/events');
+                            expect({ status: rejected.statusCode, result: rejected.json(), providerEvents }).toMatchObject({
+                                status: 403, result: { ok: false, errorCode: 'broker_signer_unavailable' }, providerEvents: [],
+                            });
+                            expect(rejected.body).not.toContain('Push build output');
+                        } finally { personalPress.close(); }
+
+                        const withdrawal = await signInstalledBrokerPermissionWithdrawal({
+                            ...permissionScope, ownerAccountId: account.id, ...share.ref,
+                        }, share.withdrawalSeed);
+                        if (!withdrawal) throw new Error('Expected a signed Team permission withdrawal');
+                        const withdrawn = await brokerPost(BROKER_WITHDRAW_PERMISSION_PATH_V1, withdrawal);
+                        expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+                        const refused = await read();
+                        expect(refused.statusCode, refused.body).toBe(403);
+                        expect(refused.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+                    } finally { press.close(); }
+                } finally { memberSeed.fill(0); }
                 const request = { ...permissionScope, ownerAccountId: account.id, permissionId: second.permission.permissionId,
                     permissionDigest: computeBrokerPermissionDigestV1(second.permission), issuedAt: Date.now() };
                 const off = await brokerPost(BROKER_WITHDRAW_PERMISSION_PATH_V1, {

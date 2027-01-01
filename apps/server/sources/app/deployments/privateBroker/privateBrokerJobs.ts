@@ -23,6 +23,7 @@ import {
     hasValidBrokerPressTime, verifyBrokerOwnerSignatureV1, type BrokerEntryHeaderV1, type BrokerJobV1, type BrokerPressV1, type BrokerWithdrawalV1, type BrokerSealedSecretV1, type BrokerScopedOwnerV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
+    BROKER_BUILD_LOG_READ_PATH_V1, BrokerBuildLogReadV1Schema,
     BROKER_PERSON_JOB_ANSWER_KIND_V1, BrokerDataViewDeliverySchedulePressJobV1Schema,
     BrokerDataViewDeliverySchedulePressResultV1Schema,
     BrokerJobSubmissionV1Schema, type BrokerRentalEventJobV1, type BrokerScheduledJobV1, type BrokerPermissionRefV1,
@@ -36,7 +37,7 @@ import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { BrokerSignInRequestV1Schema, createBrokerOAuthActivationSigningInputV1, sealBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { brokerDigestSchemaV1 } from '@happier-dev/protocol/broker/brokerEntryV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
-import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, isDeploymentHostedEffectActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_LOGS_READ_ACTION_ID_V1, isDeploymentHostedEffectActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import {
@@ -190,7 +191,7 @@ type BrokerJobSettings = Readonly<{
     analyticsHomeId?: string;
     databaseEnv?: NodeJS.ProcessEnv;
     hostedContributions: readonly HostedBrokerContribution[];
-    webhook?: Pick<ReturnType<typeof createPrivateDeploymentPress>, 'dispatchWebhook' | 'runHostedPush' | 'supportsWebhookEvent' | 'drainWebhookEffects' | 'personPress'>;
+    webhook?: Pick<ReturnType<typeof createPrivateDeploymentPress>, 'dispatchWebhook' | 'runHostedPush' | 'supportsWebhookEvent' | 'drainWebhookEffects' | 'personPress' | 'readBuildLogs'>;
     slackWebhook?: Readonly<{ opaqueRouteId: string; signingSecret: string }>;
     runBuiltInPress?: (job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch'],
         readCredential: MaterializeBrokerPersonalSessionCredential) => Promise<unknown> | undefined;
@@ -237,7 +238,8 @@ export async function admitBrokerPress(input: Readonly<{
     const entries = await store.readEntries(digests).catch(() => undefined);
     if (!entries || entries.length !== digests.length) return brokerUnavailable();
     if (permission && 'answerKey' in permission && entries.some(({ scope }) => 'savedSecret' in scope.ref)
-        && (!isDeploymentHostedEffectActionIdV1(request.actionId) || entries.length !== 1)) return brokerUnavailable();
+        && (entries.length !== 1 || (request.actionId !== DEPLOYMENT_LOGS_READ_ACTION_ID_V1
+            && !isDeploymentHostedEffectActionIdV1(request.actionId)))) return brokerUnavailable();
     if (entries.some(({ scope }) => scope.homeId !== request.homeId || scope.brokerId !== request.brokerId)) return signerUnavailable();
     const first = entries[0]!;
     if (entries.some(entry => entry.withdrawn && !entry.scope.ownerSigningPublicKey)) return withdrawn();
@@ -253,13 +255,7 @@ export async function admitBrokerPress(input: Readonly<{
     let signingPublicKey: string | undefined;
     if (!permission) {
         const signed = createBrokerPressSigningInputV1(request, job.sealedInput);
-        for (const key of resolvedKey ? [resolvedKey] : readEntrySigningKeys(first)) {
-            if ((resolvedKey || entries.every(entry => readEntrySigningKeys(entry).includes(key)))
-                && await verifyBrokerOwnerSignatureV1(key, signature, signed)) {
-                signingPublicKey = key;
-                break;
-            }
-        }
+        signingPublicKey = await verifyBrokerEntryPressSignature(entries, signature, signed, resolvedKey);
         if (!signingPublicKey) return signerUnavailable();
         if (!hasValidBrokerPressTime(request, input.verificationTime ?? Date.now(), {
             ...settings, proofLifetimeMs: input.proofLifetimeMs ?? settings.proofLifetimeMs,
@@ -272,8 +268,21 @@ export async function admitBrokerPress(input: Readonly<{
     return { ok: true as const, entries, digests, digest, signingPublicKey };
 }
 
-export function readEntrySigningKeys(entry: BrokerPinnedEntryRow): readonly string[] {
+type BrokerEntrySigningKeys = Pick<BrokerEntryRow, 'scope' | 'active_scope_keys'>;
+
+export function readEntrySigningKeys(entry: BrokerEntrySigningKeys): readonly string[] {
     return entry.scope.owner ? (entry.active_scope_keys ?? []) : [entry.scope.ownerSigningPublicKey];
+}
+
+export async function verifyBrokerEntryPressSignature(entries: readonly BrokerEntrySigningKeys[], signature: string,
+    message: Uint8Array, resolvedKey?: string,
+): Promise<string | undefined> {
+    const first = entries[0];
+    if (!first) return;
+    for (const key of resolvedKey ? [resolvedKey] : readEntrySigningKeys(first)) {
+        if ((resolvedKey || entries.every(entry => readEntrySigningKeys(entry).includes(key)))
+            && await verifyBrokerOwnerSignatureV1(key, signature, message)) return key;
+    }
 }
 
 type ReadOAuthMode = (scope: Pick<BrokerEntryHeaderV1, 'ref' | 'authenticationModeId'>) => boolean;
@@ -541,6 +550,13 @@ export function registerPrivateBrokerJobRoutes(
             const selection = await readAction(actionId);
             return selection?.operation.supportsRepeatingSchedule === true;
         },
+    });
+
+    app.post(BROKER_BUILD_LOG_READ_PATH_V1, async (request, reply) => {
+        reply.header('Cache-Control', 'no-store');
+        const read = BrokerBuildLogReadV1Schema.safeParse(request.body);
+        if (!read.success || !settings.webhook) return reply.code(403).send(signerUnavailable());
+        return settings.webhook.readBuildLogs(read.data, request, reply, outbound.fetch);
     });
 
     app.post(BROKER_JOBS_PATH_V1, async (request, reply) => {

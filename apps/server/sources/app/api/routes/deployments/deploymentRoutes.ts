@@ -1,3 +1,4 @@
+import { BrokerBuildLogReadSuccessV1Schema, DeploymentHostedBuildLogHttpInputV1Schema } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { registerDeploymentVersionRoutes } from './deploymentVersionRoutes';
 import { registerDeploymentVersionAnswerRoutes } from './deploymentVersionAnswerRoutes';
 import { listDeploymentDomainPageInTx, listDeploymentDataPageInTx } from '@/app/deployments/deploymentAccountPageReadService';
@@ -52,7 +53,6 @@ import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentHostedTargetRead
     DeploymentEnvironmentListWithArtifactsInputV1Schema, DeploymentEnvironmentListWithArtifactsResultV1Schema,
     DeploymentEnvironmentGetWithArtifactsInputV1Schema, DeploymentEnvironmentGetWithArtifactsResultV1Schema,
     selectDeploymentEnvironmentListPreviewHeadsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DeploymentStageLogsReadInputV1Schema } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import { DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_LOGS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readArtifactHeadersForCallerInTx } from '@/app/artifacts/artifactAccessService';
@@ -365,8 +365,8 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
     });
     app.post(DEPLOYMENT_HOSTED_BUILD_LOG_READ_HTTP_TRANSPORT_V1.path, {
         preHandler: app.authenticate, attachValidation: true,
-        schema: { params: receiptParams, body: DeploymentStageLogsReadInputV1Schema,
-            response: responses(z.union([outputs[DEPLOYMENT_LOGS_READ_ACTION_ID_V1], ActionExecuteFailureSchema])) },
+        schema: { params: receiptParams, body: DeploymentHostedBuildLogHttpInputV1Schema,
+            response: responses(z.union([outputs[DEPLOYMENT_LOGS_READ_ACTION_ID_V1], BrokerBuildLogReadSuccessV1Schema, ActionExecuteFailureSchema])) },
     }, async (request, reply) => {
         if (request.validationError || request.params.environmentId !== request.body.environmentId
             || request.params.deploymentId !== request.body.deploymentId) return reply.code(400).send(invalid);

@@ -5068,8 +5068,14 @@ requester must also be present and have deploy access. The Home sees provider
 log text in transit, masks the saved credential in the response, and stores no
 log text. An explicit refresh of an unknown hosted receipt uses the same
 credential and updates the existing receipt if the provider confirms an
-outcome. Under Broker custody, Team build logs are unavailable to Home and an
-explicit refresh returns the stored receipt. Runtime logs
+outcome. For a Broker-held key, the Home admits the receipt read and the Broker
+uses that job's retained provider target. The reader signs with the entry owner's
+key or with the key that the owner's active Team permission authorizes for Deploy.
+The Broker masks the platform credential in the complete log text and
+seals the answer to the reader in either Account mode, including deployments
+started by a push. The App opens the log on the reader's device. The Home receives
+ciphertext and the Broker stores no log. An explicit refresh returns the stored
+receipt. Runtime logs
 still require a Machine. Health/drift/runtime logs carry the canonical stable service identity;
 build logs select the build Machine without inventing a runtime service. Health
 and drift expose explicit unknown/stale evidence, not fresh probes or repairs.

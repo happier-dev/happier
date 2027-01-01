@@ -1,3 +1,9 @@
+import { signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { BROKER_BUILD_LOG_ANSWER_KIND_V1, BrokerBuildLogReadSuccessV1Schema, computeBrokerBuildLogAnswerBindingV1,
+    createBrokerBuildLogSealContextV1, createBrokerBuildLogSigningInputV1,
+    type DeploymentHostedBuildLogHttpInputV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { openBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import { DeploymentLogsReadSuccessV1Schema, DeploymentStageLogsReadInputV1Schema } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
@@ -17,7 +23,7 @@ import { createActionExecuteFailureError, parseActionExecuteFailure } from '@hap
 import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { deriveDeploymentTargetLinkIdV1, DeploymentHostedStopIntentV1Schema, projectHostedDeploymentOperationV1, projectHostedDeploymentRoleAddressV1, projectHostedDeploymentSourceIntentV1, type HostedDeploymentBrokerEntryV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { createDeploymentSecretsSavedForRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
-import { prepareInstalledBrokerPress, signInstalledDeploymentTargetClaim, verifyInstalledDeploymentTargetClaim, type InstalledBrokerJobAuthority, type SelectedBrokerEntry } from '@/sync/ops/actions/actionAccountAutomationArming';
+import { prepareInstalledBrokerPress, sealInstalledBrokerOperand, signInstalledDeploymentTargetClaim, withInstalledBrokerJobSigningSeed, verifyInstalledDeploymentTargetClaim, type InstalledBrokerJobAuthority, type SelectedBrokerEntry } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { createBoundUiConnectedAccountBroker, resolveUiDeploymentBrokerCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import { openOwnedDeploymentSavedSecretBrokerEntry, readHostedDeploymentSavedSecretCustody, readOwnedDeploymentSavedSecretBrokerEntry } from '@/sync/ops/settings/deploymentSavedSecretBroker';
 import type { ArtifactHttpReadV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -59,7 +65,7 @@ import { captureLazyActionAccountContext, withActionAccountRequestSignal, type L
 import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readDeploymentEnvironmentArtifactV1, resolveDeploymentBackupConfigurePlacementV1, withDeploymentEnvironmentRecipientDeliveryV1 } from '@happier-dev/deployments';
 import { createUiDeploymentContentRecipientPorts } from './deploymentContentRecipients';
-import type * as z from 'zod/mini';
+import * as z from 'zod/mini';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { randomUUID } from '@/platform/randomUUID';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -632,6 +638,19 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             requestAuthority: { request: account.request,
                 assertCurrent: () => account.assertResultCurrent(spec.sideEffectClass) },
         };
+        if (actionId === DEPLOYMENT_LOGS_READ_ACTION_ID_V1 && 'kind' in transportInput && transportInput.kind === 'build') {
+            const custody = resolveUiDeploymentBrokerCustody(account, context.signal);
+            if (custody.kind === 'bound' && context.surface === 'ui' && canSignHostedVariables(context)) {
+                const selection = DeploymentStageLogsReadInputV1Schema.parse(projectNativeJsonValueForTransport(body));
+                const read = async (brokerRead?: DeploymentHostedBuildLogHttpInputV1['brokerRead']) => {
+                    const answer = await requestHomeDomain({ ...request, input: { ...selection, brokerRead },
+                        schema: custody.cloud ? BrokerBuildLogReadSuccessV1Schema
+                            : z.union([BrokerBuildLogReadSuccessV1Schema, DeploymentLogsReadSuccessV1Schema]) });
+                    return answer.ok ? answer.value : homeDomainActionFailureFromDomainFailure(DEPLOYMENT_LOGS_READ_ACTION_ID_V1, answer.failure);
+                };
+                return readBrokerBuildLog(custody.broker, selection, context, read, !custody.cloud);
+            }
+        }
         const isNativePreview = actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1
             && 'findPreview' in transportInput && transportInput.projection === 'findPreview';
         type Inventory = z.output<typeof DeploymentEnvironmentListResultV1Schema> & { artifacts?: ArtifactHttpReadV1[] };
@@ -744,6 +763,85 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         if (!refusal) throw error;
         return refusal;
     };
+    async function readBrokerBuildLog(
+        broker: VariablesBroker, selection: z.output<typeof DeploymentStageLogsReadInputV1Schema>, context: ActionExecutorContext,
+        send: (reader?: DeploymentHostedBuildLogHttpInputV1['brokerRead']) => Promise<
+            z.output<typeof BrokerBuildLogReadSuccessV1Schema> | z.output<typeof DeploymentLogsReadSuccessV1Schema> | ActionExecuteFailure>,
+        allowHomeHeld: boolean,
+    ): Promise<z.output<typeof DeploymentLogsReadSuccessV1Schema> | ActionExecuteFailure> {
+        const readHomeHeld = async () => {
+            const answer = await send();
+            return answer.ok && 'sealedAnswer' in answer ? failure('deployment_log_unavailable') : answer;
+        };
+        const { environmentId, serverId, deploymentId } = selection;
+        const read = await storage(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, { serverId, environmentId }, context);
+        if (isDeploymentActionFailure(read)) return read;
+        const current = DeploymentEnvironmentGetResultV1Schema.parse(read);
+        if (!current.ok) return failure(current.error);
+        const { owner } = current.environment;
+        if (owner.kind === 'team') {
+            const readReceipt = await storage(DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, { serverId, environmentId, deploymentId }, context);
+            if (isDeploymentActionFailure(readReceipt)) return readReceipt;
+            const receipt = DeploymentReceiptGetResultV1Schema.parse(readReceipt);
+            if (!receipt.ok) return { ...receipt, errorCode: receipt.error };
+            if (!hasDeploymentArtifactContentV1(receipt.deployment)) {
+                return allowHomeHeld ? readHomeHeld() : failure('deployment_content_unavailable');
+            }
+            const opened = readDeploymentReceiptArtifactV1(receipt.deployment,
+                await account.readArtifactContent(receipt.deployment.contentArtifactId, { signal: context.signal }));
+            if (!opened.ok) return failure(opened.error);
+            const principal = opened.content.platform?.credentialPrincipal;
+            if (principal?.kind !== 'account' || principal.target.kind !== 'hosted') {
+                return allowHomeHeld ? readHomeHeld() : failure('unsupported_action');
+            }
+            if (principal.accountId !== account.accountId) {
+                const pin = principal.target.hostedCredential;
+                if (!pin.teamCredentialResourceId && allowHomeHeld) return readHomeHeld();
+                try {
+                    const permission = await createBoundUiConnectedAccountBroker(broker)
+                        .readSavedDeploymentPermission(owner.teamId, pin);
+                    if (!permission) return failure('broker_credential_withdrawn');
+                    const prepared = await permission.preparePress({ actionId: DEPLOYMENT_LOGS_READ_ACTION_ID_V1,
+                        input: projectNativeJsonValueForTransport(selection), operationId: randomUUID(), sessionId: null });
+                    try {
+                        const answer = await send({ kind: 'person', job: prepared.job });
+                        if (!answer.ok) return answer;
+                        if (!('sealedAnswer' in answer)) return failure('deployment_log_unavailable');
+                        const opened = DeploymentLogsReadSuccessV1Schema.safeParse(
+                            prepared.openResult({ sealedAnswer: answer.sealedAnswer })?.result);
+                        return opened.success ? opened.data : failure('deployment_log_unavailable');
+                    } finally {
+                        prepared.close();
+                    }
+                } catch (error) {
+                    return sharedKeyRefusal(error);
+                }
+            }
+        }
+        const { brokerId, wrappingKey, proofLifetimeMs } = broker.pin;
+        const answerKey = getRandomBytes(32);
+        try {
+            const signed = await withInstalledBrokerJobSigningSeed(await broker.authority(), false, async (homeId, seed) => {
+                const issuedAt = Date.now();
+                const request = { v: 1 as const, homeId, brokerId, accountId: account.accountId,
+                    issuedAt, expiresAt: issuedAt + proofLifetimeMs, selection };
+                const sealedInput = await sealInstalledBrokerOperand(wrappingKey, createBrokerBuildLogSealContextV1(request, wrappingKey.keyId),
+                    { answerKey: encodeBase64(answerKey, 'base64url') });
+                if (!sealedInput) return null;
+                const signature = encodeBase64(await signAccountMlDsa65(
+                    createBrokerBuildLogSigningInputV1(request, sealedInput), seed, getRandomBytes), 'base64url');
+                return { kind: 'owner' as const, request, signature, sealedInput };
+            });
+            if (!signed) return allowHomeHeld ? readHomeHeld() : failure('broker_signer_unavailable');
+            const answer = await send(signed);
+            if (!answer.ok || !('sealedAnswer' in answer)) return answer;
+            return openBrokerAnswerV1(answerKey, computeBrokerBuildLogAnswerBindingV1(signed.signature), BROKER_BUILD_LOG_ANSWER_KIND_V1,
+                answer.sealedAnswer, DeploymentLogsReadSuccessV1Schema) ?? failure('deployment_log_unavailable');
+        } finally {
+            answerKey.fill(0);
+        }
+    }
+
     /** The Team's share of the key this Environment deploys with, held by the present person. Null leaves the cause to the Home. */
     async function readSharedDeploymentPermission(broker: VariablesBroker, { serverId, environmentId }: Readonly<{ serverId: string; environmentId: string }>,
         credential: DeploymentHostedCredentialPinV1, context: ActionExecutorContext) {
