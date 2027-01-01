@@ -158,6 +158,35 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         expect(copy.split(legacyResult)).toHaveLength(2);
     });
 
+
+    it('shows the retained outcome on an old quiet notice after the Run was handed over', async () => {
+        const { serverId } = home;
+        const sessionId = '77e30d33-0f75-4e76-b3bc-70bae6381386';
+        const runId = 'run_ba8a23b2-c08e-43de-9541-7386ce1a4f76';
+        const update: WorkerUpdateV1 = {
+            v: 1, wake: 'quiet', headline: 'Background run is quiet',
+            result: 'No material progress for 600 seconds.', quietV1: { elapsedMs: 600_000 },
+            transcriptPointer: { kind: 'execution_run', sessionId, runId },
+            canInspect: true, workerKind: 'execution_run', workerId: runId, ownerState: 'running',
+        };
+        const source = createTestSessionTranscriptSource({
+            sessionId, serverId, messages: [workerMessage('13ghoyp12xh', update)],
+        });
+        const sources = {
+            sessionId, serverId, agentActivity: {
+                readExecutionRunEntry: (id: string) => id !== runId ? null : {
+                    id: `execution_run:${runId}`, kind: 'execution_run', status: 'succeeded', isActive: false,
+                    title: 'Check gift voucher prices', runId, attentionKinds: [], endedAtMs: 1798802225829,
+                },
+            },
+        } as unknown as SessionWorkSources;
+        screen = await renderWithSessionTranscriptSource(<SessionWorkSourcesProvider value={sources}>
+            <WorkerUpdateCard update={update} messageId="13ghoyp12xh" serverId={serverId} at={1798800980750} />
+        </SessionWorkSourcesProvider>, source);
+        expect(screen.findHostByTestId('worker-update-state')?.props.children).toBe('finished');
+        expect(screen.getTextContent()).not.toContain('It keeps working');
+    });
+
     async function renderMuteCards(workerIds: readonly string[], canMute = true) {
         const { serverId } = home;
         act(() => storage.getState().applySessions([createSessionFixture({ id: 'lead', serverId, active: true })]));

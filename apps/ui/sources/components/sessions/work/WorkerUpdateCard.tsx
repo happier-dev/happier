@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { classifyWorkerUpdateEventV1, type WorkerDeliverableReferenceV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { isTerminalAgentActivityStatus } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityStatusV1';
 import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
 import type { WorkerUpdateFollowMatchV1 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import type { FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
@@ -66,6 +67,7 @@ import { createSessionPeekDetailsTab } from './createSessionPeekDetailsTab';
 import { workerUpdateFallbackTitle } from './workerUpdateTitle';
 import { isWorkerResultFailure, readWorkerResult } from './readWorkerResult';
 import { useSessionWorkSources } from './sessionWorkSources';
+import { resolveAgentActivityEntryStatus } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { useWorkReportContentDemand } from './useWorkReportContentDemand';
 import type { WorkItem } from './workProjection';
 
@@ -76,7 +78,7 @@ function usesConfiguredSessionEngine(update: WorkerUpdateV1): boolean {
 }
 
 function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<{
-    title?: string; at?: number; canInspect?: boolean; stateWord?: string; configuredAgentTitle?: string;
+    title?: string; at?: number; canInspect?: boolean; stateWord?: string; configuredAgentTitle?: string; settledQuietNotice?: boolean;
 }> = {}) {
     const age = options.at === undefined ? '' : formatShortRelativeTime(options.at);
     const kind = describeWorkKind(update.workerKind);
@@ -114,10 +116,10 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
     const title = options.title ?? workerUpdateFallbackTitle(update);
     // What a failed worker left behind can be the raw cause; a visitor reads only that it failed.
     const hidesCause = isEmbedWindowContext() && (runtimeIssue !== undefined || event === 'failed_or_stopped' || workflowProblem !== null);
-    const result = resultIsFailure || workflowProblem || hidesCause ? null : readWorkerResult(update);
+    const result = options.settledQuietNotice || resultIsFailure || workflowProblem || hidesCause ? null : readWorkerResult(update);
     return {
         title,
-        state: describeWorkerUpdateHeadline(update, { title, stateWord: options.stateWord }),
+        state: options.settledQuietNotice && options.stateWord ? options.stateWord : describeWorkerUpdateHeadline(update, { title, stateWord: options.stateWord }),
         // A Run named by its kind does not say the kind again beside the state word.
         kind: joinHappierFacts(title === kind ? null : kind, age),
         result: result?.format === 'plain' ? undefined : result?.text,
@@ -401,19 +403,26 @@ export function WorkerUpdateCard(props: WorkerUpdateCardProps) {
         && isConfiguredAcpStartSignInFailure(props.update.runtimeIssueV1))) {
         return <ConfiguredSessionWorkerUpdateCard {...props} />;
     }
-    return props.update.workerKind === 'execution_run' && isContentFreeWorkerUpdateHeadline(props.update)
-        ? <NamedRunUpdateCard {...props} /> : <WorkerUpdateCardBody {...props} />;
+    return props.update.workerKind === 'execution_run'
+        && (isContentFreeWorkerUpdateHeadline(props.update) || (props.messageId !== undefined && props.update.wake === 'quiet'))
+        ? <RunUpdateCard {...props} /> : <WorkerUpdateCardBody {...props} />;
 }
 
-/** A Run whose update names nobody has the name its Session knows it by. Only such a card follows that Session's work. */
-function NamedRunUpdateCard(props: WorkerUpdateCardProps) {
+function RunUpdateCard(props: WorkerUpdateCardProps) {
     const sources = useSessionWorkSources();
+    const transcript = useSessionTranscriptSource();
+    const serverId = props.serverId ?? transcript.serverId;
     const pointer = props.update.transcriptPointer;
     const sessionId = pointer?.kind === 'execution_run' ? pointer.sessionId : null;
     const runId = pointer?.kind === 'execution_run' ? pointer.runId : props.update.workerId;
-    const runName = sources && (sessionId === null || sources.sessionId === sessionId)
-        ? sources.agentActivity.readExecutionRunEntry(runId)?.title : undefined;
-    return <WorkerUpdateCardBody {...props} runName={runName} />;
+    const run = sources?.serverId && serverId && areServerProfileIdentifiersEquivalent(sources.serverId, serverId)
+        && (sessionId === null || sources.sessionId === sessionId) ? sources.agentActivity.readExecutionRunEntry(runId) : null;
+    const runName = isContentFreeWorkerUpdateHeadline(props.update) ? run?.title : undefined;
+    // The old lead keeps its quiet notice after handover. Show where the Run stands, without
+    // copying the result its new lead received or rewriting the retained transcript event.
+    const settledStatus = props.messageId !== undefined && props.update.wake === 'quiet' && sessionId
+        && run && isTerminalAgentActivityStatus(run.status) ? resolveAgentActivityEntryStatus(run).workStatus : undefined;
+    return <WorkerUpdateCardBody {...props} runName={runName} settledStatus={settledStatus} />;
 }
 
 function ConfiguredSessionWorkerUpdateCard(props: WorkerUpdateCardProps) {
@@ -427,6 +436,7 @@ function ConfiguredSessionWorkerUpdateCard(props: WorkerUpdateCardProps) {
 
 const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: WorkerUpdateCardProps & Readonly<{
     runName?: string;
+    settledStatus?: ReturnType<typeof resolveWorkStatusTone>;
     configuredAgentTitle?: string;
 }>) {
     const transcriptSource = useSessionTranscriptSource();
@@ -460,8 +470,9 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
     const asksInTranscript = update.workerKind === 'session' && props.messageId !== undefined
         && (update.wake === 'needs_you' || update.ownerState === 'needs_input');
     const current = useCurrentWorkerUpdate(update, asksInTranscript ? props.messageId ?? null : null, serverId);
-    const status = resolveWorkStatusTone({ kind: 'worker_update', facts: { update, earlier: asksInTranscript && !current } });
-    const content = buildWorkerUpdateDisplayText(update, { title, at: props.at, canInspect, stateWord: status.word,
+    const status = props.settledStatus ?? resolveWorkStatusTone({ kind: 'worker_update', facts: { update, earlier: asksInTranscript && !current } });
+    const content = buildWorkerUpdateDisplayText(update, { title, at: props.at, canInspect, stateWord: props.settledStatus?.state === 'succeeded' ? t('sessionWork.workerUpdate.state.finished') : status.word,
+        settledQuietNotice: props.settledStatus !== undefined,
         configuredAgentTitle: props.configuredAgentTitle });
     const needsYou = status.bucket === 'needs_you';
 
