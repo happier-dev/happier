@@ -1165,7 +1165,16 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       replacement = await createStubSep3415McpPair(handlers);
       transport = createMcpClientSep3415Transport(replacement.client);
       reconnected = true;
+      holdGapReport = true;
       await manager.reconcileSubscriptions(subscriptions);
+      await gapReportStarted.promise;
+      const cancellation = new AbortController();
+      const reportBaseline = vi.fn(async () => {});
+      const waiting = manager.acknowledgeHistoryGap('trig-poll-1', cancellation.signal, reportBaseline);
+      cancellation.abort();
+      await expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
+      expect(reportBaseline).not.toHaveBeenCalled();
+      releaseGapReport.resolve();
       await vi.waitFor(() => {
         expect(replayPolls).toBeGreaterThanOrEqual(3);
       });
@@ -1177,17 +1186,8 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       // The next successful poll must leave the reported gap available to the operator.
       expect(statusEvents.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
       const recoverySignal = new AbortController().signal;
-      const reportBaseline = vi.fn(async () => {});
       await expect(manager.acknowledgeHistoryGap('wrong-subscription', recoverySignal, reportBaseline))
         .resolves.toEqual({ kind: 'stale' });
-      expect(reportBaseline).not.toHaveBeenCalled();
-      holdGapReport = true;
-      await gapReportStarted.promise;
-      const cancellation = new AbortController();
-      const waiting = manager.acknowledgeHistoryGap('trig-poll-1', cancellation.signal, reportBaseline);
-      cancellation.abort();
-      await expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
-      releaseGapReport.resolve();
       expect(reportBaseline).not.toHaveBeenCalled();
       const refusal = new Error('The Home refused the status update');
       const reportRefusal = async () => { throw refusal; };
@@ -1224,12 +1224,19 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     });
     const transport = createMcpClientSep3415Transport(pair.client);
     let homeAvailable = false;
+    const acceptedReports: Sep3415ObserverStatusEvent[] = [];
+    let refusedReports = 0;
     const manager = createSep3415EventObserverManager({
       resolveTransport: () => transport,
       checkpointStore,
       admitOccurrence: async () => ({ kind: 'checkpointSafe' }),
       onStatus: async status => {
-        if (status.code === 'historyGap' && !homeAvailable) throw new Error('Home did not accept history report');
+        if (status.code !== 'historyGap') return;
+        if (!homeAvailable) {
+          refusedReports += 1;
+          throw new Error('Home did not accept history report');
+        }
+        acceptedReports.push(status);
       },
     });
     vi.useFakeTimers();
@@ -1244,6 +1251,8 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       expect(requests).toEqual(['cur-before', 'cur-before']);
       expect(await checkpointStore.loadCursor(subscriptionId)).toBe('cur-before');
 
+      expect(refusedReports).toBeGreaterThanOrEqual(2);
+      expect(acceptedReports).toEqual([]);
       homeAvailable = true;
       await vi.advanceTimersByTimeAsync(1);
       expect(requests).toEqual(['cur-before', 'cur-before', 'cur-before']);
@@ -1251,9 +1260,57 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(requests.at(-1)).toBe('cur-after');
       expect(requests).toHaveLength(4);
+      expect(acceptedReports).toHaveLength(1);
     } finally {
       await manager.dispose();
       vi.useRealTimers();
+      await pair.close();
+    }
+  });
+
+  it('keeps admitting cursorless pages when Home would refuse a repeated gap warning', async () => {
+    const name = 'alert.fired';
+    const requestedCursors: Array<string | null | undefined> = [];
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name, delivery: ['poll'] }],
+      pollEvents({ cursor }) {
+        requestedCursors.push(cursor);
+        const page = requestedCursors.length;
+        if (page > 3) return { events: [], cursor: null, hasMore: false, nextPollMs: 60_000 };
+        return {
+          events: [{ eventId: `e${page}`, name, timestamp: '2026-12-09T12:00:00.000Z', data: {}, cursor: null }],
+          cursor: null, truncated: page === 1, hasMore: false, nextPollMs: 1,
+        };
+      },
+    });
+    const checkpointStore = createInMemoryCheckpointStore();
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const attempted: string[] = [];
+    const gapReports: number[] = [];
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      async admitOccurrence({ eventId }) {
+        attempted.push(eventId);
+        return { kind: 'checkpointSafe' };
+      },
+      async onStatus(status) {
+        if (status.code !== 'historyGap' || status.admissionStatus) return;
+        const page = requestedCursors.length;
+        gapReports.push(page);
+        if (page === 2) throw new Error('Home did not accept the repeated gap warning');
+      },
+    });
+    try {
+      await manager.reconcileSubscriptions([{
+        subscriptionId: 'cursorless-gap', serverId: 'pager-mcp', eventName: name, mode: 'poll', initialBackoffMs: 1,
+      }]);
+      await vi.waitFor(() => expect(requestedCursors).toEqual([null, null, null, null]));
+      expect(attempted).toEqual(['e1', 'e2', 'e3']);
+      expect(gapReports).toEqual([1]);
+      expect(checkpointStore.saveCalls).toEqual([]);
+    } finally {
+      await manager.dispose();
       await pair.close();
     }
   });
@@ -3085,8 +3142,20 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       pollEvents({ name, cursor, arguments: args }) {
         expect(args).toEqual(sourceConfig.input);
         pollCursors.push(cursor);
-        if (pollCursors.length === 2) return { events: [], cursor, hasMore: true, nextPollMs: 1 };
-        if (pollCursors.length === 3) return secondGap.promise;
+        if (scenario === 'poll') {
+          if (pollCursors.length === 2) return {
+            events: [{ eventId: 'release-2', name, timestamp: '2026-12-09T13:00:01.000Z',
+              data: { warehouse: 'west' }, cursor: null }],
+            cursor, hasMore: false, nextPollMs: 10,
+          };
+          if (pollCursors.length === 3 || pollCursors.length === 4) {
+            return { events: [], cursor, hasMore: false, nextPollMs: 10 };
+          }
+          if (pollCursors.length === 5) return secondGap.promise;
+        } else {
+          if (pollCursors.length === 2) return { events: [], cursor, hasMore: true, nextPollMs: 1 };
+          if (pollCursors.length === 3) return secondGap.promise;
+        }
         if (scenario === 'poll with a failed history gap report' && pollCursors.length === 5) {
           return { events: [], cursor: 'cur-after-second-gap', truncated: true, hasMore: false, nextPollMs: 60_000 };
         }
@@ -3098,7 +3167,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         return {
           events: [{ eventId: 'release-1', name, timestamp: '2026-12-09T13:00:00.000Z',
             data: { warehouse: 'west' }, cursor: 'cur-release' }],
-          truncated: true, cursor: 'cur-release', hasMore: true,
+          truncated: true, cursor: 'cur-release', hasMore: scenario !== 'poll', nextPollMs: 10,
         };
       },
     };
@@ -3225,14 +3294,29 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       }
       await vi.waitFor(() => {
         expect({ opens, admissions: admitted.length, checkpoints: [...checkpointStore.cursors.values()] })
-          .toEqual({ opens: 1, admissions: 1, checkpoints: ['cur-release'] });
-        if (delivery === 'poll') expect(pollCursors.slice(0, 3)).toEqual([null, 'cur-release', 'cur-release']);
-        expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
-        expect(statuses.filter(status => status.observedDelta === 1)).toEqual([
-          expect.objectContaining({ state: 'attention', code: 'historyGap', admittedDelta: 1, skippedDelta: 0 }),
-        ]);
+          .toEqual({ opens: 1, admissions: scenario === 'poll' ? 2 : 1, checkpoints: ['cur-release'] });
+        if (scenario === 'poll') {
+          expect(pollCursors.slice(0, 5)).toEqual([null, 'cur-release', 'cur-release', 'cur-release', 'cur-release']);
+        } else if (delivery === 'poll') {
+          expect(pollCursors.slice(0, 3)).toEqual([null, 'cur-release', 'cur-release']);
+        }
       });
-      const firstGapReportedAt = statuses.at(-1)?.lastObservedAt;
+      const reportedGaps = () => statuses.filter(status => status.code === 'historyGap' && !status.observedDelta);
+      const firstGapReportedAt = reportedGaps()[0]?.lastObservedAt;
+      if (scenario === 'poll') {
+        expect(reportedGaps()).toHaveLength(1);
+        expect(statuses.at(-1)?.lastObservedAt).toBe(admitted[1]?.observationReceivedAt);
+        expect(statuses.at(-1)?.lastObservedAt).toBeGreaterThan(firstGapReportedAt ?? 0);
+      } else {
+        expect(statuses.filter(status => status.observedDelta === 1)).toEqual([
+          expect.objectContaining({
+            state: delivery === 'poll' ? 'observing' : 'attention',
+            code: delivery === 'poll' ? 'none' : 'historyGap',
+            admittedDelta: 1,
+            skippedDelta: 0,
+          }),
+        ]);
+      }
       expect(admitted[0]).toMatchObject({ definitions: [selector], payload: { eventId: 'release-1' } });
 
       const recovery = registry.contributes.automationEligibleEvents?.find(entry =>
@@ -3253,7 +3337,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         .resolves.toMatchObject({ status: 'failed' });
       await expect(invoke(selector, admittedRequester(accountId, false)))
         .resolves.toMatchObject({ code: 'automation_event_requester_unavailable' });
-      expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
+      expect(reportedGaps().at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
       const runtime = registry;
       const lease = { registry: runtime, source: 'ephemeral' as const, durableRevision: -1, release: async () => {} };
       const qualifiedId = formatQualifiedPluginActionId(recovery!);
@@ -3327,6 +3411,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         await vi.waitFor(() => {
           expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
           expect(statuses.at(-1)?.lastObservedAt).toBeGreaterThan(firstGapReportedAt ?? 0);
+          expect(reportedGaps()).toHaveLength(2);
           expect([...checkpointStore.cursors.values()]).toEqual(['cur-after-second-gap']);
         });
         await expect(executor.execute('action.spec.search', { query: qualifiedId, limit: 5 }, {

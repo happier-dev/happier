@@ -891,7 +891,9 @@ export function createSep3415EventObserverManager(
       positionLoaded = true;
       signal.throwIfAborted();
     }
-    let historyGapAt: number | null = null;
+    const openEventStream = spec.mode === 'stream' ? transport.openEventStream?.bind(transport) : undefined;
+    let historyGap: { observedAt: number; delivered: boolean } | null = null;
+    const hasUndeliveredHistoryGap = () => historyGap?.delivered === false;
     let pendingGapStatus: Promise<void> | undefined;
     let acknowledgement: Promise<void> | undefined;
     let gapDuringAcknowledgement: number | null = null;
@@ -905,7 +907,10 @@ export function createSep3415EventObserverManager(
           : undefined;
       }
       const source = { subscriptionId: spec.subscriptionId, sourceIdentity };
-      if (historyGapAt === null) {
+      const gap = historyGap;
+      if (gap === null || (!openEventStream && gap.delivered)) {
+        // Home retains the delivered pull warning while admissions report newer observations.
+        if (gap && status.code === 'historyGap') return undefined;
         const reported = options.onStatus?.({ ...source, ...status });
         return status.admissionStatus || awaitDelivery ? Promise.resolve(reported) : undefined;
       }
@@ -913,9 +918,13 @@ export function createSep3415EventObserverManager(
         return pendingGapStatus.catch(() => undefined).then(() => reportStatus(status));
       }
       const gapStatus = {
-        ...source, ...status, state: 'attention', code: 'historyGap', observedAt: historyGapAt, cursor: lastCursor,
+        ...source, ...status, state: 'attention', code: 'historyGap', observedAt: gap.observedAt, cursor: lastCursor,
       } as const;
       pendingGapStatus ??= Promise.resolve().then(() => options.onStatus?.(gapStatus, signal))
+        .then(() => {
+          // Admission status is best effort. Only a standalone warning confirms delivery.
+          if (!status.admissionStatus) gap.delivered = true;
+        })
         .finally(() => { pendingGapStatus = undefined; });
       return pendingGapStatus;
     }
@@ -940,7 +949,7 @@ export function createSep3415EventObserverManager(
           reportStatus({ state: 'attention', code: 'historyGap', cursor: lastCursor })
         ));
       }
-      historyGapAt ??= now();
+      historyGap ??= { observedAt: now(), delivered: false };
       return reportStatus({ state: 'attention', code: 'historyGap', cursor: lastCursor });
     }
     retainServerCatalogWatcher(spec, transport);
@@ -984,7 +993,7 @@ export function createSep3415EventObserverManager(
           });
         } catch (error) {
           if (error instanceof McpEventPayloadTooLargeError) {
-            if (historyGapAt === null) {
+            if (historyGap === null) {
               void options.onStatus?.({
                 subscriptionId: spec.subscriptionId,
                 sourceIdentity,
@@ -1079,8 +1088,7 @@ export function createSep3415EventObserverManager(
       }
     }
 
-    if (spec.mode === 'stream' && transport.openEventStream) {
-      const openEventStream = transport.openEventStream.bind(transport);
+    if (openEventStream) {
       let resolveInitialReady!: () => void;
       const initialReady = new Promise<void>((resolve) => {
         resolveInitialReady = resolve;
@@ -1175,7 +1183,7 @@ export function createSep3415EventObserverManager(
           let receivedStreamActivity = false;
           function observing(): Promise<void> | undefined {
             if (streamCursorHalt || receivedStreamActivity) return undefined;
-            if (historyGapAt !== null) {
+            if (historyGap !== null) {
               receivedStreamActivity = true;
               return reportStreamHistoryGap();
             }
@@ -1352,12 +1360,9 @@ export function createSep3415EventObserverManager(
               );
               if (signal.aborted) break;
 
-              if (result.truncated) {
+              if (result.truncated || hasUndeliveredHistoryGap()) {
+                // A refused warning must reach Home before a recovered page can move the saved position.
                 const gapReport = reportHistoryGap();
-                if (gapReport) await gapReport;
-              } else if (historyGapAt !== null) {
-                // Publish the retained gap before a recovered page can move the saved position.
-                const gapReport = reportStatus({ state: 'attention', code: 'historyGap', cursor: lastCursor });
                 if (gapReport) await gapReport;
               }
 
@@ -1399,7 +1404,7 @@ export function createSep3415EventObserverManager(
                 }
               }
 
-              if (batchCheckpointSafe && !signal.aborted && !result.truncated && historyGapAt === null) {
+              if (batchCheckpointSafe && !signal.aborted && !result.truncated && historyGap === null) {
                 const statusReport = reportStatus({ state: 'observing', cursor: lastCursor });
                 if (statusReport) await statusReport;
               }
@@ -1453,7 +1458,7 @@ export function createSep3415EventObserverManager(
           recoverySignal.throwIfAborted();
           await reportBaseline(recoverySignal);
           recoverySignal.throwIfAborted();
-          historyGapAt = null;
+          historyGap = null;
         })();
         try {
           await acknowledgement;
@@ -1462,7 +1467,7 @@ export function createSep3415EventObserverManager(
           acknowledgement = undefined;
           // The answer settles only the gap it was asked about.
           if (gapDuringAcknowledgement !== null) {
-            historyGapAt ??= gapDuringAcknowledgement;
+            historyGap ??= { observedAt: gapDuringAcknowledgement, delivered: false };
             gapDuringAcknowledgement = null;
             void reportHistoryGap()?.catch(() => undefined);
           }
