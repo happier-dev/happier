@@ -50,7 +50,8 @@ describe('Structured transcript Find', () => {
         const element = renderStructuredMessage({ message, sessionId: 's1',
             interaction: { canSendMessages: false, canApprovePermissions: false }, onJumpToAnchor: undefined });
         expect(element).not.toBeNull();
-        const screen = await renderScreen(element!);
+        const source = createTestSessionTranscriptSource({ sessionId: 's1', messages: [message] });
+        const screen = await renderScreen(wrapWithSessionTranscriptSource(element!, source));
         expect(screen.findByTestId('plan-card')).toBeTruthy();
         expect(screen.getTextContent()).toContain('Handle Escape');
         for (const action of ['start', 'edit', 'save', 'decline']) {
