@@ -156,6 +156,7 @@ describe('typing to Direct Voice', () => {
             const outbound = Object.values(storage.getState().sessionMessages[target.sessionId]?.messagesById ?? {})
                 .filter(message => message.kind === 'user-text');
             expect(outbound).toEqual([expect.objectContaining({ localId: committed?.localId, text: words })]);
+            expect(expoSpeechSpeak.mock.calls.filter(([text]) => text === reply)).toHaveLength(1);
         } finally {
             await view.unmount();
         }
