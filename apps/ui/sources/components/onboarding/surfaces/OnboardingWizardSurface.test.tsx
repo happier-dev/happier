@@ -1736,6 +1736,7 @@ describe('OnboardingWizardSurface', () => {
             if (certificate?.execution.kind !== 'mtls' || !authEntryOptions.authenticationCatalog) {
                 throw new Error('Expected the projected certificate action');
             }
+            const serviceCertificate = { method: certificate.method, action: certificate.action, execution: certificate.execution };
             const endpointUrl = 'https://accounts.example.test';
             const serverIdentityId = 'srv_accounts';
             const onContinueWithAccountServiceProvider = vi.fn();
@@ -1752,7 +1753,7 @@ describe('OnboardingWizardSurface', () => {
                         capability: { version: 1, homeDirectory: true, homeEnrollment: true,
                             homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(2603) } },
                         authenticationCatalog: authEntryOptions.authenticationCatalog,
-                        authenticationActions: [certificate], automaticAuthenticationAction: certificate,
+                        authenticationActions: [serviceCertificate], automaticAuthenticationAction: serviceCertificate,
                         keyLoginAvailable: false, oauthProviderIds: [], preferredProvisionProviderId: null,
                         accountServiceDisplayName: 'Acme',
                         snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse(), serverIdentityId },

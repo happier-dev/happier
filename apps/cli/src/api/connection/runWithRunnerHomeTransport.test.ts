@@ -658,7 +658,7 @@ describe('runWithRunnerHomeTransport', () => {
       const routes: string[] = [];
       boundary.serveAccountRoutes((request, response) => {
         const path = new URL(request.url ?? '/', 'http://home').pathname;
-        if (!request.headers.authorization) return response.writeHead(401).end();
+        if (!request.headers.authorization) { response.writeHead(401).end(); return; }
         routes.push(`${request.method} ${path}`);
         const body = path === '/v1/account/encryption/currentness' ? createAccountEncryptionCurrentnessFixture({ mode: 'plain' })
           : path === `/v2/sessions/${sessionId}` ? { session }
@@ -697,12 +697,13 @@ describe('runWithRunnerHomeTransport', () => {
       const daemon = createServer(async (request, response) => {
         response.setHeader('content-type', 'application/json');
         if (request.headers['x-happier-daemon-token'] === controlToken) {
-          if (request.url === '/ping') return response.end(JSON.stringify({ status: 'ok' }));
+          if (request.url === '/ping') { response.end(JSON.stringify({ status: 'ok' })); return; }
           if (request.url === '/actions/root/execute') {
             const chunks = [];
             for await (const chunk of request) chunks.push(chunk);
             executedActions.push(JSON.parse(Buffer.concat(chunks).toString()).actionId);
-            return response.end(JSON.stringify({ ok: true, result: { notice: 'Showing Sessions on this computer.', localSessions } }));
+            response.end(JSON.stringify({ ok: true, result: { notice: 'Showing Sessions on this computer.', localSessions } }));
+            return;
           }
         }
         response.writeHead(404).end('{}');
@@ -776,7 +777,8 @@ describe('runWithRunnerHomeTransport', () => {
       const controlToken = 'fixture-daemon-list';
       const daemon = createServer((request, response) => {
         if (request.url === '/list' && request.headers['x-happier-daemon-token'] === controlToken) {
-          return response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ children }));
+          response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ children }));
+          return;
         }
         response.writeHead(404).end();
       });

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import type { Href } from 'expo-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -60,9 +61,9 @@ async function openEditor(input: Readonly<{
     const screen = await renderScreen(<ExpoRoot context={context} location={new URL('/', window.location.origin)} />);
     // The stack keeps the pages beneath mounted, so only a mounted or gone editor tells whether it left.
     const mounted = (page: string) => screen.findAllByType(page as never).length === 1;
-    await act(async () => { router.push('/list'); });
+    await act(async () => { router.push('/list' as Href); });
     await vi.waitFor(() => expect(mounted('ListPage')).toBe(true));
-    await act(async () => { router.push('/editor'); });
+    await act(async () => { router.push('/editor' as Href); });
     await vi.waitFor(() => expect(mounted('EditorPage')).toBe(true));
     return {
         requestDecision, onContinue,

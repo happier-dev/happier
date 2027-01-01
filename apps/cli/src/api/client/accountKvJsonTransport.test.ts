@@ -448,7 +448,7 @@ it('reads retained Task resources with one history borrow per Action and refresh
         credentials: requestCredentials, serverId: homeId,
     }, { homeAccountId: accountId, actionHomeId: homeId, todoHomeBaseUrl: serverBaseUrl, todoHomeServerId: homeId,
         resolveServerRequestHeaders: () => ({ Authorization: `Bearer ${requestCredentials.token}` }),
-        readDeps: () => ({}),
+        readWorkflowActionReplayPolicy: async () => null, readDeps: () => ({}),
     }).internalTaskAction!;
     const read = deps(credentials);
     const context = { surface: 'cli', authority: 'present_user', serverId: homeId } as const;

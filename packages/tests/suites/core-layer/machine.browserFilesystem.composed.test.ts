@@ -78,7 +78,7 @@ it('preserves browser owner identity through Home HTTP Action forwarding and the
                     trackedSessions: new Map(), getRequester: () => null,
                     resolveQualifiedConnectedAccountV4Support: () => resolveQualifiedConnectedAccountAtomicV4Negotiation(homeFeatures),
                     getApiMachineForSessions: () => machine ?? null,
-                    beforeStartup: () => writeStoredCredentialsForServerId(serverId, { token: home.installedToken, encryption: null }),
+                    beforeStartup: async () => { await writeStoredCredentialsForServerId(serverId, { token: home.installedToken, encryption: null }); },
                     startup: { resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home.homeId, machineId }) },
                 });
                 expect(daemon.installation?.installationId === installation.installationId).toBe(true);
