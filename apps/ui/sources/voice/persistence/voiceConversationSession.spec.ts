@@ -103,7 +103,6 @@ let runActionBoundaries: Awaited<ReturnType<typeof createRetainedVoiceAgentActio
 const transcriptMemory = createAccountKvHttpFixture();
 let accountEncryption: Awaited<ReturnType<typeof createEncryptionFromAuthCredentials>> | null = null;
 let accountCurrentness = createPlainAccountEncryptionCurrentnessFixture();
-let holdTranscriptMemoryRead: Promise<void> | undefined;
 const spawnHttpBoundaries = new Map<string, Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>>();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 const sessionRecords = new Map<string, ReturnType<typeof sessionWireRecord>>();
@@ -220,9 +219,6 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
       const reply = await boundary.handle(new URL(String(input)), init);
       if (reply) return reply;
     }
-  }
-  if (path === '/v1/kv/bulk' && JSON.parse(String(init?.body)).keys.includes(VOICE_TRANSCRIPT_MEMORY_KV_KEY)) {
-    await holdTranscriptMemoryRead;
   }
   if (path.startsWith('/v1/kv')) {
     const reply = await transcriptMemory.handleFetch(input, init);
@@ -491,7 +487,6 @@ async function restoreAccount(account: Partial<Pick<Parameters<typeof restoreSer
   spawnHttpBoundaries.clear();
   runActionBoundaries = [];
   transcriptMemory.reset();
-  holdTranscriptMemoryRead = undefined;
   accountCurrentness = account.credentials
     ? createAccountEncryptionCurrentnessFixtureForCredentials(account.credentials)
     : createPlainAccountEncryptionCurrentnessFixture();
@@ -799,7 +794,7 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe(carrierId);
     expect(spawnResponse).not.toHaveBeenCalled();
     expect(voiceMemoryReads() - readsBefore).toBe(1);
-    expect(listResponse).toHaveBeenCalledTimes(1);
+    expect(listResponse).not.toHaveBeenCalled();
     expect(transcriptMemory.read(VOICE_TRANSCRIPT_MEMORY_KV_KEY)?.version).toBe(0);
   });
 
@@ -853,22 +848,14 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     expect(spawnResponse).toHaveBeenCalledTimes(2);
   });
 
-  it('S316 starts from the first page without awaiting KV and skips remembered IDs for New or memory Off', async () => {
+  it('S316 reads the remembered ID once and skips it for New or memory Off', async () => {
     const carrier = homeVoiceCarrier('listed-carrier', 1);
     sessionRecords.set(carrier.id, carrier);
     sessionListWireOverride = createSessionListSourceFixture({ sessions: [carrier] });
     await seedRememberedVoiceCarrier(carrier.id);
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
-    const releaseRead = createDeferred<void>();
-    holdTranscriptMemoryRead = releaseRead.promise;
-    try {
-      await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe(carrier.id);
-      expect(voiceMemoryReads()).toBe(0);
-    } finally {
-      holdTranscriptMemoryRead = undefined;
-      releaseRead.resolve(undefined);
-    }
-    await expect.poll(voiceMemoryReads).toBe(1);
+    await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe(carrier.id);
+    expect(voiceMemoryReads()).toBe(1);
     const agent = state.settings.voice.providers.local_conversation.config.agent;
     agent.transcript = { persistenceMode: 'ephemeral' };
     sessionListWireOverride = createSessionListSourceFixture({ sessions: [] });

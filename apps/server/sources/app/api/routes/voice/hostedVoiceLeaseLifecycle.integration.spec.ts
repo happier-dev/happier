@@ -500,6 +500,8 @@ it.each([false, true])("charges a reconnected lease once and measures cost only 
     registerVoiceBridgeLeaseRoutes(bridge);
     vi.useFakeTimers({ toFake: ["Date"] });
     const startedAtMs = Date.parse("2026-12-12T12:00:00Z");
+    // The cases share one database where the contract runs on Postgres.
+    const [first, replacement] = [`first-${firstReported}`, `replacement-${firstReported}`];
     vi.setSystemTime(startedAtMs);
     try {
         const { id: accountId } = await db.account.create({ data: { encryptionMode: "plain" } });
@@ -513,31 +515,31 @@ it.each([false, true])("charges a reconnected lease once and measures cost only 
             url: `/internal/voice/leases/${leaseId}/${action}`,
             headers: { authorization: "Bearer fixture-internal-secret" }, payload,
         });
-        expect((await post("claim", { sessionId: "first" })).statusCode).toBe(200);
+        expect((await post("claim", { sessionId: first })).statusCode).toBe(200);
         vi.setSystemTime(startedAtMs + 15_000);
         const providerUsage = { ...emptyHostedVoiceProviderUsage, ttsCharacters: 100 };
-        expect((await post("heartbeat", { sessionId: "first", durationSeconds: 15, providerUsage })).statusCode).toBe(200);
-        const firstClose = { sessionId: "first", durationSeconds: 15, startedAtMs, endedAtMs: Date.now(), providerUsage };
+        expect((await post("heartbeat", { sessionId: first, durationSeconds: 15, providerUsage })).statusCode).toBe(200);
+        const firstClose = { sessionId: first, durationSeconds: 15, startedAtMs, endedAtMs: Date.now(), providerUsage };
         if (firstReported) expect((await post("close", firstClose)).statusCode).toBe(200);
         else vi.setSystemTime(Date.now() + voiceHeartbeatGraceMs);
         await sweepHostedVoiceLeases();
-        const claim = await post("claim", { sessionId: "replacement" });
+        const claim = await post("claim", { sessionId: replacement });
         expect(claim.statusCode, claim.body).toBe(200);
         expect(claim.json()).toMatchObject({ attestedDurationSeconds: 15, providerUsage });
         const replacementStartedAt = Date.now();
         vi.setSystemTime(replacementStartedAt + 3_000);
-        expect((await post("heartbeat", { sessionId: "replacement", durationSeconds: 18,
+        expect((await post("heartbeat", { sessionId: replacement, durationSeconds: 18,
             billableForMs: 2000, providerUsage: { ...providerUsage, ttsCharacters: 150 } })).statusCode).toBe(200);
         vi.setSystemTime(replacementStartedAt + 5_000);
         expect((await post("close", {
-            sessionId: "replacement", durationSeconds: 20, startedAtMs: replacementStartedAt, endedAtMs: Date.now(),
+            sessionId: replacement, durationSeconds: 20, startedAtMs: replacementStartedAt, endedAtMs: Date.now(),
             providerUsage: { ...claim.json<{ providerUsage: typeof providerUsage }>().providerUsage, ttsCharacters: 200 },
         })).statusCode).toBe(200);
         expect((await post("close", { ...firstClose, durationSeconds: 16,
             providerUsage: { ...providerUsage, ttsCharacters: 500 } })).statusCode).toBe(404);
 
         const completed = await app.inject({ method: "POST", url: "/v1/voice/session/complete", headers,
-            payload: { leaseId, providerConversationId: "replacement" } });
+            payload: { leaseId, providerConversationId: replacement } });
         expect(completed.json()).toMatchObject({ ok: true, durationSeconds: 20 });
         expect(await balance()).toMatchObject({ remainingSeconds: 580 });
         expect(await db.voiceConversation.findMany({ where: { accountId },
