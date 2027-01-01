@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { access, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -14,10 +14,12 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin').e
       await symlink('/bin/bash', join(home, 'bash'));
       await symlink('/bin/sh', join(home, 'sh'));
       const installedCli = join(home, agentId);
+      const bearerToken = 'vendor-install-bearer-sentinel';
+      const privatePath = join(home, 'private-install-fixture');
       if (download !== 'missing') {
         // The curl executable is the download boundary. Its output is a local installer fixture.
         const fixture = download === 'failed'
-          ? "printf 'fixture download failed\\n' >&2\nexit 22\n"
+          ? `printf 'Authorization: Bearer ${bearerToken}\\nprivate path ${privatePath}\\n' >&2\nexit 22\n`
           : `/bin/cat <<'INSTALLER'
 printf '#!/bin/sh\\n' > "$HOME/$FIXTURE_AGENT" && /bin/chmod +x "$HOME/$FIXTURE_AGENT"
 INSTALLER
@@ -40,8 +42,18 @@ INSTALLER
         expect(result).toMatchObject({
           ok: false,
           errorCode: 'command-failed',
-          errorMessage: expect.stringMatching(download === 'missing' ? /curl: (?:command )?not found/ : /fixture download failed/),
+          errorMessage: expect.stringMatching(download === 'missing'
+            ? /Vendor installer failed \(exit code 127\)/
+            : /Vendor installer failed \(exit code 22\)/),
         });
+        if (download === 'failed' && !result.ok) {
+          expect(result.errorMessage.includes(bearerToken)).toBe(false);
+          expect(result.errorMessage.includes(privatePath)).toBe(false);
+          expect(result.logPath).toBeTruthy();
+          const privateLog = await readFile(result.logPath!, 'utf8');
+          expect(privateLog).toContain(bearerToken);
+          expect(privateLog).toContain(privatePath);
+        }
         await expect(access(installedCli)).rejects.toMatchObject({ code: 'ENOENT' });
       }
     } finally {
