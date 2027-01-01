@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { LeveledSettingTargetV1Schema } from '../../teams/leveledSettingsV1.js';
+import { LeveledSettingTargetV1Schema } from '../../teams/leveledSettingChoicesV1.js';
 import { asProtocolZod } from "../actions/internalProtocolZodAdapter.js";
 
 import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';

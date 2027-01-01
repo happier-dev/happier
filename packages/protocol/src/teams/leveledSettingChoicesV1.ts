@@ -2,6 +2,10 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 
+export const LEVELED_SETTING_TARGETS_V1 = ['home', 'project', 'team', 'group'] as const;
+export const LeveledSettingTargetV1Schema = lazyZodSchema(() => z.enum(LEVELED_SETTING_TARGETS_V1));
+export type LeveledSettingTargetV1 = z.infer<typeof LeveledSettingTargetV1Schema>;
+
 /**
  * What one place chose, and nothing else. An id or value of a newer release stays in the record; the chooser
  * reads a value through its declaration, and the edit that sets one validates it.

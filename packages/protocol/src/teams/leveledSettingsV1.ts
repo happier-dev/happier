@@ -5,19 +5,18 @@ import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.j
 import {
   readStoredUsageLimitRecoveryModeV1, USAGE_LIMIT_RECOVERY_SETTINGS_V1_ACCOUNT_KEY,
 } from '../account/settings/usageLimitRecoverySettingsV1.js';
-import type { LeveledSettingChoicesV1 } from './leveledSettingChoicesV1.js';
+import { LEVELED_SETTING_TARGETS_V1, type LeveledSettingChoicesV1, type LeveledSettingTargetV1 } from './leveledSettingChoicesV1.js';
 import { DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS } from '../sessions/messages/autonomousExchangeV1.js';
 
 export { USAGE_LIMIT_RECOVERY_SETTINGS_V1_ACCOUNT_KEY } from '../account/settings/usageLimitRecoverySettingsV1.js';
-export { LeveledSettingChoicesV1Schema, type LeveledSettingChoicesV1 } from './leveledSettingChoicesV1.js';
+export {
+  LEVELED_SETTING_TARGETS_V1, LeveledSettingChoicesV1Schema, LeveledSettingTargetV1Schema,
+  type LeveledSettingChoicesV1, type LeveledSettingTargetV1,
+} from './leveledSettingChoicesV1.js';
 
 /** Whether a choice counts for the whole job or for the one Agent whose setup is admitted. */
 export const LeveledSettingScopeV1Schema = lazyZodSchema(() => z.enum(['job', 'agent']));
 export type LeveledSettingScopeV1 = z.infer<typeof LeveledSettingScopeV1Schema>;
-
-export const LEVELED_SETTING_TARGETS_V1 = ['home', 'project', 'team', 'group'] as const;
-export const LeveledSettingTargetV1Schema = lazyZodSchema(() => z.enum(LEVELED_SETTING_TARGETS_V1));
-export type LeveledSettingTargetV1 = z.infer<typeof LeveledSettingTargetV1Schema>;
 
 export type LeveledSettingChoiceReadV1<Value> = Readonly<{ ok: true; value: Value }> | Readonly<{ ok: false }>;
 
