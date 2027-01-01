@@ -16,7 +16,7 @@ const alertSpy = vi.fn(async () => {});
 const storeCredentialSpy = vi.fn(async () => {});
 const applySettingsSpy = vi.fn(async () => {});
 const openExternalUrlSpy = vi.fn(async (_url: string) => true);
-const activeServiceState = { serviceId: 'claude-subscription' as 'claude-subscription' | 'github' };
+const activeServiceState = { serviceId: 'claude-subscription' as 'claude-subscription' | 'github' | 'openai' | 'anthropic' };
 const connectedProfilesState = {
     profiles: [] as Array<{
         profileId: string;
@@ -231,5 +231,65 @@ describe('ConnectedServiceDetailView token kind copy', () => {
 
     const tokenTemplateItems = tree.root.findAll((n) => n.props?.testID === 'connected-services-action:open-github-token-template');
     expect(tokenTemplateItems).toHaveLength(0);
+  });
+
+  it('uses OpenAI API key copy and prompt for openai', async () => {
+    activeServiceState.serviceId = 'openai';
+    connectedServicesModuleState.searchParams = { serviceId: 'openai' };
+    connectedProfilesState.profiles = [];
+    promptSpy.mockReset();
+    alertSpy.mockReset();
+    storeCredentialSpy.mockReset();
+    promptSpy.mockResolvedValueOnce('work');
+    promptSpy.mockResolvedValueOnce('sk-test-openai');
+
+    const { ConnectedServiceDetailView } = await import('./ConnectedServiceDetailView');
+    const { tree } = await renderScreen(<ConnectedServiceDetailView />);
+
+    const tokenItem = tree.find((n) => n.props?.testID === 'connected-services-action:connect-token');
+    expect(tokenItem.props.subtitle).toBe('connectedServices.detail.connectOpenAiApiKeySubtitle');
+
+    await act(async () => {
+      await pressTestInstanceAsync(tokenItem);
+    });
+
+    expect(promptSpy).toHaveBeenNthCalledWith(
+      2,
+      'connectedServices.detail.prompts.apiKeyTitle',
+      'connectedServices.detail.prompts.openAiApiKeyBody',
+      expect.objectContaining({
+        placeholder: 'connectedServices.detail.prompts.openAiApiKeyPlaceholder',
+      }),
+    );
+  });
+
+  it('uses Anthropic API key copy and prompt for anthropic', async () => {
+    activeServiceState.serviceId = 'anthropic';
+    connectedServicesModuleState.searchParams = { serviceId: 'anthropic' };
+    connectedProfilesState.profiles = [];
+    promptSpy.mockReset();
+    alertSpy.mockReset();
+    storeCredentialSpy.mockReset();
+    promptSpy.mockResolvedValueOnce('work');
+    promptSpy.mockResolvedValueOnce('sk-ant-test');
+
+    const { ConnectedServiceDetailView } = await import('./ConnectedServiceDetailView');
+    const { tree } = await renderScreen(<ConnectedServiceDetailView />);
+
+    const tokenItem = tree.find((n) => n.props?.testID === 'connected-services-action:connect-token');
+    expect(tokenItem.props.subtitle).toBe('connectedServices.detail.connectApiKeySubtitle');
+
+    await act(async () => {
+      await pressTestInstanceAsync(tokenItem);
+    });
+
+    expect(promptSpy).toHaveBeenNthCalledWith(
+      2,
+      'connectedServices.detail.prompts.apiKeyTitle',
+      'connectedServices.detail.prompts.apiKeyBody',
+      expect.objectContaining({
+        placeholder: 'connectedServices.detail.prompts.apiKeyPlaceholder',
+      }),
+    );
   });
 });
