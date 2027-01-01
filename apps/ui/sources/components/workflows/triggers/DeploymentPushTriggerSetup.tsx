@@ -24,7 +24,7 @@ import { sync } from '@/sync/sync';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { DeploymentPushTriggerFields, showDeploymentPushDeliveryResult } from './DeploymentPushTriggerFields';
 import { FieldSelect, TriggerPopover } from './TriggerPopover';
-import { buildDeploymentPushEventSeed, describeHostedDeploymentPushFailure, readHostedDeploymentPushSource, saveDeploymentPushTrigger, type DeploymentPushSetupConfig } from './deploymentPushSetup';
+import { buildDeploymentPushEventSeed, describeHostedDeploymentPushFailure, namesExactDeploymentBranch, readHostedDeploymentPushSource, saveDeploymentPushTrigger, type DeploymentPushSetupConfig } from './deploymentPushSetup';
 
 const NO_WORKFLOWS = [] as const;
 
@@ -190,8 +190,9 @@ function DeploymentPushTriggerEditor(props: SetupProps & Readonly<{ hostedSetup?
   const initialWhen = React.useMemo(() => ({ kind: 'pluginEvent' as const, value: fixedSource ?? null, eventRef: eventSeed?.eventRef }),
     [fixedSource, eventSeed?.eventRef]);
   const askOnly = props.hostedSetup?.registration?.askOnly === true;
-  const displayedApproval = askOnly ? 'ask' : approval ?? 'automatic';
-  const askOnlyReason = !askOnly ? undefined : [t('projects.deployments.overviewStatus.pushAccount.askOnly'),
+  const teamKey = props.config.hosted === true && props.config.teamKey === true;
+  const displayedApproval = askOnly && !teamKey ? 'ask' : approval ?? 'automatic';
+  const askOnlyReason = !askOnly ? undefined : teamKey ? t('projects.deployments.overviewStatus.pushTeamKey.unsigned') : [t('projects.deployments.overviewStatus.pushAccount.askOnly'),
     ...(props.hostedSetup?.askFoundAtSave ? [t('projects.deployments.overviewStatus.pushAccount.notSavedYet')] : [])].join(' ');
   return <TriggerPopover
     testID="deployment-push-trigger-setup"
@@ -202,6 +203,7 @@ function DeploymentPushTriggerEditor(props: SetupProps & Readonly<{ hostedSetup?
     initialWhen={initialWhen}
     fixedEventSource={props.config.hosted}
     lockWhileSubmitting={props.config.hosted}
+    hostComplete={!teamKey || (!askOnly && namesExactDeploymentBranch(branch))}
     initialEventSeed={eventSeed}
     whenKinds={['pluginEvent']}
     sessionId={null}
@@ -212,7 +214,7 @@ function DeploymentPushTriggerEditor(props: SetupProps & Readonly<{ hostedSetup?
     directory={props.config.hosted ? null : props.config.project.directory}
     serverId={props.accountLifetime?.scope.serverId ?? props.config.environment.serverId}
     afterRows={when => <>{props.accountRow}{props.accountMissing ? null : <DeploymentPushTriggerFields branch={branch} onBranchChange={setBranch}
-      approval={displayedApproval} inherited={approval === undefined} onApprovalChange={setApproval} askOnlyReason={askOnlyReason}
+      approval={displayedApproval} inherited={approval === undefined} onApprovalChange={setApproval} askOnlyReason={askOnlyReason} teamKey={teamKey}
       environment={props.config.environment}
       confirmedWebhookEndpointId={!props.hostedSetup?.registration && fixedSource?.observationTransport.kind === 'durablePush'
         ? fixedSource.observationTransport.webhookEndpointId : undefined}

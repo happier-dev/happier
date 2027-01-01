@@ -373,6 +373,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     admittedBrokerPush?: BrokerHostedPushAdmissionV1,
 ) {
     if (!admitted) await lockDeploymentEnvironmentInTx(tx, input.environmentId);
+    const admittedTeam = admittedBrokerPush?.teamId;
     const loaded = admitted?.environment ?? await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
     if (!loaded.ok) return loaded;
     if (!(operation === 'teardown' ? canTeardownDeploymentEnvironment(loaded.admission, loaded.row)
@@ -386,12 +387,12 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         const owner = loaded.admission.owner;
         const teamHosted = owner.kind === 'team';
         if (teamHosted) {
-            if (!canAdmitHostedTeamDeployment(authentication) || executionBinding || admittedBrokerPush
+            if ((admittedBrokerPush ? admittedTeam !== owner.teamId : !canAdmitHostedTeamDeployment(authentication)) || executionBinding
                 || 'contentArtifactId' in input || (operation !== 'deploy' && operation !== 'rollback')
                 || !await isTeamHostedDeploymentEnvironmentInTx(tx, owner, loaded.row)) {
                 return deploymentFailure('deployment_access_denied');
             }
-        } else if (!isHostedDeploymentOwner(owner, actorAccountId)) return deploymentFailure('deployment_access_denied');
+        } else if (admittedTeam || !isHostedDeploymentOwner(owner, actorAccountId)) return deploymentFailure('deployment_access_denied');
         if (!hostedCredential) return deploymentFailure('unsupported_action');
         // A signed request must name this exact effect; the owner check above admits every other caller.
         const admittedHostedCaller = !executionBinding
@@ -597,7 +598,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
             loaded, link, rollbackSource, authentication, authoredIntentDigest, brokerJob ?? brokerEffect, admittedBrokerPush) : null;
     let hostedAdmissionRefused = false;
     if (hostedAdmission && !hostedAdmission.ok) {
-        if (!admittedBrokerPush || !('hostedCredential' in input) || !input.hostedCredential) return hostedAdmission;
+        if (admittedTeam || !admittedBrokerPush || !('hostedCredential' in input) || !input.hostedCredential) return hostedAdmission;
         const refused = await createRefusedBrokerHostedDeploymentInTx(tx, actorAccountId,
             { ...input, actionOperationId, hostedCredential: input.hostedCredential }, loaded, link, admittedBrokerPush,
             hostedAdmission, authentication, authoredIntentDigest);

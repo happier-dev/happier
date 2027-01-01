@@ -6,7 +6,7 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { readHostedBrokerContributions } from '@/app/plugins/readHostedBrokerContributions';
 import { PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, BrokerRepositoryPushFactsV1Schema, BrokerWebhookEventResultV1Schema, PrivateWebhookVerificationV1Schema,
     BrokerWebhookVerificationResultV1Schema, PrivateWebhookVerificationResultV1Schema,
-    type BrokerHostedPushAdmissionV1, type BrokerHostedPushApprovalV1, type BrokerWebhookFilterRejectedTriggerV1, type SharedGitHubWebhookVerifierReferenceV1, type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+    type BrokerHostedPushAdmissionV1, type BrokerHostedPushApprovalV1, type BrokerHostedPushRefusalV1, type BrokerWebhookFilterRejectedTriggerV1, type SharedGitHubWebhookVerifierReferenceV1, type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { submitPrivateBrokerRequest, submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { PluginWebhookDeliveryContentV1Schema, PluginWebhookSelectedHeaderV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 
@@ -142,6 +142,7 @@ export type VerifiedPluginWebhookSignatureV1 = Readonly<{
     brokerRentalEvents?: readonly BrokerRentalEventProofV1[];
     brokerFilterRejectedTriggers?: readonly BrokerWebhookFilterRejectedTriggerV1[];
     brokerHostedPush?: readonly BrokerHostedPushAdmissionV1[];
+    brokerHostedPushRefusals?: readonly BrokerHostedPushRefusalV1[];
     brokerHostedPushApprovals?: readonly BrokerHostedPushApprovalV1[];
     brokerRetryRequired?: true;
     installation?: VerifiedBodyInstallationV1;
@@ -256,6 +257,7 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
                 resolvedEndpoint: endpoint, ...(installation ? { installation } : {}),
                 ...(event?.ok && event.workflowTriggers.length > 0 ? { brokerWorkflowTriggers: event.workflowTriggers } : {}),
                 ...(event?.ok && event.hostedPush ? { brokerHostedPush: event.hostedPush } : {}),
+                ...(event?.ok && event.hostedPushRefusals ? { brokerHostedPushRefusals: event.hostedPushRefusals } : {}),
                 ...(event?.ok && event.hostedPushApprovals ? { brokerHostedPushApprovals: event.hostedPushApprovals } : {}),
                 ...(eventResponse?.status === 503 ? { brokerRetryRequired: true } : {}) };
         } } };
@@ -310,6 +312,7 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
                     ...(event?.ok && event.rentalEvents ? { brokerRentalEvents: event.rentalEvents } : {}),
                     ...(event?.ok && event.filterRejectedTriggers ? { brokerFilterRejectedTriggers: event.filterRejectedTriggers } : {}),
                     ...(event?.ok && event.hostedPush ? { brokerHostedPush: event.hostedPush } : {}),
+                    ...(event?.ok && event.hostedPushRefusals ? { brokerHostedPushRefusals: event.hostedPushRefusals } : {}),
                     ...(event?.ok && event.hostedPushApprovals ? { brokerHostedPushApprovals: event.hostedPushApprovals } : {}),
                     ...(eventResponse?.status === 503 ? { brokerRetryRequired: true } : {}),
                     ...(body?.installation ? { installation: body.installation } : {}),
@@ -611,6 +614,19 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
                     const recorded = await recordAdmittedBrokerHostedPush(push, broker.homeId);
                     if (!recorded.ok && recorded.retryable) retry = true;
                 }
+            }
+            const refusals = params.verification.brokerHostedPushRefusals;
+            if (refusals && broker) {
+                if (refusals.some(refusal => refusal.accountId !== endpoint.accountId || refusal.endpointId !== endpoint.endpointId)) {
+                    return { kind: "rejected", statusCode: 401, code: "unauthorized" };
+                }
+                const { inTx } = await import('@/storage/inTx');
+                const { disableWebhookPermissionTriggersInTx } = await import('@/app/automations/automationEnabledTransition');
+                await inTx(tx => disableWebhookPermissionTriggersInTx(tx, refusals.map(refusal => ({
+                    accountId: refusal.accountId, endpointId: refusal.endpointId, ...refusal.trigger,
+                    refusal: { triggerRevision: refusal.trigger.triggerRevision,
+                        occurrenceKey: admitted.deliveryId, reasonCode: refusal.failure.errorCode },
+                }))), { isolationLevel: 'Serializable' }).catch(() => { retry = true; });
             }
             if (params.verification.brokerHostedPushApprovals && broker) {
                 const { writeHostedPushApproval } = await import('@/app/deployments/writeHostedPushApproval');

@@ -7694,7 +7694,8 @@ it('passes the Environment overflow menu into PageHeader\'s canonical menu slot 
 
 const PUSH_REFUSALS = {
   offered: null,
-  'another owner': 'ownEnvironment',
+  'another owner': 'teamKey',
+  'a Team with a shared key': null,
   'another platform': 'vercel',
   'a repository on GitLab': null,
   'an unconnected Vercel project': 'vercelGit',
@@ -7716,7 +7717,8 @@ it.each(Object.keys(PUSH_REFUSALS) as (keyof typeof PUSH_REFUSALS)[])(
     const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     const { SubjectTriggersSection } = await import('@/components/workflows/triggers/SubjectTriggersSection');
-    const anotherOwner = situation === 'another owner' || situation === 'a viewer who only deploys';
+    const sharedTeamKey = situation === 'a Team with a shared key';
+    const anotherOwner = sharedTeamKey || situation === 'another owner' || situation === 'a viewer who only deploys';
     const manage = situation !== 'a viewer who only deploys';
     scope.serverId = await restoreDeploymentPlatformFixtureHome('https://environment-navigation.test', 'srv_environment_navigation');
     const features = createRootLayoutFeaturesResponse({ capabilities: {
@@ -7742,7 +7744,8 @@ it.each(Object.keys(PUSH_REFUSALS) as (keyof typeof PUSH_REFUSALS)[])(
       state: 'configured', activeDeploymentId: undefined, machines: [], members: [], machineId: undefined, installationId: undefined });
     const content = DeploymentTargetLinkProviderContentV1Schema.parse({
       credentialPrincipal: { kind: 'account', accountId: scope.accountId, purpose: { consumer: contribution, purpose: 'deploy.manage' },
-        target: { kind: 'hosted', hostedCredential: { resourceId: 'push-token', resourceRevision: 7 } } },
+        target: { kind: 'hosted', hostedCredential: { resourceId: 'push-token', resourceRevision: 7,
+          ...(sharedTeamKey ? { teamCredentialResourceId: 'shared-vercel-key' } : {}) } } },
       providerIdentity: { providerAccountId: 'vercel-account', providerResourceId: 'app', providerEnvironment: 'production' },
       providerEnvironment: { kind: 'native', selection: { kind: 'production' } }, sourceMethod: 'gitIntegration',
       preparedNative: { projectName: 'app', ...(situation === 'an unconnected Vercel project' ? {} : { gitSource: situation === 'a repository on GitLab'
@@ -7786,7 +7789,10 @@ it.each(Object.keys(PUSH_REFUSALS) as (keyof typeof PUSH_REFUSALS)[])(
           : t(`projects.deployments.overviewStatus.pushNeeds.${reason}`)));
       // A refused entry can't be opened, and the page hands the section no setup behind it.
       expect(typeof screen.findAll(node => node.props.testID === starter)[0]?.props.onPress).toBe(reason === null ? 'function' : 'undefined');
-      expect(screen.findAllByType(SubjectTriggersSection)[0]?.props.pushSetup === undefined).toBe(reason !== null);
+      const pushSetup = screen.findAllByType(SubjectTriggersSection)[0]?.props.pushSetup;
+      expect(pushSetup === undefined).toBe(reason !== null);
+      // The setup offers only an exact branch and automatic deploys with a key shared with the Team.
+      expect(pushSetup?.hosted === true && pushSetup.teamKey === true).toBe(sharedTeamKey);
     } finally {
       await screen.unmount();
       controller.retire();

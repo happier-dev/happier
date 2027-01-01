@@ -927,7 +927,8 @@ export const DeploymentReceiptDetail = React.memo(
                   recoveryDataLine, recoveryCodeLine,
                   removedSourceName ? t('projects.deployments.receipt.promotionSourceRemoved', { name: removedSourceName }) : null,
                   removedPromotionSource ? t('projects.deployments.receipt.promoteOrDeployAnotherVersion')
-                    : causeFromLog === null ? recovery?.remedy : null, rollbackUnavailable,
+                    : causeFromLog === null ? recovery?.remedy : null,
+                  failureCode === 'broker_credential_replaced' ? t('projects.deployments.overviewStatus.pushKeyReplaced') : null, rollbackUnavailable,
                   missingRecoveryBackup && codeTarget ? t('projects.deployments.review.rollbackKeepsData', { machine: null }) : null]
                   .filter((line, index, lines) => Boolean(line) && lines.indexOf(line) === index).join('\n')}
                 // The row's place is settled from first paint: the banner's own buttons are known then, beside the agent control.

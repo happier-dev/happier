@@ -199,6 +199,13 @@ export const BrokerEventPermissionV1Schema = lazyZodSchema(() => z.strictObject(
             events.every((event, index) => index === 0 || events[index - 1]! < event))),
         filter: z.record(z.string(), StrictJsonValueSchema),
         trigger: z.optional(BrokerEventWorkflowTriggerV1Schema),
+        teamDeployment: z.optional(z.strictObject({
+            teamId: personSubject().shape.teamId,
+            resourceId: personSubject().shape.resourceId,
+            repositoryId: DeploymentIdentifierV1Schema,
+            permission: BrokerPermissionRefV1Schema,
+            entryDigest: BrokerPressV1Schema.shape.inputDigest,
+        })),
     }),
     actions: z.tuple([z.strictObject({
         actionId: BrokerPressV1Schema.shape.actionId,
@@ -209,7 +216,13 @@ export const BrokerEventPermissionV1Schema = lazyZodSchema(() => z.strictObject(
     && permission.permissionId !== permission.replaces?.permissionId
     && permission.withdrawalPublicKey !== permission.receiptPublicKey), z.refine(({ entries, subject }) =>
     entries.some(entry => entry.entryDigest === subject.verifierEntryDigest) === (subject.githubInstallationId === undefined)
-    && (subject.githubInstallationId === undefined || subject.trigger !== undefined))));
+    && (subject.githubInstallationId === undefined || subject.trigger !== undefined)
+    && (!subject.teamDeployment || (subject.trigger !== undefined
+        && subject.events.length === 1 && subject.events[0] === 'push'
+        && typeof subject.filter.ref === 'string' && /^refs\/heads\/.+/u.test(subject.filter.ref)
+        && subject.teamDeployment.entryDigest !== subject.verifierEntryDigest
+        && entries.length === (subject.githubInstallationId === undefined ? 2 : 1)
+        && entries.some(entry => entry.entryDigest === subject.teamDeployment!.entryDigest))))));
 export type BrokerEventPermissionV1 = z.output<typeof BrokerEventPermissionV1Schema>;
 export type BrokerStandingPermissionV1 = BrokerPermissionV1 | BrokerEventPermissionV1;
 

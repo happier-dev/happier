@@ -88,7 +88,7 @@ import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { preparePrivateBrokerDeploymentEffect, preparePrivateBrokerOperation, type PrivateBrokerOperationIntent, type ReviewedPrivateBrokerSource } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { isPrivateBrokerCredentialResourceId, type DeploymentHostedCredentialPinV1 } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
-import type { BrokerPersonJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import type { BrokerEventPermissionV1, BrokerPersonJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { privateDeploymentEnrollmentKey, privateDeploymentEnrollments } from './privateDeploymentEnrollment';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
@@ -375,7 +375,8 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         readPushBrokerTarget(broker: Extract<ReturnType<typeof resolveUiDeploymentBrokerCustody>, { kind: 'bound' }>['broker'],
             input: Readonly<{ serverId: string; environmentId: string; repositoryId: string }>,
             context: ActionExecutorContext): Promise<Readonly<{
-                ok: true; entry: SelectedBrokerEntry; target: ReturnType<typeof projectNativeJsonValueForTransport>;
+                ok: true; entry?: SelectedBrokerEntry; target: ReturnType<typeof projectNativeJsonValueForTransport>;
+                teamDeployment?: BrokerEventPermissionV1['subject']['teamDeployment'];
             }> | ActionExecuteFailure>;
         readEnvironmentCreateController(input: AuthoredEnvironmentCreateInput, context: ActionExecutorContext):
             ReturnType<typeof resolveDeploymentPreviewExecutionMachineIdV1>;
@@ -854,7 +855,10 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         if (!current.ok) return failure(current.error);
         const { owner } = current.environment;
         if (owner.kind !== 'team') return null;
-        const value = await createBoundUiConnectedAccountBroker(broker).readSavedDeploymentPermission(owner.teamId, credential).catch(error => {
+        return readTeamDeploymentPermission(broker, owner.teamId, credential);
+    }
+    async function readTeamDeploymentPermission(broker: VariablesBroker, teamId: string, credential: DeploymentHostedCredentialPinV1) {
+        const value = await createBoundUiConnectedAccountBroker(broker).readSavedDeploymentPermission(teamId, credential).catch(error => {
             const refusal = sharedKeyRefusal(error);
             // The share no longer fits the linked key. The Home names which of the two changed.
             return refusal.errorCode === 'broker_operation_unavailable' ? null : refusal;
@@ -891,9 +895,19 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         return { ok: true as const, custody };
     }
 
-    async function readHostedCredentialTarget(link: CurrentEnvironment['targetLinks'][number], context: ActionExecutorContext) {
+    async function readHostedCredentialTarget(link: CurrentEnvironment['targetLinks'][number], context: ActionExecutorContext,
+        teamHosted = false) {
         if (link.source.kind !== 'plugin' || !hasDeploymentArtifactContentV1(link)) return failure('unsupported_action');
-        const opened = readDeploymentTargetLinkArtifactV1(link, await account.readArtifactContent(link.contentArtifactId, { signal: context.signal }));
+        const options = { signal: context.signal };
+        let artifact;
+        if (teamHosted) {
+            const [result] = await account.readArtifactContents([link.contentArtifactId], options);
+            if (result?.status === 'rejected') throw result.reason;
+            artifact = result?.value ?? null;
+        } else {
+            artifact = await account.readArtifactContent(link.contentArtifactId, options);
+        }
+        const opened = readDeploymentTargetLinkArtifactV1(link, artifact);
         if (!opened.ok) return failure(opened.error);
         const { nativeOrigin: _native, ...provider } = opened.content;
         const parsed = DeploymentTargetLinkProviderContentV1Schema.safeParse(provider);
@@ -902,7 +916,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         const principal = claim.credentialPrincipal;
         if (claim.sourceMethod !== 'gitIntegration' || principal.kind !== 'account' || principal.target.kind !== 'hosted')
             return failure('unsupported_action');
-        if (principal.accountId !== account.accountId) return failure('deployment_access_denied');
+        if (principal.accountId !== account.accountId && !teamHosted) return failure('deployment_access_denied');
         const pin = principal.target.hostedCredential;
         if (isPrivateBrokerCredentialResourceId(pin.resourceId)) return failure('unsupported_action');
         const { pluginId, localId } = link.source.contribution;
@@ -965,22 +979,39 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         }
         if (!link?.contentArtifactId) return failure('target_mismatch');
         const { environment } = current;
-        if (environment.owner.kind !== 'account' || environment.owner.accountId !== account.accountId) return failure('deployment_access_denied');
-        const selection = await readHostedCredentialTarget(link, context);
+        const { owner } = environment;
+        if (owner.kind === 'account' && owner.accountId !== account.accountId) return failure('deployment_access_denied');
+        const selection = await readHostedCredentialTarget(link, context, owner.kind === 'team');
         if (!selection.ok) return selection;
-        const proof = await verifyHostedBrokerTargetClaim(broker, environment.id, link.id, selection);
-        if (!proof.ok) return proof;
         const { claim, target, targetLocalId, pin } = selection;
         if (approved && (pin.resourceId !== approved.credential.resourceId || pin.resourceRevision !== approved.credential.resourceRevision)) {
             return failure('broker_credential_replaced');
         }
-        const held = await readHostedDeploymentSavedSecretCustody(account, pin, context.signal).catch(error => {
-            if (approved && parseActionExecuteFailure(error)?.errorCode === 'resource_changed') return null;
-            throw error;
-        });
-        if (!held) return failure('broker_credential_replaced');
-        if (held.kind !== 'broker') return failure('broker_signer_unavailable');
-        if (approved && held.entry.entryDigest !== approved.credentialDigest) return failure('broker_credential_replaced');
+        const credential = await (async () => {
+            if (owner.kind === 'team') {
+                if (!canSignHostedVariables(context)) return failure('broker_signer_unavailable');
+                const resourceId = pin.teamCredentialResourceId;
+                const share = resourceId && await readTeamDeploymentPermission(broker, owner.teamId, pin);
+                if (share && !share.ok) return share;
+                if (!resourceId || !share || claim.credentialPrincipal.kind !== 'account'
+                    || claim.credentialPrincipal.accountId !== share.value.ownerAccountId) return failure('broker_operation_unavailable');
+                const { entryDigest, permission } = share.value;
+                if (approved && entryDigest !== approved.credentialDigest) return failure('broker_credential_replaced');
+                return { ok: true as const, authority: await broker.authority(),
+                    teamDeployment: { teamId: owner.teamId, resourceId, repositoryId, permission, entryDigest } };
+            }
+            const proof = await verifyHostedBrokerTargetClaim(broker, environment.id, link.id, selection);
+            if (!proof.ok) return proof;
+            const held = await readHostedDeploymentSavedSecretCustody(account, pin, context.signal).catch(error => {
+                if (approved && parseActionExecuteFailure(error)?.errorCode === 'resource_changed') return null;
+                throw error;
+            });
+            if (!held) return failure('broker_credential_replaced');
+            if (held.kind !== 'broker') return failure('broker_signer_unavailable');
+            if (approved && held.entry.entryDigest !== approved.credentialDigest) return failure('broker_credential_replaced');
+            return { ok: true as const, entry: held.entry, authority: proof.authority };
+        })();
+        if (!credential.ok) return credential;
         const repoAccess = claim.repositoryAccess;
         const gitSource = claim.preparedNative?.gitSource;
         const linkedRepositoryId = gitSource?.type === 'github' ? gitSource.repoId
@@ -996,7 +1027,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             return failure('source_unavailable');
         const review = { target, targetLocalId, environmentRevision: current.environment.revision,
             targetLinkRevision: link.revision, claim, source: { id: source.source.id, revision: source.source.revision } };
-        return { ok: true as const, entry: held.entry, authority: proof.authority, review, target: projectNativeJsonValueForTransport({
+        return { ...credential, review, target: projectNativeJsonValueForTransport({
             target, environmentId, environmentRevision: review.environmentRevision, targetLinkId: link.id,
             targetLinkRevision: review.targetLinkRevision, targetArtifactId: link.contentArtifactId, source: review.source, repositoryId, claim,
         }) };

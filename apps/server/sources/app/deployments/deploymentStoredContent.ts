@@ -253,8 +253,21 @@ export function plainDeploymentTargetLinkReadInput(owner: ProjectSourceOwnerV1, 
 }
 
 export async function readPlainDeploymentTargetLinkContentInTx(tx: Tx, actorAccountId: string, owner: ProjectSourceOwnerV1,
-    reference: RetainedDeploymentArtifactContentReferenceV1, authentication: DeploymentAuthentication,
+    reference: RetainedDeploymentArtifactContentReferenceV1, authentication: DeploymentAuthentication, admittedTeamPush?: true,
 ) {
+    if (admittedTeamPush && owner.kind === 'team') {
+        // The Broker admitted the exact Team and target. Open only the Team's reserved target Artifact.
+        const artifact = reference.contentArtifactId && await tx.artifact.findFirst({ where: {
+            id: reference.contentArtifactId, ownerTeamId: owner.teamId, accountId: null,
+            teamEncryptionMode: 'plain', kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, deletedAt: null,
+        }, select: { id: true, header: true, body: true, dataEncryptionKey: true, headerVersion: true, bodyVersion: true } });
+        if (!artifact || !hasDeploymentArtifactContentV1(reference)) return deploymentFailure('deployment_content_unavailable');
+        const content = openArtifactStoredContentPair({ ...artifact, artifactId: artifact.id, mode: 'plain', owner });
+        if (!content) return deploymentFailure('deployment_content_unavailable');
+        const result = projectPlainDeploymentStoredContent({ ...artifact, ...content, encryptionMode: 'plain' },
+            reference, readDeploymentTargetLinkArtifactV1);
+        return result.ok ? { ...result, artifactOwner: owner } : result;
+    }
     return (await readPlainDeploymentContentsInTx(tx, actorAccountId, [plainDeploymentTargetLinkReadInput(owner, reference,
         owner.kind === 'team' ? 'read' : 'write')], authentication))[0]!;
 }

@@ -26032,6 +26032,8 @@ const ca: WorkflowTriggersCopy = {
             runLimit: ({ retry }: { retry: boolean }) => `Al teu compte ja s’estan executant tants fluxos de treball simultanis com permet el límit.${retry ? ' Es tornarà a intentar processar aquest esdeveniment.' : ''}`,
             watcherError: "Carpeta no vigilada",
             watcherErrorReason: "Happier no ha pogut vigilar aquesta carpeta. Comprova que encara sigui en aquell ordinador i que Happier la pugui llegir.",
+            sharedKeyLost: "Sense accés a la clau",
+            sharedKeyLostReason: "La clau compartida de l’equip ja no es pot fer servir per a aquest activador, així que s’ha desactivat. Un gestor de l’equip que pugui fer servir la clau pot tornar a configurar el desplegament en fer push.",
             openSourceMachine: "Obre la màquina que fa l’observació",
             mcpWatcherOffline: ({ machine }: { machine: string }) => `${machine} no està en línia. Ara mateix no vigila si hi ha esdeveniments nous.`,
             mcpWatcherWebhook: "Un webhook pot rebre esdeveniments mentre la màquina està desconnectada.",

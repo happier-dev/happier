@@ -110,6 +110,8 @@ export const en = {
             runLimit: ({ retry }: { retry: boolean }) => `Your account is already running as many Workflows as it can at once.${retry ? ' This event is tried again.' : ''}`,
             watcherError: "Folder not watched",
             watcherErrorReason: "Happier couldn’t watch this folder. Check that it’s still on that computer and that Happier may read it.",
+            sharedKeyLost: "No access to the key",
+            sharedKeyLostReason: "The Team’s shared key can no longer be used for this trigger, so it was turned off. A Team manager who can use the key can set up Deploy on push again.",
             sourceUnavailable: "Source unavailable",
             openSourceMachine: "Open observing Machine",
             mcpWatcherOffline: ({ machine }: { machine: string }) => `${machine} is offline. It isn't watching for new events.`,

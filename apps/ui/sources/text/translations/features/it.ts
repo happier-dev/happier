@@ -26015,6 +26015,8 @@ const it: WorkflowTriggersCopy = {
             runLimit: ({ retry }: { retry: boolean }) => `Sul tuo account è già in esecuzione il numero massimo di flussi di lavoro simultanei.${retry ? ' L’elaborazione di questo evento verrà ritentata.' : ''}`,
             watcherError: "Cartella non monitorata",
             watcherErrorReason: "Happier non è riuscito a monitorare questa cartella. Controlla che sia ancora su quel computer e che Happier possa leggerla.",
+            sharedKeyLost: "Nessun accesso alla chiave",
+            sharedKeyLostReason: "La chiave condivisa del team non può più essere usata per questo trigger, quindi è stato disattivato. Un gestore del team che può usare la chiave può configurare di nuovo la distribuzione al push.",
             openSourceMachine: "Apri la macchina che osserva",
             mcpWatcherOffline: ({ machine }: { machine: string }) => `${machine} è offline. Al momento non monitora i nuovi eventi.`,
             mcpWatcherWebhook: "Un webhook può ricevere eventi mentre la macchina è offline.",

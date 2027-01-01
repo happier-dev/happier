@@ -83,7 +83,7 @@ type HostedTarget = Readonly<{
 
 export async function readHostedDeploymentGitTargetInTx(tx: Tx, requesterAccountId: string,
     loaded: AdmittedDeploymentEnvironment, link: HostedTarget & ((RetainedDeploymentArtifactContentReferenceV1 & { id?: string }) | { hostedProvider: { v: DeploymentTargetLinkProviderContentV1 } }),
-    authentication: DeploymentAuthentication,
+    authentication: DeploymentAuthentication, admittedTeamPush?: true,
 ) {
     const target = readPlatformDeploymentTargetKey(link.pluginId, link.targetKind);
     if (!target || link.role !== 'runtime' || link.machineId || link.machines.length || loaded.row.buildMachineId) {
@@ -96,7 +96,7 @@ export async function readHostedDeploymentGitTargetInTx(tx: Tx, requesterAccount
         return deploymentFailure('deployment_content_unavailable');
     }
     const targetClaim = 'hostedProvider' in link ? { ok: true as const, content: link.hostedProvider.v }
-        : await readPlainDeploymentTargetLinkContentInTx(tx, requesterAccountId, owner, link, authentication);
+        : await readPlainDeploymentTargetLinkContentInTx(tx, requesterAccountId, owner, link, authentication, admittedTeamPush);
     if (!targetClaim.ok) return targetClaim;
     const claim = targetClaim.content;
     if (!claim || claim.sourceMethod !== 'gitIntegration' || claim.repositoryAccess?.status !== 'ready'
@@ -204,13 +204,18 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
         return deploymentFailure('unsupported_action');
     }
 
-    const gitTarget = await readHostedDeploymentGitTargetInTx(tx, requesterAccountId, loaded, link, authentication);
+    const admittedTeamPush = brokerPush?.teamId === undefined ? undefined : brokerPush;
+    if (admittedTeamPush && admittedTeamPush.targetLinkId !== link.id) {
+        return deploymentFailure('deployment_conflict');
+    }
+    const gitTarget = await readHostedDeploymentGitTargetInTx(tx, requesterAccountId, loaded, link, authentication,
+        admittedTeamPush ? true : undefined);
     if (!gitTarget.ok) return gitTarget;
     const { claim, principal, target } = gitTarget;
     const owner = loaded.admission.owner;
     const pin = principal.target.kind === 'hosted' ? principal.target.hostedCredential : null;
     const teamHomeCustody = owner.kind === 'team' && readDeploymentCredentialCustody() === 'home';
-    if (request || brokerPush || !pin || isPrivateBrokerCredentialResourceId(pin.resourceId)) {
+    if (request || (brokerPush && !admittedTeamPush) || !pin || isPrivateBrokerCredentialResourceId(pin.resourceId)) {
         const refusal = refuseLegacyHostedDeploymentPrincipal(owner, requesterAccountId, principal);
         if (refusal) return refusal;
         if (credential.teamCredentialResourceId !== undefined || pin && pin.resourceId !== credential.resourceId) {
@@ -242,6 +247,8 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
             || principal.target.kind !== 'hosted' || signedHostedCredential === null
             || principal.target.hostedCredential.resourceId !== signedHostedCredential.resourceId
             || principal.target.hostedCredential.resourceRevision !== signedHostedCredential.resourceRevision
+            || principal.target.hostedCredential.teamCredentialResourceId !== signedHostedCredential.teamCredentialResourceId
+            || signedPrincipal?.kind !== 'account' || principal.accountId !== signedPrincipal.accountId
             || brokerPush.claim.providerIdentity?.providerAccountId !== claim.providerIdentity?.providerAccountId
             || brokerPush.claim.providerIdentity?.providerResourceId !== claim.providerIdentity?.providerResourceId
             || !isDeepStrictEqual(brokerPush.claim.providerEnvironment, claim.providerEnvironment)

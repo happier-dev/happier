@@ -26000,6 +26000,8 @@ const pt: WorkflowTriggersCopy = {
             runLimit: ({ retry }: { retry: boolean }) => `A sua conta já está executando o número máximo de fluxos de trabalho simultâneos.${retry ? ' O processamento deste evento será tentado novamente.' : ''}`,
             watcherError: "Pasta não monitorizada",
             watcherErrorReason: "O Happier não conseguiu monitorizar esta pasta. Verifique se ainda está nesse computador e se o Happier a pode ler.",
+            sharedKeyLost: "Sem acesso à chave",
+            sharedKeyLostReason: "A chave partilhada da equipa já não pode ser usada para este acionador, por isso ele foi desativado. Um gestor da equipa que possa usar a chave pode configurar novamente a implantação a cada push.",
             openSourceMachine: "Abrir a máquina que está a observar",
             mcpWatcherOffline: ({ machine }: { machine: string }) => `${machine} está offline. Neste momento, não está a monitorizar novos eventos.`,
             mcpWatcherWebhook: "Um webhook pode receber eventos enquanto a máquina está offline.",

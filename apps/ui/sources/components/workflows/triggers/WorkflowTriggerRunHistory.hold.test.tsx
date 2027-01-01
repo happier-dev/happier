@@ -297,6 +297,18 @@ it('explains a recorded watcher failure after the source has recovered', async (
   expect(screen.getTextContent()).toContain(t('workflows.triggers.activity.history.watcherErrorReason'));
 });
 
+it('says that the shared key can no longer be used and who can set the trigger up again', async () => {
+  answerDispositions([{ v: 1, id: 'key-lost', automationId: 'hourly', triggerId, disposition: 'source_unavailable',
+    reasonCode: 'broker_credential_withdrawn', observedAt: Date.now() - 60_000, contentLocked: false }]);
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  const row = 'session-work-trigger-history:hourly-disposition:key-lost';
+  await waitForHomeGovernance(() => expect(screen.findByTestId(`${row}-toggle`)).not.toBeNull());
+  expect(screen.getTextContent()).toContain(t('workflows.triggers.activity.history.sharedKeyLost'));
+  await screen.pressByTestIdAsync(`${row}-toggle`);
+  expect(screen.getTextContent()).toContain(t('workflows.triggers.activity.history.sharedKeyLostReason'));
+  expect(screen.getTextContent()).not.toContain(t('workflows.triggers.activity.history.unavailable'));
+});
+
 it('opens the missed issue for a reader whose connection can read it, and keeps only the reason for one whose can’t', async () => {
   const fixture = createTriageSourceV1Fixture();
   const { entryRef } = fixture.detailInput.observation;

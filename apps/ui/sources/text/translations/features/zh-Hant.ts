@@ -25912,6 +25912,8 @@ const zhHant: WorkflowTriggersCopy = {
             runLimit: ({ retry }: { retry: boolean }) => `你的帳戶同時執行的工作流程已達上限。${retry ? '系統會重試處理此事件。' : ''}`,
             watcherError: "資料夾未受監視",
             watcherErrorReason: "Happier 無法監視此資料夾。請確認它仍在那台電腦上，且 Happier 可以讀取它。",
+            sharedKeyLost: "無法存取密鑰",
+            sharedKeyLostReason: "團隊的共用密鑰已不能用於此觸發器，因此觸發器已關閉。可以使用該密鑰的團隊管理者可以重新設定推送時部署。",
             openSourceMachine: "開啟正在監控的機器",
             mcpWatcherOffline: ({ machine }: { machine: string }) => `${machine} 已離線，暫時無法監控新事件。`,
             mcpWatcherWebhook: "電腦離線時，Webhook 仍可接收事件。",

@@ -1467,9 +1467,9 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     if (teamOwned && kind.kind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1) return { ok: false, error: 'artifact_access_forbidden' };
     if (params.hostedDeploymentContent && !isHostedDeploymentArtifactStoredKind(kind.kind)) return { ok: false, error: 'invalid-params' };
     if (teamOwned && params.hostedDeploymentContent
-        && (params.authentication?.authority !== 'present_user'
-            || (teamReceipt ? kind.kind !== DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1
-                : kind.kind !== DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 && kind.kind !== DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1))) {
+        && (teamReceipt ? kind.kind !== DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1
+            : params.authentication?.authority !== 'present_user'
+                || kind.kind !== DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 && kind.kind !== DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1)) {
         return { ok: false, error: 'artifact_access_forbidden' };
     }
     if (!await admitSessionApprovalConsentWriteInTx(tx, { actorAccountId: params.actorUserId, ownerAccountId: teamOwned ? null : params.actorUserId,

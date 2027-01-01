@@ -69,7 +69,8 @@ import { isWorkflowTriggerSourceGone, readRepositoryTriggerFile } from './sessio
 import { FieldSelect, TriggerPopover } from './TriggerPopover';
 import { TriggerRow } from './TriggerRow';
 import { DeploymentPushTriggerFields, showDeploymentPushDeliveryResult } from './DeploymentPushTriggerFields';
-import { buildDeploymentPushFilter, readDeploymentPushManagedRepositoryId } from './deploymentPushSetup';
+import { buildDeploymentPushFilter, namesExactDeploymentBranch, readDeploymentPushManagedRepositoryId } from './deploymentPushSetup';
+import { useEnvironmentRecord } from '@/components/projects/deployments/useEnvironmentName';
 import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { TriggerTurnOffPendingCard } from './TriggerTurnOffPendingCard';
 import { HostedDataViewScheduleEditor } from './HostedDataViewScheduleEditor';
@@ -506,6 +507,10 @@ function AccountTriggerPopover(props: Readonly<{
     const [branch, setBranch] = React.useState(deploymentTrigger?.branch ?? '');
     const [actionApproval, setActionApproval] = React.useState<'automatic' | 'ask' | undefined>();
     const hostedPush = deploymentTrigger?.brokerManaged === true;
+    const hostedPushEnvironment = useEnvironmentRecord(hostedPush ? deploymentEnvironment?.serverId ?? null : null,
+        hostedPush ? deploymentEnvironment?.environmentId ?? null : null);
+    // Such a trigger on a Team's Environment deploys with the key shared with that Team.
+    const teamKey = hostedPushEnvironment.value?.environment.owner.kind === 'team';
     const savedActionApproval = hostedPush
         ? (set.context?.actionAsks?.some(id => id === triggerId) ? 'ask' : 'automatic')
         : (set.context?.actionApprovals?.some(approval => approval.triggerId === triggerId) ? 'automatic' : 'ask');
@@ -583,7 +588,7 @@ function AccountTriggerPopover(props: Readonly<{
             sessionPlacement={project?.sessionPlacement}
             directory={project?.directory ?? null}
             {...(triggerId !== null && form?.when.kind === 'pluginEvent' ? { eventEdit: { automationId: set.automationId, triggerId } } : {})}
-            hostComplete={hostedPush || project !== null}
+            hostComplete={hostedPush ? !teamKey || namesExactDeploymentBranch(branch) : project !== null}
             fixedEventSource={hostedPush}
             readOnly={set.executionPlacement === 'cloud' ? { notice: t('workflows.triggers.popover.ownerManagedSchedule') } : undefined}
             setRows={(when, onChange) => {
@@ -625,7 +630,7 @@ function AccountTriggerPopover(props: Readonly<{
                     : undefined,
             }}
             afterRows={deploymentTrigger ? when => <DeploymentPushTriggerFields branch={branch} onBranchChange={setBranch}
-                approval={actionApproval ?? savedActionApproval} onApprovalChange={setActionApproval}
+                teamKey={teamKey} approval={actionApproval ?? savedActionApproval} onApprovalChange={setActionApproval}
                 environment={deploymentEnvironment}
                 source={when.kind === 'pluginEvent' ? when.value : undefined}
                 confirmedWebhookEndpointId={confirmedWebhookEndpointId} /> : set.observationOnly ? controllerField

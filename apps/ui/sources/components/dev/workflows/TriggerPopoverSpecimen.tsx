@@ -9,6 +9,8 @@ import { HostedDataViewScheduleFields, initialHostedScheduleDelivery, type Hoste
 import { ScheduleLimitPause } from '@/components/workflows/triggers/ScheduleLimitPause';
 import { ScheduleSpendingLimit, type ScheduleLimit } from '@/components/workflows/triggers/ScheduleSpendingLimit';
 import { useProposedScheduleOccurrence } from '@/components/workflows/triggers/useProposedScheduleOccurrence';
+import { DeploymentPushTriggerFields } from '@/components/workflows/triggers/DeploymentPushTriggerFields';
+import { namesExactDeploymentBranch } from '@/components/workflows/triggers/deploymentPushSetup';
 import { TriggerPopover } from '@/components/workflows/triggers/TriggerPopover';
 import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnRow';
 import { TriggerTurnOffPendingCard } from '@/components/workflows/triggers/TriggerTurnOffPendingCard';
@@ -32,12 +34,14 @@ const noop = () => {};
 type CustodyScene = 'custody-hosted' | 'custody-off' | 'custody-home-off' | 'custody-checking' | 'custody-unreadable' | 'custody-save-failed' | 'custody-unfinished' | 'custody-home' | 'custody-own' | 'custody-team' | 'custody-channels';
 type DeliveryScene = 'alert' | 'digest';
 type LimitScene = 'limit-none' | 'limit' | 'limit-paused';
+/** Deploy on push with a key shared with the Team; `push-team-unsigned` is a GitLab that can't sign its pushes. */
+const PUSH_SCENES = ['push-team', 'push-team-unsigned'] as const;
 type SavedScene = 'daily' | 'monthly' | 'hourly' | LimitScene | 'pull-request' | 'turn-off-pending';
 /** A saved trigger that nothing holds, and what New Session says before Create. */
 const UNHELD_SCENES = ['not-held', 'not-held-failed', 'not-held-app', 'new-session-off', 'new-session-home-off', 'new-session-created'] as const;
 /** The same choice on Run settings. */
 const RUN_SETTINGS_SCENES = ['run-settings-off', 'run-settings-on', 'run-settings-home', 'run-settings-fingerprint', 'run-settings-checking', 'run-settings-unreadable', 'run-settings-save-failed', 'run-settings-unfinished'] as const;
-export type TriggerPopoverSpecimenScene = SavedScene | 'new' | DeliveryScene | CustodyScene | typeof UNHELD_SCENES[number] | typeof RUN_SETTINGS_SCENES[number];
+export type TriggerPopoverSpecimenScene = SavedScene | 'new' | DeliveryScene | CustodyScene | typeof UNHELD_SCENES[number] | typeof RUN_SETTINGS_SCENES[number] | typeof PUSH_SCENES[number];
 type Scene = TriggerPopoverSpecimenScene;
 
 /** The placement each custody scene stands for; Home's shared placement check picks the custody. */
@@ -83,7 +87,7 @@ function useSpecimenCustody(scene: Scene): HostedWorkflowCustody {
 }
 
 export function isTriggerPopoverSpecimenScene(value: string | undefined): value is Scene {
-  return value === 'new' || (value !== undefined && value in FORMS) || value === 'alert' || value === 'digest' || (value !== undefined && (value in CUSTODY_PLACEMENTS || UNHELD_SCENES.some(scene => scene === value) || RUN_SETTINGS_SCENES.some(scene => scene === value)));
+  return value === 'new' || (value !== undefined && value in FORMS) || value === 'alert' || value === 'digest' || (value !== undefined && (value in CUSTODY_PLACEMENTS || UNHELD_SCENES.some(scene => scene === value) || RUN_SETTINGS_SCENES.some(scene => scene === value) || PUSH_SCENES.some(scene => scene === value)));
 }
 
 /** Approval profiles chosen around a pull request trigger: an id, or null for the person's own settings. */
@@ -180,7 +184,8 @@ const FORMS: Readonly<Record<SavedScene, TriggerFormValue>> = {
  * `custody-off|custody-home-off|custody-checking|custody-unreadable|custody-save-failed|custody-unfinished` are the Account's choice),
  * or the same choice on Run settings (`?scene=run-settings-off|-on|-home|-fingerprint|-checking|-unreadable|-save-failed|-unfinished`), anchored
  * (`?scene=not-held|not-held-failed` is a saved trigger whose start nothing holds, `not-held-app` one that only the App on a phone can
- * renew; `?scene=new-session-off|new-session-home-off` is New Session's line before Create and `new-session-created` after it), under a button the way a Library row anchors it. Never linked from product surfaces.
+ * renew; `?scene=new-session-off|new-session-home-off` is New Session's line before Create and `new-session-created` after it), or Deploy on push with a
+ * key shared with the Team (`?scene=push-team|push-team-unsigned`), under a button the way a Library row anchors it. Never linked from product surfaces.
  */
 export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene; approvals?: SpecimenApprovals }>) {
   const anchorRef = React.useRef<View>(null);
@@ -230,6 +235,7 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene; approvals
       </ItemList>
     );
   }
+  if (PUSH_SCENES.some(scene => scene === props.scene)) return <PushTeamSpecimen unsigned={props.scene === 'push-team-unsigned'} />;
   return (
     <View style={styles.page} testID="trigger-popover-specimen">
       <View ref={anchorRef} collapsable={false} style={styles.anchor}>
@@ -288,6 +294,30 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene; approvals
           onSubmit={noopAsync}
         />
       ) : null}
+    </View>
+  );
+}
+
+const PUSH_SOURCE = {
+  kind: 'pluginEvent', enabled: true, eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/repository-pushed-v1' },
+  sourceInstanceId: 'github:repository:123', sourceContractVersion: 1, sourceConfig: {}, displayLabel: 'acme/widgets', filter: null, maximumObservationAgeMs: null,
+  observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: { machineId: 'home', materializationId: 'github', pluginId: 'happier.scm.forge.github' } },
+} as const;
+
+function PushTeamSpecimen({ unsigned }: Readonly<{ unsigned: boolean }>) {
+  const anchorRef = React.useRef<View>(null);
+  const [branch, setBranch] = React.useState('');
+  return (
+    <View style={styles.page} testID="trigger-popover-specimen">
+      <View ref={anchorRef} collapsable={false} style={styles.anchor} />
+      <TriggerPopover testID="trigger-popover-specimen-popover" anchorRef={anchorRef} onRequestClose={noop}
+        newTitle={t('workflows.examples.deployOnPush.title')} initial={null} initialWhen={{ kind: 'pluginEvent', value: PUSH_SOURCE }}
+        fixedEventSource whenKinds={['pluginEvent']} sessionId={null} showThen={false} workflowOptions={[]} machineId={null}
+        hostComplete={!unsigned && namesExactDeploymentBranch(branch)}
+        afterRows={() => <DeploymentPushTriggerFields teamKey branch={branch} onBranchChange={setBranch} approval="automatic" inherited
+          askOnlyReason={unsigned ? t('projects.deployments.overviewStatus.pushTeamKey.unsigned') : undefined}
+          onApprovalChange={noop} environment={null} source={PUSH_SOURCE} />}
+        onSubmit={noopAsync} />
     </View>
   );
 }

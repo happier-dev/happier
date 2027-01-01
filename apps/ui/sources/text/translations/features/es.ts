@@ -25954,6 +25954,8 @@ const es: WorkflowTriggersCopy = {
             runLimit: ({ retry }: { retry: boolean }) => `Tu cuenta ya está ejecutando el máximo de flujos de trabajo simultáneos.${retry ? ' Se volverá a intentar procesar este evento.' : ''}`,
             watcherError: "Carpeta no vigilada",
             watcherErrorReason: "Happier no pudo vigilar esta carpeta. Comprueba que siga en ese ordenador y que Happier pueda leerla.",
+            sharedKeyLost: "Sin acceso a la clave",
+            sharedKeyLostReason: "La clave compartida del equipo ya no se puede usar para este activador, así que se ha desactivado. Un gestor del equipo que pueda usar la clave puede volver a configurar el despliegue al hacer push.",
             openSourceMachine: "Abrir la máquina que observa",
             mcpWatcherOffline: ({ machine }: { machine: string }) => `${machine} está sin conexión. Ahora mismo no está detectando eventos nuevos.`,
             mcpWatcherWebhook: "Un webhook puede recibir eventos mientras el equipo está desconectado.",

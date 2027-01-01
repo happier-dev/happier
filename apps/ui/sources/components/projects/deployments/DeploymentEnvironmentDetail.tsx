@@ -637,11 +637,14 @@ export const DeploymentEnvironmentDetail = React.memo(
     const hosted = detail?.environment.controllerMachineId === null;
     // Deploy on push without a controller: offered, or said why not to whoever manages the Environment.
     const ownEnvironment = detail?.environment.owner.kind === 'account' && detail.environment.owner.accountId === props.accountId;
+    const runtimePrincipal = detail?.targetLinks.find(row => row.targetLink.id === runtime?.id)?.content?.credentialPrincipal;
+    const sharedTeamCredential = detail?.environment.owner.kind === 'team' && runtimePrincipal?.kind === 'account'
+      && runtimePrincipal.target.kind === 'hosted' && runtimePrincipal.target.hostedCredential.teamCredentialResourceId !== undefined;
     const hostedPushTarget = hosted && detail.environment.capabilities.manage && detail.content?.definition.kind === 'repository'
       && runtime?.source.kind === 'plugin' && (detail.hostedBrokerEntry || !ownEnvironment)
       ? { pluginId: runtime.source.contribution.pluginId, targetKind: runtime.targetKind } : null;
     const hostedPushRefusal = hostedPushTarget ? describeHostedDeploymentPushRefusal({
-      ownEnvironment, target: hostedPushTarget, source: projectSource.source?.source,
+      canUseEnvironmentCredential: ownEnvironment || sharedTeamCredential, target: hostedPushTarget, source: projectSource.source?.source,
       platformGit: runtimeContent ? runtimeContent.preparedNative?.gitSource ?? null : undefined,
     }) : null;
     const nativePushGit = runtimeContent?.preparedNative?.gitSource;
@@ -652,7 +655,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const variablesOpened = React.useRef(false);
     if (tab === 'variables') variablesOpened.current = true;
     const { custody: hostedCustody, hostedVariablesPlacement } = useDeploymentCustody(props.serverId, hosted && variablesOpened.current, props.lifetime);
-    const runtimePrincipal = detail?.targetLinks.find(row => row.targetLink.id === runtime?.id)?.content?.credentialPrincipal;
+
     // A Machine can't use the key a platform was linked with before the Environment had one.
     const variablesNeedRelink = !hosted && runtimePrincipal?.kind === 'account' && runtimePrincipal.target.kind === 'hosted';
     // Without a linked platform nothing takes them either; the page's own notice offers one.
@@ -2356,7 +2359,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               {/* Once something serves, they are a titled section of their own beside the Environment's other agent work. */}
               {arrival.agentActions === 'secondary' ? environmentAgentActions : null}
               {/* Triggers (with push setup) and Deploy from CI close the Overview (dEnvOv KEEP lede). */}
-              {triggerSubject || hostedPushRefusal || hosted && runtime?.source.kind === 'plugin' && detail.hostedBrokerEntry ? (
+              {triggerSubject || hostedPushRefusal || hosted && runtime?.source.kind === 'plugin' && (detail.hostedBrokerEntry || sharedTeamCredential) ? (
                 <View ref={automationsReveal.hostRef} collapsable={false}>
                 <SubjectTriggersSection subject={triggerSubject ?? { kind: 'environment', serverId: props.serverId, environmentId: props.environmentId }}
                   contextSubjects={backupContext} automations={triggerSubject ? triggerAutomations : undefined}
@@ -2386,6 +2389,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                     targetLinkId: runtime.id,
                     repository: sourceRepository.repository.nameWithOwner,
                     repositoryId: hostedPushRepositoryId,
+                    ...(sharedTeamCredential ? { teamKey: true as const } : {}),
                     ...(sourceRepository.provider.kind === 'gitlab'
                       ? { provider: { kind: 'gitlab', baseUrl: sourceRepository.provider.baseUrl } } : {}),
                   } : undefined}

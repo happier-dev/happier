@@ -55,10 +55,13 @@ type DeploymentOverviewTranslations = Readonly<{
   ciClientRequired: string;
   /** Why Deploy on push isn’t offered on an Environment without a controller, one sentence per case. */
   pushNeeds: Readonly<{
-    ownEnvironment: string;
+    teamKey: string;
     vercel: string;
     vercelGit: (params: { repository: string }) => string;
   }>;
+  /** Deploy on push with a key shared with the Team: one exact branch, always automatic. */
+  pushTeamKey: Readonly<{ branch: string; askUnavailable: string; unsigned: string }>;
+  pushKeyReplaced: string;
   ciDescription: (params: { name: string }) => string;
   ciTokensTitle: string;
   ciTokensBody: string;
@@ -290,10 +293,16 @@ export const deploymentOverviewTranslations = {
     ciStepHint: "Install the Happier CLI on your runner, save the token as HAPPIER_TOKEN in Actions secrets, then add this step.",
     ciClientRequired: "CI can’t deploy for an encrypted account. Deploy from the app, with the Happier CLI on your own computer, or on a schedule.",
     pushNeeds: {
-      ownEnvironment: "Available only for Environments you own yourself, not for a Team’s.",
+      teamKey: "Needs a deploy key shared with the Team. Link one in Environment settings.",
       vercel: "Available only for Environments on Vercel.",
       vercelGit: ({ repository }) => `Connect this project to ${repository} in Vercel, then check the linked target again in Environment settings.`,
     },
+    pushTeamKey: {
+      branch: "Enter the exact branch whose pushes deploy here.",
+      askUnavailable: "Asking each time isn’t possible with a key shared with the Team.",
+      unsigned: "This GitLab can’t prove that a push is genuine, so it can’t deploy with a key shared with the Team.",
+    },
+    pushKeyReplaced: "If pushes deploy here, set up Deploy on push again once the new key is linked.",
     ciDescription: ({ name }) => `Let your CI deploy an exact commit to ${name} after its own checks pass.`,
     ciTokensTitle: "CI tokens",
     ciTokensBody: "Happier creates a token that works only in this environment. It deploys, and does more only if you turn it on.",
@@ -478,10 +487,16 @@ export const deploymentOverviewTranslations = {
     ciStepHint: "Installez la CLI Happier sur votre runner, enregistrez le jeton comme HAPPIER_TOKEN dans les secrets Actions, puis ajoutez cette étape.",
     ciClientRequired: "La CI ne peut pas déployer pour un compte chiffré. Déployez depuis l’application, avec la CLI Happier sur votre propre ordinateur, ou selon un calendrier.",
     pushNeeds: {
-      ownEnvironment: "Disponible uniquement pour les environnements qui vous appartiennent, pas pour ceux d’une équipe.",
+      teamKey: "Nécessite une clé de déploiement partagée avec l’équipe. Associez-en une dans les réglages de l’environnement.",
       vercel: "Disponible uniquement pour les environnements sur Vercel.",
       vercelGit: ({ repository }) => `Connectez ce projet à ${repository} dans Vercel, puis vérifiez de nouveau la cible associée dans les réglages de l’environnement.`,
     },
+    pushTeamKey: {
+      branch: "Saisissez la branche exacte dont les push sont déployés ici.",
+      askUnavailable: "Il n’est pas possible de demander à chaque fois avec une clé partagée avec l’équipe.",
+      unsigned: "Ce GitLab ne peut pas prouver qu’un push est authentique. Il ne peut donc pas déployer avec une clé partagée avec l’équipe.",
+    },
+    pushKeyReplaced: "Si les push sont déployés ici, configurez de nouveau le déploiement à chaque push une fois la nouvelle clé associée.",
     ciDescription: ({ name }) => `Laissez votre CI déployer un commit précis sur ${name} une fois ses propres vérifications passées.`,
     ciTokensTitle: "Jetons CI",
     ciTokensBody: "Happier crée un jeton qui ne fonctionne que dans cet environnement. Il déploie, et ne fait rien de plus sans que vous l’activiez.",
@@ -666,10 +681,16 @@ export const deploymentOverviewTranslations = {
     ciStepHint: "Installiere die Happier CLI auf deinem Runner, speichere das Token als HAPPIER_TOKEN in den Actions-Secrets und füge diesen Schritt hinzu.",
     ciClientRequired: "CI kann für ein verschlüsseltes Konto nicht bereitstellen. Stelle über die App, mit der Happier CLI auf deinem eigenen Computer oder nach Zeitplan bereit.",
     pushNeeds: {
-      ownEnvironment: "Nur für Umgebungen verfügbar, die dir selbst gehören, nicht für die eines Teams.",
+      teamKey: "Benötigt einen mit dem Team geteilten Deployment-Schlüssel. Verknüpfe einen in den Umgebungseinstellungen.",
       vercel: "Nur für Umgebungen auf Vercel verfügbar.",
       vercelGit: ({ repository }) => `Verbinde dieses Projekt in Vercel mit ${repository} und prüfe das verknüpfte Ziel dann erneut in den Umgebungseinstellungen.`,
     },
+    pushTeamKey: {
+      branch: "Gib den genauen Branch ein, dessen Pushes hier bereitgestellt werden.",
+      askUnavailable: "Mit einem mit dem Team geteilten Schlüssel ist Nachfragen nicht möglich.",
+      unsigned: "Dieses GitLab kann nicht nachweisen, dass ein Push echt ist. Deshalb kann es nicht mit einem mit dem Team geteilten Schlüssel bereitstellen.",
+    },
+    pushKeyReplaced: "Wenn Pushes hier bereitgestellt werden, richte Deployen bei Push erneut ein, sobald der neue Schlüssel verknüpft ist.",
     ciDescription: ({ name }) => `Lass deine CI einen bestimmten Commit nach ihren eigenen Prüfungen auf ${name} bereitstellen.`,
     ciTokensTitle: "CI-Tokens",
     ciTokensBody: "Happier erstellt ein Token, das nur in dieser Umgebung funktioniert. Es stellt bereit und tut mehr nur, wenn du es einschaltest.",
@@ -854,10 +875,16 @@ export const deploymentOverviewTranslations = {
     ciStepHint: "Instala la CLI de Happier en tu runner, guarda el token como HAPPIER_TOKEN en los secretos de Actions y añade este paso.",
     ciClientRequired: "La CI no puede desplegar para una cuenta cifrada. Despliega desde la aplicación, con la CLI de Happier en tu propio ordenador o de forma programada.",
     pushNeeds: {
-      ownEnvironment: "Disponible solo para los entornos que son tuyos, no para los de un equipo.",
+      teamKey: "Necesita una clave de despliegue compartida con el equipo. Vincula una en los ajustes del entorno.",
       vercel: "Disponible solo para entornos en Vercel.",
       vercelGit: ({ repository }) => `Conecta este proyecto con ${repository} en Vercel y vuelve a comprobar el destino vinculado en los ajustes del entorno.`,
     },
+    pushTeamKey: {
+      branch: "Escribe la rama exacta cuyos push se despliegan aquí.",
+      askUnavailable: "Con una clave compartida con el equipo no se puede preguntar cada vez.",
+      unsigned: "Este GitLab no puede demostrar que un push es auténtico, así que no puede desplegar con una clave compartida con el equipo.",
+    },
+    pushKeyReplaced: "Si los push se despliegan aquí, vuelve a configurar el despliegue al hacer push cuando la nueva clave esté vinculada.",
     ciDescription: ({ name }) => `Deja que tu CI despliegue un commit exacto en ${name} cuando pasen sus propias comprobaciones.`,
     ciTokensTitle: "Tokens de CI",
     ciTokensBody: "Happier crea un token que solo funciona en este entorno. Despliega, y hace algo más solo si lo activas.",
@@ -1042,10 +1069,16 @@ export const deploymentOverviewTranslations = {
     ciStepHint: "Installa la CLI Happier sul runner, salva il token come HAPPIER_TOKEN nei segreti Actions e aggiungi questo passaggio.",
     ciClientRequired: "La CI non può distribuire per un account crittografato. Distribuisci dall’app, con la CLI Happier sul tuo computer o in modo pianificato.",
     pushNeeds: {
-      ownEnvironment: "Disponibile solo per gli ambienti che appartengono a te, non per quelli di un team.",
+      teamKey: "Serve una chiave di distribuzione condivisa con il team. Collegane una nelle impostazioni dell’ambiente.",
       vercel: "Disponibile solo per gli ambienti su Vercel.",
       vercelGit: ({ repository }) => `Collega questo progetto a ${repository} in Vercel, poi controlla di nuovo la destinazione collegata nelle impostazioni dell’ambiente.`,
     },
+    pushTeamKey: {
+      branch: "Inserisci il branch esatto i cui push vengono distribuiti qui.",
+      askUnavailable: "Con una chiave condivisa con il team non è possibile chiedere ogni volta.",
+      unsigned: "Questo GitLab non può dimostrare che un push è autentico, quindi non può distribuire con una chiave condivisa con il team.",
+    },
+    pushKeyReplaced: "Se i push vengono distribuiti qui, configura di nuovo la distribuzione al push quando la nuova chiave è collegata.",
     ciDescription: ({ name }) => `Lascia che la tua CI distribuisca un commit preciso su ${name} dopo aver superato i propri controlli.`,
     ciTokensTitle: "Token CI",
     ciTokensBody: "Happier crea un token che funziona solo in questo ambiente. Distribuisce, e fa altro solo se lo attivi.",
@@ -1230,10 +1263,16 @@ export const deploymentOverviewTranslations = {
     ciStepHint: "Instale a CLI Happier no runner, salve o token como HAPPIER_TOKEN nos segredos do Actions e adicione esta etapa.",
     ciClientRequired: "A CI não pode implantar para uma conta criptografada. Implante pelo app, com a CLI Happier no seu próprio computador ou de forma agendada.",
     pushNeeds: {
-      ownEnvironment: "Disponível apenas para ambientes que são seus, não para os de uma equipe.",
+      teamKey: "Precisa de uma chave de implantação compartilhada com a equipe. Vincule uma nas configurações do ambiente.",
       vercel: "Disponível apenas para ambientes na Vercel.",
       vercelGit: ({ repository }) => `Conecte este projeto a ${repository} na Vercel e verifique novamente o destino vinculado nas configurações do ambiente.`,
     },
+    pushTeamKey: {
+      branch: "Insira o branch exato cujos pushes são implantados aqui.",
+      askUnavailable: "Com uma chave compartilhada com a equipe, não é possível perguntar a cada vez.",
+      unsigned: "Este GitLab não consegue provar que um push é autêntico, por isso não pode implantar com uma chave compartilhada com a equipe.",
+    },
+    pushKeyReplaced: "Se os pushes são implantados aqui, configure novamente a implantação a cada push quando a nova chave estiver vinculada.",
     ciDescription: ({ name }) => `Deixe sua CI implantar um commit exato em ${name} depois que as próprias verificações passarem.`,
     ciTokensTitle: "Tokens de CI",
     ciTokensBody: "O Happier cria um token que funciona apenas neste ambiente. Ele implanta, e só faz mais se você ativar.",
@@ -1418,10 +1457,16 @@ export const deploymentOverviewTranslations = {
     ciStepHint: "Instal·la la CLI Happier al runner, desa el token com a HAPPIER_TOKEN als secrets d’Actions i afegeix aquest pas.",
     ciClientRequired: "La CI no pot desplegar per a un compte xifrat. Desplega des de l’app, amb la CLI Happier al teu ordinador o de manera programada.",
     pushNeeds: {
-      ownEnvironment: "Disponible només per als entorns que són teus, no per als d’un equip.",
+      teamKey: "Necessita una clau de desplegament compartida amb l’equip. Vincula’n una a la configuració de l’entorn.",
       vercel: "Disponible només per a entorns a Vercel.",
       vercelGit: ({ repository }) => `Connecta aquest projecte amb ${repository} a Vercel i torna a comprovar la destinació vinculada a la configuració de l’entorn.`,
     },
+    pushTeamKey: {
+      branch: "Escriu la branca exacta els push de la qual es despleguen aquí.",
+      askUnavailable: "Amb una clau compartida amb l’equip no es pot preguntar cada vegada.",
+      unsigned: "Aquest GitLab no pot demostrar que un push és autèntic, així que no pot desplegar amb una clau compartida amb l’equip.",
+    },
+    pushKeyReplaced: "Si els push es despleguen aquí, torna a configurar el desplegament en fer push quan la clau nova estigui vinculada.",
     ciDescription: ({ name }) => `Deixa que la teva CI desplegui un commit exacte a ${name} quan passin les seves comprovacions.`,
     ciTokensTitle: "Tokens de CI",
     ciTokensBody: "Happier crea un token que només funciona en aquest entorn. Desplega, i només fa més coses si les actives.",
@@ -1606,10 +1651,16 @@ export const deploymentOverviewTranslations = {
     ciStepHint: "Zainstaluj CLI Happier na runnerze, zapisz token jako HAPPIER_TOKEN w sekretach Actions i dodaj ten krok.",
     ciClientRequired: "CI nie może wdrażać dla zaszyfrowanego konta. Wdrażaj z aplikacji, za pomocą CLI Happier na własnym komputerze lub według harmonogramu.",
     pushNeeds: {
-      ownEnvironment: "Dostępne tylko dla środowisk, które należą do ciebie, a nie do zespołu.",
+      teamKey: "Wymaga klucza wdrożeniowego udostępnionego zespołowi. Połącz go w ustawieniach środowiska.",
       vercel: "Dostępne tylko dla środowisk w Vercel.",
       vercelGit: ({ repository }) => `Połącz ten projekt z ${repository} w Vercel, a potem sprawdź połączony cel ponownie w ustawieniach środowiska.`,
     },
+    pushTeamKey: {
+      branch: "Podaj dokładną gałąź, z której pushe są tu wdrażane.",
+      askUnavailable: "Z kluczem udostępnionym zespołowi nie można pytać za każdym razem.",
+      unsigned: "Ten GitLab nie może potwierdzić, że push jest autentyczny, więc nie może wdrażać kluczem udostępnionym zespołowi.",
+    },
+    pushKeyReplaced: "Jeśli pushe są tu wdrażane, skonfiguruj wdrażanie po pushu ponownie, gdy nowy klucz będzie połączony.",
     ciDescription: ({ name }) => `Pozwól CI wdrożyć konkretny commit do ${name} po przejściu jej własnych testów.`,
     ciTokensTitle: "Tokeny CI",
     ciTokensBody: "Happier tworzy token, który działa tylko w tym środowisku. Wdraża, a więcej robi tylko wtedy, gdy to włączysz.",
@@ -1794,10 +1845,16 @@ export const deploymentOverviewTranslations = {
     ciStepHint: "Установите Happier CLI на машину выполнения, сохраните токен как HAPPIER_TOKEN в секретах Actions и добавьте этот шаг.",
     ciClientRequired: "CI не может развёртывать для зашифрованной учётной записи. Развёртывайте из приложения, через Happier CLI на своём компьютере или по расписанию.",
     pushNeeds: {
-      ownEnvironment: "Доступно только для окружений, которые принадлежат вам, а не команде.",
+      teamKey: "Нужен ключ развёртывания, которым поделились с командой. Привяжите его в настройках окружения.",
       vercel: "Доступно только для окружений в Vercel.",
       vercelGit: ({ repository }) => `Подключите этот проект к ${repository} в Vercel, затем снова проверьте привязанную цель в настройках окружения.`,
     },
+    pushTeamKey: {
+      branch: "Укажите точную ветку, push в которую развёртываются здесь.",
+      askUnavailable: "С ключом, которым поделились с командой, нельзя спрашивать каждый раз.",
+      unsigned: "Этот GitLab не может подтвердить подлинность push, поэтому он не может выполнять развёртывание с ключом, которым поделились с командой.",
+    },
+    pushKeyReplaced: "Если push развёртываются здесь, настройте развёртывание при push заново, когда новый ключ будет привязан.",
     ciDescription: ({ name }) => `Пусть ваш CI развёртывает точный коммит в ${name} после своих проверок.`,
     ciTokensTitle: "Токены CI",
     ciTokensBody: "Happier создаёт токен, который работает только в этом окружении. Он развёртывает, а большее делает, только если вы это включите.",
@@ -1982,10 +2039,16 @@ export const deploymentOverviewTranslations = {
     ciStepHint: "ランナーに Happier CLI をインストールし、トークンを Actions シークレットの HAPPIER_TOKEN として保存して、このステップを追加してください。",
     ciClientRequired: "暗号化アカウントでは CI からデプロイできません。アプリ、自分のコンピューターの Happier CLI、またはスケジュールからデプロイしてください。",
     pushNeeds: {
-      ownEnvironment: "自分が所有する環境でのみ利用できます。チームの環境では利用できません。",
+      teamKey: "チームと共有されたデプロイキーが必要です。環境設定でリンクしてください。",
       vercel: "Vercel 上の環境でのみ利用できます。",
       vercelGit: ({ repository }) => `Vercel でこのプロジェクトを ${repository} に接続してから、環境設定でリンク済みのデプロイ先をもう一度確認してください。`,
     },
+    pushTeamKey: {
+      branch: "プッシュをここにデプロイするブランチ名を正確に入力してください。",
+      askUnavailable: "チームと共有されたキーでは、毎回確認することはできません。",
+      unsigned: "この GitLab はプッシュが本物であることを証明できないため、チームと共有されたキーではデプロイできません。",
+    },
+    pushKeyReplaced: "プッシュ時にここへデプロイしている場合は、新しいキーのリンク後にプッシュ時のデプロイをもう一度設定してください。",
     ciDescription: ({ name }) => `CI 自身のチェックが通ったら、特定のコミットを ${name} にデプロイできます。`,
     ciTokensTitle: "CI トークン",
     ciTokensBody: "Happier は、この環境でのみ機能するトークンを作成します。デプロイを行い、それ以外はオンにした場合だけ行います。",
@@ -2170,10 +2233,16 @@ export const deploymentOverviewTranslations = {
     ciStepHint: "在运行器上安装 Happier CLI，将令牌保存为 Actions 密钥 HAPPIER_TOKEN，然后添加此步骤。",
     ciClientRequired: "加密账户无法通过 CI 部署。请从应用、你自己电脑上的 Happier CLI 或按计划部署。",
     pushNeeds: {
-      ownEnvironment: "仅适用于你自己拥有的环境，不适用于团队的环境。",
+      teamKey: "需要与团队共享的部署密钥。请在环境设置中关联一个。",
       vercel: "仅适用于 Vercel 上的环境。",
       vercelGit: ({ repository }) => `请在 Vercel 中将此项目连接到 ${repository}，然后在环境设置中重新检查关联的目标。`,
     },
+    pushTeamKey: {
+      branch: "输入确切的分支名，推送到该分支时会部署到此处。",
+      askUnavailable: "使用与团队共享的密钥时，无法每次询问。",
+      unsigned: "此 GitLab 无法证明推送是真实的，因此不能使用与团队共享的密钥进行部署。",
+    },
+    pushKeyReplaced: "如果推送会部署到此处，请在关联新密钥后重新设置推送时部署。",
     ciDescription: ({ name }) => `让你的 CI 在自身检查通过后，将指定提交部署到 ${name}。`,
     ciTokensTitle: "CI 令牌",
     ciTokensBody: "Happier 会创建一个仅在此环境中有效的令牌。它会部署，其他操作只有在你开启后才会执行。",
@@ -2358,10 +2427,16 @@ export const deploymentOverviewTranslations = {
     ciStepHint: "在執行器上安裝 Happier CLI，將權杖儲存為 Actions 機密 HAPPIER_TOKEN，然後新增此步驟。",
     ciClientRequired: "加密帳戶無法透過 CI 部署。請從應用程式、你自己電腦上的 Happier CLI 或依排程部署。",
     pushNeeds: {
-      ownEnvironment: "僅適用於你自己擁有的環境，不適用於團隊的環境。",
+      teamKey: "需要與團隊共用的部署密鑰。請在環境設定中關聯一個。",
       vercel: "僅適用於 Vercel 上的環境。",
       vercelGit: ({ repository }) => `請在 Vercel 中將此專案連接到 ${repository}，然後在環境設定中重新檢查關聯的目標。`,
     },
+    pushTeamKey: {
+      branch: "輸入確切的分支名稱，推送到該分支時會部署到此處。",
+      askUnavailable: "使用與團隊共用的密鑰時，無法每次詢問。",
+      unsigned: "此 GitLab 無法證明推送是真實的，因此不能使用與團隊共用的密鑰進行部署。",
+    },
+    pushKeyReplaced: "如果推送會部署到此處，請在關聯新密鑰後重新設定推送時部署。",
     ciDescription: ({ name }) => `讓你的 CI 在自身檢查通過後，將指定提交部署到 ${name}。`,
     ciTokensTitle: "CI 權杖",
     ciTokensBody: "Happier 會建立一個僅在此環境中有效的權杖。它會部署，其他操作只有在你開啟後才會執行。",

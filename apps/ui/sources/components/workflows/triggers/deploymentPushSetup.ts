@@ -13,6 +13,7 @@ import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugins-scm-githu
 import { GITLAB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { AutomationDeploymentTriggerV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import type { AutomationPluginEventDefinitionTrigger, AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { ScmBranchSourceRefSchema } from '@happier-dev/protocol/scm/remoteNormalization';
 import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
@@ -25,7 +26,9 @@ export type DeploymentPushSetupConfig = Readonly<{
   environment: DeploymentEnvironmentRefV1;
   targetLinkId: string;
 }> & (
-  Readonly<{ hosted: true; repository: string; repositoryId: string; provider?: Readonly<{ kind: 'gitlab'; baseUrl: string }> }>
+  Readonly<{ hosted: true; repository: string; repositoryId: string; provider?: Readonly<{ kind: 'gitlab'; baseUrl: string }>;
+      /** These deploys use a key shared with the Team: for one exact branch, and without asking. */
+      teamKey?: true }>
   | Readonly<{ hosted?: false; project: WorkflowProjectTargetV1; repository?: string;
       provider?: Readonly<{ kind: 'gitlab'; baseUrl: string }> }>
 );
@@ -35,20 +38,26 @@ export type DeploymentPushSetupConfig = Readonly<{
  * the way. Each line is one case: a case that becomes possible loses its line and its sentence.
  */
 export function describeHostedDeploymentPushRefusal(facts: Readonly<{
-  ownEnvironment: boolean;
+  canUseEnvironmentCredential: boolean;
   target: Readonly<{ pluginId: string; targetKind: string }>;
   source: Pick<ProjectSourceV1, 'repository'> | undefined;
   /** The Git repository the platform's project is connected to; undefined while the linked target is unread. */
   platformGit: Readonly<{ type: string }> | null | undefined;
 }>): string | null {
   const { source } = facts;
-  if (!facts.ownEnvironment) return t('projects.deployments.overviewStatus.pushNeeds.ownEnvironment');
+  if (!facts.canUseEnvironmentCredential) return t('projects.deployments.overviewStatus.pushNeeds.teamKey');
   if (!requiresPrivateBrokerDeploymentCustodyV1(facts.target.pluginId, facts.target.targetKind)) return t('projects.deployments.overviewStatus.pushNeeds.vercel');
   const forge = source?.repository?.provider.kind;
   if (source?.repository && facts.platformGit !== undefined && facts.platformGit?.type !== forge) {
     return t('projects.deployments.overviewStatus.pushNeeds.vercelGit', { repository: source.repository.repository.nameWithOwner });
   }
   return null;
+}
+
+/** Whether a branch names one branch, as a deploy with the Team's shared key needs: no pattern, and no tag or other ref. */
+export function namesExactDeploymentBranch(branch: string): boolean {
+  const name = ScmBranchSourceRefSchema.safeParse(branch);
+  return name.success && (!name.data.startsWith('refs/') || name.data.startsWith('refs/heads/'));
 }
 
 /** What the Home answered when the person opened the setup, in words that fit a setup without its own approval step. */

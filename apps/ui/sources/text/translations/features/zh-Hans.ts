@@ -25891,6 +25891,8 @@ const zhHans: WorkflowTriggersCopy = {
             runLimit: ({ retry }: { retry: boolean }) => `你的账户同时运行的工作流已达到上限。${retry ? '系统会重试处理此事件。' : ''}`,
             watcherError: "文件夹未被监视",
             watcherErrorReason: "Happier 无法监视此文件夹。请确认它仍在那台电脑上，并且 Happier 可以读取它。",
+            sharedKeyLost: "无法访问密钥",
+            sharedKeyLostReason: "团队的共享密钥已不能用于此触发器，因此触发器已关闭。可以使用该密钥的团队管理者可以重新设置推送时部署。",
             openSourceMachine: "打开正在监控的计算机",
             mcpWatcherOffline: ({ machine }: { machine: string }) => `${machine} 已离线，暂时无法监控新事件。`,
             mcpWatcherWebhook: "计算机离线时，Webhook 仍可接收事件。",

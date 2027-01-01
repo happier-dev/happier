@@ -676,7 +676,8 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
     authenticatedHome: (request: FastifyRequest) => string | undefined;
     supportsAction: (actionId: BrokerPressV1['actionId'], kind: BrokerScheduledPermissionSubjectV1['schedule']['kind']) => boolean | Promise<boolean>;
     supportsScopedAction: (actionId: BrokerPressV1['actionId']) => Promise<boolean>;
-    supportsEvent?: (permission: BrokerEventPermissionV1, projected: unknown) => boolean;
+    supportsEvent?: (permission: BrokerEventPermissionV1, projected: unknown,
+        grant?: Awaited<ReturnType<typeof readPersonGrant>> & { ok: true }) => boolean;
     readRepositoryWebhookProjector?: import('./privateWebhookBroker').ReadRepositoryWebhookProjector;
     analyticsHomeId?: string;
 }> & BrokerEntryKeyring) {
@@ -828,11 +829,21 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             ? pins.find(pin => pin.pinned_digest === permission.subject.verifierEntryDigest) : undefined;
         const repair = subject.kind === 'repair' ? { ...subject, homeId, accountId } : undefined;
         const repairBinding = repair && await readBrokerMachineRepairBinding(store.pool, repair);
-        const ownerKey = computer?.renterSigningPublicKey ?? (eventVerifier ?? pins[0])?.scope.ownerSigningPublicKey
+        const teamDeployment = subject.kind === 'event' ? subject.teamDeployment : undefined;
+        const grant = teamDeployment && await readPersonGrant(store, teamDeployment.permission, {
+            homeId, brokerId, teamId: teamDeployment.teamId, resourceId: teamDeployment.resourceId,
+            accountId, entries: [{ entryDigest: teamDeployment.entryDigest }],
+        }, now, settings);
+        if (grant && !grant.ok) return reply.code(403).send(grant);
+        const ownerKey = grant?.subject.signingPublicKey
+            ?? computer?.renterSigningPublicKey ?? (eventVerifier ?? pins[0])?.scope.ownerSigningPublicKey
             ?? analytics?.signingPublicKey ?? repairBinding?.signing_public_key;
         if (!ownerKey || (analytics && analytics.signingPublicKey !== ownerKey) || pins.length !== digests.length
             || !pins.every(pin => pin.scope.homeId === homeId && pin.scope.brokerId === brokerId
-                && (computer || (eventVerifier && pin !== eventVerifier) || (sameBrokerOwnerV1(readBrokerOwnerV1(pin.scope), { kind: 'account', accountId }) && pin.scope.ownerSigningPublicKey === ownerKey)))
+                && (grant && pin.pinned_digest === teamDeployment?.entryDigest
+                    ? sameBrokerOwnerV1(readBrokerOwnerV1(pin.scope), { kind: 'account', accountId: grant.ownerAccountId })
+                    : computer || (eventVerifier && pin !== eventVerifier)
+                        || (sameBrokerOwnerV1(readBrokerOwnerV1(pin.scope), { kind: 'account', accountId }) && pin.scope.ownerSigningPublicKey === ownerKey)))
             || !await verifyBrokerOwnerSignatureV1(ownerKey, signature, signingBytes)) {
             return reply.code(403).send(signerUnavailable());
         }
@@ -864,10 +875,10 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             const isRental = isRentalEventPermission(permission);
             const rental = opened && sep3415 && isRental ? readRentalEventTarget(permission, opened.target) : null;
             if (rental === 'automation_rearm_required') return reply.code(403).send(brokerFailure(rental));
-            const supported = opened && sep3415 && (isRental
+            const supported = opened && sep3415 && !grant && (isRental
                 ? rental?.input.renterSigningPublicKey === ownerKey
                 : supportsWorkflowEvent(permission, opened.target));
-            const deployment = opened && !sep3415 && credential && settings.supportsEvent?.(permission, opened.target)
+            const deployment = opened && !sep3415 && credential && settings.supportsEvent?.(permission, opened.target, grant)
                 && (credential.verifier.projectEvent || (ref && 'service' in ref
                     && await settings.readRepositoryWebhookProjector?.(ref.service, credential.verifier.kind)));
             if (!credential || !opened || (!supported && !deployment)) {
@@ -1147,34 +1158,52 @@ export async function admitPrivateBrokerApiKeyPermission(
 }
 
 /** Resolve the signed subject once before opening the member operand or any entry. */
+async function readPersonGrant(
+    store: Store, ref: BrokerPermissionRefV1, scope: Readonly<{
+        homeId: string; brokerId: string; accountId: string; teamId: string; resourceId: string;
+        entries: readonly { entryDigest: string }[];
+    }>, now: number, settings: Pick<BrokerPressTimeSettings, 'restoredAt'>,
+    options: Readonly<{ allowWithdrawn?: boolean; verifyRecipient?: (publicKey: string) => Promise<boolean> }> = {},
+) {
+    const row = await readPermission(store, ref.permissionId);
+    if (!row || !matchesPermission(row, ref, { ...scope, ownerAccountId: row.scope.accountId })) return signerUnavailable();
+    const { permission } = row.target;
+    const { subject, startsAt, issuedAt, entries } = permission;
+    if (subject.kind !== 'person' || ('computerStart' in permission && permission.computerStart === true)
+        || subject.teamId !== scope.teamId || subject.resourceId !== scope.resourceId || subject.accountId !== scope.accountId
+        || entries.length !== scope.entries.length
+        || entries.some(({ entryDigest }, index) => entryDigest !== scope.entries[index]?.entryDigest)) {
+        return signerUnavailable();
+    }
+    if (options.verifyRecipient && !await options.verifyRecipient(subject.signingPublicKey)) return signerUnavailable();
+    const withdrawal = row.withdrawn ? heldBack(row) : undefined;
+    if (withdrawal && !options.allowWithdrawn) return withdrawal;
+    if (now < startsAt || !isAfterBrokerRestore(issuedAt, settings.restoredAt)) return brokerUnavailable();
+    return { ok: true as const, subject, ownerAccountId: permission.ownerAccountId,
+        permissionResourceId: permissionResourceId(ref.permissionId), withdrawal };
+}
+
 export async function admitPrivateBrokerPersonPermission(
     store: Store, job: BrokerPersonJobV1, settings: BrokerPressTimeSettings & BrokerEntryKeyring,
     { allowWithdrawn = false }: Readonly<{ allowWithdrawn?: boolean }> = {},
 ) {
     const { press: { request, signature }, permission: ref, sealedInput } = job;
-    const row = await readPermission(store, ref.permissionId);
-    if (!row || !matchesPermission(row, ref, { ...request, ownerAccountId: row.scope.accountId })) return signerUnavailable();
-    const { permission } = row.target;
-    const { subject, startsAt, issuedAt, entries } = permission;
     const now = Date.now();
-    if (subject.kind !== 'person' || ('computerStart' in permission && permission.computerStart === true)
-        || subject.teamId !== job.teamId || subject.resourceId !== job.resourceId || subject.accountId !== request.requester.accountId
-        || entries.length !== request.entries.length
-        || entries.some(({ entryDigest }, index) => entryDigest !== request.entries[index]?.entryDigest)) {
-        return signerUnavailable();
-    }
     const signingInput = createBrokerPersonPressSigningInputV1(request, ref, sealedInput);
-    if (!await verifyBrokerOwnerSignatureV1(subject.signingPublicKey, signature, signingInput)) return signerUnavailable();
-    const withdrawal = row.withdrawn ? heldBack(row) : undefined;
-    if (withdrawal && !allowWithdrawn) return withdrawal;
-    if (now < startsAt || !isAfterBrokerRestore(issuedAt, settings.restoredAt)
-        || !hasValidBrokerPressTime(request, now, settings)) return brokerUnavailable();
+    const grant = await readPersonGrant(store, ref, { ...request, teamId: job.teamId, resourceId: job.resourceId,
+        accountId: request.requester.accountId }, now, settings, {
+        allowWithdrawn,
+        verifyRecipient: publicKey => verifyBrokerOwnerSignatureV1(publicKey, signature, signingInput),
+    });
+    if (!grant.ok) return grant;
+    const { withdrawal, ownerAccountId, permissionResourceId: resourceId } = grant;
+    if (!hasValidBrokerPressTime(request, now, settings)) return brokerUnavailable();
     const operand = await openPrivateBrokerPersonInput(job, settings);
     const answerKey = operand && decodeCanonicalBase64UrlFixedLength(operand.answerKey, 32);
     if (!operand || !answerKey) return brokerUnavailable();
     return {
         ok: true as const, answerKey, input: operand.input, now, signingInput,
-        ownerAccountId: permission.ownerAccountId, permissionResourceId: permissionResourceId(ref.permissionId), withdrawal,
+        ownerAccountId, permissionResourceId: resourceId, withdrawal,
     };
 }
 
@@ -1270,12 +1299,13 @@ export async function admitPrivateBrokerWebhookEvent(
     now: number, settings: BrokerEntryKeyring & Pick<BrokerPressTimeSettings, 'restoredAt'>,
 ) {
     const row = await readPermission(store, ref.permissionId);
-    if (!matchesPermission(row, ref, { ...reference, ownerAccountId: reference.accountId }) || row.withdrawn) return;
+    if (!matchesPermission(row, ref, { ...reference, ownerAccountId: reference.accountId })) return;
     const { permission } = row.target;
     if (!isBrokerEventPermissionV1(permission)) return;
     const pinned = readVerifierReference(permission);
     if (pinned.endpoint.routeId !== reference.endpoint.routeId || pinned.endpoint.endpointId !== reference.endpoint.endpointId) return;
     const { issuedAt, startsAt, endsAt, subject, actions: [{ actionId }] } = permission;
+    if (row.withdrawn && !subject.teamDeployment) return;
     if (evidence.homeApprovalOnly && actionId !== APPROVAL_REQUEST_CREATE_ACTION_ID_V1) return;
     if (subject.githubInstallationId !== undefined) {
         if (pinned.verifierEntryDigest !== reference.verifierEntryDigest
@@ -1290,18 +1320,36 @@ export async function admitPrivateBrokerWebhookEvent(
         || !subject.events.includes(event.kind)
         || Object.entries(subject.filter).some(([key, value]) => !Object.hasOwn(event.facts, key)
             || createCanonicalJsonSigningInput(event.facts[key]) !== createCanonicalJsonSigningInput(value))) return;
-    const opened = await openEventTarget(permission, row.envelope, settings);
-    if (!opened) return;
-    if (actionId === MANAGED_ACQUIRE_ACTION_ID_V1) return signRentalEvent(permission, ref, opened, event.sep3415, now, settings);
     const source = createCanonicalJsonSigningInput([permission.permissionId, subject.trigger ?? null, evidence.occurrenceId]);
     const operationId = derivePrivateBrokerOccurrenceIdV1('happier:broker:webhook-event:v1', permission.homeId,
         permission.ownerAccountId, source, 0);
     const digest = computeCanonicalDomainSeparatedDigest('happier:broker:webhook-event-body:v1', [
         ref.permissionDigest, actionId, evidence.occurrenceId,
     ]);
+    const teamDeployment = subject.teamDeployment;
+    const trigger = subject.trigger;
+    let sharePermissionResourceId: string | undefined;
+    if (teamDeployment && trigger) {
+        const repository = event.facts.repository;
+        if (!repository || typeof repository !== 'object' || !('repositoryId' in repository)
+            || repository.repositoryId !== teamDeployment.repositoryId) return;
+        const refusal = (failure: ReturnType<typeof brokerFailure>) => ({ operationId, digest, hostedPushRefusal: {
+            trigger, accountId: reference.accountId, endpointId: reference.endpoint.endpointId, failure,
+        } });
+        if (row.withdrawn) return refusal(heldBack(row));
+        const grant = await readPersonGrant(store, teamDeployment.permission, {
+            ...reference, teamId: teamDeployment.teamId, resourceId: teamDeployment.resourceId,
+            entries: [{ entryDigest: teamDeployment.entryDigest }],
+        }, now, settings);
+        if (!grant.ok) return refusal(grant);
+        sharePermissionResourceId = grant.permissionResourceId;
+    }
+    const opened = await openEventTarget(permission, row.envelope, settings);
+    if (!opened) return;
+    if (actionId === MANAGED_ACQUIRE_ACTION_ID_V1) return signRentalEvent(permission, ref, opened, event.sep3415, now, settings);
     return { permission, target: opened.target, operationId, digest,
         digests: permission.entries.map(entry => entry.entryDigest),
-        permissionResourceId: permissionResourceId(permission.permissionId) };
+        permissionResourceId: permissionResourceId(permission.permissionId), sharePermissionResourceId };
 }
 
 /**

@@ -741,13 +741,9 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
                     stored.signature, createBrokerPermissionSigningInputV1(permission))) {
                 return connectedAccountBrokerFailure('broker_operation_unavailable');
             }
-            const name = await createPrivateLabelClientForActionAccountContext(account).open({
-                binding: teamCredentialDisplayNameBinding(pin.teamCredentialResourceId), readPolicy: { kind: 'team-resource' },
-                label: saved.name, ...(signal ? { signal } : {}),
-            });
-            if (!name) return connectedAccountBrokerFailure('encryption_unavailable');
             return {
-                name, ownerAccountId: permission.ownerAccountId, entryDigest: permission.entries[0]!.entryDigest,
+                ownerAccountId: permission.ownerAccountId, entryDigest: permission.entries[0]!.entryDigest,
+                permission: { permissionId: permission.permissionId, permissionDigest: computeBrokerPermissionDigestV1(permission) },
                 async preparePress(input: Pick<Parameters<typeof prepareInstalledBrokerPersonPress>[1], 'input' | 'operationId' | 'sessionId'>
                     & { actionId: DeploymentHostedEffectActionIdV1 | typeof DEPLOYMENT_LOGS_READ_ACTION_ID_V1 }) {
                     const press = await prepareInstalledBrokerPersonPress(await authority(), {

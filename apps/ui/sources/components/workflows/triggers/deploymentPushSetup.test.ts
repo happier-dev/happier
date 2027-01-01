@@ -231,6 +231,41 @@ describe('Deploy on push consent', () => {
         expect(Modal.alert).not.toHaveBeenCalled();
     });
 
+    it('offers only an exact branch and automatic deploys with a key shared with the Team', async () => {
+        const { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({ name: 'Push', serverUrl: 'https://push-team.test', accountId: 'account-owner',
+            serverIdentityId: 'srv_push_team', currentAccount: true });
+        homes.answer(serverId, `POST ${GITHUB_HOME_APP_INSTALL_PATH_V1}`, { body: { connected: {
+            webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw', sourceInstanceId: 'github:source',
+            targetMaterialization: trigger.observationTransport.watcherMaterializationRef } } });
+        const resolution = await resolveServerCredentialAccountScope(serverId);
+        if (resolution.kind !== 'bound') throw new Error('Expected the push Account scope');
+        const accountLifetime = captureServerCredentialAccountScopeLifetime(resolution);
+        const { DeploymentPushTriggerSetup } = await import('./DeploymentPushTriggerSetup');
+        const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
+        const screen = await renderScreen(React.createElement(DeploymentPushTriggerSetup, {
+            config: { hosted: true, teamKey: true, environment: config.environment, targetLinkId: 'runtime', repository: 'acme/widgets', repositoryId: '123' },
+            anchorRef: { current: null }, onRequestClose: vi.fn(), accountLifetime,
+        }));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('deployment-push-branch')).toBeTruthy());
+
+        expect(screen.findByTestId('deployment-push-approval:ask')?.props.accessibilityState).toMatchObject({ disabled: true });
+        expect(screen.getTextContent()).toContain(t('projects.deployments.overviewStatus.pushTeamKey.askUnavailable'));
+        const form = () => ({
+            invalid: screen.findAllByType(FieldTextInput).find(field => field.props.testID === 'deployment-push-branch')?.props.invalid === true,
+            canAdd: screen.findByTestId('deployment-push-trigger-setup-submit')?.props.disabled !== true,
+        });
+        // Nothing is marked before the person typed anything; Add waits for a branch.
+        expect(form()).toEqual({ invalid: false, canAdd: false });
+        for (const [branch, exact] of [['release/*', false], ['refs/tags/v1', false], ['main', true], ['refs/heads/main', true]] as const) {
+            screen.changeTextByTestId('deployment-push-branch', branch);
+            await waitForHomeGovernance(() => expect(form(), branch).toEqual({ invalid: !exact, canAdd: exact }));
+        }
+    });
+
     it('does not claim direct GitHub webhook delivery for an unconfirmed durablePush draft', async () => {
         const unconfirmedPushSource = {
             ...managedPushSource,

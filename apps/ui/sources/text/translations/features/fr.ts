@@ -26092,6 +26092,8 @@ const fr: WorkflowTriggersCopy = {
             runLimit: ({ retry }: { retry: boolean }) => `Votre compte exécute déjà le nombre maximal de workflows simultanés.${retry ? ' Le traitement de cet événement sera retenté.' : ''}`,
             watcherError: "Dossier non surveillé",
             watcherErrorReason: "Happier n’a pas pu surveiller ce dossier. Vérifiez qu’il est toujours sur cet ordinateur et que Happier peut le lire.",
+            sharedKeyLost: "Pas d’accès à la clé",
+            sharedKeyLostReason: "La clé partagée de l’équipe ne peut plus être utilisée pour ce déclencheur. Il a donc été désactivé. Un responsable de l’équipe qui peut utiliser la clé peut configurer de nouveau le déploiement à chaque push.",
             openSourceMachine: "Ouvrir la machine qui observe",
             mcpWatcherOffline: ({ machine }: { machine: string }) => `${machine} est hors ligne. Les nouveaux événements ne sont plus surveillés pour le moment.`,
             mcpWatcherWebhook: "Un webhook peut recevoir des événements pendant que la machine est hors ligne.",

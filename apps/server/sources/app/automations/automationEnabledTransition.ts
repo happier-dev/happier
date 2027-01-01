@@ -7,6 +7,7 @@ import type { Account } from "@prisma/client";
 
 import { markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
+import { appendAutomationTriggerDispositionsInTx, eventOccurrenceDispositionId } from './automationTriggerDispositionStore';
 import { automationListItemSelect } from "./automationPersistenceSelect";
 import { projectAutomationPullRequestWatches } from "./automationPullRequestWatch";
 import { markSharedWorkflowTriggerSummariesChangedInTx, publishAutomationMutationsBatchInTx,
@@ -194,6 +195,7 @@ type WebhookPermissionTrigger = Readonly<{
     endpointId: string;
     automationId: string;
     triggerId: string;
+    refusal?: Readonly<{ triggerRevision: number; occurrenceKey: string; reasonCode: string }>;
 }>;
 
 /** Switch off the Event triggers whose signed webhook permissions are being withdrawn. */
@@ -205,8 +207,9 @@ export async function disableWebhookPermissionTriggersInTx(tx: Tx, bindings: rea
     await acquireWorkflowPublicationLocksInTx(tx, {
         accountId: accountIds[0]!, additionalAccountIds: accountIds.slice(1), automationIds, triggerIds,
     }, { intent: "content" });
-    const permitted = new Set(bindings.map(({ accountId, endpointId, automationId, triggerId }) =>
-        JSON.stringify([accountId, endpointId, automationId, triggerId])));
+    const permitted = new Map(bindings.map(binding =>
+        [JSON.stringify([binding.accountId, binding.endpointId, binding.automationId, binding.triggerId]), binding]));
+    const refused = new Map<string, Parameters<typeof appendAutomationTriggerDispositionsInTx>[1]['entries'][number][]>();
     const disabledIds: string[] = [];
     const now = new Date();
     type Publication = Pick<AutomationMutationPublicationEntry, 'previous' | 'current'>;
@@ -221,8 +224,16 @@ export async function disableWebhookPermissionTriggersInTx(tx: Tx, bindings: rea
         for (const row of rows) {
             const previous = projectAutomationPullRequestWatches<Row['triggers'][number], Row>(row);
             const triggers = previous.triggers.map(trigger => {
-                if (!trigger.enabled || trigger.kind !== 'pluginEvent' || !trigger.webhookEndpointId
-                    || !permitted.has(JSON.stringify([row.accountId, trigger.webhookEndpointId, row.id, trigger.id]))) return trigger;
+                if (!trigger.enabled || trigger.kind !== 'pluginEvent' || !trigger.webhookEndpointId) return trigger;
+                const binding = permitted.get(JSON.stringify([row.accountId, trigger.webhookEndpointId, row.id, trigger.id]));
+                if (!binding || (binding.refusal && binding.refusal.triggerRevision !== trigger.revision)) return trigger;
+                if (binding.refusal) {
+                    const { occurrenceKey, reasonCode } = binding.refusal;
+                    const entries = refused.get(row.accountId) ?? [];
+                    entries.push({ automationId: row.id, triggerId: trigger.id, disposition: 'source_unavailable', reasonCode,
+                        id: eventOccurrenceDispositionId({ triggerId: trigger.id, occurrenceKey }) });
+                    refused.set(row.accountId, entries);
+                }
                 disabledIds.push(trigger.id);
                 return { ...trigger, enabled: false, updatedAt: now };
             });
@@ -233,6 +244,9 @@ export async function disableWebhookPermissionTriggersInTx(tx: Tx, bindings: rea
                 previous, current: { ...previous, triggers },
             });
         }
+    }
+    for (const [accountId, entries] of refused) {
+        await appendAutomationTriggerDispositionsInTx(tx, { accountId, observedAt: now, entries });
     }
     if (!disabledIds.length) return;
     // The trigger content is still the person's definition, sealed to its existing revision.

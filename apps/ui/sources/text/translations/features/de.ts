@@ -25523,6 +25523,8 @@ const de: WorkflowTriggersCopy = {
             runLimit: ({ retry }: { retry: boolean }) => `In deinem Konto laufen bereits so viele Workflows gleichzeitig wie zulässig.${retry ? ' Die Verarbeitung dieses Ereignisses wird erneut versucht.' : ''}`,
             watcherError: "Ordner nicht überwacht",
             watcherErrorReason: "Happier konnte diesen Ordner nicht überwachen. Prüfe, ob er noch auf dem Computer liegt und Happier ihn lesen darf.",
+            sharedKeyLost: "Kein Zugriff auf den Schlüssel",
+            sharedKeyLostReason: "Der geteilte Schlüssel des Teams kann für diesen Auslöser nicht mehr verwendet werden, deshalb wurde er ausgeschaltet. Ein Team-Manager, der den Schlüssel verwenden darf, kann Deployen bei Push erneut einrichten.",
             openSourceMachine: "Beobachtenden Rechner öffnen",
             mcpWatcherOffline: ({ machine }: { machine: string }) => `${machine} ist offline. Der Computer überwacht derzeit keine neuen Ereignisse.`,
             mcpWatcherWebhook: "Ein Webhook kann Ereignisse empfangen, während der Rechner offline ist.",

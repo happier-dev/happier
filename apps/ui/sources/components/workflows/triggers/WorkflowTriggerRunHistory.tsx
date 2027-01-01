@@ -67,6 +67,8 @@ const NO_COMPUTER_REASON = 'noEnabledAssignment' satisfies Extract<AutomationEve
 
 /** The folder source reported that it could no longer watch its folder. */
 const WATCHER_ERROR_REASON = 'watcher_error';
+/** The Team's shared key left the person who set the trigger up; the Home turned the trigger off. */
+const SHARED_KEY_LOST_REASON = 'broker_credential_withdrawn';
 
 /** Rows of a page section wherever they stand; one that already is a page section keeps its own row edge. */
 function HistoryRunRows(props: React.PropsWithChildren) {
@@ -99,6 +101,7 @@ export function formatTriggerDispositionTitle(entry: AutomationTriggerDispositio
             if (entry.reasonCode === 'database_finding_trigger_changed') return t('workflows.problem.databaseFindingTriggerChanged');
             if (entry.reasonCode === NO_COMPUTER_REASON) return t('workflows.triggers.activity.history.noComputer');
             if (entry.reasonCode === WATCHER_ERROR_REASON) return t('workflows.triggers.activity.history.watcherError');
+            if (entry.reasonCode === SHARED_KEY_LOST_REASON) return t('workflows.triggers.activity.history.sharedKeyLost');
             return t(entry.reasonCode === 'observation_gap' ? 'workflows.triggers.activity.history.observationGap'
                 : entry.reasonCode === MACHINE_RESTRICTED_TRIGGER_REASON_V1 ? 'workflows.triggers.activity.history.accessRestricted'
                     : 'workflows.triggers.activity.history.sourceUnavailable');
@@ -131,7 +134,7 @@ type DispositionChainStep = Readonly<{
 function buildDispositionChain(
     entry: AutomationTriggerDispositionEntryV1, retriesObservation: boolean, quietOutcome?: string,
 ): readonly DispositionChainStep[] {
-    const copy = (key: 'observed' | 'unavailable' | 'matched' | 'filteredOut' | 'noMatch' | 'tooOld' | 'admitted' | 'ran' | 'failed' | 'notReached' | 'noComputerReason' | 'watcherErrorReason') =>
+    const copy = (key: 'observed' | 'unavailable' | 'matched' | 'filteredOut' | 'noMatch' | 'tooOld' | 'admitted' | 'ran' | 'failed' | 'notReached' | 'noComputerReason' | 'watcherErrorReason' | 'sharedKeyLostReason') =>
         t(`workflows.triggers.activity.history.${key}`);
     const step = (key: DispositionChainStep['key'], note: string, state: DispositionChainStepState): DispositionChainStep => ({
         key, label: t(CHAIN_STEP_LABEL_KEYS[key]), note, state,
@@ -139,10 +142,11 @@ function buildDispositionChain(
     const notReached = (key: DispositionChainStep['key']) => step(key, copy('notReached'), 'notReached');
     switch (entry.disposition) {
         case 'source_unavailable':
-            // The event arrived and matched; only the Workflow had nowhere to run.
-            if (entry.reasonCode === 'concurrentRunLimitReached' || entry.reasonCode === NO_COMPUTER_REASON) {
+            // The event arrived and matched; the Workflow had nowhere to run or no key to run with.
+            if (entry.reasonCode === 'concurrentRunLimitReached' || entry.reasonCode === NO_COMPUTER_REASON || entry.reasonCode === SHARED_KEY_LOST_REASON) {
                 return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),
-                    step('decision', entry.reasonCode === NO_COMPUTER_REASON ? copy('noComputerReason') : t('workflows.triggers.activity.history.runLimit', { retry: retriesObservation }), 'gap'),
+                    step('decision', entry.reasonCode === NO_COMPUTER_REASON ? copy('noComputerReason')
+                        : entry.reasonCode === SHARED_KEY_LOST_REASON ? copy('sharedKeyLostReason') : t('workflows.triggers.activity.history.runLimit', { retry: retriesObservation }), 'gap'),
                     notReached('effect')];
             }
             return [step('source', copy(entry.reasonCode === WATCHER_ERROR_REASON ? 'watcherErrorReason' : 'unavailable'), 'gap'), notReached('match'), notReached('decision'), notReached('effect')];

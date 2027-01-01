@@ -208,11 +208,12 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
     }
     async function consumeJobEntries(
         digests: readonly string[], operationId: string, digest: string,
-        { database = pool, initialResult, permissionResourceId, allowWithdrawn = false, standingRental = false, exactEntry = false, cloudStart,
+        { database = pool, initialResult, permissionResourceId, sharePermissionResourceId, allowWithdrawn = false, standingRental = false, exactEntry = false, cloudStart,
             recordReplacedCredentialRefusal = false }: {
             database?: Pool | PoolClient;
             initialResult?: object;
             permissionResourceId?: string;
+            sharePermissionResourceId?: string;
             allowWithdrawn?: boolean;
             recordReplacedCredentialRefusal?: boolean;
             standingRental?: boolean;
@@ -222,7 +223,8 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
     ): Promise<BrokerEntryConsumeResult> {
         const entry = standingRental ? 'pin' : 'live';
         const { rows } = await database.query<BrokerPinnedEntryRow & { consumed: boolean }>(`WITH grant_state AS MATERIALIZED (
-            SELECT withdrawn FROM broker_credential_binding WHERE resource_id = $5::text FOR UPDATE
+            SELECT resource_id, withdrawn FROM broker_credential_binding
+            WHERE resource_id IN ($5::text, $9::text) ORDER BY resource_id COLLATE "C" FOR UPDATE
         ), pinned AS (
             SELECT ${entry}.resource_id, ${entry}.revision, ${entry}.scope, ${entry}.entry_digest, ${entry}.envelope,
                 live.withdrawn, ${entry}.storage_version, ${entry}.reauth_required, ${entry}.target->'installation' AS installation,
@@ -230,7 +232,9 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 CASE WHEN EXISTS (SELECT 1 FROM grant_state WHERE withdrawn) THEN 'broker_credential_withdrawn'
                     ELSE (${credentialFailure}) END AS credential_failure
             ${resolvedBrokerEntry(standingRental, exactEntry)}
-            WHERE pin.entry_digest = ANY($1::text[]) AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM grant_state))
+            WHERE pin.entry_digest = ANY($1::text[])
+                AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM grant_state WHERE resource_id = $5::text))
+                AND ($9::text IS NULL OR EXISTS (SELECT 1 FROM grant_state WHERE resource_id = $9::text))
             ORDER BY live.entry_digest COLLATE "C" FOR UPDATE OF live
         ), consumed AS (
             INSERT INTO broker_operation (operation_id, resource_id, credential_revision, digest, result, cloud_start)
@@ -248,7 +252,7 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
             oauth_completed, credential_failure, EXISTS (SELECT 1 FROM consumed) AS consumed FROM pinned
             WHERE EXISTS (SELECT 1 FROM consumed) OR credential_failure IS NOT NULL ORDER BY pinned_digest COLLATE "C"`, [
             digests, operationId, digest, initialResult ?? null, permissionResourceId ?? null, allowWithdrawn, cloudStart ?? null,
-            recordReplacedCredentialRefusal,
+            recordReplacedCredentialRefusal, sharePermissionResourceId ?? null,
         ]);
         if (rows[0]?.consumed) return rows;
         const failure = rows.find(row => row.credential_failure)?.credential_failure;

@@ -4,7 +4,7 @@ import type { AutomationPluginEventDefinitionTrigger } from '@happier-dev/protoc
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugins-scm-github/connected-account-service';
 import { Modal } from '@/modal';
-import { readDeploymentPushManagedRepositoryId } from './deploymentPushSetup';
+import { namesExactDeploymentBranch, readDeploymentPushManagedRepositoryId } from './deploymentPushSetup';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Item } from '@/components/ui/lists/Item';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
@@ -16,6 +16,8 @@ export function DeploymentPushTriggerFields(props: Readonly<{
   approval: 'automatic' | 'ask'; inherited?: boolean;
   /** Why this repository’s deploys can only ask first. */
   askOnlyReason?: string;
+  /** These deploys use a key shared with the Team: one exact branch, and no asking first. */
+  teamKey?: boolean;
   onApprovalChange: (value: 'automatic' | 'ask') => void;
   /** Where these deploys go. The row names it once read, since nothing asks again before one runs. */
   environment: Readonly<{ serverId: string; environmentId: string }> | null;
@@ -33,10 +35,14 @@ export function DeploymentPushTriggerFields(props: Readonly<{
         ? t('projects.deployments.pushDelivery.managedOnSave')
         : t('projects.deployments.pushDelivery.polling')
     : null;
+  const branchHelp = props.teamKey ? t('projects.deployments.overviewStatus.pushTeamKey.branch') : undefined;
   return <>
-    <Item title={t('projects.open.branch')} showChevron={false} rightElement={<FieldTextInput
+    <Item title={t('projects.open.branch')} showChevron={false}
+      subtitle={branchHelp} subtitleLines={0} rightElement={<FieldTextInput
       testID="deployment-push-branch" value={props.branch} onChangeText={props.onBranchChange}
-      placeholder={t('projects.deployments.overviewStatus.pushEveryBranch')}
+      placeholder={props.teamKey ? undefined : t('projects.deployments.overviewStatus.pushEveryBranch')}
+      invalid={props.teamKey && props.branch.trim() !== '' && !namesExactDeploymentBranch(props.branch)}
+      accessibilityHint={branchHelp}
       accessibilityLabel={t('projects.open.branch')} autoCapitalize="none" />} />
     <SegmentedChoiceItem title={t('settingsApiTokens.grant.deployApproval.title')}
       testIDPrefix="deployment-push-approval" value={props.approval}
@@ -47,7 +53,10 @@ export function DeploymentPushTriggerFields(props: Readonly<{
             : t('settingsApiTokens.grant.deployApproval.automaticNamedDescription', { name }),
           unavailableReason: props.askOnlyReason },
         { id: 'ask', label: t('settingsApiTokens.grant.deployApproval.ask'),
-          description: props.askOnlyReason ? undefined : t('settingsApiTokens.grant.deployApproval.askDescription') },
+          description: props.askOnlyReason ? undefined : t('settingsApiTokens.grant.deployApproval.askDescription'),
+          // One reason at a time: when neither choice works, Automatic's own says why.
+          disabled: props.teamKey,
+          unavailableReason: props.teamKey && !props.askOnlyReason ? t('projects.deployments.overviewStatus.pushTeamKey.askUnavailable') : undefined },
       ]} />
     {deliverySubtitle ? <Item mode="info" testID="deployment-push-trigger-setup.delivery"
       title={t('projects.deployments.pushDelivery.title')}

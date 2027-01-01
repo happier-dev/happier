@@ -25951,6 +25951,8 @@ const ja: WorkflowTriggersCopy = {
             runLimit: ({ retry }: { retry: boolean }) => `アカウントで同時に実行できるワークフローの上限に達しています。${retry ? 'このイベントの処理は再試行されます。' : ''}`,
             watcherError: "フォルダーを監視できません",
             watcherErrorReason: "Happier はこのフォルダーを監視できませんでした。フォルダーがまだそのコンピューターにあり、Happier が読み取れることを確認してください。",
+            sharedKeyLost: "キーにアクセスできません",
+            sharedKeyLostReason: "チームの共有キーはこのトリガーで使えなくなったため、トリガーはオフになりました。キーを使えるチームマネージャーが、プッシュ時のデプロイをもう一度設定できます。",
             openSourceMachine: "監視しているマシンを開く",
             mcpWatcherOffline: ({ machine }: { machine: string }) => `${machine} はオフラインです。現在、新しいイベントを監視していません。`,
             mcpWatcherWebhook: "Webhook なら、マシンがオフラインでもイベントを受信できます。",

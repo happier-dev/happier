@@ -85,7 +85,9 @@ const pushEventFacts = z.object({
     ref: z.string(), after: ScmCommitOidSchema,
 });
 
-export function supportsPrivatePushDeployment(permission: BrokerEventPermissionV1, target: unknown): boolean {
+export function supportsPrivatePushDeployment(permission: BrokerEventPermissionV1, target: unknown,
+    grant?: Readonly<{ ownerAccountId: string; subject: { savedSecret?: { resourceId: string; resourceRevision: number } } }>,
+): boolean {
     const { subject, ownerAccountId, actions: [{ actionId }] } = permission;
     if ((actionId !== brokerDeploymentEffectAction.deploy && actionId !== APPROVAL_REQUEST_CREATE_ACTION_ID_V1)
         || (actionId === APPROVAL_REQUEST_CREATE_ACTION_ID_V1 && !subject.trigger)
@@ -95,10 +97,19 @@ export function supportsPrivatePushDeployment(permission: BrokerEventPermissionV
     if (!(filterSize === 1 && typeof branch === 'string' && branch.startsWith('refs/heads/'))
         && !(filterSize === 0 && (subject.trigger || subject.githubInstallationId !== undefined))) return false;
     const input = pushDeploymentTarget.safeParse(target);
-    const claim = input.data?.claim;
-    return claim?.sourceMethod === 'gitIntegration' && claim.repositoryAccess?.status === 'ready'
-        && claim.credentialPrincipal.kind === 'account' && claim.credentialPrincipal.accountId === ownerAccountId
-        && claim.credentialPrincipal.target.kind === 'hosted';
+    if (!input.success) return false;
+    const { claim } = input.data;
+    const principal = claim.credentialPrincipal;
+    if (claim.sourceMethod !== 'gitIntegration' || claim.repositoryAccess?.status !== 'ready'
+        || principal.kind !== 'account' || principal.target.kind !== 'hosted') return false;
+    if (!subject.teamDeployment) return principal.accountId === ownerAccountId;
+    const { resourceId, repositoryId } = subject.teamDeployment;
+    const pin = principal.target.hostedCredential;
+    const saved = grant?.subject.savedSecret;
+    return actionId === brokerDeploymentEffectAction.deploy && grant !== undefined && saved !== undefined
+        && input.data.repositoryId === repositoryId && principal.accountId === grant.ownerAccountId
+        && pin.teamCredentialResourceId === resourceId
+        && saved.resourceId === pin.resourceId && saved.resourceRevision === pin.resourceRevision;
 }
 
 type DeploymentJobSettings = Parameters<typeof admitBrokerPress>[0]['settings'] & BrokerEntryKeyring & Readonly<{
@@ -152,6 +163,13 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         const authority = await admitPrivateBrokerWebhookEvent(store, reference, ref, evidence, event, now, settings);
         if (!authority) return;
         if ('occurrence' in authority || 'filterRejectedTrigger' in authority) return authority;
+        if ('hostedPushRefusal' in authority) {
+            const previous = await store.readOutcome(authority.operationId);
+            if (previous?.digest === authority.digest) {
+                return retainedHostedPushEffect.safeParse(previous.result).data?.admission;
+            }
+            return { hostedPushRefusal: authority.hostedPushRefusal };
+        }
         const { subject, actions: [{ actionId }] } = authority.permission;
         // The Home's Workflow admission owner receives exactly the trigger the Broker admitted.
         if (actionId === WORKFLOW_RUN_START_ACTION_ID_V1) return subject.trigger;
@@ -171,7 +189,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
                 repository: repository.nameWithOwner,
             }))
             || principal.kind !== 'account' || principal.target.kind !== 'hosted') return;
-        const { operationId, digest, digests, permissionResourceId } = authority;
+        const { operationId, digest, digests, permissionResourceId, sharePermissionResourceId } = authority;
         const credential = principal.target.hostedCredential;
         const deploymentDigests = digests.filter(entryDigest => entryDigest !== subject.verifierEntryDigest);
         if (actionId === APPROVAL_REQUEST_CREATE_ACTION_ID_V1) {
@@ -201,16 +219,21 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
             const { targetLinkId, environmentId, claim } = target.data;
             if (deploymentDigests.length !== 1 || !entryDigest) return;
             const admission = { operationId, accountId: reference.accountId, environmentId, targetLinkId, claim,
-                source: { id: source.id }, branch: branch.data, commitSha, credential };
+                source: { id: source.id }, branch: branch.data, commitSha, credential,
+                ...(subject.teamDeployment ? { teamId: subject.teamDeployment.teamId } : {}) };
             const initialResult = { kind: 'hostedDeploymentPush', admission, effect: effect.data, entryDigest, permissionResourceId } as const;
             // A push still signed for a replaced key gets a failed receipt. Execution
             // checks the exact signed key before opening it.
             const consumed = await store.consumeJobEntries(digests, operationId, digest, {
-                permissionResourceId, initialResult, recordReplacedCredentialRefusal: true,
+                permissionResourceId, sharePermissionResourceId, initialResult, recordReplacedCredentialRefusal: true,
             });
             if (Array.isArray(consumed)) return admission;
             const previous = await store.readOutcome(operationId);
             if (previous?.digest === digest) return retainedHostedPushEffect.safeParse(previous.result).data?.admission;
+            if (sharePermissionResourceId && subject.trigger && consumed?.errorCode === 'broker_credential_withdrawn') {
+                return { hostedPushRefusal: { trigger: subject.trigger, accountId: reference.accountId,
+                    endpointId: reference.endpoint.endpointId, failure: brokerFailure(consumed.errorCode) } };
+            }
             return;
         }
         const admitted = Promise.withResolvers<void>();

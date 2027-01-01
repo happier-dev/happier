@@ -7,7 +7,7 @@ import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/pl
 import { normalizePluginReleaseFactsV1, readDeclaredPackageAssetsV1 } from '@happier-dev/protocol';
 import { HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentGetResultV1Schema, DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_LOGS_READ_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { deriveDeploymentTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
@@ -16,6 +16,12 @@ import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm
 import { GithubHomeAppInstallationV1Schema, PluginWebhookActionHttpPathsV1, PluginWebhookEndpointEnsureResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
+import { prepareCurrentE2eePrivateLabelForAccount } from '@/testkit/privateLabelFixture';
+import { teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams';
+import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
+import { registerTeamMemberRoutes } from '@/app/teams/memberships/registerTeamMemberRoutes';
+import { registerTeamCredentialResourceRoutes } from '@/app/teams/credentials/registerTeamCredentialResourceRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { accountRoutes } from '@/app/api/routes/account/accountRoutes';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
@@ -139,9 +145,12 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[], dep
             registerPluginWebhookEndpointRoutes(app, undefined, process.env, { authorizeSharedInstallation: authorizeSharedInstallationV1 });
             registerPluginWebhookIngressRoute(app);
             registerDeploymentRoutes(app);
+            registerTeamCredentialResourceRoutes(app);
+            registerTeamMemberRoutes(app);
             projectSourceRoutes(app);
             artifactsRoutes(app);
             accountRoutes(app);
+            kvRoutes(app);
             featuresRoutes(app);
             machinesRoutes(app);
             registerExternalActionRoutes(app);
@@ -275,6 +284,9 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[], dep
                         return Response.json({ id: servingDeploymentId, projectId: deployment.project, name: 'fixture', target: 'production',
                             readyState: 'READY', aliasAssigned: true, alias: ['fixture.vercel.app'], url: 'fixture-deployment.vercel.app' });
                     }
+                    if (path === '/v3/deployments/' + servingDeploymentId + '/events') {
+                        return Response.json([{ type: 'stdout', text: 'Team push build output: ' + authorization }]);
+                    }
                     if (path === '/v10/projects/prj_exact/env') {
                         if (method === 'GET') return Response.json({ envs: providerVariables });
                         const input = JSON.parse(text);
@@ -368,7 +380,7 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[], dep
             configureSocket: configureConnectedServerSocketBoundary, request: async (input, init) => {
                 const url = new URL(String(input));
                 if (!homePaths.has(url.pathname) && (!deploymentRequests
-                    || !/^\/(?:v4\/connect\/qualified|v3\/automations|v1\/(?:deployments|artifacts|machines|features|actions|projects|plugins\/webhooks|broker\/permissions|account\/(?:saved-secrets|encryption|private-labels)))(?:\/|$)/u.test(url.pathname)))
+                    || !/^\/(?:v4\/connect\/qualified|v2\/teams|v3\/automations|v1\/(?:deployments|artifacts|machines|features|actions|projects|teams|kv|plugins\/webhooks|broker\/permissions|account\/(?:saved-secrets|encryption|private-labels)))(?:\/|$)/u.test(url.pathname)))
                     return homes.request(input, init);
                 const payload = init?.body == null ? undefined : String(init.body);
                 const method = (init?.method ?? 'GET') as 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -394,9 +406,11 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[], dep
         const switchAdministrator = async (replacementId: string) => {
             const token = await createAccountTokenForTests(replacementId, { kind: 'account', authority: 'present_user', signIn: 'new' });
             await connection.dispose();
+            const replacementCredentials = replacementId === accountId ? { ...credentials, token } : { token };
             await homes.addHome({ name: 'GitHub Home', serverUrl: homeOrigin, serverIdentityId: homeId,
-                accountId: replacementId, credentials: { token }, accountEncryptionMode: 'plain' });
-            connection = await connect(replacementId, { token });
+                accountId: replacementId, credentials: replacementCredentials,
+                accountEncryptionMode: replacementId === accountId ? accountMode : 'plain' });
+            connection = await connect(replacementId, replacementCredentials);
             githubApps = createManagedGitHubAppsClient({ serverId: connection.serverId, accountId: replacementId });
         };
 
@@ -685,13 +699,21 @@ async function seedOfflineGitHubWatcher(journey: Journey) {
     return { machineId, materializationId, pluginId };
 }
 it.each([
-    ['plain', 'shared'], ['e2ee', 'shared'], ['plain', 'github'], ['e2ee', 'github'],
-    ['plain', 'gitlab'], ['e2ee', 'gitlab'], ['e2ee', 'gitlab-token'],
-] as const)('runs offline Deploy on push with %s account credentials and %s webhook setup', async (accountMode, forge) => {
+    ['plain', 'shared', 'personal', null], ['e2ee', 'shared', 'personal', null], ['plain', 'github', 'personal', null], ['e2ee', 'github', 'personal', null],
+    ['plain', 'gitlab', 'personal', null], ['e2ee', 'gitlab', 'personal', null], ['e2ee', 'gitlab-token', 'personal', null],
+    ['plain', 'github', 'team', null],
+    ['e2ee', 'github', 'team', null],
+    ['plain', 'github', 'team', 'share withdrawn'],
+    ['plain', 'github', 'team', 'manager left'],
+    ['plain', 'github', 'team', 'key replaced'],
+    ['plain', 'github', 'team', 'target changed'],
+    ['plain', 'github', 'team', 'manager demoted'],
+    ['plain', 'github', 'team', 'environment deleted'],
+] as const)('runs offline Deploy on push with %s account credentials and %s webhook setup (%s) %s', async (accountMode, forge, ownership, change) => {
     const app = createGitHubApp(73, 'Acme');
     const deploymentRequests: unknown[] = [];
     const journey = await openGitHubJourney([app], deploymentRequests, accountMode, forge);
-    const deploymentWorker = startDeploymentWorker();
+    let deploymentWorker = change === 'share withdrawn' ? undefined : startDeploymentWorker();
     try {
         const repo = { id: 123, name: 'app', full_name: 'Acme/app', owner: { login: 'Acme' } };
         const post = async (path: string, value: unknown, token = journey.token) => {
@@ -736,9 +758,15 @@ it.each([
 
         const other = await db.account.create({ data: { encryptionMode: 'plain' } });
         const otherToken = await createAccountTokenForTests(other.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
-        const createEnvironment = async (accountId: string, token: string) => {
+        const team = ownership === 'team' ? await db.team.create({ data: { name: 'Deployment team' } }) : null;
+        if (team) await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: journey.accountId, role: 'owner' },
+            { teamId: team.id, accountId: other.id, role: 'admin' },
+        ] });
+        const createEnvironment = async (accountId: string, token: string, teamId?: string) => {
             const source = await inTx(tx => createProjectSourceInTx(tx, accountId, {
                 serverId: journey.homeId, requestKey: randomUUID(), name: repo.full_name, audience: [],
+                ...(teamId ? { owner: { kind: 'team' as const, teamId } } : {}),
                 repository: { provider: { id: forgeKind, kind: forgeKind, displayName: forgeKind, baseUrl: forgeOrigin },
                     repository: { nameWithOwner: repo.full_name, defaultBranch: 'main' }, protocol: 'https' },
             }));
@@ -751,7 +779,7 @@ it.each([
             if (!env.ok) throw new Error(env.error);
             return { source: source.source, env };
         };
-        const { source, env } = await createEnvironment(journey.accountId, journey.token);
+        const { source, env } = await createEnvironment(journey.accountId, journey.token, team?.id);
         const otherEnvironment = (await createEnvironment(other.id, otherToken)).env;
 
         const { createSavedSecretResource } = await import('../../../../../ui/sources/sync/ops/settings/savedSecretResourceOperations');
@@ -764,7 +792,36 @@ it.each([
         const { parseSavedSecretRefV1 } = await import('@happier-dev/protocol/account/settings/savedSecretReferenceV1');
         const selected = parseSavedSecretRefV1(secret.resourceRef);
         if (selected.kind !== 'shared_resource') throw new Error('Expected the saved Deploy key');
-        const hostedCredential = { resourceId: selected.resourceId, resourceRevision: secret.revision };
+        const teamCredentialResourceId = team ? randomUUID() : undefined;
+        const hostedCredential = { resourceId: selected.resourceId, resourceRevision: secret.revision,
+            ...(teamCredentialResourceId ? { teamCredentialResourceId } : {}) };
+        const shareSource = { v: 1, kind: 'saved_secret', resourceId: selected.resourceId, resourceRevision: secret.revision } as const;
+        if (team && teamCredentialResourceId) {
+            const share = {
+                resourceId: teamCredentialResourceId, source: shareSource, sessionUsePolicy: 'personal_allowed',
+                brokerPlacement: null, requestPolicy: null, allMembersAllowedRoutes: ['brokered'],
+                groupGrants: [], memberGrants: [], usageLimits: [],
+            } as const;
+            if (accountMode === 'e2ee') {
+                const memberships = await db.teamMembership.findMany({
+                    where: { teamId: team.id, accountId: { in: [journey.accountId, other.id] } },
+                });
+                const { createTeamCredentialResource } = await import('../../../../../ui/sources/sync/ops/teams/teamCredentialOperations');
+                const displayName = await prepareCurrentE2eePrivateLabelForAccount(journey.accountId,
+                    teamCredentialDisplayNamePrivateLabelBindingV1(teamCredentialResourceId), 'Deploy key', { teamIds: [team.id] });
+                const saved = await createTeamCredentialResource({
+                    ...share, allMembersAllowedRoutes: null, groupGrants: [], usageLimits: [],
+                    memberGrants: memberships.map(({ id }) => ({ teamMembershipId: id, allowedRoutes: ['brokered'] })),
+                    scope: journey.scope, address: { serverId: journey.scope.serverId, teamId: team.id },
+                    confirmedByPresentUser: true, displayName, deliveryPolicy: { preferredAllowedModes: ['brokered'] },
+                });
+                expect(saved, JSON.stringify(saved)).toMatchObject({ kind: 'succeeded' });
+            } else {
+                await post(homeDomainActionPathForMethod('teams.credentials.create', 'POST'), {
+                    ...share, teamId: team.id, displayName: { content: { t: 'plain', v: 'Deploy key' }, recipients: [] },
+                });
+            }
+        }
         const pluginId = 'happier.deploy.vercel';
         const provider = DeploymentTargetLinkProviderContentV1Schema.parse({
             sourceMethod: 'gitIntegration', credentialPrincipal: { kind: 'account', accountId: journey.accountId,
@@ -797,6 +854,7 @@ it.each([
             account.dispose();
         }
 
+        if (team) await journey.switchAdministrator(other.id);
         const { listWorkflowTriggerSets, removeWorkflowTrigger, updateWorkflowTrigger, writeAccountTriggerEnabled } = await import('../../../../../ui/sources/sync/domains/workflows/workflowTriggerActions');
         const { readHostedDeploymentPushSource, saveDeploymentPushTrigger } = await import('../../../../../ui/sources/components/workflows/triggers/deploymentPushSetup');
         const { installRealActionExecutorModuleLoader } = await import('../../../../../ui/sources/dev/testkit/harness/actionHomesHttpHarness');
@@ -810,10 +868,7 @@ it.each([
                 targetLinkId, hosted: true as const, repository: repo.full_name, repositoryId: String(repo.id),
                 ...(forgeKind === 'gitlab' ? { provider: { kind: 'gitlab' as const, baseUrl: forgeOrigin } } : {}),
             };
-            let trigger: Awaited<ReturnType<typeof readHostedDeploymentPushSource>>;
-            if (shared) {
-                trigger = await readHostedDeploymentPushSource(config.repository, config.repositoryId, accountLifetime);
-            } else {
+            const stageForAccount = async (manager?: Readonly<{ id: string; token: string }>) => {
                 const { createUiConnectedAccountBroker } = await import('../../../../../ui/sources/sync/ops/connectedAccounts/connectedAccountBroker');
                 const { stageHostedRepositoryPush } = await import('../../../../../ui/sources/components/workflows/triggers/hostedRepositoryPushSetup');
                 const service = forgeKind === 'gitlab' ? GITLAB_CONNECTED_ACCOUNT_SERVICE : GITHUB_CONNECTED_ACCOUNT_SERVICE;
@@ -833,25 +888,66 @@ it.each([
                 } finally {
                     context.dispose();
                 }
+                if (team && teamCredentialResourceId && manager) {
+                    const { prepareInstalledBrokerEntry } = await import('../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming');
+                    const signer = await prepareInstalledBrokerEntry({
+                        homeId: journey.homeId, accountId: manager.id, credentials: { token: manager.token },
+                        encryptionMode: 'plain', isCurrent: () => true,
+                    }, {
+                        brokerId: journey.pin.brokerId, wrappingKey: journey.pin.wrappingKey, secret: 'unused-fixture-secret',
+                        entry: { entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'savedSecret',
+                            ref: { savedSecret: randomUUID(), revision: 1 }, settings: {}, destination: null },
+                    });
+                    if (!signer) throw new Error('Expected the Team manager’s Account signer');
+                    await db.account.update({ where: { id: manager.id }, data: {
+                        plainBrokerSigningPublicKey: Buffer.from(signer.signedEntry.entry.ownerSigningPublicKey, 'base64url'),
+                    } });
+                    await journey.switchAdministrator(journey.accountId);
+                    const sharer = await captureLazyActionAccountContext(journey.scope.serverId);
+                    try {
+                        const broker = createUiConnectedAccountBroker(sharer);
+                        if (!broker) throw new Error('Expected the key owner to bind the Broker');
+                        await broker.share({ teamId: team.id, resourceId: teamCredentialResourceId, source: shareSource,
+                            shareAgainForAccountId: manager.id });
+                    } finally {
+                        sharer.dispose();
+                    }
+                    await journey.switchAdministrator(manager.id);
+                    accountLifetime = captureActiveServerAccountScopeLifetime();
+                    if (!accountLifetime?.isCurrent()) throw new Error('Expected the Team manager to be signed in');
+                }
+                if (!accountLifetime?.isCurrent()) throw new Error('Expected the composed App to have an active Account');
                 const staged = await stageHostedRepositoryPush(config, credential, accountLifetime, new AbortController().signal);
                 expect(staged.askOnly).toBe(forge === 'gitlab-token');
                 await staged.register();
-                trigger = staged.source;
                 expect(journey.hook.url).toMatch(/^https:\/\/github-home.test\//u);
                 expect(journey.hook.secret).toBeTruthy();
                 if (!staged.askOnly) expect(journey.homeMessages.join(' ')).not.toContain(journey.hook.secret);
-            }
+                return staged.source;
+            };
+            const trigger = shared
+                ? await readHostedDeploymentPushSource(config.repository, config.repositoryId, accountLifetime)
+                : await stageForAccount(team ? { id: other.id, token: otherToken } : undefined);
             if (trigger.observationTransport.kind !== 'durablePush') throw new Error('Expected a push endpoint');
             const { webhookEndpointId } = trigger.observationTransport;
+            if (team && !change && accountMode === 'plain') {
+                const where = { teamId_accountId: { teamId: team.id, accountId: other.id } };
+                await db.teamMembership.update({ where, data: { role: 'member' } });
+                try {
+                    await expect(saveDeploymentPushTrigger(config, trigger, 'automatic', 'main', { accountLifetime })).rejects.toThrow();
+                } finally {
+                    await db.teamMembership.update({ where, data: { role: 'admin' } });
+                }
+            }
             const saveStart = journey.homeStatuses.length;
-            const saved = await saveDeploymentPushTrigger(config, trigger, accountMode === 'e2ee' ? 'ask' : 'automatic', 'main', { accountLifetime }).catch((cause) => {
+            const saved = await saveDeploymentPushTrigger(config, trigger, !team && accountMode === 'e2ee' ? 'ask' : 'automatic', 'main', { accountLifetime }).catch((cause: unknown) => {
                 throw new Error(`The App save failed after ${JSON.stringify(journey.homeStatuses.slice(saveStart))}`, { cause });
             });
             expect(saved.set.triggers).toEqual([expect.objectContaining({
                 observation: expect.objectContaining({ kind: 'durablePush', webhookEndpointId }),
             })]);
             const pushedAt = Math.floor(Date.now() / 1000);
-            const deliver = (id: string, sha: string, secret = shared ? app.keys.webhookSecret : journey.hook.secret) => {
+            const deliver = (id: string, sha: string, secret = shared ? app.keys.webhookSecret : journey.hook.secret, githubPushedAt = pushedAt) => {
                 if (!shared && forgeKind === 'gitlab') {
                     const time = String(pushedAt);
                     const body = JSON.stringify({ object_kind: 'push', project: { id: repo.id, path_with_namespace: repo.full_name,
@@ -868,14 +964,14 @@ it.each([
                         headers: { 'content-type': 'application/json', 'webhook-id': id, 'webhook-timestamp': time, 'webhook-signature': 'v1,' + signature } });
                 }
                 const body = JSON.stringify({ ...(shared ? { installation: { id: app.installationId } } : {}),
-                    repository: shared ? repo : { ...repo, pushed_at: pushedAt, default_branch: 'main',
+                    repository: shared ? repo : { ...repo, pushed_at: githubPushedAt, default_branch: 'main',
                         html_url: 'https://github.com/' + repo.full_name }, ref: 'refs/heads/main', before: 'a'.repeat(40), after: sha });
                 return journey.inject(shared ? '/v1/plugins/webhooks/' + shared.route : new URL(journey.hook.url).pathname, {
                     method: 'POST', body, headers: { 'content-type': 'application/json', 'x-github-delivery': id,
                         'x-github-event': 'push', 'x-hub-signature-256': 'sha256=' + createHmac('sha256', secret).update(body).digest('hex') },
                 });
             };
-            if (accountMode === 'e2ee') {
+            if (!team && accountMode === 'e2ee') {
                 if (forge === 'gitlab-token') {
                     const refused = await deliver('encrypted-approval', 'b'.repeat(40), 'wrong-token');
                     expect(refused.statusCode, refused.body).toBe(401);
@@ -934,19 +1030,146 @@ it.each([
                 return;
             }
             const first = await deliver('shared-push-a', 'b'.repeat(40));
-            const duplicate = await deliver(forgeKind === 'gitlab' ? 'shared-push-a' : 'shared-push-b', 'b'.repeat(40));
+            const duplicate = await deliver(team || forgeKind === 'gitlab' ? 'shared-push-a' : 'shared-push-b', 'b'.repeat(40));
             expect(first.statusCode, first.body).toBe(202);
             expect(duplicate.statusCode, duplicate.body).toBe(202);
             const readOwnReceipts = () => db.deployment.findMany({ where: { environmentId: env.environmentId },
                 select: { state: true, targetLinkId: true, requestedByAccountId: true, acceptedControllerMachineId: true } });
-            const terminalReceipt = { state: 'succeeded', targetLinkId, requestedByAccountId: journey.accountId,
+            const terminalReceipt = { state: 'succeeded', targetLinkId, requestedByAccountId: team ? other.id : journey.accountId,
                 acceptedControllerMachineId: null };
             const expectDeployRequest = (sha: string) => expect.objectContaining({ project: 'prj_exact',
                 gitSource: expect.objectContaining({ sha }) });
+            if (change === 'share withdrawn' && teamCredentialResourceId) {
+                expect(deploymentRequests).toHaveLength(0);
+                await expect(db.deployment.count({ where: { environmentId: env.environmentId } })).resolves.toBe(1);
+                const { revision } = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: teamCredentialResourceId } });
+                await post(homeDomainActionPathForMethod('teams.credentials.delete', 'POST'), {
+                    resourceId: teamCredentialResourceId, expectedRevision: revision,
+                });
+                deploymentWorker = startDeploymentWorker();
+            }
             await expect.poll(readOwnReceipts).toEqual([terminalReceipt]);
-            await deploymentWorker.settled();
+            await deploymentWorker?.settled();
             expect(deploymentRequests).toEqual([expectDeployRequest('b'.repeat(40))]);
 
+            if (team && teamCredentialResourceId && change) {
+                expect(await db.machine.count({ where: { accountId: { in: [journey.accountId, other.id] } } })).toBe(0);
+                if (change === 'manager left') {
+                    await post('/v1/teams/members/leave', { v: 1, teamId: team.id }, otherToken);
+                } else if (change === 'manager demoted') {
+                    await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId: other.id } }, data: { role: 'member' } });
+                } else if (change === 'environment deleted') {
+                    await db.deploymentEnvironment.update({ where: { id: env.environmentId }, data: { deletedAt: new Date() } });
+                } else if (change === 'target changed') {
+                    const { storePlainArtifactDbBytes } = await import('@/app/artifacts/artifactStoredContent');
+                    const { encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+                    const { contentArtifactId } = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId } });
+                    if (!contentArtifactId) throw new Error('Expected the Team target Artifact');
+                    await journey.switchAdministrator(journey.accountId);
+                    const alternate = await createSavedSecretResource({
+                        scope: journey.scope, name: 'Another deploy key', kind: 'token', value: 'alternate-vercel-fixture-token',
+                        accountGrants: [], teamGrants: [], groupGrants: [], hostedWorkerConsents: [HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1],
+                    });
+                    if (!alternate.ok) throw new Error(JSON.stringify(alternate));
+                    const alternateRef = parseSavedSecretRefV1(alternate.resourceRef);
+                    if (alternateRef.kind !== 'shared_resource' || provider.credentialPrincipal.kind !== 'account'
+                        || provider.credentialPrincipal.target.kind !== 'hosted') throw new Error('Expected saved credentials');
+                    const changed = { ...provider, credentialPrincipal: { ...provider.credentialPrincipal,
+                        target: { kind: 'hosted', hostedCredential: { ...hostedCredential,
+                            resourceId: alternateRef.resourceId, resourceRevision: alternate.revision } },
+                    } };
+                    const body = storePlainArtifactDbBytes({
+                        owner: { kind: 'team', teamId: team.id }, artifactId: contentArtifactId, field: 'body',
+                        content: Buffer.from(encodePlainArtifactStoredContent({ body: JSON.stringify(changed) }), 'base64'),
+                    });
+                    if (!body) throw new Error('Expected stored target body');
+                    await db.artifact.update({ where: { id: contentArtifactId }, data: { body } });
+                } else if (change === 'key replaced') {
+                    await journey.switchAdministrator(journey.accountId);
+                    const { updateSavedSecretResourceInContext } = await import('../../../../../ui/sources/sync/ops/settings/savedSecretResourceOperations');
+                    const keyOwner = await captureLazyActionAccountContext(journey.scope.serverId);
+                    try {
+                        await expect(updateSavedSecretResourceInContext(keyOwner, {
+                            resourceId: hostedCredential.resourceId, expectedRevision: hostedCredential.resourceRevision,
+                            nextValue: 'vercel-fixture-replacement-token',
+                        })).resolves.toMatchObject({ ok: true });
+                    } finally {
+                        keyOwner.dispose();
+                    }
+                }
+                const push = await deliver('after-credential-change', 'c'.repeat(40));
+                expect(push.statusCode, push.body).toBe(202);
+                const retry = await deliver('after-credential-change', 'c'.repeat(40));
+                expect(retry.statusCode, retry.body).toBe(202);
+                await deploymentWorker?.settled();
+                const triggerId = saved.set.triggers[0]!.id;
+                if (change === 'key replaced') {
+                    await expect.poll(() => db.deployment.findMany({
+                        where: { environmentId: env.environmentId, state: 'failed' },
+                        select: { acceptedHostedOperation: true },
+                    })).toMatchObject([
+                        { acceptedHostedOperation: { outcome: { error: 'broker_credential_replaced' } } },
+                    ]);
+                } else if (change === 'target changed' || change === 'manager demoted' || change === 'environment deleted') {
+                    await expect(db.deployment.count({ where: { environmentId: env.environmentId } })).resolves.toBe(1);
+                } else {
+                    await expect(db.automationTrigger.findUnique({ where: { id: triggerId } }))
+                        .resolves.toMatchObject({ enabled: false });
+                    await expect(db.automationTriggerDisposition.findMany({ where: { triggerId } }))
+                        .resolves.toEqual(expect.arrayContaining([
+                            expect.objectContaining({ reasonCode: 'broker_credential_withdrawn' }),
+                        ]));
+                }
+                expect(deploymentRequests).toEqual([expectDeployRequest('b'.repeat(40))]);
+                if (change === 'manager left') {
+                    const whileOff = await deliver('while-off', 'd'.repeat(40));
+                    expect(whileOff.statusCode, whileOff.body).toBe(202);
+                    await expect(db.automationTriggerDisposition.count({
+                        where: { triggerId, reasonCode: 'broker_credential_withdrawn' },
+                    })).resolves.toBe(1);
+
+                    const replacement = await db.account.create({ data: { encryptionMode: 'plain' } });
+                    await db.teamMembership.create({ data: { teamId: team.id, accountId: replacement.id, role: 'admin' } });
+                    const token = await createAccountTokenForTests(replacement.id, {
+                        kind: 'account', authority: 'present_user', signIn: 'new',
+                    });
+                    await journey.switchAdministrator(replacement.id);
+                    const newSource = await stageForAccount({ id: replacement.id, token });
+                    const fresh = await saveDeploymentPushTrigger(config, newSource, 'automatic', 'main', { accountLifetime });
+                    expect(fresh.set.triggers[0]?.id).not.toBe(triggerId);
+                    await expect(db.automationTrigger.findUnique({ where: { id: triggerId } }))
+                        .resolves.toMatchObject({ enabled: false });
+                    const next = await deliver('replacement-manager', 'e'.repeat(40), journey.hook.secret, Math.ceil(Date.now() / 1000));
+                    expect(next.statusCode, next.body).toBe(202);
+                    await expect.poll(readOwnReceipts).toEqual(expect.arrayContaining([
+                        terminalReceipt, { ...terminalReceipt, requestedByAccountId: replacement.id },
+                    ]));
+                    expect(deploymentRequests).toEqual([expectDeployRequest('b'.repeat(40)), expectDeployRequest('e'.repeat(40))]);
+                }
+                return;
+            }
+            if (team) {
+                expect(journey.homeMessages.join(' ')).not.toContain('vercel-fixture-token');
+                const next = await deliver('next-team-commit', 'c'.repeat(40));
+                expect(next.statusCode, next.body).toBe(202);
+                await expect.poll(readOwnReceipts).toEqual([terminalReceipt, terminalReceipt]);
+                expect(deploymentRequests).toEqual([expectDeployRequest('b'.repeat(40)), expectDeployRequest('c'.repeat(40))]);
+                await deploymentWorker?.settled();
+                const { id: deploymentId } = await db.deployment.findFirstOrThrow({
+                    where: { environmentId: env.environmentId }, orderBy: { requestedAt: 'desc' } });
+                const manager = await captureLazyActionAccountContext(journey.scope.serverId);
+                try {
+                    const log = await createUiDeploymentActionDeps(manager).deploymentAction!(DEPLOYMENT_LOGS_READ_ACTION_ID_V1, {
+                        serverId: journey.scope.serverId, environmentId: env.environmentId, deploymentId, targetLinkId, kind: 'build', tail: true,
+                    }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+                    expect(log, JSON.stringify(log)).toMatchObject({ ok: true, logs: { page: {
+                        text: 'Team push build output: [REDACTED]\n',
+                    } } });
+                } finally {
+                    manager.dispose();
+                }
+                expect(journey.homeMessages.join(' ')).not.toContain('Team push build output');
+            }
             if (!shared) {
                 const removed = await removeWorkflowTrigger({ automationId: saved.set.automationId }, { accountLifetime, confirmed: true });
                 expect(removed).toMatchObject({ deleted: true });
@@ -981,7 +1204,7 @@ it.each([
             const next = await deliver('next-commit', 'c'.repeat(40));
             expect(next.statusCode, next.body).toBe(202);
             await expect.poll(readOwnReceipts).toEqual([terminalReceipt, terminalReceipt]);
-            await deploymentWorker.settled();
+            await deploymentWorker?.settled();
             expect(deploymentRequests).toEqual([expectDeployRequest('b'.repeat(40)), expectDeployRequest('c'.repeat(40))]);
 
             const apiHeaders = { authorization: 'Bearer ' + journey.token, 'content-type': 'application/json' };
@@ -1000,7 +1223,7 @@ it.each([
                 const response = await deliver(label, commit);
                 expect(response.statusCode, response.body).toBe(202);
                 await expect.poll(readOwnReceipts).toHaveLength(total);
-                await deploymentWorker.settled();
+                await deploymentWorker?.settled();
                 expect(deploymentRequests).toHaveLength(total);
                 expect(deploymentRequests.at(-1)).toEqual(expectDeployRequest(commit));
             };
@@ -1069,7 +1292,7 @@ it.each([
             expect(retiredSignature.statusCode, retiredSignature.body).toBe(401);
             const withoutPermission = await deliver('before-resigning', '4'.repeat(40));
             expect(withoutPermission.statusCode, withoutPermission.body).toBe(202);
-            await deploymentWorker.settled();
+            await deploymentWorker?.settled();
             expect(deploymentRequests).toHaveLength(4);
 
             const on = await writeAccountTriggerEnabled(off, triggerId, true, accountLifetime);
@@ -1084,7 +1307,7 @@ it.each([
             journey.brokerAvailability.permissionWithdrawal = true;
             const afterOff = await deliver('after-disable', 'd'.repeat(40));
             expect(afterOff.statusCode, afterOff.body).toBe(202);
-            await deploymentWorker.settled();
+            await deploymentWorker?.settled();
             expect(await db.deployment.count({ where: { environmentId: env.environmentId } })).toBe(5);
             expect(deploymentRequests).toHaveLength(5);
             expect(await db.deployment.count({ where: { environmentId: otherEnvironment.environmentId } })).toBe(0);
@@ -1094,7 +1317,7 @@ it.each([
             await inTx(tx => disableDeploymentEnvironmentAutomationsInTx(tx, env.environmentId));
             const homeDisabled = await deliver('home-disable', 'e'.repeat(40));
             expect(homeDisabled.statusCode, homeDisabled.body).toBe(202);
-            await deploymentWorker.settled();
+            await deploymentWorker?.settled();
             expect(await db.deployment.count({ where: { environmentId: env.environmentId } })).toBe(5);
             expect((await writeAccountTriggerEnabled(await readSet(), null, true, accountLifetime)).set.enabled).toBe(true);
             await testPush('home-enable', 'f'.repeat(40), 6);
@@ -1127,7 +1350,7 @@ it.each([
             const replacementId = await relinkTarget(targetLinkId, hostedCredential);
             const staleTarget = await deliver('after-relink', '3'.repeat(40));
             expect(staleTarget.statusCode, staleTarget.body).toBe(202);
-            await deploymentWorker.settled();
+            await deploymentWorker?.settled();
             expect(deploymentRequests).toHaveLength(6);
             const staleTargetRedelivery = await deliver('after-relink-redelivery', '3'.repeat(40));
             expect(staleTargetRedelivery.statusCode, staleTargetRedelivery.body).toBe(202);
@@ -1146,7 +1369,7 @@ it.each([
             const relinkedPush = await deliver('push-to-new-target', '6'.repeat(40));
             expect(relinkedPush.statusCode, relinkedPush.body).toBe(202);
             await expect.poll(readOwnReceipts).toContainEqual({ ...terminalReceipt, targetLinkId: replacementId });
-            await deploymentWorker.settled();
+            await deploymentWorker?.settled();
             expect(deploymentRequests.at(-1)).toMatchObject({ project: 'prj_other', gitSource: { sha: '6'.repeat(40) } });
             expect(deploymentRequests).toHaveLength(7);
 
@@ -1170,7 +1393,7 @@ it.each([
                 expect.objectContaining({ acceptedHostedOperation: expect.objectContaining({ outcome: { error: 'deployment_conflict' } }) }),
                 expect.objectContaining({ acceptedHostedOperation: expect.objectContaining({ outcome: { error: 'broker_credential_replaced' } }) }),
             ]));
-            await deploymentWorker.settled();
+            await deploymentWorker?.settled();
             const revokedKeyRedelivery = await deliver('replaced-key-redelivery', '7'.repeat(40));
             expect(revokedKeyRedelivery.statusCode, revokedKeyRedelivery.body).toBe(202);
             expect(await db.deployment.count({
@@ -1196,7 +1419,7 @@ it.each([
             const renewedKeyPush = await deliver('push-after-trigger-save', '8'.repeat(40));
             expect(renewedKeyPush.statusCode, renewedKeyPush.body).toBe(202);
             await expect.poll(readOwnReceipts).toContainEqual({ ...terminalReceipt, targetLinkId: refreshedTargetId });
-            await deploymentWorker.settled();
+            await deploymentWorker?.settled();
             expect(deploymentRequests.at(-1)).toMatchObject({ project: 'prj_other', gitSource: { sha: '8'.repeat(40) } });
 
             const stored = await db.pluginWebhookRoute.findUnique({ where: { opaqueRouteId: route } });
@@ -1217,7 +1440,7 @@ it.each([
             for (const response of asks) expect(response.statusCode, response.body).toBe(202);
             const open = (await approvalIds()).filter(id => !beforeAsk.has(id));
             expect(open).toHaveLength(1);
-            await deploymentWorker.settled();
+            await deploymentWorker?.settled();
             expect(deploymentRequests).toHaveLength(8);
 
             const { createDefaultActionExecutor } = await import('../../../../../ui/sources/sync/ops/actions/defaultActionExecutor');
@@ -1234,7 +1457,7 @@ it.each([
                 const operation = accepted?.acceptedHostedOperation as { outcome?: unknown } | null;
                 return { state: accepted?.state, outcome: operation?.outcome };
             }).toMatchObject({ state: 'succeeded' });
-            await deploymentWorker.settled();
+            await deploymentWorker?.settled();
             expect(deploymentRequests).toHaveLength(9);
             expect(deploymentRequests.at(-1)).toMatchObject({ project: 'prj_other', gitSource: { sha: '9'.repeat(40) } });
 
@@ -1312,13 +1535,13 @@ it.each([
                 ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'deployment_conflict' } },
             });
             expect(await decide(declineAfterDelete, 'reject')).toMatchObject({ ok: true, result: { status: 'rejected' } });
-            await deploymentWorker.settled();
+            await deploymentWorker?.settled();
             expect(deploymentRequests).toHaveLength(9);
         } finally {
             disposeExecutorLoader();
         }
     } finally {
-        await deploymentWorker.stop();
+        await deploymentWorker?.stop();
         await journey.close();
     }
     expect(deploymentRequests).toHaveLength(9);

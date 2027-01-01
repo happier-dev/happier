@@ -6,7 +6,7 @@ import { resolveDefaultAutomationOverlapPolicyV1 } from '@happier-dev/protocol/a
 import { BrokerRentalStartV1Schema } from '@happier-dev/protocol/broker/brokerRentalStartV1';
 import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { WorkflowWebhookPermissionChange } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
-import { HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, HomeBrokerPermissionEnrollmentSuccessV1Schema } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, HomeBrokerPermissionEnrollmentSuccessV1Schema, type BrokerEventPermissionV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { buildSep3415EventSourceIdentityV1, readSep3415ManagedWebhookSourceV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { PluginWebhookActionHttpPathsV1, pluginWebhookEndpointReadResultV1Answer } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
@@ -27,7 +27,9 @@ type BrokerAccount = Readonly<{
 
 type ReadDeploymentTarget = (input: Readonly<{
     serverId: string; environmentId: string; repositoryId: string;
-}>) => Promise<Readonly<{ entry: SelectedBrokerEntry; target: JsonValue }>>;
+}>) => Promise<Readonly<{
+    entry?: SelectedBrokerEntry; target: JsonValue; teamDeployment?: BrokerEventPermissionV1['subject']['teamDeployment'];
+}>>;
 
 function fail(code: 'broker_signer_unavailable' | 'broker_operation_outcome_uncertain' | 'broker_operation_unavailable' | 'automation_rearm_required'): never {
     throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
@@ -121,14 +123,16 @@ export async function reconcileInstalledBrokerWebhookPermissions(
                     const destination = await readDeploymentTarget({ serverId, environmentId, repositoryId });
                     const branch = deploymentTrigger.branch;
                     const filter: Record<string, JsonValue> = branch ? { ref: branch.startsWith('refs/') ? branch : 'refs/heads/' + branch } : {};
-                    const entries = [destination.entry];
+                    const { entry, teamDeployment } = destination;
+                    if (teamDeployment && (!branch || deployment.actionAsks?.includes(trigger.id))) fail('broker_operation_unavailable');
+                    const entries = entry ? [entry] : [];
                     if (!verifier.githubInstallationId) {
                         if (!signedEntry) fail('broker_signer_unavailable');
                         entries.push({ entryDigest, signedEntry });
                     }
                     return { ...account.pin, ...replaces, entries,
                         actionId: deployment.actionAsks?.includes(trigger.id) ? APPROVAL_REQUEST_CREATE_ACTION_ID_V1 : DEPLOYMENT_DEPLOY_ACTION_ID_V1,
-                        event: { ...event, ...(verifier.githubInstallationId ? { githubInstallationId: verifier.githubInstallationId } : {}), events: ['push'], filter },
+                        event: { ...event, ...(verifier.githubInstallationId ? { githubInstallationId: verifier.githubInstallationId } : {}), events: ['push'], filter, ...(teamDeployment ? { teamDeployment } : {}) },
                         target: destination.target };
                 }
                 const definition = await openEvent(next, trigger.id);
