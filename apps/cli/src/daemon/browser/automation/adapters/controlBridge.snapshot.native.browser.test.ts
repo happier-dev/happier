@@ -1047,7 +1047,8 @@ it.skipIf(!executable)('reads the requested document on the first snapshot while
             expect(await navigate('download')).toMatchObject({ status: 'failed', completion: 'known', error: { code: 'adapter_unavailable' } });
             expect(await navigate('unreachable')).toMatchObject({ status: 'failed', completion: 'known', error: { code: 'adapter_unavailable' } });
 
-            expect(await navigate('sometimes')).toMatchObject({ status: 'dispatched' });
+            // Chromium still shows the error page of the address before for a moment, and that page ends a navigation sent at once.
+            await expect.poll(async () => (await navigate('sometimes')).status, { timeout: 5_000 }).toBe('dispatched');
             rejectNavigation = true;
             const rejectedReload = await adapter.dispatchCommand({ ...filter, kind: 'reload', commandId: 'reload-no-content' },
                 { deadlineMs: Date.now() + 5_000 });
