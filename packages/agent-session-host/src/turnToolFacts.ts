@@ -42,31 +42,71 @@ type ShellCommandPart = Readonly<{
     followedBy: string | undefined;
 }>;
 
-function readShellCommandParts(command: string): ShellCommandPart[] {
+function isSequentialShellSeparator(operator: string | undefined): boolean {
+    return operator !== undefined && /^[;\n]+$/.test(operator);
+}
+
+function readShellOptionPrelude(source: string): boolean | undefined {
+    const [command, ...options] = source.split(/[ \t]+/);
+    if (command !== 'set' || options.length === 0) return undefined;
+    let exitOnError = false;
+    for (let index = 0; index < options.length; index += 1) {
+        const match = /^([-+])([abefhkmpruvxBCEHP]*)(o?)$/.exec(options[index]!);
+        if (!match || (!match[2] && !match[3])) return undefined;
+        const named = match[3] ? options[++index] : undefined;
+        if (match[3] && !/^(?:allexport|braceexpand|errexit|errtrace|functrace|hashall|monitor|noclobber|noglob|nounset|physical|pipefail|verbose|xtrace)$/.test(named ?? '')) {
+            return undefined;
+        }
+        if (match[2]?.includes('e') || named === 'errexit') exitOnError = match[1] === '-';
+    }
+    return exitOnError;
+}
+
+function readShellCommandParts(command: string): { parts: ShellCommandPart[]; exitOnError: boolean } | null {
     const source = command.trim();
     const shell = maskShellArguments(source).replace(/;\s*$/, match => ' '.repeat(match.length))
         .replace(/\d*[<>]&\d+/g, match => ' '.repeat(match.length))
         .replace(/(&&|\|&?)[ \t]*\r?\n\s*/g, (match: string, operator: string) => operator.padEnd(match.length, ' '));
     // A shell result cannot establish an outcome inside an alternative, background job or control block.
-    if (/[(){}`]|\|\||(?<![<|&])&(?![>&])|(?:^|[\s;&|])#/.test(shell)) return [];
+    if (/[(){}`]|\|\||(?<![<|&])&(?![>&])|(?:^|[\s;&|])#/.test(shell)) return null;
     const tokens = shell.split(/(&&|\|&?|[;\n]+)/);
     const parts: ShellCommandPart[] = [];
     let offset = 0;
+    let exitOnError = false;
     for (let index = 0; index < tokens.length; index += 2) {
         const token = tokens[index] ?? '';
         const followedBy = tokens[index + 1];
         const words = token.replace(/\u0000/g, '').trim().split(/\s+/).filter(Boolean);
-        while (words[0] !== undefined && /^[A-Za-z_]\w*=/.test(words[0])) words.shift();
-        if (words[0] && /^(?:if|case|for|while|until|select|function|exit|return|exec|set|source|eval|\.)$/.test(words[0])) return [];
-        parts.push({ source: source.slice(offset, offset + token.length).trim().replace(/;$/, ''), words, followedBy });
+        const partSource = source.slice(offset, offset + token.length).trim().replace(/;$/, '');
         offset += token.length + (followedBy?.length ?? 0);
+        if (index === 0 && words[0] === 'set' && (followedBy === '&&' || isSequentialShellSeparator(followedBy))) {
+            const prelude = readShellOptionPrelude(partSource);
+            if (prelude !== undefined) {
+                exitOnError = prelude;
+                continue;
+            }
+        }
+        while (words[0] !== undefined && /^[A-Za-z_]\w*=/.test(words[0])) words.shift();
+        if (words[0] && /^(?:if|case|for|while|until|select|function|exit|return|exec|set|source|eval|\.)$/.test(words[0])) return null;
+        parts.push({ source: partSource, words, followedBy });
     }
-    return parts;
+    return { parts, exitOnError };
 }
 
-/** A successful status proves the last command and any commands required by its && chain. */
-function firstCommandWithOwnSuccess(parts: readonly ShellCommandPart[]): number {
-    return parts.map(({ followedBy }) => followedBy !== undefined && followedBy !== '&&').lastIndexOf(true) + 1;
+/** A successful status proves the last && chain, plus preceding simple commands under errexit. */
+function firstCommandWithOwnSuccess(parts: readonly ShellCommandPart[], exitOnError: boolean): number {
+    let first = 0;
+    let compound = false;
+    for (const [index, { followedBy }] of parts.entries()) {
+        if (followedBy === '&&' || followedBy?.startsWith('|')) compound = true;
+        if (followedBy?.startsWith('|')) first = index + 1;
+        if (isSequentialShellSeparator(followedBy)) {
+            // An earlier && operand can fail without exiting. A pipeline can mask a member's status.
+            if (!exitOnError || compound) first = index + 1;
+            compound = false;
+        }
+    }
+    return first;
 }
 
 function isPlainShellMessage(line: string): boolean {
@@ -149,9 +189,11 @@ export function readToolCallPullRequestEvidence(toolName: string, input: unknown
     if (tool) return { onSuccess: [{ action: tool === 'create' ? 'opened' : tool === 'merge' ? 'merged' : 'updated' }] };
     const command = extractShellCommand(input);
     if (!command || !/\b(?:gh|glab)\b/i.test(command)) return null;
-    const parts = readShellCommandParts(command);
+    const parsed = readShellCommandParts(command);
+    if (!parsed) return null;
+    const { parts, exitOnError } = parsed;
     const candidates = parts.map(({ words }) => readPullRequestCommand(words));
-    const onSuccess = candidates.slice(firstCommandWithOwnSuccess(parts)).filter(candidate => candidate !== null);
+    const onSuccess = candidates.slice(firstCommandWithOwnSuccess(parts, exitOnError)).filter(candidate => candidate !== null);
     const prelude = /^(?:cd\s|git push(?:\s|$))/;
     let owner = readOutputOwner(parts, prelude);
     // A create command can print its new address before the next, chained merge fails.
@@ -406,8 +448,13 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
     const command = extractShellCommand(input);
     if (!command) return null;
     const workingDirectory = readTestWorkingDirectory(maybeParseJson(input));
-    const parts = readShellCommandParts(command);
-    const firstWithSuccess = firstCommandWithOwnSuccess(parts);
+    const parsed = readShellCommandParts(command);
+    if (!parsed) return null;
+    const { parts, exitOnError } = parsed;
+    const firstWithSuccess = firstCommandWithOwnSuccess(parts, exitOnError);
+    const hasSequentialCommands = parts.some(({ followedBy }) => isSequentialShellSeparator(followedBy));
+    // With errexit an earlier list item can supply the nonzero status, even if the last runner passed or never ran.
+    const failureBelongsToLast = !exitOnError || !hasSequentialCommands;
     const directoryChanges: [string, string | undefined][] = [];
     const candidates = parts.map(({ source, words, followedBy }, index): TestRunnerEvidence | undefined => {
         if (words[0] === 'cd') directoryChanges.push([source, followedBy]);
@@ -417,7 +464,8 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
         const invocation = source.replace(/^(go\s+test)\s+-v(?=\s|$)/, '$1');
         return {
             invocationKey: `${JSON.stringify([workingDirectory, directoryChanges])}\u0000${invocation}`,
-            status: index < firstWithSuccess ? 'unrelated' : index === parts.length - 1 ? 'runner' : 'success-only',
+            status: index < firstWithSuccess ? 'unrelated'
+                : index === parts.length - 1 && failureBelongsToLast ? 'runner' : 'success-only',
             reporter: readTestReporter(runner),
         };
     });
@@ -436,14 +484,16 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
     });
     if (!ownsOutput && !sharesOutput) return null;
     // Once the suffix is admitted, its command names don't affect the order of the runners.
-    const order = firstWithSuccess === 0 && parts.every(({ words }, index) =>
+    const orderedRunners = parts.every(({ words, followedBy }, index) => {
+        if (index < firstRunner) return words[0] === 'cd' && followedBy === '&&';
+        if (index > lastRunner) return !parts[index - 1]?.followedBy?.startsWith('|');
+        return candidates[index] !== undefined
+            && (followedBy === undefined || followedBy === '&&' || isSequentialShellSeparator(followedBy));
+    });
+    const order = firstWithSuccess === 0 && !hasSequentialCommands && parts.every(({ words }, index) =>
         candidates[index] || words[0] === 'cd' || index > lastRunner)
         ? 'conditional'
-        : parts.every(({ words, followedBy }, index) => index < firstRunner
-            ? words[0] === 'cd' && followedBy === '&&'
-            : (candidates[index] !== undefined || (index > lastRunner && isTestRunFollowUp(words.join(' '))))
-                && (followedBy === undefined || /^[;\n]+$/.test(followedBy)))
-            ? 'sequential' : undefined;
+        : orderedRunners ? 'sequential' : undefined;
     return { command, workingDirectory, runners: candidates.filter(candidate => candidate !== undefined), ownsOutput, order };
 }
 

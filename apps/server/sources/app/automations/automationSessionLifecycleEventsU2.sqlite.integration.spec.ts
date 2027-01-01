@@ -781,6 +781,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
             const passing = "Tests  1 passed (1)";
             const failing = "Tests  1 failed (1)";
             const typeError = "error TS2304: Cannot find name";
+            const withMessage = "vitest run a.test.ts && vitest run b.test.ts; echo finished";
             for (const [turnId, calls] of [
                 ["test-fails-before-build-and-push", [
                     ["vitest run a.test.ts && pnpm run build && git push", failing, 1],
@@ -796,6 +797,13 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
                     [joined, failing, 1],
                     [joined, `${passing}\n${passing}`, 0],
                 ]],
+                ["test-fails-with-shell-options", [
+                    ["set -o pipefail; vitest run a.test.ts 2>&1 | tail -n 25", failing, 1],
+                ]],
+                ["retry-passes-with-final-message", [
+                    [withMessage, `${passing}\n${failing}`, 0],
+                    [withMessage, `${passing}\n${passing}`, 0],
+                ]],
             ] as const) {
                 const scope = { turnId };
                 observe({ ...scope, kind: "turn-start", startedBy: "host" });
@@ -804,7 +812,9 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
                 await lifecycle.drainAcceptedLifecycle();
             }
 
-            expect.soft(await readFiredTurnIds(test.id)).toEqual([foreground.turnId, "test-fails-before-build-and-push"]);
+            expect.soft(await readFiredTurnIds(test.id)).toEqual([
+                foreground.turnId, "test-fails-before-build-and-push", "test-fails-with-shell-options",
+            ]);
             expect.soft(await readFiredTurnIds(pr.id)).toEqual([foreground.turnId]);
             expect.soft(await readFiredTurnIds(commit.id)).toEqual([]);
         } finally {
