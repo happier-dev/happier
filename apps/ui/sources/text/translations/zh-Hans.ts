@@ -1449,7 +1449,7 @@ const settingsSessionHandoffTranslationExtensions = {
       gitTitle: '版本控制文件',
       gitSubtitle: '使用工作区的 Git 选择和排除规则。',
       allFilesTitle: '所有文件',
-      allFilesSubtitle: '包含整个已授权文件夹，包括非 Git 工作区。',
+      allFilesSubtitle: "文件夹中的所有文件，不含 Git 历史记录。",
     },
     workspaceTransfer: {
       groupTitle: '工作区传输',

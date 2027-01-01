@@ -1445,7 +1445,7 @@ const settingsSessionHandoffTranslationExtensions = {
       gitTitle: 'Файлы под контролем версий',
       gitSubtitle: 'Использовать выбор файлов и исключения Git рабочего пространства.',
       allFilesTitle: 'Все файлы',
-      allFilesSubtitle: 'Включить всю разрешённую папку, в том числе рабочие пространства без Git.',
+      allFilesSubtitle: "Все файлы в папке, без истории Git.",
     },
     workspaceTransfer: {
       groupTitle: 'Передача рабочей области',

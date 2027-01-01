@@ -1474,7 +1474,7 @@ const settingsSessionHandoffTranslationExtensions = {
       gitTitle: 'Arquivos com controle de versão',
       gitSubtitle: 'Use a seleção e as exclusões do Git deste workspace.',
       allFilesTitle: 'Todos os arquivos',
-      allFilesSubtitle: 'Inclua toda a pasta autorizada, incluindo workspaces sem Git.',
+      allFilesSubtitle: "Todos os arquivos da pasta, sem o histórico do Git.",
     },
     title: 'Transferência de sessão',
     groupTitle: 'Transferência de sessão',

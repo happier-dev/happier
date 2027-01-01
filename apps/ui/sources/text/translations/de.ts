@@ -16429,7 +16429,7 @@ settingsSession: {
                   gitTitle: 'Versionierte Dateien',
                   gitSubtitle: 'Die Git-Auswahl und -Ausschlüsse des Workspace verwenden.',
                   allFilesTitle: 'Alle Dateien',
-                  allFilesSubtitle: 'Den gesamten freigegebenen Ordner einbeziehen, auch ohne Git-Workspace.',
+                  allFilesSubtitle: "Alle Dateien im Ordner, ohne den Git-Verlauf.",
               },
               workspaceTransfer: {
                   groupTitle: 'Workspace-Übertragung',

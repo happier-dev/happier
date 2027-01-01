@@ -1444,7 +1444,7 @@ const settingsSessionHandoffTranslationExtensions = {
       gitTitle: 'Archivos bajo control de versiones',
       gitSubtitle: 'Usa la selección y las exclusiones de Git del espacio de trabajo.',
       allFilesTitle: 'Todos los archivos',
-      allFilesSubtitle: 'Incluye toda la carpeta autorizada, también en espacios de trabajo sin Git.',
+      allFilesSubtitle: "Todos los archivos de la carpeta, sin el historial de Git.",
     },
     workspaceTransfer: {
       groupTitle: 'Transferencia del espacio de trabajo',

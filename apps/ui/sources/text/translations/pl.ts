@@ -1440,7 +1440,7 @@ const settingsSessionHandoffTranslationExtensions = {
       gitTitle: 'Pliki pod kontrolą wersji',
       gitSubtitle: 'Użyj wyboru i wykluczeń Git obszaru roboczego.',
       allFilesTitle: 'Wszystkie pliki',
-      allFilesSubtitle: 'Uwzględnij cały dozwolony folder, także obszary robocze bez Git.',
+      allFilesSubtitle: "Wszystkie pliki w folderze, bez historii Git.",
     },
     title: 'Przekazanie sesji',
     groupTitle: 'Przekazanie sesji',

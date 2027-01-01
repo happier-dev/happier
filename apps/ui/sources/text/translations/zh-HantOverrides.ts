@@ -1409,6 +1409,13 @@ const settingsSessionHandoffTranslationExtensions = {
     groupTitle: '工作階段移交',
     groupFooter: '選擇在機器之間移動工作階段時使用的預設選項。',
     entrySubtitle: '開啟移交預設值',
+    contentSelection: {
+      title: '工作區內容',
+      gitTitle: '版本控制的檔案',
+      gitSubtitle: '使用工作區的 Git 選取範圍與排除規則。',
+      allFilesTitle: '所有檔案',
+      allFilesSubtitle: "資料夾中的所有檔案，不含 Git 歷史記錄。",
+    },
     workspaceTransfer: {
       groupTitle: '工作區傳輸',
       groupFooter: '決定移交時是否要複製工作區，以及預設如何處理衝突。',

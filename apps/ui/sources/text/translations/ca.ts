@@ -1415,7 +1415,7 @@ const settingsSessionHandoffTranslationExtensions = {
     },
     targetBootstrap: { title: 'Carpeta de destinació', materializeTitle: 'Prepara-la des d’aquest espai de treball', materializeSubtitle: 'Els fitxers amb el mateix nom se substitueixen.', useExistingTitle: 'Fes servir la carpeta existent', useExistingSubtitle: 'Conserva el contingut actual de la carpeta i comença a sincronitzar-lo.', useExistingUnavailable: 'Aquesta carpeta és buida o encara no existeix.' },
     advanced: { title: 'Avançat', subtitle: 'Rèplica, sincronització bidireccional i selecció de contingut.', modeTitle: 'Comportament avançat de sincronització' },
-    contentSelection: { title: 'Contingut de l’espai de treball', gitTitle: 'Fitxers amb control de versions', gitSubtitle: 'Fes servir la selecció i les exclusions de Git de l’espai de treball.', allFilesTitle: 'Tots els fitxers', allFilesSubtitle: 'Inclou tota la carpeta autoritzada, també els espais de treball sense Git.' },
+    contentSelection: { title: 'Contingut de l’espai de treball', gitTitle: 'Fitxers amb control de versions', gitSubtitle: 'Fes servir la selecció i les exclusions de Git de l’espai de treball.', allFilesTitle: 'Tots els fitxers', allFilesSubtitle: "Tots els fitxers de la carpeta, sense l’historial de Git." },
     title: 'Transferència de sessió',
     groupTitle: 'Transferència de sessió',
     groupFooter: 'Tria les opcions predeterminades per moure una sessió entre màquines.',

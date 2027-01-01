@@ -17973,7 +17973,7 @@ const enSettingsSession = {
       gitSubtitle: 'Use the workspace’s Git selection and exclusions.',
       allFilesTitle: 'All files',
       allFilesSubtitle:
-        'Include the full authorized folder, including non-Git workspaces.',
+        "Every file in the folder, without its Git history.",
     },
     workspaceTransfer: {
       groupTitle: 'Workspace transfer',

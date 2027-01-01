@@ -1451,7 +1451,7 @@ const settingsSessionHandoffTranslationExtensions = {
       gitTitle: 'バージョン管理されたファイル',
       gitSubtitle: 'ワークスペースの Git での選択と除外設定を使用します。',
       allFilesTitle: 'すべてのファイル',
-      allFilesSubtitle: 'Git を使わないワークスペースも含め、アクセスが許可されたフォルダー全体を対象にします。',
+      allFilesSubtitle: "フォルダー内のすべてのファイル（Git の履歴は含みません）。",
     },
     workspaceTransfer: {
       groupTitle: 'ワークスペース転送',

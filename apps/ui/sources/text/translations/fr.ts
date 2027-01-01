@@ -16386,7 +16386,7 @@ settingsSession: {
           gitTitle: 'Fichiers sous contrôle de version',
           gitSubtitle: 'Utiliser la sélection et les exclusions Git du workspace.',
           allFilesTitle: 'Tous les fichiers',
-          allFilesSubtitle: 'Inclure tout le dossier autorisé, y compris les workspaces sans Git.',
+          allFilesSubtitle: "Tous les fichiers du dossier, sans l’historique Git.",
         },
       },
       sessionCreation: {
