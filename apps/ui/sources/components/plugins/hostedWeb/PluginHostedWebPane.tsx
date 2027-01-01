@@ -596,6 +596,7 @@ export function PluginHostedWebPane(props: Readonly<{
     const hostApiBridgeHandlerRef = React.useRef<PluginHostedWebHostApiBridgeHandler | null>(null);
     const lifecycle = useHostedFrameLifecycle({
         lifetimeKey: rendererDocumentKey,
+        restartsWhenShownAgain: true,
         onRetireAttempt: (reason) => {
             if (reason === 'unexpected_navigation') frameSinkRef.current = null;
             hostApiBridgeHandlerRef.current?.dispose();

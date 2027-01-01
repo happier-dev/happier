@@ -210,6 +210,7 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
     const captureFailureRef = React.useRef<HostedHtmlVisualSnapshotFailure | null>('frame_missing');
     const lifecycle = useHostedFrameLifecycle({
         lifetimeKey: logicalMountKey,
+        restartsWhenShownAgain: true,
         // The engine alone lends and takes back `frameSink`: it has already lent it to the
         // replacement document when the previous attempt retires.
         onRetireAttempt: (reason) => {

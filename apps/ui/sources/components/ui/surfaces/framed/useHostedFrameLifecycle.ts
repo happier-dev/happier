@@ -18,6 +18,8 @@ type HostedFrameLifecycleState = Readonly<{
 /** One source-neutral frame attempt lifecycle shared by installed and caller adapters. */
 export function useHostedFrameLifecycle(input: Readonly<{
     lifetimeKey: string;
+    /** The frame is keyed by `attempt`: a hidden tab ends its connection for good, so back on screen it starts a new one. */
+    restartsWhenShownAgain?: boolean;
     onRetireAttempt?: (reason: HostedFrameRetirementReason) => void;
 }>) {
     const [state, setState] = React.useState<HostedFrameLifecycleState>(() => ({
@@ -54,11 +56,23 @@ export function useHostedFrameLifecycle(input: Readonly<{
         if (previousAttemptKey !== attemptKey) retireAttempt(previousAttemptKey, 'replaced');
     }, [attemptKey, retireAttempt]);
 
-    React.useLayoutEffect(() => () => {
-        const key = activeAttemptKeyRef.current;
-        if (retiredAttemptKeyRef.current === key) return;
-        retiredAttemptKeyRef.current = key;
-        onRetireAttemptRef.current?.('unmount');
+    const hiddenRef = React.useRef(false);
+    const restartsWhenShownAgainRef = React.useRef(input.restartsWhenShownAgain);
+    restartsWhenShownAgainRef.current = input.restartsWhenShownAgain;
+    React.useLayoutEffect(() => {
+        if (hiddenRef.current && restartsWhenShownAgainRef.current) {
+            setState((current) => current.failure === null
+                ? { ...current, attempt: current.attempt + 1, loaded: false, ready: false }
+                : current);
+        }
+        hiddenRef.current = false;
+        return () => {
+            hiddenRef.current = true;
+            const key = activeAttemptKeyRef.current;
+            if (retiredAttemptKeyRef.current === key) return;
+            retiredAttemptKeyRef.current = key;
+            onRetireAttemptRef.current?.('unmount');
+        };
     }, []);
 
     const fail = React.useCallback((reason: HostedFrameFailure) => {
