@@ -9,6 +9,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { WorkflowLifecycleStatus } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
 import { workflowLifecycleAwaitsDecision } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { WorkflowAgentDetail } from '@/components/workflows/presentation/WorkflowAgentDetail';
+import { useRetainedWorkflowRunDetail } from '@/components/workflows/run/useOpenedWorkflowRunDetail';
 import { workflowRunStyles } from '@/components/workflows/run/workflowRunStyles';
 import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
 import { formatWorkflowOccurrenceLabel, projectWorkflowHeldActions, projectWorkflowInvocationStructure } from '@/components/workflows/run/workflowInvocationStructure';
@@ -344,7 +345,47 @@ export function useWorkflowRunStepOutput(input: Readonly<{
 }
 
 const EMPTY_PRODUCER_PROGRESS: ReadonlyMap<string, WorkflowProgressEnvelopeV1> = new Map();
-const EMPTY_PRODUCER_LIFECYCLES: ReadonlyMap<string, WorkflowRunInvocationFact['lifecycle']> = new Map();
+const EMPTY_PRODUCER_FACTS: ReadonlyMap<string, WorkflowRunInvocationFact> = new Map();
+
+function completedProducerLoop(invocations: WorkflowRunInvocations, fact: WorkflowRunInvocationFact): boolean {
+    const iteration = fact.parentRecordId === null ? undefined : invocations.factsById[fact.parentRecordId];
+    const loop = iteration?.parentRecordId ? invocations.factsById[iteration.parentRecordId] : undefined;
+    return iteration?.lifecycle === 'completed' && loop?.lifecycle === 'completed';
+}
+
+export function workflowInputProducerVersion(fact: WorkflowRunInvocationFact | undefined): string | undefined {
+    if (fact?.lifecycle === 'completed' || fact?.lifecycle === 'failed') return JSON.stringify([fact.id, fact.contentRevision, fact.lifecycle]);
+    return undefined;
+}
+
+/** Observe the already-loaded facts for the inspected producers, without opening their progress. */
+export function useWorkflowInputProducerVersions(
+    runId: string | null,
+    lifetime: ServerAccountScopeLifetime | null,
+    paths: ReadonlyMap<string, Readonly<{ occurrencePath: WorkflowInvocationPathV1; requireCompletedLoop?: true }>>,
+): ReadonlyMap<string, string> {
+    const detail = useRetainedWorkflowRunDetail(runId, lifetime);
+    const definition = detail?.definition;
+    const key = runId === null || lifetime === null || paths.size === 0 ? null : workflowRunStoreKey(runId, lifetime.scope);
+    const subscriptionScope = React.useMemo(
+        () => ({ workflowRunInvocationsByRunId: key === null ? [] : [key] }),
+        [key],
+    );
+    const fingerprint = useStorage(state => {
+        if (key === null || !definition) return '[]';
+        const invocations = state.workflowRunInvocationsByRunId[key];
+        if (!invocations) return '[]';
+        const versions: [string, string][] = [];
+        for (const [pathKey, read] of paths) {
+            const fact = selectWorkflowTestStepProjection(invocations, definition, read.occurrencePath.blockId)?.byPathKey.get(pathKey)?.fact;
+            if (fact && read.requireCompletedLoop && !completedProducerLoop(invocations, fact)) continue;
+            const version = workflowInputProducerVersion(fact);
+            if (version !== undefined) versions.push([pathKey, version]);
+        }
+        return JSON.stringify(versions);
+    }, subscriptionScope);
+    return React.useMemo(() => new Map<string, string>(JSON.parse(fingerprint)), [fingerprint]);
+}
 
 export type ReadWorkflowInputProducer = (
     path: WorkflowInvocationPathV1,
@@ -371,7 +412,7 @@ export function useWorkflowInputProducerProgress(input: WorkflowInputProducerRea
 /** The same read with whether the Run's steps or a body are still being opened, for a consumer that acts on an absent result. */
 export function useWorkflowInputProducerReads(input: WorkflowInputProducerRead): Readonly<{
     progress: ReadonlyMap<string, WorkflowProgressEnvelopeV1>;
-    lifecycleByPath: ReadonlyMap<string, WorkflowRunInvocationFact['lifecycle']>;
+    factsByPath: ReadonlyMap<string, WorkflowRunInvocationFact>;
     opening: boolean;
 }> {
     const activeLifetime = useActiveServerAccountScopeLifetime();
@@ -391,10 +432,10 @@ export function useWorkflowInputProducerReads(input: WorkflowInputProducerRead):
     );
     const matched = React.useMemo(() => {
         if (!enabled || definition === null || invocations === undefined) {
-            return { progress: EMPTY_PRODUCER_PROGRESS, lifecycleByPath: EMPTY_PRODUCER_LIFECYCLES, toOpen: [] as readonly Readonly<{ id: string; contentRevision: string }>[] };
+            return { progress: EMPTY_PRODUCER_PROGRESS, factsByPath: EMPTY_PRODUCER_FACTS, toOpen: [] as readonly Readonly<{ id: string; contentRevision: string }>[] };
         }
         const progress = new Map<string, WorkflowProgressEnvelopeV1>();
-        const lifecycleByPath = new Map<string, WorkflowRunInvocationFact['lifecycle']>();
+        const factsByPath = new Map<string, WorkflowRunInvocationFact>();
         const toOpen: Array<Readonly<{ id: string; contentRevision: string }>> = [];
         const seenOpen = new Set<string>();
         // A producer can supply the index of another read. Walk the visible references again
@@ -405,13 +446,8 @@ export function useWorkflowInputProducerReads(input: WorkflowInputProducerRead):
             if (opened !== undefined) return opened;
             const blockProjection = selectWorkflowTestStepProjection(invocations, definition, path.blockId);
             const fact = blockProjection?.byPathKey.get(key)?.fact;
-            if (fact && requireCompletedLoop) {
-                // In an indexed read, the producer is a direct member of the selected iteration.
-                const iteration = fact.parentRecordId === null ? undefined : invocations.factsById[fact.parentRecordId];
-                const loop = iteration?.parentRecordId ? invocations.factsById[iteration.parentRecordId] : undefined;
-                if (iteration?.lifecycle !== 'completed' || loop?.lifecycle !== 'completed') return undefined;
-            }
-            if (fact) lifecycleByPath.set(key, fact.lifecycle);
+            if (fact && requireCompletedLoop && !completedProducerLoop(invocations, fact)) return undefined;
+            if (fact) factsByPath.set(key, fact);
             if (fact?.opened && fact.opened.index.contentRevision === fact.contentRevision) {
                 progress.set(key, fact.opened.progress);
                 return fact.opened.progress;
@@ -423,7 +459,7 @@ export function useWorkflowInputProducerReads(input: WorkflowInputProducerRead):
             }
             return undefined;
         });
-        return { progress, lifecycleByPath, toOpen };
+        return { progress, factsByPath, toOpen };
     }, [definition, enabled, invocations, visitProducerPaths]);
 
     const openSignature = matched.toOpen.map((item) => `${item.id}:${item.contentRevision}`).join('|');
@@ -440,7 +476,7 @@ export function useWorkflowInputProducerReads(input: WorkflowInputProducerRead):
         return () => { controller.abort(); retirement.dispose(); };
     }, [enabled, lifetime, onReadFailure, openSignature, readAttempt, runId, visible]);
 
-    return { progress: matched.progress, lifecycleByPath: matched.lifecycleByPath, opening: invocations === undefined || matched.toOpen.length > 0 };
+    return { progress: matched.progress, factsByPath: matched.factsByPath, opening: invocations === undefined || matched.toOpen.length > 0 };
 }
 
 /** In-place results consume the same paged Action, fact store and Home wake as Run detail. */

@@ -23,7 +23,7 @@ import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, 
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { getActionSpec} from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionIdSchema} from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { StrictJsonValueSchema} from '@happier-dev/protocol/json/strictJsonValue';
 import { WorkflowRunStartRequestV1Schema, WorkflowInvocationListRequestV1Schema,
     type WorkflowRunGetResultV1} from '@happier-dev/protocol/workflows/actionsV1';
@@ -2924,6 +2924,8 @@ describe('editor workflow composer', () => {
             const emit = (type: string, payload: Record<string, unknown>) => invokeTestInstanceHandler(screen.root.findByType(WebView), 'onMessage', {
                 nativeEvent: { data: JSON.stringify({ v: 1, type, payload }) },
             });
+            // The editor's packaged runtime loads before its web view mounts.
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(WebView)).toHaveLength(1));
             await act(async () => { yamlWebView.draft = broken; emit('ready', {}); });
             if (scenario === 'reveals its typed source location') {
                 expect(yamlWebView.messages.some(message => message.type === 'reveal' && message.payload?.line === 5
@@ -3704,6 +3706,102 @@ describe('editor workflow composer', () => {
         await vi.waitFor(() => expect(body.props.testStepSource).toMatchObject({ fromOccurrencePath, lastResults }));
         // The unfinished step still belongs to the workflow being edited.
         expect(body.props.draftStore.get().blocks).toHaveLength(3);
+    });
+
+    it.each(['completed', 'failed'] as const)('uses the inspected producer for Test step after %s', async outcome => {
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000057';
+        const project = { machineId: 'machine-1', directory: '/repo' };
+        const producer: WorkflowBlock = { kind: 'code', id: 'check', input: [], code: 'return "Fresh result";' };
+        const path = { blockId: producer.id, scope: [] };
+        const definition = createWorkflowDefinitionFixture({ inputs: [], blocks: [
+            producer,
+            { kind: 'code', id: 'consume', input: [
+                { kind: 'result', producer: { blockId: producer.id, scope: { kind: 'current' } }, path: [] },
+            ], code: 'return input[0];' },
+        ] });
+        await seedSavedDefinition(definitionId, definition);
+        const runs = [
+            createWorkflowRunSummaryFixture({ id: '8fab3a81-5e64-4000-8000-000000000058',
+                origin: { kind: 'direct' }, sourceArtifactId: definitionId }),
+            createWorkflowRunSummaryFixture({ id: '8fab3a81-5e64-4000-8000-000000000059',
+                state: 'succeeded', workflowCustodyState: 'settled', origin: { kind: 'direct' }, sourceArtifactId: definitionId }),
+        ];
+        const accepted = await Promise.all(runs.map(run => acceptedStorage({ run, definition, authoredDefinition: definition,
+            callerAccess: { canEdit: true }, checkpoint: null, acceptedContext: { startedBy: 'user', source: { kind: 'inline' },
+                inputs: {}, machineId: project.machineId, executionTarget: { kind: 'session' }, origin: { kind: 'direct' },
+                materializedLeaves: [], frozenChildren: {}, workspaceTarget: { project: { ...project, checkoutRootPath: project.directory } } } })));
+        const [latest, earlier] = runs;
+        let advanced = false;
+        home.answer(appliedHome.serverId, storageRoute, { select: input => {
+            if (!input || typeof input !== 'object' || !('operation' in input)) throw new Error('Expected Workflow storage request');
+            if (input.operation === 'summaries') {
+                const recent = runs.map(run => ({ runId: run.id, state: run.state, workflowCustodyState: run.workflowCustodyState,
+                    attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false }));
+                return { body: { summaries: [{ sourceArtifactId: definitionId, lastRun: {
+                    ...recent[0], createdAt: latest.createdAt, startedAt: latest.createdAt, finishedAt: null,
+                }, recent, needsYouCount: 0, needsYouRunId: null }], remainingSourceArtifactIds: [] } };
+            }
+            if (!('runId' in input)) throw new Error('Expected a Run id');
+            const run = input.runId === latest.id ? latest : earlier;
+            if (input.operation === 'get') return { body: accepted[runs.indexOf(run)] };
+            if (input.operation === 'run-key.census') return { body: runKeyCensus(run.id) };
+            if (input.operation !== 'invocations.list') throw new Error(`Unexpected Workflow operation: ${String(input.operation)}`);
+            const current = run === latest;
+            const parentRevision = current && advanced ? 2 : 1;
+            const root = createWorkflowInvocationIndexFixture({ id: 'root', runId: run.id, lifecycle: current ? 'running' : 'completed' });
+            const check = createWorkflowInvocationIndexFixture({ id: 'check', runId: run.id, parentRecordId: root.id, sequence: '1',
+                memberOrdinal: '0', contentRevision: String(parentRevision),
+                lifecycle: !current ? 'completed' : !advanced ? 'running' : outcome });
+            const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: producer.kind,
+                invocationPath: path, logicalInvocationRecordId: check.id, attempt: check.attempt,
+                ...(check.lifecycle === 'completed' ? { result: current ? 'Fresh result' : 'Older result' } : {}),
+            });
+            if ('progressEnvelopes' in input && input.progressEnvelopes === true) {
+                return { body: { invocations: [check], parentRevision, keyCensus: runKeyCensus(run.id),
+                    progressEnvelopesByInvocationId: { [check.id]: storedProgress({ index: check, parentRevision, progress }, 'account-a') } } };
+            }
+            return { body: { invocations: [root, check], parentRevision, keyCensus: runKeyCensus(run.id) } };
+        } });
+        runStart.mockImplementation(async request => ({ admission: 'created',
+            run: createWorkflowRunSummaryFixture({ id: request.runId, sourceArtifactId: definitionId }) }));
+        const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>, {
+            createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
+        });
+        try {
+            await screen.pressByTestIdAsync('workflow-editor-view:flow');
+            await screen.pressByTestIdAsync('workflow-editor-flow-node-consume');
+            const io = 'workflow-editor-step-io';
+            const testStep = `${io}-test-step`;
+            const bodyRead = (runId: string) => home.requestsFor(storageRoute).map(request => request.input)
+                .some(input => input && typeof input === 'object' && 'runId' in input && input.runId === runId
+                    && 'progressEnvelopes' in input && input.progressEnvelopes === true);
+            await waitForHomeGovernance(() => {
+                expect(bodyRead(earlier.id)).toBe(true);
+                expect(screen.findByTestId(testStep)?.props.disabled).toBe(false);
+            });
+            advanced = true;
+            const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+            await act(async () => publishHomeAccountChange(appliedHome.serverId, [`workflow-run:${latest.id}`]));
+            await waitForHomeGovernance(() => expect(
+                getStorage().getState().workflowRunInvocationsByRunId[workflowRunStoreKey(latest.id)]?.factsById.check?.lifecycle,
+            ).toBe(outcome));
+            await vi.waitFor(() => expect(screen.findByTestId(testStep)?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync(testStep);
+            if (outcome === 'failed') {
+                expect(screen.getTextContent()).toContain('workflows.run.stepIo.testNeedsResult');
+                expect(startRequests()).toHaveLength(0);
+                return;
+            }
+            const start = 'workflow-run-inputs-run';
+            const review = screen.findByTestId(start);
+            if (review) await screen.pressByTestIdAsync(start);
+            await waitForHomeGovernance(() => expect(startRequests()).toHaveLength(1));
+            expect(startRequests()[0]?.source).toMatchObject({
+                testStep: { fromOccurrencePath: { blockId: 'consume', scope: [] }, mockOutputs: [{ occurrencePath: path, output: 'Fresh result' }] },
+            });
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('starts Test step from the selected occurrence with only earlier pins as mock outputs', async () => {
