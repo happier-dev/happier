@@ -9,7 +9,6 @@ import type { ListRepositoryDirectoryEntriesResult, RepositoryDirectoryEntry } f
 import {
     getCachedWorkspaceRepositoryDirectoryEntries,
     getCachedWorkspaceRepositoryDirectoryMetadata,
-    getCachedWorkspaceRepositoryGitIgnoreAvailable,
     listWorkspaceRepositoryDirectoryEntries,
     warmWorkspaceRepositoryDirectoryCache,
 } from '@/sync/domains/workspaces/files/workspaceRepositoryDirectory';
@@ -45,6 +44,7 @@ function toLazyEntries(directoryPath: string, entries: readonly RepositoryDirect
         type: entry.type,
         sizeBytes: entry.sizeBytes,
         modifiedMs: entry.modifiedMs,
+        gitIgnored: entry.gitIgnored,
     }));
 }
 
@@ -58,6 +58,7 @@ function toLazyLoadResult(directoryPath: string, result: ListRepositoryDirectory
     return {
         ok: true,
         entries: toLazyEntries(directoryPath, result.entries),
+        gitIgnoreAvailable: result.gitIgnoreAvailable,
         truncated: result.truncated,
         nextContinuation: result.nextContinuation,
         loadedThrough: result.loadedThrough,
@@ -146,7 +147,7 @@ export function useWorkspaceRepositoryTreeBrowser(input: Readonly<{
 
     const getCachedDirectoryMetadata = React.useCallback((directoryPath: string) => {
         const metadata = getCachedWorkspaceRepositoryDirectoryMetadata({ workspaceCacheKey, directoryPath });
-        return input.gallery && metadata ? { truncated: metadata.truncated } : metadata;
+        return input.gallery && metadata ? { truncated: metadata.truncated, gitIgnoreAvailable: metadata.gitIgnoreAvailable } : metadata;
     }, [workspaceCacheKey, input.gallery]);
 
     const warmDirectoryEntries = React.useCallback(async (directoryPath: string, signal: AbortSignal) => {
@@ -174,9 +175,9 @@ export function useWorkspaceRepositoryTreeBrowser(input: Readonly<{
     const liveFileWrites = useWorkspaceLiveFileWrites(fileWriteScope);
     useWorkspaceFileWriteSettlements(fileWriteScope, tree.reconcilePaths);
     const classification = React.useMemo(() => readRepositoryTreeClassification(tree.nodes, (directoryPath) => ({
-        available: getCachedWorkspaceRepositoryGitIgnoreAvailable({ workspaceCacheKey, directoryPath }),
-        entries: getCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey, directoryPath }),
-    }), input.rootDirectoryPath ?? ''), [tree.nodes, tree.directoryEntriesByPath, workspaceCacheKey, input.rootDirectoryPath]);
+        available: tree.rootLoaded ? tree.directoryMetadataByPath.get(directoryPath)?.gitIgnoreAvailable : undefined,
+        entries: tree.directoryEntriesByPath.get(directoryPath),
+    }), rootDirectoryPath), [tree.nodes, tree.rootLoaded, tree.directoryEntriesByPath, tree.directoryMetadataByPath, rootDirectoryPath]);
     const gitIgnoreAvailable = classification.available;
     const preservedPaths = input.preservedPaths ?? NO_PRESERVED_PATHS;
     // Revealing an opened file extends `preservedPaths` on every open; the rows it yields are usually the

@@ -1,8 +1,8 @@
-import type { RepositoryDirectoryEntry } from '@/sync/domains/input/repositoryDirectoryEntries';
+import type { LazyDirectoryTreeEntry } from '@/hooks/ui/filesystem/lazyDirectoryTreeTypes';
 
 export function readRepositoryTreeClassification(
     nodes: readonly { path: string; type: string; isExpanded?: boolean }[],
-    getDirectory: (path: string) => Readonly<{ available?: boolean; entries: readonly RepositoryDirectoryEntry[] | null }>,
+    getDirectory: (path: string) => Readonly<{ available?: boolean; entries: readonly Pick<LazyDirectoryTreeEntry, 'path' | 'gitIgnored'>[] | undefined }>,
     rootDirectoryPath = '',
 ): { available: boolean | undefined; ignoredPaths: ReadonlySet<string> } {
     const root = getDirectory(rootDirectoryPath);
@@ -19,7 +19,7 @@ export function readRepositoryTreeClassification(
         if (directory.available === false) return { available: false, ignoredPaths: new Set() };
         if (directory.available !== true) continue;
         for (const entry of directory.entries ?? []) {
-            if (entry.gitIgnored === true) ignoredPaths.add(path ? `${path}/${entry.name}` : entry.name);
+            if (entry.gitIgnored === true) ignoredPaths.add(entry.path);
         }
     }
     return { available: true, ignoredPaths };

@@ -45,9 +45,10 @@ export function getCachedWorkspaceRepositoryGitIgnoreAvailable(input: Readonly<{
 export function getCachedWorkspaceRepositoryDirectoryMetadata(input: Readonly<{
     workspaceCacheKey: string;
     directoryPath: string;
-}>): Pick<DirectoryCacheEntry, 'truncated' | 'nextContinuation' | 'loadedThrough'> | null {
+}>): Pick<DirectoryCacheEntry, 'gitIgnoreAvailable' | 'truncated' | 'nextContinuation' | 'loadedThrough'> | null {
     const cached = directoryCache.get(cacheKey(input.workspaceCacheKey, input.directoryPath));
-    return cached ? { truncated: cached.truncated, nextContinuation: cached.nextContinuation, loadedThrough: cached.loadedThrough } : null;
+    return cached ? { gitIgnoreAvailable: cached.gitIgnoreAvailable, truncated: cached.truncated,
+        nextContinuation: cached.nextContinuation, loadedThrough: cached.loadedThrough } : null;
 }
 
 export function setCachedWorkspaceRepositoryDirectoryEntries(input: Readonly<{

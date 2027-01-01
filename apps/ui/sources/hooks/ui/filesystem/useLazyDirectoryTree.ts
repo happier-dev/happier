@@ -31,49 +31,32 @@ function normalizeExpandedPaths(paths: readonly string[]): string[] {
 }
 
 /** Placeholder entries (the way to an initial folder) paint at once but still need the real listing. */
-function seedDirectoryEntriesByPathFromCache(input: Readonly<{
+type DirectoryListing = Readonly<{
+    directoryEntriesByPath: Map<string, LazyDirectoryTreeEntry[]>;
+    directoryMetadataByPath: Map<string, LazyDirectoryTreeMetadata>;
+}>;
+
+function seedDirectoryListingFromCache(input: Readonly<{
     rootDirectoryPath: string;
     expandedPaths: readonly string[] | null;
     getCachedEntries: (directoryPath: string) => LazyDirectoryTreeEntry[] | null;
-}>): Map<string, LazyDirectoryTreeEntry[]> {
-    const map = new Map<string, LazyDirectoryTreeEntry[]>();
-    const root = input.getCachedEntries(input.rootDirectoryPath);
-    if (root) map.set(input.rootDirectoryPath, root);
-    if (Array.isArray(input.expandedPaths)) {
-        for (const dir of input.expandedPaths) {
-            const clean = normalizeDirectoryPath(dir);
-            if (!clean) continue;
-            const cached = input.getCachedEntries(clean);
-            if (cached) map.set(clean, cached);
-        }
-    }
-    return map;
-}
-
-function seedDirectoryMetadataByPathFromCache(input: Readonly<{
-    rootDirectoryPath: string;
-    expandedPaths: readonly string[] | null;
-    getCachedDirectoryMetadata?: ((directoryPath: string) => LazyDirectoryTreeMetadata | null) | null;
-}>): Map<string, LazyDirectoryTreeMetadata> {
-    const map = new Map<string, LazyDirectoryTreeMetadata>();
-    if (!input.getCachedDirectoryMetadata) return map;
+    getCachedDirectoryMetadata?: (directoryPath: string) => LazyDirectoryTreeMetadata | null;
+}>): DirectoryListing {
+    const directoryEntriesByPath = new Map<string, LazyDirectoryTreeEntry[]>();
+    const directoryMetadataByPath = new Map<string, LazyDirectoryTreeMetadata>();
 
     const includeDirectory = (directoryPath: string) => {
+        const entries = input.getCachedEntries(directoryPath);
         const metadata = input.getCachedDirectoryMetadata?.(directoryPath);
-        if (!metadata) return;
-        map.set(directoryPath, metadata);
+        if (entries) directoryEntriesByPath.set(directoryPath, entries);
+        if (metadata) directoryMetadataByPath.set(directoryPath, metadata);
     };
-
     includeDirectory(input.rootDirectoryPath);
-    if (Array.isArray(input.expandedPaths)) {
-        for (const dir of input.expandedPaths) {
-            const clean = normalizeDirectoryPath(dir);
-            if (!clean) continue;
-            includeDirectory(clean);
-        }
+    for (const dir of input.expandedPaths ?? []) {
+        const clean = normalizeDirectoryPath(dir);
+        if (clean) includeDirectory(clean);
     }
-
-    return map;
+    return { directoryEntriesByPath, directoryMetadataByPath };
 }
 
 export function useLazyDirectoryTree<LoadContext = undefined>(input: {
@@ -134,23 +117,17 @@ export function useLazyDirectoryTree<LoadContext = undefined>(input: {
     const [rootLoading, setRootLoading] = React.useState(false);
     const [rootFailure, setRootFailure] = React.useState<{ error: string; code?: string } | null>(null);
     const rootError = rootFailure?.error ?? null;
-    const [directoryEntriesByPath, setDirectoryEntriesByPath] = React.useState<Map<string, LazyDirectoryTreeEntry[]>>(() => {
-        const seedExpandedPaths = useExternalExpanded ? normalizeExpandedPaths(expandedPaths!) : null;
-        return seedDirectoryEntriesByPathFromCache({ rootDirectoryPath, expandedPaths: seedExpandedPaths, getCachedEntries });
-    });
-    const [directoryMetadataByPath, publishDirectoryMetadataByPath] = React.useState<Map<string, LazyDirectoryTreeMetadata>>(() => {
-        const seedExpandedPaths = useExternalExpanded ? normalizeExpandedPaths(expandedPaths!) : null;
-        return seedDirectoryMetadataByPathFromCache({
-            rootDirectoryPath,
-            expandedPaths: seedExpandedPaths,
-            getCachedDirectoryMetadata,
-        });
-    });
-    const directoryMetadataByPathRef = React.useRef(directoryMetadataByPath);
-    const setDirectoryMetadataByPath = React.useCallback((next: React.SetStateAction<Map<string, LazyDirectoryTreeMetadata>>) => {
-        const metadata = typeof next === 'function' ? next(directoryMetadataByPathRef.current) : next;
-        directoryMetadataByPathRef.current = metadata;
-        publishDirectoryMetadataByPath(metadata);
+    const [directoryListing, publishDirectoryListing] = React.useState(() => seedDirectoryListingFromCache({
+        rootDirectoryPath,
+        expandedPaths: useExternalExpanded ? normalizeExpandedPaths(expandedPaths!) : null,
+        getCachedEntries,
+        getCachedDirectoryMetadata,
+    }));
+    const { directoryEntriesByPath, directoryMetadataByPath } = directoryListing;
+    const directoryListingRef = React.useRef(directoryListing);
+    const setDirectoryListing = React.useCallback((next: DirectoryListing) => {
+        directoryListingRef.current = next;
+        publishDirectoryListing(next);
     }, []);
     const [internalExpandedPaths, setInternalExpandedPaths] = React.useState<string[]>([]);
     const [loadingDirectories, setLoadingDirectories] = React.useState<Set<string>>(() => new Set());
@@ -190,10 +167,10 @@ export function useLazyDirectoryTree<LoadContext = undefined>(input: {
             useExternalExpandedRef.current
                 ? normalizeExpandedPaths(Array.isArray(expandedPathsRef.current) ? expandedPathsRef.current : [])
                 : null;
-        setDirectoryEntriesByPath(seedDirectoryEntriesByPathFromCache({ rootDirectoryPath, expandedPaths: seedExpandedPaths, getCachedEntries }));
-        setDirectoryMetadataByPath(seedDirectoryMetadataByPathFromCache({
+        setDirectoryListing(seedDirectoryListingFromCache({
             rootDirectoryPath,
             expandedPaths: seedExpandedPaths,
+            getCachedEntries,
             getCachedDirectoryMetadata,
         }));
         setInternalExpandedPaths([]);
@@ -203,14 +180,13 @@ export function useLazyDirectoryTree<LoadContext = undefined>(input: {
         setArrivedPaths(new Set());
         staleDirectoriesRef.current.clear();
         queuedMutationPathsRef.current.clear();
-    }, [getCachedDirectoryMetadata, getCachedEntries, rootDirectoryPath, scopeKey, setDirectoryMetadataByPath]);
+    }, [getCachedDirectoryMetadata, getCachedEntries, rootDirectoryPath, scopeKey, setDirectoryListing]);
 
     const loadingRef = React.useRef<Set<string>>(new Set());
     const pendingForcedReloadsRef = React.useRef(new Map<string, LoadContext | undefined>());
     const loadContextRef = React.useRef(input.loadContext);
     loadContextRef.current = input.loadContext;
     const previousNodesRef = React.useRef<readonly LazyDirectoryTreeNode[]>([]);
-    const directoryEntriesByPathRef = React.useRef(directoryEntriesByPath);
     const directoryErrorsRef = React.useRef(directoryErrors);
     const rootDirectoryPathRef = React.useRef(rootDirectoryPath);
     const previousReloadTokenRef = React.useRef(reloadToken);
@@ -230,10 +206,9 @@ export function useLazyDirectoryTree<LoadContext = undefined>(input: {
     }, [enabled, loadDirectoryEntries, requestLifetimeReloadToken, rootDirectoryPath, scopeKey, warmChildDirectoriesLimit, warmDirectoryEntries]);
     const shouldForceReloadExpandedDirectories = reloadToken !== previousReloadTokenRef.current;
     React.useEffect(() => {
-        directoryEntriesByPathRef.current = directoryEntriesByPath;
         directoryErrorsRef.current = directoryErrors;
         rootDirectoryPathRef.current = rootDirectoryPath;
-    }, [directoryEntriesByPath, directoryErrors, rootDirectoryPath]);
+    }, [directoryErrors, rootDirectoryPath]);
     React.useEffect(() => {
         if (previousReloadTokenRef.current !== reloadToken) {
             // A reload covers every expanded folder. The expanded-folder pass below is cancelled and
@@ -245,15 +220,22 @@ export function useLazyDirectoryTree<LoadContext = undefined>(input: {
     }, [reloadToken]);
 
     const applyDirectoryLoadResult = React.useCallback((directoryPath: string, result: LazyDirectoryTreeLoadResult, quietRoot = false, continuing = false) => {
+        const listing = directoryListingRef.current;
         if (result.ok) {
             staleDirectoriesRef.current.delete(directoryPath);
             if (directoryPath === rootDirectoryPathRef.current) setRootFailure(null);
-            const reconciled = replaceLazyDirectoryTreeDirectory({ directoryEntriesByPath: directoryEntriesByPathRef.current,
+            const reconciled = replaceLazyDirectoryTreeDirectory({ directoryEntriesByPath: listing.directoryEntriesByPath,
                 directoryPath, entries: result.entries });
             const pruned = (path: string) => reconciled.prunedDirectoryRoots.some(root => path === root || path.startsWith(`${root}/`));
             for (const path of staleDirectoriesRef.current) if (pruned(path)) staleDirectoriesRef.current.delete(path);
-            directoryEntriesByPathRef.current = reconciled.directoryEntriesByPath;
-            setDirectoryEntriesByPath(reconciled.directoryEntriesByPath);
+            const metadata = new Map([...listing.directoryMetadataByPath].filter(([path]) => !pruned(path)));
+            metadata.set(directoryPath, {
+                truncated: result.truncated,
+                nextContinuation: result.nextContinuation,
+                loadedThrough: result.loadedThrough,
+                gitIgnoreAvailable: result.gitIgnoreAvailable,
+            });
+            setDirectoryListing({ directoryEntriesByPath: reconciled.directoryEntriesByPath, directoryMetadataByPath: metadata });
             if (reconciled.arrivedPaths.size) setArrivedPaths(reconciled.arrivedPaths);
             setDirectoryErrors((prev) => {
                 const next = new Map([...prev].filter(([path]) => path !== directoryPath && !pruned(path)));
@@ -261,23 +243,14 @@ export function useLazyDirectoryTree<LoadContext = undefined>(input: {
                 if (next.size === prev.size) return prev;
                 return next;
             });
-            setDirectoryMetadataByPath((prev) => {
-                const next = new Map([...prev].filter(([path]) => !pruned(path)));
-                next.set(directoryPath, {
-                    truncated: result.truncated,
-                    nextContinuation: result.nextContinuation,
-                    loadedThrough: result.loadedThrough,
-                });
-                return next;
-            });
             return;
         }
 
         if ((continuing || result.refreshPageFailed) && !result.directoryMissing) {
-            setDirectoryMetadataByPath(prev => {
-                const current = prev.get(directoryPath);
-                if (!current) return prev;
-                return new Map(prev).set(directoryPath, { ...current, continuationError: result.error });
+            const current = listing.directoryMetadataByPath.get(directoryPath);
+            if (current) setDirectoryListing({
+                ...listing,
+                directoryMetadataByPath: new Map(listing.directoryMetadataByPath).set(directoryPath, { ...current, continuationError: result.error }),
             });
             return;
         }
@@ -285,9 +258,7 @@ export function useLazyDirectoryTree<LoadContext = undefined>(input: {
         if (quietRoot) {
             // A failed refresh leaves the last listing intact unless the computer confirms the folder is gone.
             if (!result.directoryMissing) return;
-            directoryEntriesByPathRef.current = new Map();
-            setDirectoryEntriesByPath(directoryEntriesByPathRef.current);
-            setDirectoryMetadataByPath(new Map());
+            setDirectoryListing({ directoryEntriesByPath: new Map(), directoryMetadataByPath: new Map() });
         }
 
         const message = typeof result.error === 'string' ? result.error.trim() : '';
@@ -299,7 +270,7 @@ export function useLazyDirectoryTree<LoadContext = undefined>(input: {
             next.set(directoryPath, message || 'unknown_error');
             return next;
         });
-    }, [setDirectoryMetadataByPath]);
+    }, [setDirectoryListing]);
 
     React.useEffect(() => {
         pendingForcedReloadsRef.current.clear();
@@ -345,7 +316,7 @@ export function useLazyDirectoryTree<LoadContext = undefined>(input: {
         }
         const continuation = options?.continuation;
         if (!continuation && options?.forceReload !== true && !staleDirectoriesRef.current.has(clean)
-            && (isLoadedDirectory(directoryEntriesByPathRef.current.get(clean)) || directoryErrorsRef.current.has(clean))) {
+            && (isLoadedDirectory(directoryListingRef.current.directoryEntriesByPath.get(clean)) || directoryErrorsRef.current.has(clean))) {
             return;
         }
 
@@ -360,7 +331,7 @@ export function useLazyDirectoryTree<LoadContext = undefined>(input: {
         }
 
         try {
-            const loadedThrough = directoryMetadataByPathRef.current.get(clean)?.loadedThrough;
+            const loadedThrough = directoryListingRef.current.directoryMetadataByPath.get(clean)?.loadedThrough;
             const result = continuation
                 ? await loadDirectoryEntriesRef.current(clean, signal, context, continuation)
                 : loadedThrough
@@ -415,7 +386,7 @@ export function useLazyDirectoryTree<LoadContext = undefined>(input: {
         queuedMutationPathsRef.current = batch.pendingPaths;
         if (batch.paths.length === 0) return;
         const directories = resolveLazyDirectoryTreeMutationDirectories({ paths: batch.paths,
-            directoryEntriesByPath: directoryEntriesByPathRef.current, expandedDirectories: expandedDirectoriesRef.current,
+            directoryEntriesByPath: directoryListingRef.current.directoryEntriesByPath, expandedDirectories: expandedDirectoriesRef.current,
             loadingDirectories: loadingRef.current, rootDirectoryPath: rootDirectoryPathRef.current });
         for (const path of directories.stale) staleDirectoriesRef.current.add(path);
         for (const directory of directories.reload) void loadDirectory(directory, { forceReload: true });
@@ -524,6 +495,7 @@ export function useLazyDirectoryTree<LoadContext = undefined>(input: {
         rootLoaded: scopeKeyRef.current === scopeKey && directoryEntriesByPath.has(rootDirectoryPath),
         nodes,
         directoryEntriesByPath,
+        directoryMetadataByPath,
         toggleDirectory,
         collapseAll,
         expandedCount,
