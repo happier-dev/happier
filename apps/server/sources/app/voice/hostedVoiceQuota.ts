@@ -164,7 +164,7 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
     const monthlySessionLimitReached = freeSessionsPerMonth > 0 && freeSessions >= freeSessionsPerMonth;
     const monthlyRemainingSeconds = monthlySessionLimitReached ? 0 : Math.max(0, monthlyIncludedSeconds - monthlyUsedSeconds);
     const { balance: packRemainingSeconds, nextExpiry, hasPackCreditHistory } = await readVoicePackBalanceInTx(tx, accountId, now,
-        unsettled.map(lease => ({ seconds: lease.packSeconds, admittedAt: lease.createdAt })));
+        unsettled.map(lease => ({ leaseId: lease.id, seconds: lease.packSeconds, admittedAt: lease.createdAt })));
     const hasExtraAllowance = packRemainingSeconds > 0 || (monthlyGrantSeconds > 0 && monthlyRemainingSeconds > 0);
     const maxConcurrentSessions = Math.max(
         entitlement.limits.voiceConcurrentSessions ?? 1,

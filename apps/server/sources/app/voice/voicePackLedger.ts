@@ -65,14 +65,15 @@ export async function readKnownVoicePackOrderIds(accountId: string): Promise<rea
 }
 
 export async function readVoicePackBalanceInTx(tx: Tx, accountId: string, now: Date = new Date(),
-    reservations: readonly Readonly<{ seconds: number; admittedAt: Date }>[] = []) {
+    reservations: readonly Readonly<{ leaseId: string; seconds: number; admittedAt: Date }>[] = []) {
     const entries = await tx.voicePackCreditEntry.findMany({ where: { accountId },
         select: { key: true, seconds: true, createdAt: true, polarOrderId: true } });
     const balance = prepaidLotBalance([
-        ...entries.map(entry => ({ amount: entry.seconds, createdAt: entry.createdAt,
+        ...entries.map(entry => ({ key: entry.key, amount: entry.seconds, createdAt: entry.createdAt,
             orderId: entry.polarOrderId,
             refundAdjustment: entry.polarOrderId !== null && entry.key !== polarVoicePackKey(entry.polarOrderId) })),
-        ...reservations.map(reservation => ({ amount: -reservation.seconds, createdAt: reservation.admittedAt,
+        ...reservations.map(reservation => ({ key: voiceLeaseDebitKey(reservation.leaseId),
+            amount: -reservation.seconds, createdAt: reservation.admittedAt,
             orderId: null })),
     ], now);
     return { ...balance, hasPackCreditHistory: entries.some(entry => entry.seconds > 0) };

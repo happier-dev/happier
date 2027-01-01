@@ -3,6 +3,7 @@ const ROLLOUT = new Date('2026-12-07T00:00:00.000Z');
 const PREPAID_LOT_YEARS = 1;
 
 export interface PrepaidMovement {
+    key: string;
     amount: number;
     createdAt: Date;
     orderId?: string | null;
@@ -30,12 +31,13 @@ export function earliestPossiblyUnexpiredPrepaidLotPurchase(now: Date): Date | u
     return new Date(Date.UTC(now.getUTCFullYear() - PREPAID_LOT_YEARS, now.getUTCMonth(), 1));
 }
 
-/** Oldest unspent grant expires first; a reversal tied to an order only revokes that order. */
+/** Spend in purchase order, normally also expiry order. Break equal purchase times by ledger key. */
 export function prepaidLotBalance(entries: readonly PrepaidMovement[], now: Date) {
     const all: LotQueue = { lots: [], next: 0 };
     const byOrder = new Map<string, LotQueue>();
     for (const entry of [...entries].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()
-        || Number(b.amount > 0 && !b.refundAdjustment) - Number(a.amount > 0 && !a.refundAdjustment))) {
+        || Number(b.amount > 0 && !b.refundAdjustment) - Number(a.amount > 0 && !a.refundAdjustment)
+        || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))) {
         if (entry.refundAdjustment && entry.orderId) {
             const lot = byOrder.get(entry.orderId)?.lots[0];
             if (lot && lot.expiresAt > entry.createdAt) {

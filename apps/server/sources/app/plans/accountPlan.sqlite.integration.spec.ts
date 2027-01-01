@@ -1,4 +1,4 @@
-import { readTeamQuotaSnapshotInTx } from './planQuotaSnapshot';
+import { readAccountQuotaSnapshotInTx, readTeamQuotaSnapshotInTx } from './planQuotaSnapshot';
 import { formatUtcUsagePeriod } from './hostedUsageBucket';
 import { createHash, randomUUID } from "node:crypto";
 
@@ -20,6 +20,7 @@ import { writeAccountPlanStateInTx } from "./accountPlanState";
 import { registerAccountPlanRoute } from "./registerAccountPlanRoute";
 import { readAccountPlanInTx } from './readAccountPlan';
 import { redeemUsageResetTokenInTx } from './usageGrants';
+import { completeVoiceSession } from "@/app/api/routes/voice/voiceSessionComplete";
 import { readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
 import { countActiveTeamSeats } from '@/app/billing/teamSeats';
 import { registerProviderOfferRoutes } from '@/app/providerOffers/providerOfferRoutes';
@@ -824,6 +825,33 @@ describe("Account plan state on a real database", () => {
         expect(quota).toMatchObject({ ok: true, maxConcurrentSessions: 1,
             balance: { monthlyIncludedSeconds: 0, remainingSeconds: 0, status: "ready" } });
         if (quota.ok) expect(quota.balance.sessionLimitSeconds).toBe(quota.maxSessionSeconds);
+    });
+
+    it('reports the monthly Voice allocation when the conversation limit blocks a new call', async () => {
+        const env = { VOICE_FREE_MINUTES_PER_MONTH: '2', VOICE_FREE_SESSIONS_PER_MONTH: '1' };
+        const now = new Date('2027-01-15T12:00:00Z');
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const providerConversationId = randomUUID();
+        const startedAt = new Date('2027-01-15T11:00:00Z');
+        const endedAt = new Date('2027-01-15T11:00:10Z');
+        const lease = await db.voiceSessionLease.create({ data: {
+            accountId: account.id, providerId: hostedRealtimeBridgeProviderId, providerConversationId,
+            providerBindingNonce: randomUUID(), periodKey: '2027-01', grantedBy: 'free', purpose: 'conversation',
+            reservedSeconds: 120, attestedDurationSeconds: 10, createdAt: startedAt, claimedAt: startedAt,
+            endedAt, expiresAt: new Date('2027-01-15T11:02:00Z'),
+        } });
+        expect(await completeVoiceSession({ userId: account.id, leaseId: lease.id, providerConversationId,
+            includeFundingSplit: true })).toMatchObject({ ok: true, fundingSplit: { monthlySeconds: 10, packSeconds: 0 } });
+
+        const { plan, voice } = await inTx(async tx => ({
+            plan: await readAccountQuotaSnapshotInTx(tx, { accountId: account.id, env, now }),
+            voice: await readHostedVoiceQuota(tx, account.id, env, now),
+        }));
+        expect(plan?.meters.find(meter => meter.metric === 'voice_seconds'))
+            .toMatchObject({ used: 10, limit: 120, remaining: 110 });
+        expect(voice).toMatchObject({ ok: true, monthlyUsedSeconds: 10, monthlyRemainingSeconds: 0,
+            admissionSeconds: 0, balance: { monthlyIncludedSeconds: 120, remainingSeconds: 0,
+                depletionCause: 'monthly_session_limit' } });
     });
 
     it("keeps Voice reset seconds in the UTC month and paid pack seconds outside it", async () => {

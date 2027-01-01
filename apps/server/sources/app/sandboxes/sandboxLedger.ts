@@ -107,9 +107,9 @@ function nextUtcDay(date: Date): Date {
     return next;
 }
 
-type SandboxWalletEntryRow = Readonly<{ bucket: string; credits: number; createdAt: Date }>;
-const activeHoldSelect = { reservedCredits: true, includedReservedCredits: true, purchasedHolds: true, createdAt: true, startedAt: true, resourceTier: true } as const;
-type ActiveSandboxLeaseHoldRow = Readonly<{ reservedCredits: number; includedReservedCredits: number; purchasedHolds: unknown; createdAt: Date; startedAt: Date | null; resourceTier: string }>;
+type SandboxWalletEntryRow = Readonly<{ key: string; bucket: string; credits: number; createdAt: Date }>;
+const activeHoldSelect = { id: true, reservedCredits: true, includedReservedCredits: true, purchasedHolds: true, createdAt: true, startedAt: true, resourceTier: true } as const;
+type ActiveSandboxLeaseHoldRow = Readonly<{ id: string; reservedCredits: number; includedReservedCredits: number; purchasedHolds: unknown; createdAt: Date; startedAt: Date | null; resourceTier: string }>;
 
 /** What a stay used of its hold until then. */
 function usedOfHold(lease: Pick<ActiveSandboxLeaseHoldRow, 'startedAt' | 'resourceTier' | 'reservedCredits'>, until: Date): number {
@@ -155,9 +155,9 @@ function computeSandboxWallet(
             allowance.kind === 'limited' ? allowance.value * SANDBOX_MILLICREDITS_PER_STANDARD_HOUR : 0);
     const purchased = prepaidLotBalance([
         ...entries.filter(entry => entry.bucket === 'purchased')
-            .map(entry => ({ amount: entry.credits, createdAt: entry.createdAt })),
+            .map(entry => ({ key: entry.key, amount: entry.credits, createdAt: entry.createdAt })),
         ...active.flatMap(lease => datePurchasedCredits(lease, 0, lease.reservedCredits)
-            .map(hold => ({ amount: -hold.credits, createdAt: hold.createdAt }))),
+            .map((hold, index) => ({ key: `sandbox:hold:${lease.id}:${index}`, amount: -hold.credits, createdAt: hold.createdAt }))),
     ], now);
     const availableIncluded = allowance.kind === 'unlimited' ? Infinity
         : included - active.reduce((sum, lease) =>
@@ -172,14 +172,14 @@ type SandboxWalletOwner = Readonly<{ accountId: string; teamId: string | null }>
 function readSandboxWalletEntriesInTx(tx: Tx, { accountId, teamId }: SandboxWalletOwner, buckets: Array<'included' | 'purchased'>) {
     return tx.sandboxCreditEntry.findMany({
         where: { accountId, teamId, bucket: { in: buckets }, kind: { notIn: measuredSpendKinds } },
-        select: { bucket: true, credits: true, createdAt: true },
+        select: { key: true, bucket: true, credits: true, createdAt: true },
     });
 }
 
 /** Billing's settled purchased credit is personal and excludes active holds. */
 export async function readSettledSandboxPurchasedBalanceInTx(tx: Tx, accountId: string, now: Date): Promise<number> {
     const entries = await readSandboxWalletEntriesInTx(tx, { accountId, teamId: null }, ['purchased']);
-    return prepaidLotBalance(entries.map(entry => ({ amount: entry.credits, createdAt: entry.createdAt })), now).balance;
+    return prepaidLotBalance(entries.map(entry => ({ key: entry.key, amount: entry.credits, createdAt: entry.createdAt })), now).balance;
 }
 
 /** Of one source of hours: what this month includes, less what active leases hold. Bought time is the person's own. `Infinity` where nothing is metered. */
