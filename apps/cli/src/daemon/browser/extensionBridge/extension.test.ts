@@ -1422,6 +1422,8 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       },
     });
 
+    mock.emitTabUpdated(30, { url: 'https://app.example.com#details' });
+    mock.emitDebuggerEvent(30, 'Page.frameNavigated', { frame: { id: 'child', parentId: 'root' } });
     mock.postedNativeMessages.length = 0;
     const res = await controller.triggerActiveTabCapture({
       mode: 'console_errors',

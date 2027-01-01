@@ -1884,7 +1884,7 @@ export function createExtensionController(chromeApi) {
 
     if (chromeApi.tabs?.onUpdated) {
       chromeApi.tabs.onUpdated.addListener(onceRestored((tabId, changeInfo, tab) => {
-        if (changeInfo.status === 'loading' || 'url' in changeInfo) {
+        if (changeInfo.status === 'loading') {
           clearNavigationConsoleErrors(tabId);
         }
         if (!('url' in changeInfo) && !('groupId' in changeInfo)) return;
