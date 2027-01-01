@@ -13,7 +13,7 @@ export const SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 =
   "This Session runs on a computer without your Account sign-in. For a Run started before your access changed, start a new Run to continue from the terminal. To continue a stopped Session with Restricted access, send the Session a message.";
 /** The same refusal for the Agent of such a Session, which passes it on to the person. */
 const AGENT_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 =
-  "This Session runs on a computer without your Account sign-in, so its Agent can't do this for you. You can do it yourself in the app.";
+  "This Session runs on a computer that can't open your Account, so its Agent can't do this for you. You can do it yourself in the app.";
 
 /** Nothing was sent: the request would have carried the person's sign-in to that Machine. */
 export function refuseActionOnSessionWithoutRequesterSignInV1() {

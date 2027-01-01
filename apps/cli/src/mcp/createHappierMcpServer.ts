@@ -46,6 +46,7 @@ import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creat
 import { withSessionWorkCapacity } from '@/mcp/runtime/sessionWorkCapacity';
 import { isAgentStartActionInvocationV1, requiresActionAgentWorkPolicyV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { createChangeTitleToolHandler } from '@/agent/tools/happierTools/createChangeTitleToolHandler';
 import { dispatchBuiltInHappierTool, unknownBuiltInHappierToolFailure } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
 import type { HappierBuiltInToolDispatchResult } from '@/agent/tools/happierTools/types';
@@ -1127,6 +1128,14 @@ function createHappierMcpToolRuntime(
       const workflowRunId = workflow?.success ? workflow.data.runId : undefined;
       if (toolSurface !== 'agent' || client.getAgentStartRunCaller || (!workflowRunId && kind !== 'spawn_new' && kind !== 'execution_run')) {
         const result = await accountExecutor.execute(actionId, input, actionContext);
+        if (result.ok && toolSurface === 'agent') {
+          // The Agent can't explain a bare code to the person. Their Account key never comes to this computer.
+          const outcome = readRecord(result.result);
+          if (outcome.status === 'refused' && outcome.reason === TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1
+            && client.hasOwnerMetadataAuthority?.() === false) {
+            return refuseAgentActionWithoutRequesterSignInV1();
+          }
+        }
         if (result.ok && actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && witness && client.retainStartedSession) {
           const started = SessionSpawnNewActionResultV1Schema.safeParse(result.result);
           if (!started.success) return result;
