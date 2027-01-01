@@ -74,6 +74,7 @@ import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, Wor
 import { ReviewFindingsApplyResultV1Schema } from '@happier-dev/protocol/reviews/reviewApplyV1';
 import { readDaemonDiagnostics } from '../../src/testkit/daemon/daemon';
 import { parsePendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { redactHarnessLogText } from '../../src/testkit/process/harnessLogRedaction';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
@@ -2639,3 +2640,108 @@ it.each(['e2ee', 'plain'] as const)('starts a detached Review with the guest’s
   await expect.soft(start(guest, 'Review without a Preset.'), 'guest without a Preset').resolves.toBeDefined();
   expect(await filesContaining(machine.homeDir, [ownerSecret, guestSecret])).toEqual([]);
 }, 480_000);
+
+it.each(['plain', 'e2ee'] as const)('settles a %s guest CLI Review on a Restricted computer', async mode => {
+  const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`guest-cli-review-${randomUUID()}`);
+  await initGitRepo({ repoDir: workspaceDir });
+  await writeFile(join(workspaceDir, 'README.md'), 'Committed line\n');
+  execGit(workspaceDir, ['add', 'README.md']);
+  execGit(workspaceDir, ['commit', '-m', 'Create the Review baseline']);
+  await writeFile(join(workspaceDir, 'README.md'), 'Changed line\n');
+
+  // An encrypted guest's records are sealed to the computer, which its owner signed for that.
+  const shared = await shareComputer('review-json', workspaceDir, { mode, ...(mode === 'e2ee' ? { approveInstallationWithRecoveryKey: true } : {}) });
+  const { fixture, owner, guest, machine, testDir } = shared;
+  const connectedServices = mode === 'plain'
+    ? await connectEncryptedClaudeAccount(fixture.server.baseUrl, guest, undefined, mode) : shared.connectedServices;
+  await accept(owner, 'machines.access.grant.set', {
+    ...machine.target, level: 'view', accessClass: 'restricted',
+    principal: { kind: 'account', accountId: accountIdOf(guest) },
+  });
+  const cli = await guest.actionsFromAccountCli();
+  const cliHomeDir = join(testDir, 'guest-review-cli');
+  const paired = await enrollProjectDaemonHome({
+    account: guest, homeDir: cliHomeDir, testDir: join(testDir, 'guest-review-login'),
+    serverUrl: fixture.actionServerApiUrl, serverId: fixture.serverId, sourceOptions: fixture.sourceOptions,
+  });
+  const env = { ...process.env, NODE_OPTIONS: fixture.sourceOptions, CI: '0',
+    HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1', HAPPIER_VARIANT: 'dev', HAPPIER_HOME_DIR: cliHomeDir,
+    HAPPIER_SERVER_URL: fixture.actionServerApiUrl, HAPPIER_WEBAPP_URL: fixture.server.baseUrl,
+    HAPPIER_DISABLE_CAFFEINATE: '1', HAPPIER_SESSION_AUTOSTART_DAEMON: '0' };
+  const launch = await resolveCliTestLaunchSpec({ testDir, env }, { preferSourceEntrypoint: true, skipSharedDepsBuild: true });
+  if (launch.cleanup) onTestFinished(launch.cleanup);
+  const { spawn } = await import('@homebridge/node-pty-prebuilt-multiarch');
+  /** The guest types the command in a terminal and answers y to each question it asks. */
+  const review = async (extra: readonly string[] = []) => {
+    const args = ['actions', 'invoke', 'review.start', '--json', '--server-id', paired.serverId,
+      '--machine-id', machine.target.machineId, '--project-directory', workspaceDir, '--input-json', JSON.stringify({
+        target: { kind: 'detached' }, cwd: workspaceDir, changeType: 'uncommitted',
+        instructions: 'Review these changes.', reviewCommentAuthorIntent: 'open',
+        reviewers: [{ kind: 'model', launch: { executionTarget: machine.target,
+          directory: { kind: 'path', path: workspaceDir }, agentTarget, connectedServices } }],
+      }), ...extra];
+    const terminal = spawn(launch.command, [...launch.args, ...args], {
+      cwd: testDir, name: 'xterm-256color', cols: 120, rows: 40,
+      env: Object.fromEntries(Object.entries({ ...env, ...launch.env, HAPPIER_HOME_DIR: cliHomeDir, PWD: testDir })
+        .filter((entry): entry is [string, string] => entry[1] !== undefined)),
+    });
+    let screen = '';
+    let exitCode: number | undefined;
+    let answered = 0;
+    terminal.onData(chunk => {
+      screen += chunk;
+      const questions = (screen.match(/\[y\/N\]/g) ?? []).length;
+      if (questions > answered) {
+        answered = questions;
+        terminal.write('y\r');
+      }
+    });
+    terminal.onExit(event => { exitCode = event.exitCode; });
+    try {
+      await waitFor(() => exitCode !== undefined, { timeoutMs: 240_000, context: 'the Review command ends' });
+    } finally {
+      if (exitCode === undefined) terminal.kill();
+    }
+    const envelope = screen.split(/\r?\n/).flatMap(line => {
+      try { return [JSON.parse(line)]; } catch { return []; }
+    }).findLast(row => typeof row?.ok === 'boolean');
+    if (!envelope?.ok) throw new Error(`Start Review refused (exit ${exitCode}, answered ${answered}): ${
+      JSON.stringify({ code: envelope?.error?.code, message: envelope?.error?.message, cause: envelope?.error?.failureCause })}`);
+    // Whose computer it is, and what it receives, stands on the screen in either case.
+    expect(screen).toContain(`a sign-in limited to this Run on Machine ${machine.target.machineId}, operated by `);
+    const started = readReviewWorkflowStartActionResultV1({ ok: true, result: envelope.data });
+    if (!started?.reviewRound) throw new Error('Review did not return its Workflow and Review record');
+    return { workflow: started.workflow, reviewRound: started.reviewRound, answered };
+  };
+  const started = await review();
+  expect(started.answered).toBe(1);
+  const { runId } = started.workflow;
+  const { reviewId } = started.reviewRound;
+  const waited = await cli.execute('workflow.run.wait', {
+    runId, conditions: ['terminal', 'attention', 'paused'], timeoutSeconds: 120,
+  });
+  expect(waited, JSON.stringify(waited)).toMatchObject({
+    ok: true, result: { run: { id: runId, ownerAccountId: accountIdOf(guest), state: 'succeeded' } },
+  });
+  const comments = await cli.execute('reviews.comments.list', { reviewId });
+  if (!comments.ok) throw new Error(`Read Review comments refused: ${JSON.stringify(comments)}`);
+  expect(ReviewCommentListResponseV1Schema.parse(comments.result).items).toContainEqual(
+    expect.objectContaining({ findingId: expect.any(String), body: expect.stringContaining('Fake finding summary') }),
+  );
+  expect(await cli.execute('review.get', { reviewId, includeHeaderArtifact: true })).toMatchObject({
+    ok: true, result: { review: { reviewId, currentRoundOrdinal: 1, state: 'completed' } },
+  });
+  expect(await owner.executeAsPerson('review.get', { reviewId })).toMatchObject({ ok: false });
+  // --yes answers for a second Review, and stopping it ends its Workflow.
+  const second = await review(['--yes']);
+  expect(second.answered).toBe(0);
+  const secondRunId = second.workflow.runId;
+  const opened = await cli.execute('workflow.run.get', { runId: secondRunId });
+  if (!opened.ok) throw new Error(`Open second Review Run refused: ${opened.errorCode}`);
+  const { run: current } = WorkflowRunGetResultV1Schema.parse(opened.result);
+  const stopped = await cli.execute('workflow.run.cancel', { runId: secondRunId, expectedRevision: current.revision });
+  expect(stopped, JSON.stringify(stopped)).toMatchObject({ ok: true });
+  expect(await cli.execute('workflow.run.wait', {
+    runId: second.workflow.runId, conditions: ['terminal'], timeoutSeconds: 120,
+  })).toMatchObject({ ok: true, result: { run: { id: second.workflow.runId, state: 'cancelled' } } });
+}, 900_000);

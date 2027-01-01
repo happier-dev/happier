@@ -211,9 +211,14 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
     // A reviewer's answer comes from the computer its finding names, which can belong to another Account.
     const answersAsReviewer = answersInReview && actor.kind === "executionRun";
     const findingsInstallation = params.findingsInstallation;
-    if (findingsInstallation && (actor.kind !== "executionRun" && actor.kind !== "agent" || currentIntent?.kind !== "review_findings_materialization"
-        || proof.machineId !== findingsInstallation.machineId || proof.installationId !== findingsInstallation.installationId)) {
-        throw new ReviewCommentOperationError("review_comment_permission_denied", "Review finding requires its original Run and host");
+    if (findingsInstallation) {
+        const matchingActor = findingsInstallation.workflowRunId === undefined
+            ? actor.kind === "executionRun" || actor.kind === "agent"
+            : actor.kind === "workflow" && actor.runId === findingsInstallation.workflowRunId;
+        if (!matchingActor || currentIntent?.kind !== "review_findings_materialization"
+            || proof.machineId !== findingsInstallation.machineId || proof.installationId !== findingsInstallation.installationId) {
+            throw new ReviewCommentOperationError("review_comment_permission_denied", "Review finding requires its original Run and host");
+        }
     }
     let machine = await params.reads.machine(params.accountId, proof.machineId,
         usesAssignedInstallation || answersAsReviewer || (findingsInstallation !== undefined && actor.kind === "executionRun"));

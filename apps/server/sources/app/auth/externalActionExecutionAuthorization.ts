@@ -93,7 +93,7 @@ import { TeamCredentialResourceReadInputV1Schema } from '@happier-dev/protocol/t
 import { MachinePresetActionInputSchemasV1, MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { isMachinePresetFiniteOperationActionIdV1, MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { MACHINE_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineIsolationActionIdsV1';
-import { WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, isScopedDetachedRunActionIdV1, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_RUN_HANDOVER_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, isAccountApiTokenLabelActionIdV1, isReviewInitialRunActionIdV1, isReviewRecordWriteActionIdV1, isReviewScmPreparationEffectV1,
+import { WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, isScopedDetachedRunActionIdV1, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_RUN_HANDOVER_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, isAccountApiTokenLabelActionIdV1, isReviewInitialRunActionIdV1, isReviewRecordWriteActionIdV1, isReviewScmPreparationEffectV1,
     REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, isReviewTryItComparisonActionIdV1, isReviewTryItComparisonWorkflowEffectV1, isWorkflowProjectTrustReadActionIdV1, isWorkflowRunActionIdV1, WORKFLOW_RUN_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isAccountApiTokenApprovalProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { deriveAdmittedDetachedReviewIdV1, isSealedLimitedTokenReviewBindingV1 } from '@happier-dev/protocol/reviews/reviewStart';
@@ -1098,6 +1098,11 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         ? ordinary : resolveManagedActionMachineAdmissionInTx(reader, input);
 }
 
+/** A pressed Workflow may admit its own private Review settlement. */
+export function isPressedWorkflowReviewSettlement(actionId: string, pressed: boolean | undefined): boolean {
+    return actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1 && pressed === true;
+}
+
 /** Existing host-private phases are effects of an accepted root, never public originators. */
 function parseExternalActionEffectAction(binding: ExternalActionExecutionAuthorizationBindingV1, actionId: string) {
     return (isDocDiscussionEffect(binding.actionId, actionId) || isDocReadEffect(binding.actionId, actionId)
@@ -1106,7 +1111,8 @@ function parseExternalActionEffectAction(binding: ExternalActionExecutionAuthori
         : (binding.handoffContinuation && binding.handoffAdmission && binding.actionId === actionId
             && isOriginalAccountHandoffAction(actionId)
             || binding.actionId === 'session.handoff' && !binding.handoffContinuation && !binding.handoffPreflight
-            && binding.handoffAdmission && actionId === 'session.handoff.prepare_target')
+            && binding.handoffAdmission && actionId === 'session.handoff.prepare_target'
+            || binding.actionId === actionId && isPressedWorkflowReviewSettlement(actionId, binding.enrolledWorkflowRunStep?.pressed))
         ? ActionIdSchema.safeParse(actionId)
         : 'authentication' in binding && (binding.authentication.kind === 'account'
             || binding.authentication.kind === 'terminal' && isOriginalTerminalExecutionAction(actionId, binding)
@@ -2001,7 +2007,7 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
     deploymentVersionWorkflowOrigin?: VerifiedWorkflowStepRun;
     /** The signed Status effect spends only the exact Session's keyless status projection. */
     keylessSessionStatusAdmitted?: true;
-    reviewFindingsInstallation?: Readonly<{ machineId: string; installationId: string }>;
+    reviewFindingsInstallation?: Readonly<{ machineId: string; installationId: string; workflowRunId?: string }>;
     /** The verifier matched this Action's own deterministic approval Artifact. */
     approvalArtifactAuthorized?: true;
     /** Exact destination discovery by an admitted handoff root can read only host facts. */
@@ -6286,6 +6292,31 @@ function isKeptReviewCommentHttpPurpose(accountId: string, reviewId: string, pro
         && mutation.input.reviewId === reviewId;
 }
 
+function isReviewFindingsBatchHttpPurpose(proof: ExternalActionExecutionRequestProof, accountId: string, reviewId: string): boolean {
+    const preparingFindings = proof.path === '/v1/reviews/comments/mutations/prepareBatch';
+    if (proof.method.toUpperCase() !== 'POST'
+        || !preparingFindings && proof.path !== '/v1/reviews/comments/mutations/commitBatch') return false;
+    const batch = ReviewCommentMutationBatchRequestV1Schema.safeParse(proof.body);
+    if (!batch.success) return false;
+    for (const { input } of batch.data.items) {
+        if (preparingFindings) {
+            const prepared = ReviewCommentPrepareMutationRequestV1Schema.safeParse(input);
+            if (!prepared.success || prepared.data.mutation.actionId !== REVIEW_COMMENT_CREATE_ACTION_ID_V1
+                || prepared.data.mutation.input.reviewId !== reviewId) return false;
+        } else {
+            const commit = ReviewCommentCommitMutationRequestV1Schema.safeParse(input);
+            if (!commit.success) return false;
+            try {
+                const { mutation } = readReviewCommentPreparationReceipt(accountId, commit.data.receipt).request;
+                if (mutation.actionId !== REVIEW_COMMENT_CREATE_ACTION_ID_V1 || mutation.input.reviewId !== reviewId) return false;
+            } catch {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof, snapshotBatch: SessionReadBatchRequestV1 | null):
     Promise<boolean | NonNullable<VerifiedExternalActionExecutionRequest['reviewFindingsInstallation']> | null> {
@@ -6781,6 +6812,13 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             && await isStoredReviewHttpPath(proof.path);
     }
     if (isReviewRecordWriteActionIdV1(root) && verified.effectActionId === root) {
+        const pressed = verified.binding.enrolledWorkflowRunStep;
+        if (pressed && isPressedWorkflowReviewSettlement(root, pressed.pressed)) {
+            const reviewId = verified.binding.workflowStartRuns?.reviewId;
+            const own = reviewId === undefined ? [pressed.runId] : [];
+            return proof.path !== '/v1/artifacts'
+                && await isRunReviewRecordHttpPurpose(proof, { own, readable: own, reviewId });
+        }
         if (isReviewInitialRunActionIdV1(root) && proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
             // The status read of a reviewed Session needs workspace refs on the bound Home, whichever target was signed.
             // Other initial Review source reads also resolve organization across source namespaces.
@@ -6809,24 +6847,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             const roundOrdinal = signedNewRound?.roundOrdinal
                 ?? (scopedFirst && verified.binding.restrictedTarget === true ? undefined : 1);
             if (!verified.boundMachineSigned || !installationId) return false;
-            const batch = ReviewCommentMutationBatchRequestV1Schema.safeParse(proof.body);
-            if (!batch.success) return false;
-            for (const { input } of batch.data.items) {
-                if (preparingFindings) {
-                    const prepared = ReviewCommentPrepareMutationRequestV1Schema.safeParse(input);
-                    if (!prepared.success || prepared.data.mutation.actionId !== REVIEW_COMMENT_CREATE_ACTION_ID_V1
-                        || prepared.data.mutation.input.reviewId !== scopedReviewId) return false;
-                } else {
-                    const commit = ReviewCommentCommitMutationRequestV1Schema.safeParse(input);
-                    if (!commit.success) return false;
-                    try {
-                        const { mutation } = readReviewCommentPreparationReceipt(accountId, commit.data.receipt).request;
-                        if (mutation.actionId !== REVIEW_COMMENT_CREATE_ACTION_ID_V1 || mutation.input.reviewId !== scopedReviewId) return false;
-                    } catch {
-                        return false;
-                    }
-                }
-            }
+            if (!isReviewFindingsBatchHttpPurpose(proof, accountId, scopedReviewId)) return false;
             const activeRound = await db.reviewMetadata.findFirst({ where: {
                 artifactId: scopedReviewId, artifact: { accountId }, sourceKind: 'direct', ...(roundOrdinal === undefined ? {} : { currentRoundOrdinal: roundOrdinal }), state: 'running',
             }, select: { artifactId: true } });
@@ -7350,7 +7371,7 @@ async function isApprovedRepositoryWorkflowTrustMutation(verified: VerifiedSigne
  * record. Nothing here starts a Review or names a Machine: the computer that opened the signed Start does both.
  */
 async function isWorkflowReviewStepHttpPurpose(verified: VerifiedSignedChildRequest,
-    proof: ExternalActionExecutionRequestProof): Promise<boolean> {
+    proof: ExternalActionExecutionRequestProof): Promise<boolean | NonNullable<VerifiedExternalActionExecutionRequest['reviewFindingsInstallation']>> {
     if (!verified.boundMachineSigned || proof.sessionRouteTarget) return false;
     if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
     if (!('authentication' in verified.binding)) {
@@ -7359,6 +7380,12 @@ async function isWorkflowReviewStepHttpPurpose(verified: VerifiedSignedChildRequ
     }
     const runs = readNamedReviewRuns(verified.binding);
     if (proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return !runs && isReviewSourceRowsHttpPurpose(proof);
+    const { accountId, machineId, installationId } = verified.binding;
+    const workflowRunId = runs?.own[0];
+    if (runs?.reviewId && workflowRunId && installationId
+        && isReviewFindingsBatchHttpPurpose(proof, accountId, runs.reviewId)) {
+        return { machineId, installationId, workflowRunId };
+    }
     return await isRunReviewRecordHttpPurpose(proof, runs);
 }
 
@@ -8141,8 +8168,9 @@ export async function verifyExternalActionDomainExecutionRequest(
             actionId: verified.binding.actionId, automationId, target: verified.target,
             targetMachineId: verified.binding.machineId }).ok) return refuse('automation_run_now_grant');
     } else if (verified.binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && verified.effectActionId === REVIEW_START_ACTION_ID_V1) {
-        if (!await isWorkflowReviewStepHttpPurpose(verified, { ...proof,
-            onRefusal: (phase, failure) => { accountHttpRefusal = phase; accountHttpFailure = failure; } })) {
+        accountHttpPurpose = await isWorkflowReviewStepHttpPurpose(verified, { ...proof,
+            onRefusal: (phase, failure) => { accountHttpRefusal = phase; accountHttpFailure = failure; } });
+        if (!accountHttpPurpose) {
             return refuse(accountHttpRefusal ?? 'workflow_run_purpose', accountHttpFailure);
         }
     } else if (verified.signedChildPurpose.sibling.reviewDocumentRead) {

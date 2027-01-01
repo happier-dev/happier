@@ -1512,9 +1512,10 @@ class AuthModule {
             return this.issueExternalActionExecutionAuthorization(supplied, bindingAdmission.deploymentReadArtifactIds);
         }
         if ('authentication' in supplied) {
-            const { isOriginalTerminalExecutionAction, hasCurrentOriginalSessionActionTargetInTx, hasCurrentExternalActionSessionSource,
+            const { isOriginalTerminalExecutionAction, isPressedWorkflowReviewSettlement, hasCurrentOriginalSessionActionTargetInTx, hasCurrentExternalActionSessionSource,
                 verifyCurrentExternalActionPrincipalInTx, readExternalActionBindingAuthority } = await import('./externalActionExecutionAuthorization');
             if (supplied.authentication.kind === 'terminal'
+                && !isPressedWorkflowReviewSettlement(supplied.actionId, supplied.enrolledWorkflowRunStep?.pressed)
                 && !isOriginalTerminalExecutionAction(supplied.actionId, supplied) && !supplied.workflowActionOrigin) {
                 throw refuse('terminal_action');
             }

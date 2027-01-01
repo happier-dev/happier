@@ -37,7 +37,8 @@ import { createAdmittedWorkRequestHeaders, readRequesterAccountActionTransportCo
 import type { HeldReviewRunKey } from '@/daemon/sessionEncryption/reviewRunKeyHandover';
 import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isPlainSharedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isPlainSharedReviewStartBindingV1, readRestrictedWorkflowReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { StoredCredentials } from '@/persistence';
 import { createReviewCommentSnapshotResolver, resolveDeferredHostedPatchSide } from '@/agent/reviews/comments/snapshots';
 import type { ExecutionRunActionResult, ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
@@ -103,9 +104,9 @@ export type RequesterReviewRunPorts = Readonly<{
   holdsReviewKey?: true;
 }>;
 
-function reviewRunAuthorizationHeaders(authorization: ExternalActionExecutionAuthorizationV1) {
+function reviewRunAuthorizationHeaders(authorization: ExternalActionExecutionAuthorizationV1, effectActionId = authorization.binding.actionId) {
   return async (request: Readonly<{ method: string; path: string; body?: unknown }>) => {
-    const headers = await createAdmittedWorkRequestHeaders(authorization, { ...request, effectActionId: authorization.binding.actionId });
+    const headers = await createAdmittedWorkRequestHeaders(authorization, { ...request, effectActionId });
     if (!headers) throw createReviewRunCustodyRefusal();
     return headers;
   };
@@ -148,17 +149,21 @@ function createRequesterReviewRunPorts(requester: Readonly<{
   };
 }
 
-export function bindAdmittedReviewRunPorts(authorization: ExternalActionExecutionAuthorizationV1): RequesterReviewRunPorts {
+export function bindAdmittedReviewRunPorts(authorization: ExternalActionExecutionAuthorizationV1,
+  workflowReviewKey?: ReturnType<typeof projectRequesterReviewArtifactKey>): RequesterReviewRunPorts {
   const { binding, requesterHttpProjection } = authorization;
-  const key = readRequesterReviewKey(authorization);
+  const workflowReviewId = readRestrictedWorkflowReviewStartBindingV1(binding)?.workflowStartRuns?.reviewId;
+  const key = workflowReviewId
+    ? (workflowReviewKey?.artifactId === workflowReviewId ? workflowReviewKey : undefined)
+    : readRequesterReviewKey(authorization);
   if (!requesterHttpProjection || !key && binding.accountEncryptionMode !== 'plain') throw createReviewRunCustodyRefusal();
-  const authorizationHeaders = reviewRunAuthorizationHeaders(authorization);
+  const authorizationHeaders = reviewRunAuthorizationHeaders(authorization, workflowReviewId ? REVIEW_START_ACTION_ID_V1 : binding.actionId);
   const invoke = <T>(operation: () => T): T => runWithServerHttpBaseUrl(requesterHttpProjection.serverHttpBaseUrl, operation);
   const store = createAccountArtifactStore({
     accountContent: { accountId: binding.accountId, encryption: null },
     getAccountEncryptionMode: async () => binding.accountEncryptionMode ?? 'unknown',
     serverIdentityId: binding.serverIdentityId,
-    ...(key ? { reviewKey: { dataKey: key.dataKey, dataEncryptionKey: key.dataEncryptionKey, artifactId: deriveAdmittedDetachedReviewIdV1(binding) } } : {}),
+    ...(key ? { reviewKey: { dataKey: key.dataKey, dataEncryptionKey: key.dataEncryptionKey, artifactId: workflowReviewId ?? deriveAdmittedDetachedReviewIdV1(binding) } } : {}),
   });
   const comments = createCliReviewCommentActionExecutorForReview({
     accountId: binding.accountId, store,

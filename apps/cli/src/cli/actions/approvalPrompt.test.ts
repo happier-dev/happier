@@ -150,7 +150,7 @@ describe('CLI Action approval presenter', () => {
     });
   });
 
-  it('asks before confirming the prepared Workflow Start and accepts an ordinary terminal y', async () => {
+  it.each([workflowReview.actionId, 'review.start'])('asks before confirming the Workflow Start prepared by %s and accepts an ordinary terminal y', async actionId => {
     const input = Object.assign(new PassThrough(), { isTTY: true });
     const output = Object.assign(new PassThrough(), { isTTY: true });
     installInteractiveTerminal(input, output);
@@ -158,7 +158,7 @@ describe('CLI Action approval presenter', () => {
     const controller = new AbortController();
     try {
       const present = createCliActionApprovalPresenter({
-        actionId: workflowReview.actionId, json: false, envelopeKind: 'actions_invoke',
+        actionId, json: false, envelopeKind: 'actions_invoke',
       }).presentPreparedWorkflowStart;
       expect(present, 'prepared Workflow confirmation').toBeTypeOf('function');
       let written = '';

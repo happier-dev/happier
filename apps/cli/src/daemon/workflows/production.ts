@@ -6017,6 +6017,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               credentials: params.execution.credentials,
               actionExecutor: params.execution.detachedRun.actionExecutor,
               resolveReviewServices: params.execution.detachedRun.actionExecutor.resolveReviewServices,
+              reviewAuthorization: params.execution.enrolledRunAdmission?.pressed?.reviewAuthorization,
               serverId: params.execution.serverIdentityId ?? params.execution.serverId,
               readTryItView: params.execution.readTryItView,
               ...(input.params.sourceKey === '$root' && reviewDocument ? { reviewDocument } : {}),

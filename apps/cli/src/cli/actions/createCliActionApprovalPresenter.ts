@@ -1,4 +1,4 @@
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ApprovalActionReference } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { appendTeamCredentialSourceSummary, readTeamCredentialApprovalSources } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
@@ -30,7 +30,8 @@ export function createCliActionApprovalPresenter(options: CliActionApprovalPrese
     return await presentCliActionApproval(options, ...args);
   };
   return Object.assign(present, {
-    ...(options.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 ? {
+    // A Review can start its Workflow from this terminal, whose question then belongs here too.
+    ...(options.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 || options.actionId === REVIEW_START_ACTION_ID_V1 ? {
       presentPreparedWorkflowStart: async ({ actionId, input, preview, context }: Parameters<NonNullable<CliApprovalRequestedHandler['presentPreparedWorkflowStart']>>[0]) => {
         const disclosure = readRecord(readRecord(preview).requesterCredentialDisclosure);
         const custodian = readRecord(disclosure.custodian);

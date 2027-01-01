@@ -5,7 +5,7 @@ import { ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1 } from '@happier-dev/protocol/au
 import { findActionSpec, isPluginProvenanceOnlyActionId } from '@happier-dev/protocol/actions/actionSpecs';
 import { isSignedRootActionSpec } from '@happier-dev/protocol/actions/actionSpecNormalization';
 import { resolveCredentialActionAdmissionV1 } from '@happier-dev/protocol/actions/decisionAuthority';
-import { isOriginalAccountExecutionAction, isOriginalTerminalExecutionAction, readExternalActionSessionProposalSurface } from '@/app/auth/externalActionExecutionAuthorization';
+import { isOriginalAccountExecutionAction, isOriginalTerminalExecutionAction, isPressedWorkflowReviewSettlement, readExternalActionSessionProposalSurface } from '@/app/auth/externalActionExecutionAuthorization';
 
 export function readExternalActionRequestPrincipal(
     request: FastifyRequest,
@@ -38,8 +38,11 @@ export function readExternalActionRequestPrincipal(
     if ((authTokenKind === 'terminal' || authTokenKind === 'account') && credentialProvenanceAvailable
         && tokenEpoch !== undefined
         && (request.authAuthority === 'account_automation' || request.authAuthority === 'present_user')) {
+        // Review settlement is a private step of the guest's admitted Run.
+        const pressedReviewSettlement = authTokenKind === 'terminal'
+            && isPressedWorkflowReviewSettlement(actionId, pressedRun?.kind === 'pressed');
         const spec = findActionSpec(actionId);
-        if (spec && isSignedRootActionSpec(spec)) {
+        if (spec && (pressedReviewSettlement || isSignedRootActionSpec(spec))) {
             const admission = resolveCredentialActionAdmissionV1({ spec,
                 authority: authTokenKind === 'terminal' || request.authTokenLegacy === true
                     ? 'account_automation' : request.authAuthority,
@@ -47,7 +50,7 @@ export function readExternalActionRequestPrincipal(
             // Authentication succeeded; preserve the policy owner's refusal before
             // placement eligibility combines it with other provenance requirements.
             if (!admission.ok) return admission.errorCode;
-            if (authTokenKind === 'terminal' && isOriginalTerminalExecutionAction(actionId, origin)) {
+            if (authTokenKind === 'terminal' && (pressedReviewSettlement || isOriginalTerminalExecutionAction(actionId, origin))) {
                 // Managed FIN issuance still requires its installed source proof below;
                 // this is credential authentication, not a native Action admission.
                 // Current terminal policy may allow human local operations, but this

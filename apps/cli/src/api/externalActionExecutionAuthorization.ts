@@ -3351,6 +3351,34 @@ async function prepareOriginalAccountAction(
         ? refuseGuestAdmission('dispatch.restricted_spawn_recipient') : fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
       startRecipient = await loadInstallationRecipientV1(verified);
     }
+    const workflowReviewId = encryptedRestrictedWorkflow ? root.workflowStartRuns?.reviewId : undefined;
+    const carriedReviewId = workflowReviewId ?? (reviewRun ? reviewDiscussionId : undefined);
+    let carriedReviewKey: typeof reviewRunKey;
+    if (carriedReviewId) {
+      if (reviewRun?.kind === 'follow_up' && !root.restrictedTarget && !signedAuthorization.managedFiniteWake) {
+        startRecipient = await readAuthorizationRecipientV1(minted.authorization) ?? undefined;
+      }
+      if (!startRecipient || signedAuthorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.review_key_recipient');
+      try {
+        const discussion = await phase('review_discussion_key', () => runWithServerHttpBaseUrl(homeUrl, () =>
+          createCredentialedAccountArtifactStore(input.credentials).readKeyholdingContent(carriedReviewId, { signal: input.signal })));
+        // A sealed item can lack its own id, so the Home could serve another one here. Only this Review's key may go.
+        if (!discussion?.dataKey || !isReviewArtifactHeaderV1(discussion.header, carriedReviewId)) return fail('review_record_unavailable');
+        // Only the copy this Account sealed for itself goes along.
+        const key = ReviewRunKeyV1Schema.safeParse({ discussionId: carriedReviewId, reviewDataKey: encodeBase64(discussion.dataKey),
+          dataEncryptionKey: discussion.dataEncryptionKey });
+        if (!key.success) return fail('review_record_unavailable');
+        carriedReviewKey = key.data;
+      } catch (error) {
+        input.signal?.throwIfAborted();
+        return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable');
+      }
+      // The copy that goes along must be made for Reviews.
+      if (carriedReviewKey?.dataEncryptionKey && !await openResourceDataKeyEnvelope({ credentials: input.credentials,
+        dataEncryptionKey: carriedReviewKey.dataEncryptionKey, purpose: 'review' })) return fail('review_record_unavailable');
+      if (!await isCurrent()) return fail('admission_unavailable', 'dispatch.review_key_recipient');
+    }
+    if (!workflowReviewId) reviewRunKey = carriedReviewKey;
     if (encryptedRestrictedWorkflow || fullGuestWorkflow) {
       const confirmation = root.workflowRequesterConfirmation;
       const contentRoot = requesterStorage?.mode === 'e2ee' && 'contentRoot' in requesterStorage.material
@@ -3406,7 +3434,8 @@ async function prepareOriginalAccountAction(
           accountXWingPublicKey: encodeBase64(recipient.publicKey),
           accountXWingPublicKeyFingerprint: recipient.bindingFingerprint,
           ...(stepApprovalAccountMlDsa65Pk ? { stepApprovalAccountMlDsa65Pk } : {}),
-          birth: { ...materializedBirth, ...(namedSessions.length ? { namedSessions } : {}) },
+          birth: { ...materializedBirth, ...(namedSessions.length ? { namedSessions } : {}),
+            ...(workflowReviewId && carriedReviewKey ? { reviewKey: carriedReviewKey } : {}) },
           ...(scopedWorkflowSources?.length ? { sources: scopedWorkflowSources } : {}),
           ...(replaySourceKey ? { replaySourceKey } : {}),
         };
@@ -3414,30 +3443,6 @@ async function prepareOriginalAccountAction(
         input.signal?.throwIfAborted();
         return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable', 'dispatch.workflow_birth');
       }
-    }
-    if (reviewRun && reviewDiscussionId) {
-      if (reviewRun.kind === 'follow_up' && !root.restrictedTarget && !signedAuthorization.managedFiniteWake) {
-        startRecipient = await readAuthorizationRecipientV1(minted.authorization) ?? undefined;
-      }
-      if (!startRecipient || signedAuthorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.review_key_recipient');
-      try {
-        const discussion = await phase('review_discussion_key', () => runWithServerHttpBaseUrl(homeUrl, () =>
-          createCredentialedAccountArtifactStore(input.credentials).readKeyholdingContent(reviewDiscussionId, { signal: input.signal })));
-        // A sealed item can lack its own id, so the Home could serve another one here. Only this Review's key may go.
-        if (!discussion?.dataKey || !isReviewArtifactHeaderV1(discussion.header, reviewDiscussionId)) return fail('review_record_unavailable');
-        // Only the copy this Account sealed for itself goes along.
-        const key = ReviewRunKeyV1Schema.safeParse({ discussionId: reviewDiscussionId, reviewDataKey: encodeBase64(discussion.dataKey),
-          dataEncryptionKey: discussion.dataEncryptionKey });
-        if (!key.success) return fail('review_record_unavailable');
-        reviewRunKey = key.data;
-      } catch (error) {
-        input.signal?.throwIfAborted();
-        return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable');
-      }
-      // The copy that goes along must be made for Reviews.
-      if (reviewRunKey?.dataEncryptionKey && !await openResourceDataKeyEnvelope({ credentials: input.credentials,
-        dataEncryptionKey: reviewRunKey.dataEncryptionKey, purpose: 'review' })) return fail('review_record_unavailable');
-      if (!await isCurrent()) return fail('admission_unavailable', 'dispatch.review_key_recipient');
     }
     if (encryptedReview) {
       if (!startRecipient || signedAuthorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.restricted_review_recipient');

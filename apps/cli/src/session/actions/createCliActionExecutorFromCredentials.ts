@@ -103,7 +103,7 @@ import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInv
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { WorkflowRunEditRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, ActionIdSchema, isActionSpecReadActionIdV1, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isPersonSignedSessionControlActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, ActionIdSchema, isActionSpecReadActionIdV1, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isPersonSignedSessionControlActionIdV1, isReviewScmPreparationEffectV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { readRestrictedWorkflowActionRefusalV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -165,6 +165,7 @@ import { resolveActionOriginationPreferenceFailureV1 } from '@happier-dev/protoc
 import { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { readAdmittedActionRequesterAccountId, readWorkflowReviewVerifierRequester } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { matchesAdmittedReviewVerificationSuggestion } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { requiresReviewWorkflowCompositionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveFilesystemTransferCustodyFailure } from './filesystemTransferCustody';
 import { ensureCliActionPolicySettings } from './ensureCliActionPolicySettings';
@@ -177,6 +178,7 @@ import { ManagedResourceTargetV1Schema, MachineSetupApplyInputV1Schema, MachineS
 import { readManagedMachineRead } from '@/machines/managed/readManagedMachine';
 import { isMachineSetupPlanOrApplyActionIdV1, MACHINE_SETUP_APPLY_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1, readSessionAgentReadinessRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isHostAdmittedReviewedChildPolicyV1, readHostReviewedChildOperationV1, readHostReviewedChildReceivingAdmissionV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { withoutHostReviewedParentV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import {
   fetchServerFeaturesSnapshot,
   type CliServerFeaturesSnapshot,
@@ -2788,7 +2790,11 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                   ...(ordinary && localPublication && !localPublication.accountId ? { foreignTargetOnly: true as const } : {}),
                   ...(originalContext.authority ? { authority: originalContext.authority } : {}),
                   ...(requestSignal ? { signal: requestSignal } : {}) });
-                if (parsedActionId.data === WORKFLOW_RUN_START_ACTION_ID_V1 && originalCliCaller && !ownLocal
+                // A Review inside a Session goes to that Session's computer.
+                const reviewInput = parsedActionId.data === REVIEW_START_ACTION_ID_V1 ? readRecord(admittedInput) : null;
+                const composesReview = reviewInput !== null && reviewInput.sessionId === undefined
+                  && requiresReviewWorkflowCompositionV1(reviewInput);
+                if ((composesReview || parsedActionId.data === WORKFLOW_RUN_START_ACTION_ID_V1) && originalCliCaller && !ownLocal
                   && accountId && (ordinary || machineCliSignIn) && requesterContext.authority === 'present_user'
                   && !originalContext.presentUserApproval && !originalContext.presentUserConfirmation) {
                   const access = await createAccountServerActionDeps({ credentials, token: credentials.token,
@@ -2803,7 +2809,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                     return actionFailure('target_unavailable');
                   }
                   const { access: machineAccess, custodian } = selected.data;
-                  if (custodian.accountId !== accountId) {
+                  if (custodian.accountId !== accountId
+                    && (!composesReview || machineAccess.effectiveAccessClass === 'restricted')) {
                     if (machineAccess.accessState !== 'ready') {
                       return actionFailure(machineAccess.accessState === 'key_pending' ? 'session_data_key_unavailable' : 'permission_denied');
                     }
@@ -2833,6 +2840,20 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                       accountId, custodian, machineId: requesterTarget.machineId, effectiveAccessClass }), effectiveAccessClass,
                       ...(machineAccess.sessionStart === 'scoped' ? { fullSignIn: false } : {}) };
                     const { createCliActionExecutor } = await import('./createCliActionExecutor');
+                    if (composesReview) {
+                      // A guest's terminal, like their App, composes the Review here. The chosen Machine prepares
+                      // the Workflow, whose start comes back through this same admission.
+                      const routeHome = routeHostChildAction(credentials);
+                      // Their own connection reads the changes, as in the App. A Home root for that read would carry the sign-in.
+                      const routeChild: typeof routeHome = async child =>
+                        isReviewScmPreparationEffectV1(REVIEW_START_ACTION_ID_V1, child.actionId) ? null : routeHome(child);
+                      const executor = createExecutor(createCliActionExecutor, credentials, signal, transcriptFollowLeaseRegistry,
+                        undefined, context.serverIdentityId, readInputTypeOptions(credentials), undefined, routeChild, undefined, undefined,
+                        false, undefined, { disclosure, execute: async ({ input, context: reviewed }) =>
+                          await routeChild({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1, input, context: reviewed })
+                            ?? actionFailure('admission_unavailable') });
+                      return await executor.execute(REVIEW_START_ACTION_ID_V1, admittedInput, requesterContext);
+                    }
                     const executor = createExecutor(createCliActionExecutor, credentials, signal, transcriptFollowLeaseRegistry,
                       undefined, context.serverIdentityId, readInputTypeOptions(credentials), undefined, undefined, undefined, undefined,
                       false, undefined, {
@@ -2883,7 +2904,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                         },
                       });
                     return await executor.execute(WORKFLOW_RUN_START_ACTION_ID_V1, admittedInput, {
-                      ...requesterContext, ...(!fullAccountCliStart ? { requesterReviewRequired: true } : {}), runtimeAccountId: accountId,
+                      ...withoutHostReviewedParentV1(requesterContext), ...(!fullAccountCliStart ? { requesterReviewRequired: true } : {}), runtimeAccountId: accountId,
                     });
                   }
                 }

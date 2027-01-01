@@ -9242,8 +9242,10 @@ describe("external Action execution authorization", () => {
                     return asStarted(ExternalActionExecutionAuthorizationV1Schema.parse(minted.json()));
                 };
                 const run = await start('execution.run.start', runInput, { startsWithoutSignIn: true });
+                const { REVIEW_SETTLE_ROUND_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
                 const workflow = await start('workflow.run.start', workflowInput, { workflowRequesterConfirmation: { runId,
-                    inputDigest: computeActionInputApprovalDigestV1('workflow.run.start', workflowInput), stepActionIds: ['review.start', 'review.prepare_round'],
+                    inputDigest: computeActionInputApprovalDigestV1('workflow.run.start', workflowInput),
+                    stepActionIds: ['review.start', 'review.prepare_round', REVIEW_SETTLE_ROUND_ACTION_ID_V1],
                     requesterDisclosure: { custodianAccountId: shared.fixture.account.id, effectiveAccessClass: 'restricted' } } });
                 const sessions = { v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible', attention: 'any',
                     audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } };
@@ -9325,6 +9327,38 @@ describe("external Action execution authorization", () => {
                     readsOther: await read(otherReviewId, step, 'review.prepare_round'), changesOther: await change(otherReviewId, review, 1, step, 'review.prepare_round'),
                 }).toEqual({ reads: 200, settles: 200, readsOwn: 200, readsEarlier: 200, readsOther: 401, changesOther: 401 });
 
+                const settlePath = bindExternalActionExecutionAuthorizationHttpPathV1(REVIEW_SETTLE_ROUND_ACTION_ID_V1);
+                const settleEnvelope = { ...stepBody.envelope, input: { reviewRound: { reviewId: startedReviewId, roundOrdinal: 1 },
+                    reviewerResults: [] } };
+                const settleBody = { ...stepBody, envelope: settleEnvelope };
+                const settle = (payload: typeof settleBody) => app.inject({ method: 'POST', url: settlePath, payload,
+                    headers: { authorization: `Bearer ${computerBearer}`,
+                        [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                            keyPair: shared.fixture.keyPair, machineId, installationId, path: settlePath, body: payload, nonce: crypto.randomUUID(),
+                        }) } });
+                const unrelatedRunId = crypto.randomUUID();
+                const unrelatedKey = `workflow:${unrelatedRunId}:${recordId}`;
+                const unrelated = await settle({ ...settleBody, enrolledWorkflowRunStep: { runId: unrelatedRunId, creationKey: unrelatedKey },
+                    envelope: { ...settleEnvelope, requestId: unrelatedKey } });
+                const standalone = await asGuest('POST', settlePath, { v: 1, machineId, envelope: settleEnvelope });
+                expect(unrelated.statusCode).toBe(403);
+                expect(standalone.statusCode).toBe(403);
+                const settlement = await settle(settleBody);
+                expect({ status: settlement.statusCode, code: settlement.json().code }).toEqual({ status: 200, code: undefined });
+                expect(ExternalActionExecutionAuthorizationV1Schema.parse(settlement.json()).binding).toMatchObject({
+                    actionId: REVIEW_SETTLE_ROUND_ACTION_ID_V1, accountId: guest.id, custodianAccountId: shared.fixture.account.id,
+                    machineId, installationId, enrolledWorkflowRunStep: { runId, creationKey, pressed: true },
+                });
+
+                const settlementStep = asStarted(ExternalActionExecutionAuthorizationV1Schema.parse(settlement.json()));
+                expect({
+                    reads: await read(startedReviewId, settlementStep, REVIEW_SETTLE_ROUND_ACTION_ID_V1),
+                    settles: await change(startedReviewId, review, 3, settlementStep, REVIEW_SETTLE_ROUND_ACTION_ID_V1),
+                    readsEarlier: await read(earlierReviewId, settlementStep, REVIEW_SETTLE_ROUND_ACTION_ID_V1),
+                    readsOther: await read(otherReviewId, settlementStep, REVIEW_SETTLE_ROUND_ACTION_ID_V1),
+                    changesOther: await change(otherReviewId, review, 1, settlementStep, REVIEW_SETTLE_ROUND_ACTION_ID_V1),
+                }).toEqual({ reads: 200, settles: 200, readsEarlier: 401, readsOther: 401, changesOther: 401 });
+
                 // A schedule the guest saved makes its Run itself, with an id of its own. Its steps start here too.
                 const automation = await db.automation.create({ data: { accountId: guest.id, name: 'Saved schedule', enabled: true,
                     targetType: null, templateVersion: 1, templateCiphertext: '{}' } });
@@ -9402,7 +9436,7 @@ describe("external Action execution authorization", () => {
                     expect(await change(startedReviewId, { ...linked,
                         header: encodePlainArtifactStoredContent({ v: 1, kind: REVIEW_ARTIFACT_KIND_V1, title: 'Review', reviewId: startedReviewId }),
                         body: encodePlainArtifactStoredContent({ body: JSON.stringify(body) }),
-                    }, 3)).toBe(200);
+                    }, 4)).toBe(200);
                     if (services.records) {
                         await services.records.settle({ reviewId: startedReviewId, roundOrdinal: 1, outcome: 'failed',
                             reviewerOutcomes: [], finishedAt: 2, runs: [{ kind: 'workflow', runId }] });

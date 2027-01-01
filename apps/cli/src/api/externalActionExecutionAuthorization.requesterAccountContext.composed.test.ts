@@ -1196,6 +1196,87 @@ it.each(plainGuestStartActions.flatMap(actionId =>
   expect(opened).not.toHaveProperty('guestWorkProof');
 });
 
+it('starts a Review with reviewers from the command line as the Workflow its Home admits on a Restricted computer', async () => {
+  const events: string[] = [];
+  const paths: string[] = [];
+  const receiver = await createSignedFixtureInstallation('alice');
+  const installation = { ...receiver.installation, accessClass: 'restricted' as const };
+  const cwd = '/work/repository';
+  const artifacts = fastify();
+  registerPlainArtifactRoutes(artifacts, 'bob');
+  await artifacts.ready();
+  onTestFinished(() => artifacts.close());
+  const target = await home('plain', events, { originalOwnAction: 'action.invoke', custodianAccountId: 'alice', artifacts,
+    machineAccessClass: 'restricted', sessionsWithoutSignIn: true, publishedMachineContent: true,
+    scopedInstallation: { installation, opener: receiver.opener }, workflowInstallation: installation,
+    onRequestPath: path => { if (path) paths.push(path); },
+    ownExecution: () => ({ ok: true, result: PUBLIC_ACTION_OUTPUT_SCHEMAS['agents.backends.list'].parse({ items: [] }) }),
+  });
+  const presentUserActionConfirmation = vi.fn(async () => true);
+  const executor = createCliActionExecutorFromCredentials({
+    credentials: { token: token(), credentialProvenance: 'stored_session', encryption: null }, externalActionClient: true,
+    serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, presentUserActionConfirmation,
+    actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
+  });
+  const result = await executor.execute(REVIEW_START_ACTION_ID_V1, {
+    target: { kind: 'detached' }, cwd, scope: 'repository', instructions: 'Review these changes.', reviewCommentAuthorIntent: 'open',
+    reviewers: [{ kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: 'alice-machine' }, directory: { kind: 'path', path: cwd },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } }],
+  }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'request-1',
+    externalActionTarget: { kind: 'machine', machineId: 'alice-machine', project: { machineId: 'alice-machine', directory: cwd } },
+    executionRunTargetMachineId: 'alice-machine' });
+  const seen = JSON.stringify({ result, events, paths });
+  expect(paths.filter(path => path.includes(REVIEW_START_ACTION_ID_V1)), seen).toEqual([]);
+  expect(presentUserActionConfirmation, seen).toHaveBeenCalledOnce();
+  expect(events, seen).toContain('dispatch');
+  const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+  expect(executionAuthorization?.binding).toMatchObject({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1, accountId: 'bob' });
+  const { readWorkflowStartRunsV1 } = await import('@happier-dev/protocol/workflows/actionsV1');
+  // The start names its Review, which is all the Home lets this Run write to.
+  expect(readWorkflowStartRunsV1(envelope.v === 1 ? envelope.input : undefined)).toEqual({ reviewId: expect.any(String),
+    runId: executionAuthorization?.binding.workflowRequesterConfirmation?.runId });
+});
+
+it.each(['plain', 'e2ee'] as const)('captures the changes for a %s guest Review on a Restricted computer over their own connection', async mode => {
+  const paths: string[] = [];
+  const receiver = await createSignedFixtureInstallation('alice');
+  const installation = { ...receiver.installation, accessClass: 'restricted' as const };
+  const cwd = '/work/repository';
+  const target = await home(mode, [], { originalOwnAction: 'action.invoke', custodianAccountId: 'alice',
+    machineAccessClass: 'restricted', sessionsWithoutSignIn: true, publishedMachineContent: true,
+    scopedInstallation: { installation, opener: receiver.opener }, workflowInstallation: installation,
+    onRequestPath: path => { if (path) paths.push(path); },
+    ownExecution: { ok: true, result: PUBLIC_ACTION_OUTPUT_SCHEMAS['agents.backends.list'].parse({ items: [] }) },
+  });
+  const source = { kind: 'workingTree', area: 'both' } as const;
+  const comparisonId = 'c'.repeat(64);
+  // The Machine's answer on the network: nothing changed in this folder.
+  const machine = vi.spyOn(machineRpc, 'callExactMachineRpc').mockResolvedValue({ success: true,
+    comparison: { id: comparisonId, source, repository: { rootPath: cwd }, endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } },
+    metadata: { source, sourceKey: comparisonId } });
+  onTestFinished(() => machine.mockRestore());
+  const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session',
+    encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
+  const result = await createCliActionExecutorFromCredentials({ credentials, externalActionClient: true,
+    serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, presentUserActionConfirmation: async () => true,
+    actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
+  }).execute(REVIEW_START_ACTION_ID_V1, {
+    target: { kind: 'detached' }, cwd, changeType: 'uncommitted', instructions: 'Review these changes.', reviewCommentAuthorIntent: 'open',
+    reviewers: [{ kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: 'alice-machine' }, directory: { kind: 'path', path: cwd },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } }],
+  }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'request-1',
+    externalActionTarget: { kind: 'machine', machineId: 'alice-machine', project: { machineId: 'alice-machine', directory: cwd } },
+    executionRunTargetMachineId: 'alice-machine' });
+  const seen = JSON.stringify({ result, paths });
+  expect(result, seen).toMatchObject({ ok: false, errorCode: 'no_changes_in_scope' });
+  expect(paths.filter(path => path.includes('scm.diffSummary.capture')), seen).toEqual([]);
+  const sent = machine.mock.calls.map(([request]) => request);
+  expect(sent.map(request => request.method), seen).toEqual(['scm.diffSummary.capture']);
+  expect(sent[0]).toMatchObject({ machineId: 'alice-machine', credentials: { token: credentials.token } });
+  // The call names no Account material for the Machine to open.
+  expect(sent[0]).not.toHaveProperty('externalAction');
+});
+
 it('keeps the existing refusal for a paired terminal starting a Full guest Review', async () => {
   const events: string[] = [];
   const { installation } = await createSignedFixtureInstallation();
@@ -3236,7 +3317,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       return respond(await batch.json());
     }
     if (request.url === '/v1/features' || request.url === '/v1/features/authenticated') {
-      return respond(FeaturesResponseSchema.parse({ features: options.ownActionRule ? { workflows: { enabled: true } } : {},
+      return respond(FeaturesResponseSchema.parse({ features: options.ownActionRule || options.workflowInstallation ? { workflows: { enabled: true } } : {},
         capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeIdentityId } } }));
     }
     if (options.requesterSavedSecrets && request.url?.startsWith('/v1/account/saved-secrets/resources/materials')) {

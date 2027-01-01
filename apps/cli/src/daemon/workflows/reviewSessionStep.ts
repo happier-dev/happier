@@ -3,6 +3,7 @@ import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHt
 import { readReviewTryItChosenFeaturesV1, type ReviewTryItAddedExpectationV1, type ReviewTryItReportV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
+import { readRestrictedWorkflowReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import type { ReviewCommentActionExecutor } from '@/agent/reviews/comments/executor';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import type { z } from '@happier-dev/protocol/zodRuntimePolicy';
@@ -20,7 +21,8 @@ import { isWorkflowJsonObject } from './workflowValues';
 import { createSessionReviewAnswerRunRef } from '@/agent/reviews/normalize/sessionReviewAnswer';
 import { completeInterruptedReviewOutput, normalizeParsedReviewContent, readReviewOutputRecord } from '@/agent/reviews/normalize/normalizeStrictJsonReviewOutput';
 import { parseTrailingJsonObject } from '@/agent/executionRuns/profiles/shared/parseTrailingJsonObject';
-import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
+import { bindAdmittedReviewRunPorts, createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
+import { projectRequesterReviewArtifactKey } from '@/api/artifacts/accountArtifactStore';
 import type { StoredCredentials } from '@/persistence';
 import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { CliReviewServices } from '@/session/actions/createCliActionExecutor';
@@ -144,6 +146,7 @@ export async function materializeAuthorizedWorkflowSessionReview(
     serverId: string;
     actionExecutor: Pick<RpcActionExecutor, 'execute'>;
     resolveReviewServices?: (context?: ActionExecutorContext) => Promise<CliReviewServices>;
+    reviewAuthorization?: ActionExecutorContext['externalActionExecutionAuthorization'];
     reviewDocument?: ReviewWorkflowDocumentV1;
     readTryItView?: ReadReviewTryItViewFacts;
   }>,
@@ -154,7 +157,28 @@ export async function materializeAuthorizedWorkflowSessionReview(
       answer: input.interruption ? null : parseTrailingJsonObject(input.rawText), read: deps.readTryItView });
     return { kind: 'completed', resultEncoding: 'typed', result: projectNativeJsonValueForTransport(result) };
   }
-  const services = await deps.resolveReviewServices?.(context);
+  const authorization = deps.reviewAuthorization;
+  const binding = readRestrictedWorkflowReviewStartBindingV1(authorization?.binding);
+  const reviewId = binding?.workflowStartRuns?.reviewId;
+  const heldRun = deps.credentials.heldWorkflowRun;
+  const reviewKey = heldRun && heldRun.requesterAccountId === binding?.accountId
+    ? projectRequesterReviewArtifactKey(heldRun.birth.reviewKey) : undefined;
+  const admittedReview = authorization?.requesterHttpProjection && binding && reviewId
+    && binding.workflowStartRuns?.runId === input.params.runId
+    && (binding.accountEncryptionMode === 'plain' || reviewKey?.artifactId === reviewId)
+    ? bindAdmittedReviewRunPorts(authorization, reviewKey) : undefined;
+  const services: Readonly<{ comments?: CliReviewServices['comments'];
+    records?: ReturnType<typeof bindAdmittedReviewRunPorts>['reviewRecords'] }> | undefined = admittedReview ? {
+    comments: Object.assign(
+      (request: Parameters<NonNullable<ActionExecutorDeps['reviewCommentAction']>>[0]) =>
+        admittedReview.execute(request.actionId, request.input, {
+          ...(request.reviewCommentPrincipal ? { principal: request.reviewCommentPrincipal } : {}),
+          ...(request.signal ? { signal: request.signal } : {}),
+        }),
+      { createBatch: admittedReview.execute.createBatch },
+    ),
+    records: admittedReview.reviewRecords,
+  } : authorization ? undefined : await deps.resolveReviewServices?.(context);
   if (!services?.comments) return { kind: 'failed', code: 'review_comment_persistence_unavailable' };
   const owner = await resolveWorkflowAuthorizedSession({ credentials: deps.credentials,
     sessionId: input.sessionId, machineId: input.params.workspace.machineId,
@@ -195,7 +219,7 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
   context: ActionExecutorContext;
   comments: NonNullable<ActionExecutorDeps['reviewCommentAction']>;
   reviewDocument?: ReviewWorkflowDocumentV1;
-  reviewRecords?: ReviewRecordPortV1;
+  reviewRecords?: Pick<ReviewRecordPortV1, 'read' | 'start' | 'settle' | 'linkExecutionRun'>;
   readTryItView?: ReadReviewTryItViewFacts;
   readTryItTurn?: () => Promise<ReviewTryItReportV1['sourceTurn']>;
   /** What a person added while the tester worked; null when that can't be read. */
