@@ -12,6 +12,9 @@ type ServerLightDatabaseTransaction = Readonly<{
 }>;
 
 type ServerLightDatabaseClient = Readonly<{
+  simpleCache: Readonly<{
+    upsert(args: unknown): Promise<unknown>;
+  }>;
   session: Readonly<{
     findUnique(args: unknown): Promise<unknown>;
   }>;
@@ -45,7 +48,7 @@ type ServerLightDatabaseStorage = Readonly<{
 }>;
 
 // The server keeps its own compiler alias program; only this structural port crosses it.
-const serverStoragePath = '../../../../../apps/server/sources/storage/prisma';
+const serverStoragePath = '../../../../../apps/server/sources/storage/prismaClientConstruction';
 
 export async function createServerLightDatabaseClient(
   provider: ServerLightQueryableDbProvider,

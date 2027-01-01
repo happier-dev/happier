@@ -1,12 +1,13 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 
-import { encodeHomeClaimCodeV1, normalizeHomeClaimCodeV1 } from '@happier-dev/protocol/home/governance/claim';
+import { normalizeHomeClaimCodeV1 } from '@happier-dev/protocol/home/governance/claim';
 
 import { inTx, type Tx } from "@/storage/inTx";
 
 import { countActiveHomeOwnersInTx } from "./homeCapabilities";
 import { claimHomeOwnerInTx } from "./ownerAssignment";
 import { acquireHomeGovernanceAdmissionInTx } from "./governanceChanges";
+import { createHomeClaimCode, hashCode, HOME_CLAIM_CODE_CACHE_KEY, type StoredClaimCode } from "./homeClaimCodeRecord";
 
 /**
  * The one-time Home claim code (plan `2026-09-26-home-owner-console` §3.5, decision A(b), AM-1,
@@ -17,22 +18,7 @@ import { acquireHomeGovernanceAdmissionInTx } from "./governanceChanges";
  * so holding it proves the same deployment-level access `--claim-home-owner` requires. Only its
  * SHA-256 is stored, in the existing key/value owner; printing a new code replaces the previous one.
  */
-export const HOME_CLAIM_CODE_CACHE_KEY = "home.owner-claim-code.v1";
-
-/**
- * Protected resource: a live bearer printed into a terminal whose scrollback or shared screen can
- * outlive the operator's attention. Fifteen minutes is the time to open the app and paste it; the
- * expiry is printed with the code and a refusal says to print a new one.
- */
-export const HOME_CLAIM_CODE_LIFETIME_MS = 15 * 60 * 1000;
-
-const CLAIM_CODE_BYTES = 32;
-
-type StoredClaimCode = Readonly<{ v: 1; hash: string; expiresAt: number }>;
-
-function hashCode(canonical: string): string {
-    return createHash("sha256").update(canonical, "utf8").digest("hex");
-}
+export { HOME_CLAIM_CODE_CACHE_KEY, HOME_CLAIM_CODE_LIFETIME_MS } from "./homeClaimCodeRecord";
 
 function readStoredClaimCode(value: string): StoredClaimCode | null {
     try {
@@ -58,9 +44,7 @@ export async function mintHomeClaimCode(
     const now = input.now ?? Date.now();
     return await inTx(async (tx) => {
         if (await countActiveHomeOwnersInTx(tx) > 0) return { status: "already_owned" as const };
-        const code = encodeHomeClaimCodeV1(randomBytes(CLAIM_CODE_BYTES));
-        const expiresAt = now + HOME_CLAIM_CODE_LIFETIME_MS;
-        const value = JSON.stringify({ v: 1, hash: hashCode(code), expiresAt } satisfies StoredClaimCode);
+        const { code, expiresAt, value } = createHomeClaimCode(now);
         await tx.simpleCache.upsert({
             where: { key: HOME_CLAIM_CODE_CACHE_KEY },
             update: { value },

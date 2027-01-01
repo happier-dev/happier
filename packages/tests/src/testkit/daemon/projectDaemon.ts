@@ -606,7 +606,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
       claimHomeOwner(account: Awaited<ReturnType<typeof createAccount>>) {
         const accountId = readAccountIdFromToken(account.credentials.token);
         if (!accountId) throw new Error('Home owner fixture token omitted its Account ID');
-        return claimTestHomeOwner({ server, accountId,
+        return claimTestHomeOwner({ server, accountId, token: account.credentials.token,
           dbProvider: params.dbProvider ?? 'postgres', env: serverEnv });
       },
       /** Stops every computer enrolled so far. The Home and its Accounts stay. */

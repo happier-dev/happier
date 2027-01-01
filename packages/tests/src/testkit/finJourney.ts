@@ -6,7 +6,6 @@ import { readStoredMachineRegistration, resolveMachineRegistrationPath, resolveR
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
-import { HOME_OWNER_CLAIM_COMMAND_ARGUMENT_V1, HomeOwnerClaimCommandOutputV1Schema } from '@happier-dev/protocol/home/governance/claim';
 import { handleAuthEmailNativeCommand } from '../../../../apps/cli/src/cli/commands/auth/nativeEmail';
 import { configuration, reloadConfiguration } from '../../../../apps/cli/src/configuration';
 import { resolveCliHomeStoragePaths } from '../../../../apps/cli/src/configuration/homeStoragePaths';
@@ -20,12 +19,12 @@ import { startTestDaemon, type StartedDaemon } from './daemon/daemon';
 import { enrollProjectDaemonHome } from './daemon/projectDaemon';
 import { fakeClaudeFixturePath } from './fakeClaude';
 import { fetchJson } from './http';
+import { claimTestHomeOwner } from './homeOwner';
 import { startHttpRequestRecordingProxy } from './httpRequestRecordingProxy';
 import { startInterruptibleTcpProxy } from './network/interruptibleTcpProxy';
 import { reserveAvailablePort } from './network/reserveAvailablePort';
 import { withWorkspaceSourceRuntime } from './process/tsxImportHook';
-import { startServerLight, resolveServerStartLaunchSpec, type TestDbProvider } from './process/serverLight';
-import { runLoggedCommand } from './process/spawnProcess';
+import { startServerLight, type TestDbProvider } from './process/serverLight';
 import { pairRecoveryMachineFixture } from './recoveryMachinePairing';
 import { sanitizeCliTestEnv } from './process/cliTestEnv';
 
@@ -170,18 +169,9 @@ export async function startFinJourneyFixture(params: Readonly<{
       await Promise.all(daemons.splice(0).map(daemon => daemon.stop()));
     }
     async function claimHomeOwner(account: Pick<Awaited<ReturnType<typeof createAccount>>, 'auth'>) {
-      const launch = resolveServerStartLaunchSpec({ provider: dbProvider, env: { ...process.env, ...serverEnv } });
-      const stdoutPath = join(server.dataDir, 'fin-claim.stdout.log');
-      await runLoggedCommand({ ...launch, args: [...launch.args,
-        `${HOME_OWNER_CLAIM_COMMAND_ARGUMENT_V1}=${readAccountIdFromToken(account.auth.token)}`],
-        env: { ...process.env, ...serverEnv, ...launch.env, HAPPIER_DB_PROVIDER: dbProvider, HAPPY_DB_PROVIDER: dbProvider,
-          HAPPIER_SERVER_LIGHT_DATA_DIR: server.dataDir, HAPPY_SERVER_LIGHT_DATA_DIR: server.dataDir,
-          DATABASE_URL: server.databaseUrl },
-        stdoutPath, stderrPath: join(server.dataDir, 'fin-claim.stderr.log'), timeoutMs: null });
-      const output = (await readFile(stdoutPath, 'utf8')).split(/\r?\n/).some(line => {
-        try { return HomeOwnerClaimCommandOutputV1Schema.safeParse(JSON.parse(line)).success; } catch { return false; }
-      });
-      if (!output) throw new Error('FIN Home owner claim did not return its structured result');
+      const accountId = readAccountIdFromToken(account.auth.token);
+      if (!accountId) throw new Error('FIN Home owner token omitted its Account ID');
+      return claimTestHomeOwner({ server, accountId, token: account.auth.token, dbProvider, env: serverEnv });
     }
     return { server, serverId, sourceOptions, actionServerApiUrl: server.baseUrl, requestProxy, homeConnection,
       createAccount, enrollDaemon, claimHomeOwner, stopDaemons,
