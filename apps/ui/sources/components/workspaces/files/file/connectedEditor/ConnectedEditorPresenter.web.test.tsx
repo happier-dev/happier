@@ -9,6 +9,7 @@ import { renderSurface as renderDocx } from '@happier-dev/plugins-document-previ
 
 import { BundledPluginSurfaceMount, createBundledPluginFixtureHostApi } from '@/components/dev/pluginUi/bundledPluginSurfaceFixture';
 
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { Text } from '@/components/ui/text/Text';
 import { renderScreen } from '@/dev/testkit';
 import { readHostAccessibility } from '@/dev/testkit/render/readHostAccessibility';
@@ -48,6 +49,12 @@ function FileOnPage() {
 const view = Object.assign(new EventTarget(), { postMessage: vi.fn() }) as unknown as Window;
 /** What the App may read of the frame: its own start page, and nothing once another server's page is in it. */
 const inside: { document: object | null } = { document: {} };
+/** Runs in the commit that inserts the frame, before any passive effect. */
+let atInsertion: (() => void) | null = null;
+function AtInsertion() {
+    React.useLayoutEffect(() => { atInsertion?.(); }, []);
+    return null;
+}
 const onClose = vi.fn();
 const onFrameEvent = vi.fn();
 const onTryAgain = vi.fn();
@@ -55,12 +62,12 @@ const onDownload = vi.fn();
 const onSaveCopy = vi.fn(async () => {});
 const onUseNewest = vi.fn(async () => {});
 
-async function show(state: ConnectedEditorState, props: { readingSaved?: boolean; awayComputer?: string; canDownload?: boolean } = {}) {
-    const element = <ConnectedEditorPresenter fileName="prices.xlsx" state={state} {...props} selected={review} onClose={onClose} onLeave={() => {}}
+async function show(state: ConnectedEditorState, props: { readingSaved?: boolean; awayComputer?: string; canDownload?: boolean } = {}, shown = true) {
+    const element = <RetainedPanelSurface isActive={shown} suspendWhenHidden><ConnectedEditorPresenter fileName="prices.xlsx" state={state} {...props} selected={review} onClose={onClose} onLeave={() => {}}
         onFrameEvent={onFrameEvent} onTryAgain={onTryAgain} onDownload={onDownload}
         viewer={(notice) => <>{notice}<FileOnPage /></>}
         twoVersions={(refused) => <ConnectedEditorTwoVersions changed={refused.changed} stopped={refused.stopped}
-            yours={<Text>{`kept ${refused.recoveryId}`}</Text>} newest={<Text>newest file</Text>} onSaveCopy={onSaveCopy} onUseNewest={onUseNewest} />} />;
+            yours={<Text>{`kept ${refused.recoveryId}`}</Text>} newest={<Text>newest file</Text>} onSaveCopy={onSaveCopy} onUseNewest={onUseNewest} />} /><AtInsertion /></RetainedPanelSurface>;
     if (screen) await screen.update(element);
     else screen = await renderScreen(element, { createNodeMock: (node) => {
         if (node.type !== 'iframe') return null;
@@ -71,12 +78,12 @@ async function show(state: ConnectedEditorState, props: { readingSaved?: boolean
 const ended = (outcome: Extract<ConnectedEditorState, { kind: 'ended' }>['outcome']): ConnectedEditorState => ({ kind: 'ended', review, outcome });
 const text = () => screen!.getTextContent();
 const frame = () => screen!.root.findAllByType('iframe' as never)[0]?.props as Record<string, unknown> | undefined;
-const say = (data: unknown, origin: string, source: Window = view) =>
-    act(async () => {
-        const event = new MessageEvent('message', { data, origin });
-        Object.defineProperty(event, 'source', { value: source });
-        window.dispatchEvent(event);
-    });
+const dispatch = (data: unknown, origin: string, source: Window = view) => {
+    const event = new MessageEvent('message', { data, origin });
+    Object.defineProperty(event, 'source', { value: source });
+    window.dispatchEvent(event);
+};
+const say = (data: unknown, origin: string, source?: Window) => act(async () => dispatch(data, origin, source));
 const ready = { type: 'happier.document-editor.ready' };
 
 afterEach(async () => {
@@ -84,6 +91,7 @@ afterEach(async () => {
     screen = null;
     viewport.width = 1440;
     inside.document = {};
+    atInsertion = null;
     vi.clearAllMocks();
 });
 
@@ -243,6 +251,25 @@ describe('a document in the person’s own editor', () => {
         await screen!.pressByTestIdAsync('connected-editor-download');
         expect(onTryAgain).toHaveBeenCalledOnce();
         expect(onDownload).toHaveBeenCalledOnce();
+    });
+
+    it('hears a start page that speaks as soon as its frame is inserted', async () => {
+        atInsertion = () => dispatch(ready, window.origin);
+        await show({ kind: 'open', launch });
+        expect(vi.mocked(view.postMessage)).toHaveBeenCalledExactlyOnceWith({ type: 'happier.document-editor.launch', launch }, window.origin);
+        await screen!.unmount();
+        screen = null;
+        dispatch(JSON.stringify({ MessageId: 'UI_Close' }), editorOrigin);
+        expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('opens the editor while its App tab is suspended', async () => {
+        await show({ kind: 'open', launch });
+        await show({ kind: 'open', launch }, {}, false);
+        await say(ready, window.origin);
+        expect(vi.mocked(view.postMessage)).toHaveBeenCalledExactlyOnceWith({ type: 'happier.document-editor.launch', launch }, window.origin);
+        await say(JSON.stringify({ MessageId: 'App_LoadingStatus', Values: { Status: 'Document_Loaded' } }), editorOrigin);
+        expect(onFrameEvent).toHaveBeenCalledExactlyOnceWith({ kind: 'loaded', origin: editorOrigin });
     });
 
     it('hands the launch once to its own start page and hears only the mounted frame at the expected origin', async () => {

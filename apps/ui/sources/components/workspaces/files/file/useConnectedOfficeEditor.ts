@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
@@ -103,7 +103,8 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
     const attempt = useRef<Attempt | null>(null);
     const [view, setView] = useState<{ mount: Mount; state: ConnectedOfficeEditorState } | null>(null);
 
-    useLayoutEffect(() => {
+    // A suspended App tab runs layout cleanups but keeps passive effects: only a real end may let go.
+    useEffect(() => {
         mounted.current = mount;
         setView(previous => previous?.mount === mount ? previous : null);
         if (!mount) return;

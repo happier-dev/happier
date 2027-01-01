@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
@@ -137,7 +137,8 @@ export function useWorkspaceOfficeRecovery(input: Readonly<{
         if (isCurrent(run)) setView({ run, presentation });
     };
 
-    useLayoutEffect(() => {
+    // A suspended App tab runs layout cleanups but keeps passive effects: only a real end may let go.
+    useEffect(() => {
         if (!mount?.requester.isCurrent()) return;
         const run: Run = { mount, controller: new AbortController(), busy: false, copySaved: false, dropped: false };
         current.current = run;

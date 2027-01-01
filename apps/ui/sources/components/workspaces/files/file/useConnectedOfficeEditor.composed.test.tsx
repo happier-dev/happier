@@ -15,6 +15,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -268,6 +269,27 @@ it('drops an admitted launch reply when the active Account changes before it arr
     } finally { fixture.withdraw(); }
 });
 
+
+it('goes on with the open editor when its suspended App tab is shown again', async () => {
+    const fixture = await arrange(launch);
+    let shown = true;
+    const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input,
+        wrapper: ({ children }) => <RetainedPanelSurface isActive={shown} suspendWhenHidden>{children}</RetainedPanelSurface> });
+    try {
+        await act(async () => { await hook.getCurrent().open(connection); });
+        await act(async () => { hook.getCurrent().reportFrameEvent({ kind: 'loaded', origin: 'https://office.example' }); });
+        const requestId = await fixture.admitted.promise;
+        shown = false;
+        await hook.rerender();
+        shown = true;
+        await hook.rerender();
+        expect(hook.getCurrent().state).toEqual({ kind: 'open', launch });
+        await act(async () => { hook.getCurrent().close(); });
+        expect(hook.getCurrent().state).toEqual({ kind: 'closing', review });
+        await act(async () => { fixture.publish(requestId, 'document-operation'); });
+        expect(hook.getCurrent().state).toMatchObject({ kind: 'ended', outcome: { kind: 'saved', edition: savedEdition } });
+    } finally { fixture.withdraw(); }
+});
 
 it.each(['opening', 'open'] as const)('closes before loading while %s through the original operation', async stage => {
     const reply = createDeferred<typeof launch>();

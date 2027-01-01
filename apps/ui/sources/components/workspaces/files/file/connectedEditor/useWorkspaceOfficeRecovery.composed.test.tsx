@@ -12,6 +12,7 @@ import {
     OFFICE_EDITOR_RECOVERY_ACTIONS,
 } from '@happier-dev/plugins-office-editor';
 
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import type { PluginSurfaceOpenableContentBinding } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
 import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -165,6 +166,23 @@ it('discovers a refused draft again on reopening and copies only its freshly rea
         const settled = await renderHook(useWorkspaceOfficeRecovery, { initialProps: fixture.props });
         await vi.waitFor(() => expect(fixture.events.at(-1)).toBe('discover draft'));
         expect(settled.getCurrent().recovery).toBeNull();
+    } finally { fixture.withdraw(); }
+});
+
+it('still offers the held draft when its suspended App tab is shown again', async () => {
+    const fixture = await arrange();
+    let shown = true;
+    try {
+        const hook = await renderHook(useWorkspaceOfficeRecovery, { initialProps: fixture.props,
+            wrapper: ({ children }) => <RetainedPanelSurface isActive={shown} suspendWhenHidden>{children}</RetainedPanelSurface> });
+        await vi.waitFor(() => expect(hook.getCurrent().recovery).toMatchObject({ draft }));
+        shown = false;
+        await hook.rerender();
+        shown = true;
+        await hook.rerender();
+        expect(hook.getCurrent().recovery).toMatchObject({ draft });
+        await act(async () => hook.getCurrent().saveCopy());
+        expect(hook.getCurrent()).toMatchObject({ error: null, recovery: null, resolvedRecoveryId: draft.id });
     } finally { fixture.withdraw(); }
 });
 
