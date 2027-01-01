@@ -716,12 +716,14 @@ export function summarizeUsageWork(
     if (basis.metric === 'cost') missingMoneyCount += missingCount;
     const projectKey = displayProjectKey(contribution.projectKey);
     const branchAllocation = graph.branchAllocations[index];
-    if (branchAllocation?.branch) {
-      const part = { branch: branchAllocation.branch, contribution, evidence: branchAllocation.evidence,
-        outcomeEvidence: row.evidence, admittedSelection };
-      branchParts.push(part);
+    const branchPart = branchAllocation?.branch
+      ? { branch: branchAllocation.branch, contribution, evidence: branchAllocation.evidence,
+          outcomeEvidence: row.evidence, admittedSelection }
+      : undefined;
+    if (branchPart) {
+      branchParts.push(branchPart);
       const parts = branchesByProject.get(projectKey) ?? [];
-      parts.push(part);
+      parts.push(branchPart);
       branchesByProject.set(projectKey, parts);
     }
     const state = row.reason === 'allocated' && row.outcome ? readUsageWorkPullRequestState(row.outcome.pullRequest) : null;
@@ -775,9 +777,10 @@ export function summarizeUsageWork(
       if (provider && providerKey && !session.providers.has(providerKey)) session.providers.set(providerKey, provider);
       session.witnessed ||= row.evidence.length > 0;
       // Missing turns and evidence cannot contribute commits or retained lines.
-      const branchEvidence = branchAllocation?.reason === 'missing_turn' || branchAllocation?.reason === 'missing_evidence'
-        ? undefined
-        : branchAllocation?.evidence;
+      const branchEvidence = branchPart?.evidence
+        ?? (branchAllocation?.reason === 'missing_turn' || branchAllocation?.reason === 'missing_evidence'
+          ? undefined
+          : branchAllocation?.evidence);
       session.committed ||= row.evidence.length > 0 || (branchEvidence?.length ?? 0) > 0;
       for (const evidence of [row.evidence, branchEvidence ?? []]) for (const { commitSha, retainedChange } of evidence) {
         if (!retainedChange) continue;
