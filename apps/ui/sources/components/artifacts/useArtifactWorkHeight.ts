@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useWindowDimensions, type View } from 'react-native';
+import { Dimensions, useWindowDimensions, type View } from 'react-native';
 
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import { measureInWindow } from '@/components/ui/popover/measure';
@@ -23,12 +23,14 @@ export function artifactFrameHeight({ most, windowHeight, covered, top }: Readon
 
 export function useArtifactFrame(most: number) {
     const ref = React.useRef<View>(null);
-    const [top, setTop] = React.useState<number | null>(null);
+    const [stands, setStands] = React.useState<Readonly<{ width: number; top: number }> | null>(null);
     const windowHeight = useWindowDimensions().height;
     const covered = useFloatingChromeClearance();
-    // Where the page stands when it opens; scrolling later doesn't resize it.
+    // Where the page stands when it opens, and again once the window has another width (a turned phone), where the head
+    // above it takes other room; scrolling later doesn't resize it.
     const onLayout = React.useCallback(() => {
-        void measureInWindow(ref.current).then(rect => { if (rect) setTop(first => first ?? rect.y); });
+        const { width } = Dimensions.get('window');
+        void measureInWindow(ref.current).then(rect => { if (rect) setStands(now => now?.width === width ? now : { width, top: rect.y }); });
     }, []);
-    return { ref, onLayout, height: artifactFrameHeight({ most, windowHeight, covered, top }) };
+    return { ref, onLayout, height: artifactFrameHeight({ most, windowHeight, covered, top: stands?.top ?? null }) };
 }
