@@ -72,6 +72,9 @@ const styles = StyleSheet.create({
   attentionDot: { width: 7, height: 7, borderRadius: 4 },
   // A title in two runs: the start gives way with its own ellipsis, the end stays whole.
   splitTitle: { flexDirection: 'row', minWidth: 0 },
+  // A card's head (agents-at-work lab, story 9 `.en9n`): mark, title and time on one line, the sentence under them.
+  cardHeadLine: { flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 },
+  cardHeadSentence: { marginTop: 6 },
 });
 
 const ROW_PADDING_VERTICAL_PX = 8;
@@ -436,6 +439,11 @@ export type HappierWorkSummaryProps = Readonly<{
    * second line rather than cut the words that tell it from its siblings (lab `phone-P4`).
    */
   titleLines?: 1 | 2;
+  /**
+   * The summary heads a card that holds a picture under it: a larger title beside the mark with the time at the
+   * card's edge, and the facts beneath from the mark's own edge. `phone` takes the smaller title.
+   */
+  cardHead?: 'wide' | 'phone';
   /** Let the facts wrap when they explain what a person can still do; their tail then takes its own line beneath them. */
   wrapFacts?: boolean;
   /** Omitted inside a mounted plugin surface: the environment's theme. */
@@ -461,7 +469,8 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
   const titleTail = titleHead.length > 0 ? props.title.slice(titleTailStart) : '';
   const titleColor = { color: props.quiet === true ? theme.colors.secondaryText : theme.colors.text };
   const density = props.density ?? 'pane';
-  const roles = TEXT_ROLES[density];
+  const roles = props.cardHead === undefined ? TEXT_ROLES[density]
+    : { ...TEXT_ROLES.page, title: props.cardHead === 'phone' ? 'cardHeadTitlePhone' : 'cardHeadTitle', line: 'cardHeadLine' } as const;
   const attentionMark = props.attentionMark !== false;
   // A stacked row's title has the row's full width: it wraps whole rather than stopping at a line count.
   const stacked = useContext(HappierWorkRowStackedContext);
@@ -515,6 +524,103 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
     );
   }
 
+  const heading = (
+    <View style={styles.heading}>
+      {titleTail.length > 0 ? (
+        <View style={styles.splitTitle}>
+          <Text
+            role={roles.title}
+            strong={phase === 'attention' || props.unread === true}
+            numberOfLines={1}
+            testID={testID ? `${testID}:title` : undefined}
+            style={[TITLE_HEAD_STYLE, titleColor]}
+          >
+            {titleHead}
+          </Text>
+          <Text
+            role={roles.title}
+            strong={phase === 'attention' || props.unread === true}
+            numberOfLines={1}
+            testID={testID ? `${testID}:title-tail` : undefined}
+            style={[TITLE_TAIL_STYLE, titleColor]}
+          >
+            {NON_BREAKING_SPACE}
+            {titleTail}
+          </Text>
+        </View>
+      ) : (
+        <Text role={roles.title} strong={phase === 'attention' || props.unread === true} numberOfLines={titleLines}
+          testID={testID ? `${testID}:title` : undefined} style={titleColor}>
+          {props.title}
+        </Text>
+      )}
+    </View>
+  );
+  const lines = (
+    <>
+      {hasFacts || hasTail ? (
+        <View style={tailBeneath ? null : FACTS_ROW_STYLE}>
+          {hasFacts ? (
+            <HappierFactLine
+              role={roles.line}
+              testID={testID ? `${testID}:facts` : undefined}
+              numberOfLines={props.wrapFacts ? undefined : 1}
+              style={[FACTS_HEAD_STYLE, { color: theme.colors.secondaryText }]}
+              facts={props.facts}
+              theme={theme}
+              host={host}
+            />
+          ) : null}
+          {hasTail ? (
+            <Text role={roles.line} style={[FACTS_TAIL_STYLE, { color: theme.colors.mutedText }]}>
+              {hasFacts && !tailBeneath ? FACT_SEPARATOR : ''}{props.factsTail}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+      {props.byline ? (
+        <View style={BYLINE_STYLE} testID={testID ? `${testID}:byline` : undefined}>
+          {props.byline.leading ?? null}
+          <Text role={roles.line} numberOfLines={1} style={[BYLINE_TEXT_STYLE, { color: props.byline.asFacts === true ? theme.colors.secondaryText : theme.colors.mutedText }]}>{props.byline.text}</Text>
+        </View>
+      ) : null}
+    </>
+  );
+  const tail = (
+    <>
+      {trailingTime ? (
+        <Text role={roles.time} style={[TIME_STYLE, { color: props.cardHead === undefined ? theme.colors.mutedText : theme.colors.secondaryText }]}>{trailingTime}</Text>
+      ) : null}
+      {trailingState ? (
+        <HappierWorkStatusWord
+          role={roles.state}
+          tone={trailingState.tone}
+          testID={testID ? `${testID}:state:label` : undefined}
+          numberOfLines={1}
+          style={TRAILING_STATE_STYLE}
+          theme={theme}
+          host={host}
+        >
+          {trailingState.word}
+        </HappierWorkStatusWord>
+      ) : null}
+      {props.trailingMark}
+    </>
+  );
+
+  if (props.cardHead !== undefined) {
+    return (
+      <View testID={testID} accessible accessibilityLabel={props.accessibilityLabel} accessibilityLiveRegion={props.accessibilityLiveRegion}>
+        <View style={styles.cardHeadLine}>
+          {props.mark}
+          {heading}
+          {tail}
+        </View>
+        {hasFacts || hasTail || props.byline ? <View style={styles.cardHeadSentence}>{lines}</View> : null}
+      </View>
+    );
+  }
+
   return (
     <View testID={testID} accessible accessibilityLabel={props.accessibilityLabel} accessibilityLiveRegion={props.accessibilityLiveRegion}
       style={[styles.summary, density === 'page' ? PAGE_SUMMARY_STYLE : null, stacked ? STACKED_SUMMARY_STYLE : null]}>
@@ -539,83 +645,11 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
             ) : null}
           </>
         ) : null}
-        title={(
-          <View style={styles.heading}>
-            {titleTail.length > 0 ? (
-              <View style={styles.splitTitle}>
-                <Text
-                  role={roles.title}
-                  strong={phase === 'attention' || props.unread === true}
-                  numberOfLines={1}
-                  testID={testID ? `${testID}:title` : undefined}
-                  style={[TITLE_HEAD_STYLE, titleColor]}
-                >
-                  {titleHead}
-                </Text>
-                <Text
-                  role={roles.title}
-                  strong={phase === 'attention' || props.unread === true}
-                  numberOfLines={1}
-                  testID={testID ? `${testID}:title-tail` : undefined}
-                  style={[TITLE_TAIL_STYLE, titleColor]}
-                >
-                  {NON_BREAKING_SPACE}
-                  {titleTail}
-                </Text>
-              </View>
-            ) : (
-              <Text role={roles.title} strong={phase === 'attention' || props.unread === true} numberOfLines={titleLines}
-                testID={testID ? `${testID}:title` : undefined} style={titleColor}>
-                {props.title}
-              </Text>
-            )}
-          </View>
-        )}
+        title={heading}
       >
-        {hasFacts || hasTail ? (
-          <View style={tailBeneath ? null : FACTS_ROW_STYLE}>
-            {hasFacts ? (
-              <HappierFactLine
-                role={roles.line}
-                testID={testID ? `${testID}:facts` : undefined}
-                numberOfLines={props.wrapFacts ? undefined : 1}
-                style={[FACTS_HEAD_STYLE, { color: theme.colors.secondaryText }]}
-                facts={props.facts}
-                theme={theme}
-                host={host}
-              />
-            ) : null}
-            {hasTail ? (
-              <Text role={roles.line} style={[FACTS_TAIL_STYLE, { color: theme.colors.mutedText }]}>
-                {hasFacts && !tailBeneath ? FACT_SEPARATOR : ''}{props.factsTail}
-              </Text>
-            ) : null}
-          </View>
-        ) : null}
-        {props.byline ? (
-          <View style={BYLINE_STYLE} testID={testID ? `${testID}:byline` : undefined}>
-            {props.byline.leading ?? null}
-            <Text role={roles.line} numberOfLines={1} style={[BYLINE_TEXT_STYLE, { color: props.byline.asFacts === true ? theme.colors.secondaryText : theme.colors.mutedText }]}>{props.byline.text}</Text>
-          </View>
-        ) : null}
+        {lines}
       </HappierCollectionRowMain>
-      {trailingTime ? (
-        <Text role={roles.time} style={[TIME_STYLE, { color: theme.colors.mutedText }]}>{trailingTime}</Text>
-      ) : null}
-      {trailingState ? (
-        <HappierWorkStatusWord
-          role={roles.state}
-          tone={trailingState.tone}
-          testID={testID ? `${testID}:state:label` : undefined}
-          numberOfLines={1}
-          style={TRAILING_STATE_STYLE}
-          theme={theme}
-          host={host}
-        >
-          {trailingState.word}
-        </HappierWorkStatusWord>
-      ) : null}
-      {props.trailingMark}
+      {tail}
     </View>
   );
 });

@@ -255,7 +255,7 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
         selected={props.selected} showDivider={props.showDivider && !framed}
         // A number's card has the time at its edge on a phone too, not on a line of its own under the sentence.
         narrow={props.narrow && !curve}
-        wrapNoticeCopy={framed ? true : item.wrapNoticeCopy}
+        wrapNoticeCopy={framed ? true : item.wrapNoticeCopy} cardHead={curve ? props.narrow ? 'phone' : 'wide' : undefined}
         phase={item.phase ?? (item.view === 'needs_you' || curve ? 'attention' : 'finished')} status={item.workStatus}
         time={item.createdAt > 0 ? <InboxRelativeTime timestamp={item.createdAt} /> : undefined}
         // Who wrote it leads a written item (lab P4-Mp: the author's face); otherwise the item's type glyph.

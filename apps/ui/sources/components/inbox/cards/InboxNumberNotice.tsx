@@ -65,8 +65,8 @@ function readNoticeRunId(actionRequestId: string | null): string | null {
 }
 
 /** A notice that is a card of its own among the rows: its row, then the picture and what can be done. */
-export function InboxNumberCard(props: Readonly<{ children: React.ReactNode }>) {
-  return <View style={styles.between}><SurfaceCard padding="none" style={styles.card}>{props.children}</SurfaceCard></View>;
+export function InboxNumberCard(props: Readonly<{ children: React.ReactNode; /** Its row is the card's head over a picture. */ headed?: boolean }>) {
+  return <View style={styles.between}><SurfaceCard padding="none" style={[styles.card, props.headed && styles.headed]}>{props.children}</SurfaceCard></View>;
 }
 
 export function InboxNumberMark() {
@@ -133,7 +133,7 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
     setAsking({ lifetime: binding, sources: [source] });
   };
   const checkRoute = check ? buildNumberCheckHref({ automationId: check.metric.automationId, triggerId: check.metric.triggerId, serverId: props.serverId, crossing: toldAt }) : null;
-  return <InboxNumberCard>
+  return <InboxNumberCard headed>
     {props.row(checkRoute === null ? onOpen : () => onOpenCheck(checkRoute))}
     <InboxRowControls style={styles.root}>
       {/* One number makes no line. */}
@@ -159,10 +159,11 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
 });
 
 const styles = StyleSheet.create((theme) => ({
-  root: { paddingHorizontal: HAPPIER_WORK_PAGE_ROW_METRICS.trailingInsetPx, paddingTop: theme.space.s8, },
+  root: { paddingHorizontal: HAPPIER_WORK_PAGE_ROW_METRICS.trailingInsetPx },
   // The row and what is under it bring the page's own inset, so the card's edge stands on the column.
   between: { paddingVertical: theme.space.s8, paddingHorizontal: HAPPIER_WORK_PAGE_ROW_METRICS.trailingInsetPx },
   card: { paddingTop: theme.space.s8, paddingBottom: theme.space.s16 },
+  headed: { paddingTop: theme.space.s4 },
   mark: { width: 28, height: 28, borderRadius: theme.borderRadius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.state.attention.background },
   menu: { marginRight: 'auto', marginLeft: -theme.space.s4 },
   look: { gap: theme.space.s4, paddingTop: theme.space.s12 },

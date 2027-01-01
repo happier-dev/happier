@@ -151,6 +151,9 @@ export type HappierWorkTextRole =
   | 'pageRowLine'
   | 'pageRowState'
   | 'pageRowTime'
+  | 'cardHeadTitle'
+  | 'cardHeadTitlePhone'
+  | 'cardHeadLine'
   | 'cardTitle'
   | 'cardWord'
   | 'cardMeta'
@@ -209,6 +212,10 @@ export const HAPPIER_WORK_TEXT: Readonly<Record<HappierWorkTextRole, HappierWork
   pageRowLine: { weight: 'regular', fontSize: HAPPIER_PAGE_TEXT.rowDescription.fontSize, lineHeight: HAPPIER_PAGE_TEXT.rowDescription.lineHeight },
   pageRowState: { weight: 'regular', fontSize: HAPPIER_PAGE_TEXT.rowDescription.fontSize, lineHeight: HAPPIER_PAGE_TEXT.rowDescription.lineHeight },
   pageRowTime: { weight: 'regular', fontSize: 12, lineHeight: 18, tabular: true },
+  // The head of a card that holds a picture (agents-at-work lab, story 9 `.en9n`): its title, a step lower on a phone, and its sentence.
+  cardHeadTitle: { weight: 'semiBold', fontSize: 17, lineHeight: 23, letterSpacing: -0.17 },
+  cardHeadTitlePhone: { weight: 'semiBold', fontSize: 16, lineHeight: 21, letterSpacing: -0.16 },
+  cardHeadLine: { ...HAPPIER_TYPE_SCALE.body, lineHeight: 20 },
   // A Work update card (lab `.uws-card`): its head reads as one line — title, state word, kind and age.
   cardTitle: { weight: 'semiBold', fontSize: 13.5, lineHeight: 18 },
   cardWord: { weight: 'regular', fontSize: 12.5, lineHeight: 18 },
