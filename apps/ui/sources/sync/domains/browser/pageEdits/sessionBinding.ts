@@ -52,7 +52,7 @@ export function createPageEditorSessionBinding(input: Readonly<{
         signal: AbortSignal;
         prepareDraft?: PreparePageEditorDraft;
     }>) => Promise<PageEditorSessionSubmission>;
-}>): PageEditorSessionBinding & Readonly<{ getSessionId: () => string | null }> {
+}>): PageEditorSessionBinding & Readonly<{ getSessionId: () => string | null; isCheckoutInUse: () => boolean }> {
     const { lifetime, draftKey } = input;
     const { scope } = lifetime;
     const account = readServerAccountScopeOwnerLifetime(lifetime);
@@ -60,7 +60,7 @@ export function createPageEditorSessionBinding(input: Readonly<{
     let sessionId = previousReceipt?.sessionId ?? null;
     let editorPageAddress = previousReceipt?.pageAddress ?? null;
     let putAwayTurnId = previousReceipt?.putAwayTurnId ?? null;
-    let tail: Promise<unknown> = Promise.resolve();
+    let tail: Promise<unknown> | undefined;
     let snapshot: PageEditorAgentTurn | null = null;
     let previousSession: ReturnType<typeof selectHomeQualifiedSession> = null;
     let previousTranscript: unknown;
@@ -111,6 +111,7 @@ export function createPageEditorSessionBinding(input: Readonly<{
             notify();
         },
         getSessionId: () => sessionId,
+        isCheckoutInUse: () => sessionId !== null || tail !== undefined,
         subscribe(listener) {
             listeners.add(listener);
             if (listeners.size === 1) observeSession();
@@ -126,7 +127,8 @@ export function createPageEditorSessionBinding(input: Readonly<{
             const pageAddress = input.readPageAddress();
             const navigationKey = input.readNavigationKey?.();
             if (!pageAddress) return Promise.reject(new PageEditorSessionError('page_unavailable'));
-            const submission = tail.then(async () => {
+            const wasIdle = !tail && !sessionId;
+            const submission = (tail ?? Promise.resolve()).then(async () => {
                 if (!lifetime.isCurrent()) throw new PageEditorSessionError('action_account_scope_changed');
                 if (navigationKey !== input.readNavigationKey?.()) throw new PageEditorSessionError('browser_context_navigation_stale');
                 const abort = new AbortController();
@@ -156,8 +158,15 @@ export function createPageEditorSessionBinding(input: Readonly<{
                 if (result.kind === 'blocked') throw new PageEditorSessionError(result.errorCode, result.failure, result.personTold);
                 return { sessionId: result.sessionId };
             });
-            tail = submission.catch(() => {});
-            return submission;
+            const settled = submission.finally(() => {
+                if (tail !== queued) return;
+                tail = undefined;
+                if (!sessionId) notify();
+            });
+            const queued = settled.catch(() => {});
+            tail = queued;
+            if (wasIdle) notify();
+            return settled;
         },
     };
 }

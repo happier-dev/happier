@@ -25,6 +25,7 @@ import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAcc
 import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { useWorkspaceRefsSelector } from '@/sync/store/hooks';
+import { readReachableSourceCheckout } from '@/sync/store/useReachableSourceCheckout';
 
 export type FinishedDesign = Readonly<{ id: string; title: string; pictureUris: readonly string[]; updatedAt: number }>;
 type ListedFinishedDesign = FinishedDesign & Readonly<{ seq: number }>;
@@ -190,14 +191,14 @@ export async function buildFinishedDesign(id: string, context: BuildFinishedDesi
     const { lifetime, projectSourceId, environmentId } = context;
     const { serverId, accountId } = lifetime.scope;
     if (!lifetime.isCurrent()) return { kind: 'unavailable', reason: 'host_retired' };
-    const checkout = selectMostRecentSourceCheckout(readProjectWorkspaceRefs(storage.getState()), projectSourceId, serverId);
-    if (!checkout) return { kind: 'unavailable', reason: 'workspace_unavailable' };
+    const artifactCheckout = selectMostRecentSourceCheckout(readProjectWorkspaceRefs(storage.getState()), projectSourceId, serverId);
+    if (!artifactCheckout) return { kind: 'unavailable', reason: 'workspace_unavailable' };
     const controller = new AbortController();
     const retirement = lifetime.onRetire(() => controller.abort());
     const { signal } = controller;
     const actionContext = { surface: 'ui' as const, serverId, expectedAccountId: accountId, signal };
     try {
-        const opened = await openFinishedDesign(execute, id, projectSourceId, projectWorkspaceRefV1(checkout).projectKey, lifetime, signal);
+        const opened = await openFinishedDesign(execute, id, projectSourceId, projectWorkspaceRefV1(artifactCheckout).projectKey, lifetime, signal);
         if (!opened.ok) return { kind: 'unavailable', reason: opened.reason };
         const { artifact, bytes } = opened;
         const [
@@ -243,6 +244,8 @@ export async function buildFinishedDesign(id: string, context: BuildFinishedDesi
             return failure ? { kind: 'unavailable', reason: failure.errorCode, failure }
                 : { kind: 'unavailable', reason: 'operation_unavailable' };
         }
+        const checkout = readReachableSourceCheckout(storage.getState(), projectSourceId, serverId)?.ref;
+        if (!checkout) return { kind: 'unavailable', reason: 'workspace_unavailable' };
         const origin = buildProjectNewSessionOrigin({ scope: lifetime.scope,
             workspace: workspaceAddressFromRefV2(checkout), page: 'deployments', routeParams: {} });
         if (!origin) return { kind: 'unavailable', reason: 'origin_unavailable' };

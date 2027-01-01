@@ -9,9 +9,11 @@ import type { NewSessionHostParams } from '@/components/sessions/new/navigation/
 import { log } from '@/log';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
-import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/workspaceRefs';
+import { storage } from '@/sync/domains/state/storage';
+import { selectSourceCheckoutWorkspaceRefs } from '@/sync/domains/workspaces/workspaceRefs';
 import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
 import { useWorkspaceRefsSelector } from '@/sync/store/hooks';
+import { readReachableSourceCheckout } from '@/sync/store/useReachableSourceCheckout';
 import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
 
 /** An Agent that draws some of the versions, beside the one the Session starts. */
@@ -100,8 +102,8 @@ export function useVisitorChangeDraft(
         ? suppliedHolder : null;
     const projectSourceId = input?.projectSourceId;
     const serverId = lifetime?.scope.serverId;
-    const checkout = useWorkspaceRefsSelector(refs =>
-        projectSourceId && serverId ? selectMostRecentSourceCheckout(refs, projectSourceId, serverId) : null);
+    const hasCheckout = useWorkspaceRefsSelector(refs => Boolean(projectSourceId && serverId
+        && selectSourceCheckoutWorkspaceRefs(refs, projectSourceId, serverId).length));
     const key = input ? JSON.stringify([input.projectSourceId, input.environmentId, input.purpose, input.page?.address]) : null;
     const [opened, setOpened] = React.useState<Readonly<{ holder: VisitorChangeDrafts; key: string; result: ReadyDraft }> | null>(null);
     const [refusal, setRefusal] = React.useState<Readonly<{ key: string; lifetime: ServerAccountScopeLifetime; code: string }> | null>(null);
@@ -133,6 +135,8 @@ export function useVisitorChangeDraft(
             setOpened(previous => previous?.result === entry.result ? previous : { holder, key, result: entry.result });
             return;
         }
+        if (!hasCheckout) return;
+        const checkout = readReachableSourceCheckout(storage.getState(), input.projectSourceId, scope.serverId)?.ref;
         if (!checkout) return;
         const origin = buildProjectNewSessionOrigin({
             scope, workspace: workspaceAddressFromRefV2(checkout), page: 'deployments', routeParams: {},
@@ -183,12 +187,12 @@ export function useVisitorChangeDraft(
                 ? previous : { key, lifetime, code: 'action_failed' });
         });
         return () => controller.abort();
-    }, [checkout, holder, input, key, lifetime]);
+    }, [hasCheckout, holder, input, key, lifetime]);
 
     if (!input) return OPENING;
     if (!lifetime?.isCurrent() || !holder) return RETIRED;
     if (opened?.key === key && opened.holder === holder) return opened.result;
-    if (!checkout) return { status: 'unavailable', code: 'workspace_unavailable' };
+    if (!hasCheckout) return { status: 'unavailable', code: 'workspace_unavailable' };
     if (refusal?.key === key && refusal.lifetime === lifetime) return { status: 'unavailable', code: refusal.code };
     return OPENING;
 }

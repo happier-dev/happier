@@ -6,6 +6,9 @@ import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/
 import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainHeaderV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import type { PageEditorSessionSubmission } from '@/sync/domains/browser/pageEdits/sessionBinding';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
 import { storage } from '@/sync/domains/state/storage';
@@ -409,7 +412,7 @@ it('gives the unpublished changes back when the person returns to the page, and 
     }
 });
 
-it('looks for a counted part on the machine checkout when a newer checkout is a managed guest', async () => {
+it('authors and looks for a counted part on the online checkout ahead of newer offline and managed checkouts', async () => {
     const before = storage.getState();
     const page = { ...request, projectSourceId: 'mixed-checkouts', event: {} };
     const source = { sourceId: page.projectSourceId, revision: 1 };
@@ -421,8 +424,14 @@ it('looks for a counted part on the machine checkout when a newer checkout is a 
         v: 2, kind: 'managed', id: 'guest-ref', serverId, source, managedId: 'guest', rootPath: '/guest-store',
         controller: { machineId: 'guest-controller', installationId: 'guest-installation' }, createdAtMs: 2, lastOpenedAtMs: 2,
     });
-    storage.setState({ profileScope: lifetime.scope });
-    applyProjectAccountRowsFixture(storage, { workspaceRefs: [machine, managed] });
+    const offline = WorkspaceRefV1WriteSchema.parse({
+        ...machine, id: 'offline-ref', machineId: 'offline-computer', lastOpenedAtMs: 3,
+    });
+    storage.setState({ profileScope: lifetime.scope, machineListByServerId: { [serverId]: [
+        createAnsweredMachineFixture({ id: machine.machineId, active: true, activeAt: Date.now() }),
+        createAnsweredMachineFixture({ id: offline.machineId, active: false, activeAt: 1 }),
+    ] } });
+    applyProjectAccountRowsFixture(storage, { workspaceRefs: [machine, managed, offline] });
     transport.execute.mockResolvedValue({ ok: false, errorCode: 'not_available' });
     const diagnostics: PageEditorHostInput['diagnostics'] = { preview: { loaderSource: '/* preview */',
         execute: async (_id, raw) => {
@@ -448,6 +457,7 @@ it('looks for a counted part on the machine checkout when a newer checkout is a 
         const findPart = hook.getCurrent().active?.findPart;
         if (!findPart) throw new Error('Expected the page-part lookup');
         await act(async () => { await findPart('When somebody presses Buy', new AbortController().signal); });
+        expect(hook.getCurrent().active?.sessionAuthoring?.workspaceRef.id).toBe(machine.id);
         expect(transport.execute).toHaveBeenCalledWith(getActionSpec('agents.models.list').id, {
             purpose: 'llm_task_runner', task: 'page_part', machineId: machine.machineId,
         }, expect.objectContaining({ expectedAccountId: lifetime.scope.accountId }));
@@ -867,13 +877,16 @@ const roundEntry = { id: 'new-heading', hidden: false, by: { kind: 'person' }, d
     partKind: 'button', partName: 'Buy', payload: { kind: 'text', target, text: 'Checkout in B' } } as const;
 
 /** An editor goes on with the Session it has, so each round gets an Account lifetime of its own. */
-async function liveRound(style: boolean, lifetime: ServerAccountScopeLifetime = newLifetime()) {
+async function liveRound(style: boolean, lifetime: ServerAccountScopeLifetime = newLifetime(), fallback = false) {
     const before = storage.getState();
     primeServerFeaturesSnapshot({ serverId: lifetime.scope.serverId, snapshot: { status: 'ready',
         features: FeaturesResponseSchema.parse({ features: { attachments: { uploads: { enabled: true } } } }) } });
     storage.setState({ profileScope: lifetime.scope });
-    applyProjectAccountRowsFixture(storage, { workspaceRefs: [{ id: 'checkout-ref', serverId: lifetime.scope.serverId,
-        machineId: 'checkout-computer', rootPath: '/store', source: { sourceId: roundAddress.projectSourceId, revision: 1 }, createdAtMs: 1 }] });
+    const checkout = { id: 'checkout-ref', serverId: lifetime.scope.serverId, machineId: 'checkout-computer',
+        rootPath: '/store', source: { sourceId: roundAddress.projectSourceId, revision: 1 }, createdAtMs: 1, lastOpenedAtMs: 2 };
+    applyProjectAccountRowsFixture(storage, { workspaceRefs: fallback
+        ? [checkout, { ...checkout, id: 'fallback-ref', machineId: 'fallback-computer', lastOpenedAtMs: 1 }]
+        : [checkout] });
     const firstInputs: unknown[] = [];
     const messages: Array<{ input: unknown; picture: Uint8Array | undefined }> = [];
     transport.execute.mockImplementation(async (id, input, _context, submission: SessionMessageComposerSubmission | undefined) => {
@@ -972,6 +985,44 @@ it('prepares B and sends its staged picture with the comparison facts in the fir
         expect(round.messages).toMatchObject([{ input: { sessionId: 'checkout-session', message: 'Draw a quieter checkout',
             structuredInput: { composerAttachments: [{ value: { visitorTest: roundFacts } }] } } }]);
         expect(new TextDecoder().decode(round.messages[0]?.picture)).toBe('Checkout in B');
+    } finally { await round.dispose(); }
+});
+
+it('keeps a waiting Send on its checkout and uses the next online checkout after an offline refusal', async () => {
+    const owner = newLifetime();
+    const round = await liveRound(false, owner, true);
+    const setPresence = (online: boolean) => {
+        storage.setState({ machineListByServerId: { [owner.scope.serverId]: [
+            createAnsweredMachineFixture({ id: 'checkout-computer', active: online, activeAt: online ? Date.now() : 1 }),
+            createAnsweredMachineFixture({ id: 'fallback-computer', active: true, activeAt: Date.now() }),
+        ] } });
+    };
+    try {
+        await act(async () => setPresence(true));
+        const authoring = round.active().sessionAuthoring!;
+        expect(authoring.workspaceRef.id).toBe('checkout-ref');
+        const pending = createDeferred<PageEditorSessionSubmission>();
+        const submit = vi.fn(() => pending.promise);
+        await act(async () => authoring.onChange({ lifetime: owner, draftIdentity: authoring.draftIdentity, agent: null, submit }));
+        let sent: Promise<unknown> | undefined;
+        await act(async () => { sent = round.active().editor.say('Change the heading').catch((error: unknown) => error); });
+        await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce());
+        await act(async () => setPresence(false));
+        expect(round.active().sessionAuthoring?.workspaceRef.id).toBe('checkout-ref');
+        await act(async () => {
+            const errorCode = 'session_authoring_unavailable';
+            const failure = { ok: false, errorCode, error: 'The checkout computer went offline.' } as const;
+            pending.resolve({ kind: 'blocked', errorCode, failure });
+            await expect(sent).resolves.toMatchObject({ code: errorCode, failure });
+        });
+        expect(round.active().sessionAuthoring?.workspaceRef.id).toBe('fallback-ref');
+        const next = round.active().sessionAuthoring!;
+        const accepted = vi.fn(async () => ({ kind: 'sent' as const, sessionId: 'checkout-session' }));
+        await act(async () => next.onChange({ lifetime: owner, draftIdentity: next.draftIdentity, agent: null, submit: accepted }));
+        await round.send('Try again');
+        expect(accepted).toHaveBeenCalledOnce();
+        await act(async () => setPresence(true));
+        expect(round.active().sessionAuthoring?.workspaceRef.id).toBe('fallback-ref');
     } finally { await round.dispose(); }
 });
 

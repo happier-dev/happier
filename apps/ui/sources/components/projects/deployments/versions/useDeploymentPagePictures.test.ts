@@ -1,13 +1,16 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
+import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { storage } from '@/sync/domains/state/storage';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { captureBrowserPagePictureViaMachineRpc } from '@/sync/domains/browser/control/machineRpc';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
-import { deploymentPagePicture, useDeploymentPagePictures } from './useDeploymentPagePictures';
+import { deploymentPagePicture, useDeploymentPagePictures, useDeploymentPictureMachineId } from './useDeploymentPagePictures';
 import { pageChangePictureId, usePageChangePictures } from './usePageChangePictures';
 import type { PageChangeVersion } from './usePageChange';
 
@@ -39,6 +42,26 @@ const second = 'https://example.test/second';
 const third = 'https://example.test/third';
 const fourth = 'https://example.test/fourth';
 const hidden = 'https://example.test/hidden';
+
+it('uses an online checkout for pictures when the newer checkout is offline', async () => {
+    const before = storage.getState();
+    const { serverId } = lifetime.scope;
+    const source = { sourceId: 'site', revision: 1 };
+    const recent = { id: 'recent', serverId, machineId: 'recent-machine', rootPath: '/site', source, createdAtMs: 1, lastOpenedAtMs: 2 };
+    const older = { ...recent, id: 'older', machineId: 'older-machine', lastOpenedAtMs: 1 };
+    storage.setState({ profileScope: lifetime.scope, machineListByServerId: { [serverId]: [
+        createAnsweredMachineFixture({ id: recent.machineId, active: false, activeAt: 1 }),
+        createAnsweredMachineFixture({ id: older.machineId, active: true, activeAt: Date.now() }),
+    ] } });
+    applyProjectAccountRowsFixture(storage, { workspaceRefs: [recent, older] });
+    const hook = await renderHook(() => useDeploymentPictureMachineId(serverId, source.sourceId));
+    try {
+        expect(hook.getCurrent()).toBe(older.machineId);
+    } finally {
+        await hook.unmount();
+        storage.setState(before, true);
+    }
+});
 
 it('requests visible pictures serially, keeps successful pictures in memory and aborts on leaving', async () => {
     const outstanding: Array<{ address: string; signal: AbortSignal; finish(result: unknown): void }> = [];

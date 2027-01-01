@@ -4,10 +4,7 @@ import type { BrowserPagePictureRequestV1, BrowserPagePictureResultV1 } from '@h
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { captureBrowserPagePictureViaMachineRpc } from '@/sync/domains/browser/control/machineRpc';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/workspaceRefs';
-import { useServerScopedMachine, useWorkspaceRefsSelector } from '@/sync/store/hooks';
-
-import { readDeploymentMachineOnline } from '../deploymentPresentation';
+import { useReachableSourceCheckout } from '@/sync/store/useReachableSourceCheckout';
 
 export type DeploymentPagePicture = Readonly<{ uri: string; title: string | null }>;
 type CapturedPicture = Extract<BrowserPagePictureResultV1, { ok: true }>;
@@ -31,8 +28,8 @@ export function deploymentPagePicture(picture: CapturedPicture | null | undefine
 
 /** The connected computer with this Project's latest folder takes the pictures; without one there are none. */
 export function useDeploymentPictureMachineId(serverId: string, projectSourceId: string): string | null {
-    const machineId = useWorkspaceRefsSelector((refs) => selectMostRecentSourceCheckout(refs, projectSourceId, serverId, 'machine')?.machineId ?? null);
-    return useServerScopedMachine(serverId, machineId, readDeploymentMachineOnline) === true ? machineId : null;
+    const selected = useReachableSourceCheckout(projectSourceId, serverId, 'machine');
+    return selected?.online === true ? selected.ref.machineId ?? null : null;
 }
 
 /** One finite capture at a time until the Machine reports completion, including after cancellation. */

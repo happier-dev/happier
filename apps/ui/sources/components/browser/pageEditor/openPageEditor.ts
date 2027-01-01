@@ -19,11 +19,12 @@ import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
 import type { PageEditorOperationResult } from '@/sync/domains/browser/pageEdits/types';
 import { resolveExternalUrlTargetFromInput } from '@/sync/domains/browser/shell/address';
-import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { readServerAccountScopeOwnerLifetime, serverAccountScopedResourceKey, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storage';
-import { selectMostRecentSourceCheckout, selectSourceCheckoutWorkspaceRefs } from '@/sync/domains/workspaces/workspaceRefs';
-import { isProjectAccountRowsCensusComplete, readCurrentProjectAccountRows, readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
+import { resolveMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
+import { isProjectAccountRowsCensusComplete, readCurrentProjectAccountRows } from '@/sync/store/domains/projectAccountRows';
+import { readReachableSourceCheckout } from '@/sync/store/useReachableSourceCheckout';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 
@@ -139,10 +140,8 @@ function openPageEditorInProject(request: OpenPageEditorRequest, reader: ServerA
     if (!lifetime.isCurrent()) return unavailable;
     const { serverId } = lifetime.scope;
     const state = storage.getState();
-    const { machines } = state;
-    const checkouts = selectSourceCheckoutWorkspaceRefs(readProjectWorkspaceRefs(state), request.projectSourceId, serverId, 'machine')
-        .map(ref => ({ ref, online: machines[ref.machineId] ? isMachineOnline(machines[ref.machineId]!) : null }));
-    if (checkouts.length === 0) {
+    const selected = readReachableSourceCheckout(state, request.projectSourceId, serverId, 'machine');
+    if (!selected) {
         // Rows that are still read, or could not be, don't say that there is no checkout.
         if (!isProjectAccountRowsCensusComplete(readCurrentProjectAccountRows(state))) return unavailable;
         void Modal.confirm(t('pageChanges.noFolder'), t('pageChanges.noFolderBody'), { confirmText: t('pageChanges.toProject') }).then(confirmed => {
@@ -150,12 +149,12 @@ function openPageEditorInProject(request: OpenPageEditorRequest, reader: ServerA
         });
         return { kind: 'ok' };
     }
-    const newest = (online: boolean | null) => selectMostRecentSourceCheckout(
-        checkouts.filter(checkout => checkout.online === online).map(checkout => checkout.ref), request.projectSourceId, serverId, 'machine');
-    const checkout = newest(true) ?? newest(null);
-    if (!checkout) {
-        const computer = machines[newest(false)!.machineId]!;
-        void Modal.alert(t('pageChanges.computerOffline', { computer: getMachineDisplayName(computer, Object.values(machines)) }), t('pageChanges.computerOfflineBody'));
+    const { ref: checkout, online } = selected;
+    if (online === false && checkout.machineId) {
+        const machine = resolveServerScopedMachine(state, serverId, checkout.machineId);
+        if (!machine) return unavailable;
+        const computer = getMachineDisplayName(machine, resolveMachinesForActiveServerFromState(state, { serverId }));
+        void Modal.alert(t('pageChanges.computerOffline', { computer }), t('pageChanges.computerOfflineBody'));
         return { kind: 'ok' };
     }
     const token = randomUUID();

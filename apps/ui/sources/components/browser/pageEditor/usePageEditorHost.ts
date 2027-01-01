@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
 
 import { prepareDesignLivePageRoundAttachment } from '@happier-dev/plugins-design/visitor-test';
 
@@ -20,10 +20,8 @@ import { createPageEditorVersions } from '@/sync/domains/browser/pageEdits/versi
 import { createPageEditorPreview } from '@/sync/domains/browser/pageEdits/preview';
 import { emptyPageEditorRequestRules } from '@/sync/domains/browser/pageEdits/previewDelivery';
 import { storage } from '@/sync/domains/state/storage';
-import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/workspaceRefs';
 import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
-import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
-import { useWorkspaceRefsSelector } from '@/sync/store/hooks';
+import { readReachableSourceCheckout, useReachableSourceCheckout } from '@/sync/store/useReachableSourceCheckout';
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { subscribePageEditorRequest, takePageEditorRequest, useOpenPageEditor, type OpenedPageEditorRequest, type OpenPageEditorRequest } from './openPageEditor';
@@ -111,6 +109,8 @@ type OpenDraft = ActiveView & Readonly<{
 const noAddress = { projectSourceId: null, environmentId: null };
 const inactiveDemand = { mounted: false, visible: false, focused: false };
 const activeDemand = { mounted: true, visible: true, focused: true };
+const subscribeToNoSession = () => () => {};
+const noCheckoutInUse = () => false;
 const allEnvironments = { allPages: true } as const;
 const noCountVersions: readonly PageEditorPublishedVersion[] = [];
 const unavailable = { kind: 'unavailable' } as const;
@@ -387,8 +387,16 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
     const currentCountPage = countPage?.draft === active && countPage.page.address === currentUrl ? countPage.page : undefined;
     const publishedRules = suppliedRules ?? currentCountPage;
     const serverId = lifetime?.scope.serverId;
-    const checkout = useWorkspaceRefsSelector(refs => projectSourceId && serverId
-        ? selectMostRecentSourceCheckout(refs, projectSourceId, serverId) : null);
+    const candidate = useReachableSourceCheckout(projectSourceId, serverId)?.ref ?? null;
+    const checkoutInUse = useSyncExternalStore(say.session?.subscribe ?? subscribeToNoSession,
+        say.session?.isCheckoutInUse ?? noCheckoutInUse, noCheckoutInUse);
+    const draftSource = active?.source;
+    const heldCheckout = useRef<{ draftSource: typeof draftSource; checkout: typeof candidate } | null>(null);
+    const held = heldCheckout.current;
+    const checkout = checkoutInUse && held && held.draftSource === draftSource ? held.checkout : candidate;
+    useLayoutEffect(() => {
+        heldCheckout.current = { draftSource, checkout };
+    }, [draftSource, checkout]);
     const sessionAuthoring = useMemo(() => active && !looking && checkout ? {
         checkout: workspaceScopeFromProject(checkout, checkout.rootPath),
         workspaceRef: checkout, lifetime: active.lifetime, draftIdentity: active.source, onChange: setNewSession,
@@ -449,13 +457,12 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
     const listParts = countRequested ? preview?.picker.list : undefined;
     const findPart = useEventCallback(async (sentence: string, signal: AbortSignal): Promise<FoundPagePart> => {
         if (!lifetime || !projectSourceId || !listParts) return { kind: 'failed' };
-        const machineCheckout = selectMostRecentSourceCheckout(
-            readProjectWorkspaceRefs(storage.getState()), projectSourceId, lifetime.scope.serverId, 'machine',
-        );
-        if (!machineCheckout) return { kind: 'failed' };
+        const selected = readReachableSourceCheckout(storage.getState(), projectSourceId, lifetime.scope.serverId, 'machine');
+        if (!selected?.ref.machineId) return { kind: 'failed' };
+        const { machineId, rootPath, serverId } = selected.ref;
         const parts = await listParts();
         if (!parts || signal.aborted) return { kind: 'failed' };
-        return findPagePart({ lifetime, workspace: machineCheckout, sentence, parts, title: t('pageEditor.lookingFor'), signal });
+        return findPagePart({ lifetime, workspace: { machineId, rootPath, serverId }, sentence, parts, title: t('pageEditor.lookingFor'), signal });
     });
     const publishEvent = useEventCallback((name: string) => countRequested
         ? editor.publish({ audience: 'everybody', compareWithToday: false, name, share: null }) : Promise.resolve(unavailable));

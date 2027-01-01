@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createAnsweredMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -32,7 +33,8 @@ it('names the computer that is offline when the Project is only there', async ()
     applyProjectAccountRowsFixture(storage, { workspaceRefs: [
         { id: 'site', serverId: scope.serverId, machineId: 'studio', rootPath: '/work/site', createdAtMs: 1, source: { sourceId: 'website', revision: 1 } },
     ] });
-    storage.setState({ machines: { studio: createAnsweredMachineFixture({ id: 'studio', active: false, activeAt: 1, metadata: createMachineMetadataFixture({ displayName: 'Studio' }) }) } });
+    await publishMachineInventoryForTest(scope, [createAnsweredMachineFixture({ id: 'studio', active: false, activeAt: 1,
+        metadata: createMachineMetadataFixture({ displayName: 'Studio' }) })]);
     const hook = await renderHook(() => useOpenPageEditor(captureActiveServerAccountScopeLifetime()));
     await expect(hook.getCurrent()({ projectSourceId: 'website', environmentId: 'production', address: 'https://site.test/' })).resolves.toEqual({ kind: 'ok' });
     expect(said).toEqual([expect.stringContaining('Studio')]);

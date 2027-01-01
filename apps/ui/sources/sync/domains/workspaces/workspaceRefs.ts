@@ -118,6 +118,23 @@ export function selectMostRecentSourceCheckout(
     );
 }
 
+/** Choose the newest online checkout, falling back through unknown and offline presence. */
+export function selectReachableSourceCheckout<Ref extends WorkspaceRefV1>(
+    refs: readonly Ref[],
+    readOnline: (ref: Ref, index: number) => boolean | null,
+): Readonly<{ ref: Ref; online: boolean | null }> | null {
+    const rank = (online: boolean | null) => online === true ? 2 : online === null ? 1 : 0;
+    let best: { ref: Ref; online: boolean | null } | null = null;
+    for (const [index, ref] of refs.entries()) {
+        const online = readOnline(ref, index);
+        if (!best || rank(online) > rank(best.online)
+            || (online === best.online && (ref.lastOpenedAtMs ?? 0) > (best.ref.lastOpenedAtMs ?? 0))) {
+            best = { ref, online };
+        }
+    }
+    return best;
+}
+
 export function resolveWorkspaceRefById(workspaceRefs: readonly WorkspaceRefV1[], id: string, serverId?: string) {
     return resolveWorkspaceRefV1(workspaceRefs, { id, ...(serverId !== undefined ? { serverId } : {}) }, workspaceRefResolutionContextV1());
 }
