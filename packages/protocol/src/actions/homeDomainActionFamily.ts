@@ -5,6 +5,7 @@ import { ReviewCreationAudienceErrorV1Schema } from '../reviews/reviewCreationAu
 import { ReviewHumanErrorV1Schema } from '../reviews/reviewHumanV1.js';
 import { REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, REVIEW_GET_ROUND_EVIDENCE_QUERY_V1, REVIEW_GET_HEADER_ARTIFACT_QUERY_V1, REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1, ReviewCommentReadErrorV1Schema, ReviewGetHttpResponseV1Schema, ReviewGetRequestV1Schema, REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1, ReviewListRequestV1Schema } from '../reviews/reviewListV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { AccountAvatarUpdateErrorV1Schema, AccountUsernameUpdateErrorV1Schema } from '../account/profile.js';
 import { z } from '../zodRuntimePolicy.js';
 import { PublicProfilePreparedRequestV1Schema, PublicProfileMutationResultV1Schema,
@@ -63,7 +64,7 @@ import { ManagedGitHubAppCloneSourcesErrorV1Schema, ManagedGitHubAppErrorV1Schem
 import { AccountIdentityDisconnectRefusalV1Schema } from '../auth/accountSecurity.js';
 import { AccountDirectoryRouteErrorResponseV1Schema } from '../auth/accountDirectory.js';
 import { ProviderErrorV1Schema } from '../providers/errors.js';
-import { DeploymentActionFailureV1Schema } from '../deployments/deploymentActionsV1.js';
+import { DeploymentActionFailureV1Schema, DeploymentTeamAuthenticationRequiredV1Schema } from '../deployments/deploymentActionsV1.js';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_ACTION_IDS_V1, DEPLOYMENT_VERSION_ACTION_IDS_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { HostedAnalyticsQueryFailureV1Schema } from '../deployments/hostedAnalyticsQueryV1.js';
 import { ProjectDeploymentDefaultsFailureV1Schema } from '../projects/projectDeploymentDefaultsV1.js';
@@ -274,7 +275,12 @@ const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
   HomeGovernanceErrorV1Schema,
   HomeSettingsInvalidErrorV1Schema,
   HomeMtlsMappingReviewV1Schema,
-  TeamErrorV1Schema,
+  // Both domains use team_authentication_required. Read the Deployment form
+  // before the tolerant Team form can drop the Team to sign in to.
+  createAnswerReadSchema(lazyZodSchema(() => z.union([
+    TeamErrorV1Schema,
+    DeploymentTeamAuthenticationRequiredV1Schema,
+  ]))),
   TeamSeatPaymentFailedV1Schema,
   TeamIdentityErrorV1Schema,
   TeamDirectoryErrorV1Schema,

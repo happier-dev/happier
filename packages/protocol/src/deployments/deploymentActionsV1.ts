@@ -501,6 +501,11 @@ const HostedDeploymentCredentialFailureSchema = lazyZodSchema(() => z.strictObje
   error: z.enum(hostedDeploymentCredentialFailureCodes),
   errorCode: z.enum(hostedDeploymentCredentialFailureCodes),
 }).check(z.refine(failure => failure.error === failure.errorCode)));
+export const DeploymentTeamAuthenticationRequiredV1Schema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(false),
+  error: z.literal('team_authentication_required'),
+  signInTeamId: z.optional(DeploymentIdentifierV1Schema),
+}));
 export const DeploymentActionFailureV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.extend(ArtifactQuotaExceededV1Schema, { ok: z.literal(false) }),
   DeploymentInvalidV1Schema,
@@ -530,7 +535,7 @@ export const DeploymentActionFailureV1Schema = createAnswerReadSchema(lazyZodSch
     'counted_filter_requires_plaintext', 'analytics_store_unavailable', 'hosted_analytics_writes_pending',
     'hosted_analytics_not_configured', 'hosted_analytics_events_limit', 'plan_config_unavailable',
     'account_not_found', 'team_not_found']) }),
-  z.strictObject({ ok: z.literal(false), error: z.literal('team_authentication_required'), signInTeamId: z.optional(DeploymentIdentifierV1Schema) }),
+  DeploymentTeamAuthenticationRequiredV1Schema,
   z.strictObject({ ok: z.literal(false), error: z.literal('deployment_in_progress'),
     deploymentId: DeploymentIdentifierV1Schema, href: DeploymentIdentifierV1Schema }),
   DeploymentMachineUnavailableV1Schema,
