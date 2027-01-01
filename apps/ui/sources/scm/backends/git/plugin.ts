@@ -5,7 +5,7 @@ import {
     resolveScmUiPolicy,
     resolveSupportedDiffAreas,
 } from '@/scm/registry/scmUiBackendPlugin';
-import { createGitScmCapabilities } from '@happier-dev/protocol';
+import { createGitScmCapabilities } from '@happier-dev/protocol/scm/capabilities';
 import { inferScmRemoteTarget } from '@happier-dev/protocol/scm';
 
 export const gitScmUiPlugin: ScmUiBackendPlugin = {

@@ -49,6 +49,41 @@ describe('W78 Web Cold Bundle & Chunk P1 cost contracts', () => {
         expect(violations).toEqual([]);
     });
 
+    it('keeps runtime value imports of the root @happier-dev/protocol barrel out of all non-test apps/ui sources', () => {
+        const rootFromImportOrExport = /^\s*(?:import|export)\s+(?!type\b)[^;'"]*?\bfrom\s+['"]@happier-dev\/protocol['"]/gmu;
+        const rootSideEffectImport = /^\s*import\s+['"]@happier-dev\/protocol['"]/mu;
+        const pureBracedClause = /^\s*(?:import|export)\s+\{([^}]*)\}\s*from\b/u;
+        const violations: string[] = [];
+        const walk = (dir: string) => {
+            for (const entry of readdirSync(dir, { withFileTypes: true })) {
+                const full = resolve(dir, entry.name);
+                if (entry.isDirectory()) {
+                    if (entry.name === '__tests__') continue;
+                    walk(full);
+                } else if (/\.[cm]?tsx?$/u.test(entry.name) && !entry.name.includes('.test.') && !entry.name.includes('.spec.')) {
+                    const src = readFileSync(full, 'utf8');
+                    let hasViolation = rootSideEffectImport.test(src) || hasDynamicImportOrRequire(src, '@happier-dev/protocol');
+                    if (!hasViolation) {
+                        for (const match of src.matchAll(rootFromImportOrExport)) {
+                            const braced = pureBracedClause.exec(match[0]);
+                            const parts = braced?.[1]?.split(',').map((part) => part.trim()).filter(Boolean) ?? [];
+                            if (braced && parts.length > 0 && parts.every((part) => /^type\s+/u.test(part))) {
+                                continue;
+                            }
+                            hasViolation = true;
+                            break;
+                        }
+                    }
+                    if (hasViolation) {
+                        violations.push(relative(UI_SOURCES, full).replaceAll('\\', '/'));
+                    }
+                }
+            }
+        };
+        walk(UI_SOURCES);
+        expect(violations).toEqual([]);
+    });
+
     it('keeps @happier-dev/plugins-triage/manifest out of pluginSurfaceActionDispatch', async () => {
         const dispatch = readSource('components/plugins/surfaces/pluginSurfaceActionDispatch.ts');
         expect(hasValueImportFrom(dispatch, '@happier-dev/plugins-triage/manifest')).toBe(false);
