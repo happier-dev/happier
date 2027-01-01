@@ -7,6 +7,7 @@ import type { SessionPlanOfferResponseV1, SessionPlanOfferV1 } from '@happier-de
 import { OfferedPlanTasks, savedPlanTasks, useOpenPlanPage } from '@/components/sessions/plans/OfferedPlanTasks';
 import { PlanCard } from '@/components/sessions/plans/PlanCard';
 import { changedPlanAnswer } from '@/components/sessions/plans/offeredPlanAnswer';
+import { sessionPlanOfferTaskSource } from '@/components/sessions/plans/planChangeRoute';
 import type { PlanCardContent, PlanCardModel, PlanCardState } from '@/components/sessions/plans/planCardModel';
 import { canSavePlanTasks, planTasksHoldStart } from '@/components/sessions/plans/planTaskSaveState';
 import { sendConfirmedPlanAdoption, sendConfirmedPlanInput } from '@/components/sessions/plans/sendPlanAdoption';
@@ -52,7 +53,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
     const openCurrent = useOpenPlanPage(offer.replacedByOfferId ? buildScopedSessionRouteHref({
         sessionId, serverId, suffix: `/message/${encodeURIComponent(`local:${offer.replacedByOfferId}`)}`,
     }) : null);
-    const source = { kind: 'session_plan_offer', id: offerId } as const;
+    const source = sessionPlanOfferTaskSource(offer);
     const taskSave = usePlanTaskSave({
         begunTaskIds,
         sessionId, serverId, source, tasks, milestones: plan.milestones, visible: canSendMessages && presented,

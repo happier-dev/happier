@@ -28,7 +28,7 @@ import { recordSessionWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 
 import { canCopyPlanTasks, canSavePlanTasks, type PlanTaskSaveState, type PlanVersionChange, type PlanTaskChoice } from './planTaskSaveState';
 import { takePlanTasks, taskFailure } from './planTaskTakes';
-import { buildPlanChangeRoute } from './planChangeRoute';
+import { buildPlanChangeRoute, isPlanChangeSourceKind } from './planChangeRoute';
 import { projectPlanVersionPicture } from './planVersionPicture';
 
 type PlanInput = ReturnType<typeof InternalTaskPlanCreateInputSchema.parse>['plan'];
@@ -487,7 +487,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         openHref,
         taskHref,
         /** Its own page says what a new version does to the saved job. */
-        changeHref: state.kind === 'changed' && (kind === 'plan_run' || kind === 'native_exit_plan') ? buildPlanChangeRoute({ sessionId, serverId: home, source: { kind, id } }) : null,
+        changeHref: state.kind === 'changed' && isPlanChangeSourceKind(kind) ? buildPlanChangeRoute({ sessionId, serverId: home, source: { kind, id } }) : null,
         save: React.useCallback((pressedAccount?: ServerAccountScopeLifetime, pressedTasks?: Readonly<PlanInput['tasks']>) =>
             run('save', undefined, pressedAccount, pressedTasks), [run]),
         check: React.useCallback(() => run('check'), [run]),

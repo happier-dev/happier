@@ -2000,7 +2000,7 @@ export abstract class BasePermissionHandler {
                         sourceTurnId: origin.sourceTurnId,
                         ...(origin.sourceInputId ? { sourceInputId: origin.sourceInputId } : {}),
                     } } : {}),
-                }, context?.signal);
+                }, { revisionOf: earlier, signal: context?.signal });
                 const previousTurn = previous?.responseTarget?.sourceTurnId;
                 if (previousTurn && previousTurn !== origin.sourceTurnId) {
                     await session.clearQuestionWaitTurn?.([previousTurn], 'complete');

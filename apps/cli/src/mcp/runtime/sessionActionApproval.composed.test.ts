@@ -400,6 +400,12 @@ it.each([
             expect(revised, JSON.stringify(revised)).not.toHaveProperty('isError', true);
             const second = session.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer;
             expect(second?.offerId).not.toBe(first?.offerId);
+            expect(second).toMatchObject({ revisesOfferId: first?.offerId });
+            turn = 'third-turn';
+            const third = await offer();
+            expect(third, JSON.stringify(third)).not.toHaveProperty('isError', true);
+            const current = session.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer;
+            expect(current).toMatchObject({ revisesOfferId: first?.offerId });
             const previousRow = first && retained.get(first.offerId);
             if (!previousRow) throw new Error('Expected the previous offer to remain in the transcript');
             expect(openSessionMessageContent({ ...crypto, content: previousRow.content })).toMatchObject({
@@ -410,10 +416,10 @@ it.each([
                 ...(admitted ? { actingAccountId: 'writing-colleague',
                     authorization: { kind: 'session.write' as const, sessionId }, callerAuthority: 'present_user' as const } : {}),
             }, undefined, 'authenticated_home_socket');
-            expect(await respond(second?.offerId, 'wait', false)).toMatchObject({ errorCode: 'plan_offer_response_forbidden' });
+            expect(await respond(current?.offerId, 'wait', false)).toMatchObject({ errorCode: 'plan_offer_response_forbidden' });
             expect(await respond(first?.offerId, 'wait')).toMatchObject({ errorCode: 'plan_offer_stale' });
-            expect(await respond(second?.offerId, 'wait')).toEqual({ ok: true });
-            expect(await respond(second?.offerId, 'wait')).toEqual({ ok: true });
+            expect(await respond(current?.offerId, 'wait')).toEqual({ ok: true });
+            expect(await respond(current?.offerId, 'wait')).toEqual({ ok: true });
             expect(session.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer).toMatchObject({
                 status: 'waiting', mode: 'wait', held: planIsLive, begunParts: first?.begunParts,
             });
@@ -425,22 +431,24 @@ it.each([
                 turn = 'after-manual-exit';
                 const afterExit = await offer();
                 expect(afterExit, JSON.stringify(afterExit)).not.toHaveProperty('isError', true);
+                expect(session.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer).not.toHaveProperty('revisesOfferId');
                 return;
             }
             const whileWaiting = await offer();
             expect(JSON.stringify(whileWaiting)).toContain('plan_offer_waiting_for_answer');
             expect(yielded).toEqual([]);
-            expect(await respond(second?.offerId, 'start')).toEqual({ ok: true });
+            expect(await respond(current?.offerId, 'start')).toEqual({ ok: true });
             expect(hasWaitingSessionPlanOffer(session.getAgentStateSnapshot(), session.getMetadataSnapshot())).toBe(false);
             expect(waitSettlements).toEqual([]);
             const afterStart = await offer();
             expect(afterStart, JSON.stringify(afterStart)).not.toHaveProperty('isError', true);
-            const settled = second && retained.get(second.offerId);
+            expect(session.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer).not.toHaveProperty('revisesOfferId');
+            const settled = current && retained.get(current.offerId);
             if (!settled) throw new Error('Expected the settled plan to remain in the transcript');
             expect(openSessionMessageContent({ ...crypto, content: settled.content })).toMatchObject({
                 meta: { happier: { payload: { status: 'started', replacedByOfferId: session.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.offerId } } },
             });
-            expect(await respond(second?.offerId, 'start')).toMatchObject({
+            expect(await respond(current?.offerId, 'start')).toMatchObject({
                 errorCode: 'plan_offer_stale', details: { status: 'started' },
             });
             return;

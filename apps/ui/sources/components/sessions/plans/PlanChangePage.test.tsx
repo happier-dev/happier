@@ -84,6 +84,109 @@ async function openChange(revised: boolean = false, firstReadFails: boolean = fa
     return { home, saved, screen, words: () => screen.getTextContent() };
 }
 
+it('uses one saved job across Session plan offers and reloads their change page from the transcript', async () => {
+    const { AgentStateRequestStore } = await import('../../../../../cli/src/agent/permissions/agentStateRequestStore');
+    const { SessionPlanOfferV1Schema } = await import('@happier-dev/protocol/messages/structured/sessionPlanOfferV1');
+    const { SessionPlanOfferMessageCard } = await import('./messages/SessionPlanOfferMessageCard');
+    const { ModalProvider } = await import('@/modal/ModalProvider');
+    const { deriveTranscriptInteractionFromSession } = await import('@/utils/sessions/deriveTranscriptInteraction');
+    type SessionPort = NonNullable<ConstructorParameters<typeof AgentStateRequestStore>[0]['session']>;
+    let agentState: NonNullable<ReturnType<NonNullable<SessionPort['getAgentStateSnapshot']>>> = { controlledByUser: false };
+    const rows = new Map<string, { id: string; localId: string; seq: number; createdAt: number; updatedAt: number; content: unknown }>();
+    const updateAgentState: SessionPort['updateAgentState'] = updater => { agentState = updater(agentState); };
+    const store = new AgentStateRequestStore({
+        logPrefix: '[plan change test]',
+        session: {
+            sessionId: 'lead', getAgentStateSnapshot: () => agentState,
+            updateAgentState, updateAgentStateRequestSettlement: async updater => { await updateAgentState(updater); },
+            enqueueAgentMessageCommitted: async (agentId, data, options) => {
+                const { localId, createdAt, updatedAt, meta } = options ?? {};
+                if (!localId || createdAt === undefined) throw new Error('Expected a stable offer row');
+                const seq = rows.get(localId)?.seq ?? rows.size + 1;
+                rows.set(localId, { id: localId, localId, seq, createdAt, updatedAt: updatedAt ?? createdAt,
+                    content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId, data }, meta } } });
+                return { persisted: true, delivered: true };
+            },
+        },
+    });
+    const readMessages = async () => Response.json({
+        messages: [...rows.values()].reverse(), hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+    });
+    const home = await mountPlanSaveHome({ versioned: true, readMessages });
+    const serverId = home.offer.serverId!;
+    const navigate = vi.fn<(href: string) => void>();
+    const publish = async (offerId: string, createdAt: number, title: string) => {
+        const revisionOf = agentState.waitingSessionPlanOfferV1?.offer;
+        await store.publishSessionPlanOffer({ createdAt, offer: { offerId, mode: 'continue', held: false, status: 'continuing',
+            plan: { summary: title, sections: [], tasks: [{ id: 'build', title }, { id: 'review', title: 'Review', blockedBy: ['build'] }] } } }, { revisionOf });
+        const offer = SessionPlanOfferV1Schema.parse(agentState.waitingSessionPlanOfferV1?.offer);
+        const session = createSessionFixture({ id: 'lead', serverId, active: true, agentState });
+        storage.getState().applySessions([session]);
+        const source = createTestSessionTranscriptSource({
+            serverId, sessionId: 'lead', agentState, navigate, interaction: deriveTranscriptInteractionFromSession(session),
+            actions: { respondToPermission: async () => {}, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
+        });
+        return renderWithSessionTranscriptSource(<ModalProvider>
+            <SessionPlanOfferMessageCard offer={offer} sessionId="lead" serverId={serverId} canSendMessages />
+        </ModalProvider>, { ...source, kind: 'app' });
+    };
+
+    const first = await publish('first', 1, 'Build our checkout');
+    await vi.waitFor(() => expect(first.findByTestId('plan-card-save')).toBeTruthy());
+    await first.pressByTestIdAsync('plan-card-save');
+    await vi.waitFor(() => expect(first.findByTestId('plan-task-save-open')).toBeTruthy());
+    const originalIds = home.taskIds();
+    expect(originalIds).toHaveLength(3);
+    await first.pressByTestIdAsync('plan-task-save-open');
+    const originalJob = navigate.mock.calls[0]![0];
+    navigate.mockClear();
+    await first.unmount();
+
+    const writes = home.writes;
+    const second = await publish('second', 2, 'Build our checkout');
+    await vi.waitFor(() => expect(second.findByTestId('plan-task-save-open')).toBeTruthy());
+    expect(second.findByTestId('plan-task-save-compare')).toBeNull();
+    expect(second.findByTestId('plan-card-save')).toBeNull();
+    expect(home.writes).toBe(writes);
+    await second.unmount();
+
+    const third = await publish('third', 3, 'Use their payment page');
+    const compareId = 'plan-task-save-compare';
+    await vi.waitFor(() => expect(third.findByTestId(compareId) ?? third.findByTestId('plan-card-save')).toBeTruthy());
+    if (third.findByTestId('plan-card-save')) {
+        await third.pressByTestIdAsync('plan-card-save');
+        await vi.waitFor(() => expect(third.findByTestId('plan-task-save-open')).toBeTruthy());
+    }
+    expect(home.taskIds()).toEqual(originalIds);
+    await third.pressByTestIdAsync(compareId);
+    const href = new URL(navigate.mock.calls[0]![0], 'https://app.test');
+    const from = href.searchParams.get('from')!;
+    const plan = href.searchParams.get('plan')!;
+    expect({ from, plan }).toEqual({ from: 'session_plan_offer', plan: 'first' });
+    await third.unmount();
+
+    const latest = agentState.waitingSessionPlanOfferV1!;
+    await store.updateSessionPlanOffer(latest, { ...latest, offer: { ...latest.offer, status: 'started' } });
+    await store.publishSessionPlanOffer({ createdAt: 4, offer: { ...latest.offer, offerId: 'unrelated', status: 'continuing',
+        revisesOfferId: undefined, plan: { ...latest.offer.plan, summary: 'An unrelated new plan' } } }, {});
+
+    storage.getState().applySessions([createSessionFixture({ id: 'lead', serverId, agentState: null, accessLevel: 'edit' })]);
+    const { WorkspaceRouteBody } = await import('@/app/(app)/session/[id]/plan-change');
+    router.current!.module.router.setParams({ id: 'lead', serverId, from, plan });
+    const screen = await renderScreen(<WorkspaceRouteBody />);
+    await vi.waitFor(() => expect(screen.findByTestId('plan-change-use')).toBeTruthy());
+    expect(screen.getTextContent()).toContain('Use their payment page');
+    expect(home.batches).toHaveLength(0);
+    await screen.pressByTestIdAsync('plan-change-use');
+    await vi.waitFor(() => expect(router.current!.spies.replace).toHaveBeenCalledWith(originalJob));
+    expect(home.batches).toHaveLength(1);
+    expect(home.batches[0]!.removals).toHaveLength(1);
+    expect(home.taskIds()).toHaveLength(originalIds.length);
+    const written = home.batches[0]!.writes.flatMap(({ content }) =>
+        content.t === 'plain' ? [TodoItemV1StoredSchema.parse(content.v)] : []);
+    expect(written.map(task => task.title)).toContain('Use their payment page');
+});
+
 it('reads the changed plan from its address, says what it would do, and goes to the job once it is used', async () => {
     const { home, saved, screen, words } = await openChange();
     for (const text of ['Kontor Pay brings its own payment page', 'So we show theirs instead of building one.', 'Show their payment page', 'Review', 'Open the shop']) {

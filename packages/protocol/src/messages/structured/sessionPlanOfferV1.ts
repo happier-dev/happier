@@ -44,6 +44,7 @@ export const SessionPlanOfferV1Schema = lazyZodSchema(() => z.strictObject({
   held: z.boolean(),
   status: z.enum(['continuing', 'waiting', 'changed', 'started', 'replaced', 'declined']),
   begunParts: z.optional(begunParts()),
+  revisesOfferId: z.optional(z.string().check(z.minLength(1))),
   replacedByOfferId: z.optional(z.string().check(z.minLength(1))),
 }));
 export type SessionPlanOfferV1 = z.infer<typeof SessionPlanOfferV1Schema>;

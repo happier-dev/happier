@@ -20,17 +20,18 @@ export function WorkspaceRouteBody() {
     const sessionId = normalizeSessionId(params.id);
     const { from, plan } = params;
     const source = React.useMemo(() => readPlanChangeSource({ from, plan }), [from, plan]);
+    const fromSession = source !== null && source.kind !== 'plan_run';
     const hydration = useHydrateSessionForRoute(sessionId, 'PlanChangeRoute.ensureSessionVisible', { ...routeScope.hydrationOptions, hydrateMessages: false });
     const available = isSessionRouteHydrationAvailable(hydration);
     const serverId = hydration.serverId ?? routeScope.serverId;
     React.useEffect(() => {
-        if (available && source?.kind === 'native_exit_plan') sync.onSessionOpenRequested(sessionId, serverId ?? undefined);
-    }, [available, serverId, sessionId, source?.kind]);
+        if (available && fromSession) sync.onSessionOpenRequested(sessionId, serverId ?? undefined);
+    }, [available, fromSession, serverId, sessionId]);
     if (!sessionId || !source || isSessionRouteHydrationMissing(hydration)) return <SessionInvalidLinkFallback hydration={hydration} />;
     if (hydration.kind === 'retrying') return <ExternalTranscriptLoadIssueBanner retrySessionDetails={hydration.retry} />;
     if (!available) return <ActivitySpinner size="small" />;
     const page = <PlanChangePage key={`${source.kind}:${source.id}`} sessionId={sessionId} serverId={serverId} source={source} />;
-    return source.kind === 'native_exit_plan'
+    return fromSession
         ? <SessionSurfacePresenceProvider sessionId={sessionId} focusedOverride={null} visibleOverride={null}
             sceneActive={null} routeAnchorOverride={null} presentedWhileVisible={false}>{page}</SessionSurfacePresenceProvider>
         : page;

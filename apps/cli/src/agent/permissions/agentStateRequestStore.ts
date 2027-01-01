@@ -719,11 +719,17 @@ export class AgentStateRequestStore {
         this.observeSessionArchive();
     }
 
-    async publishSessionPlanOffer(next: WaitingSessionPlanOfferV1, signal?: AbortSignal): Promise<void> {
+    async publishSessionPlanOffer(
+        next: WaitingSessionPlanOfferV1,
+        { revisionOf, signal }: Readonly<{ revisionOf?: WaitingSessionPlanOfferV1['offer']; signal?: AbortSignal }>,
+    ): Promise<void> {
         const target = this.target;
         const previous = target.readState()?.waitingSessionPlanOfferV1;
-        await this.writeSessionPlanOfferRow(next, { signal });
-        await target.updateState(state => ({ ...state, waitingSessionPlanOfferV1: next }));
+        const published = revisionOf ? {
+            ...next, offer: { ...next.offer, revisesOfferId: revisionOf.revisesOfferId ?? revisionOf.offerId },
+        } : next;
+        await this.writeSessionPlanOfferRow(published, { signal });
+        await target.updateState(state => ({ ...state, waitingSessionPlanOfferV1: published }));
         if (previous) {
             const status = previous.offer.status;
             const settled = status === 'started' || status === 'declined';

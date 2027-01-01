@@ -45,8 +45,8 @@ type PlanChangePageProps = Readonly<{ sessionId: string; serverId: string | null
 export function PlanChangePage(props: PlanChangePageProps) {
     const read = useOfferedPlan(props.sessionId, props.serverId, props.source);
     return read.kind === 'read' ? <PlanChange {...props} source={read.source} plan={read.plan} />
-        : <PlanChangeFrame>{read.kind === 'reading' ? props.source.kind === 'native_exit_plan'
-            ? <PlanChangeReading {...props} /> : <ActivitySpinner size="small" />
+        : <PlanChangeFrame>{read.kind === 'reading' ? props.source.kind === 'plan_run'
+            ? <ActivitySpinner size="small" /> : <PlanChangeReading {...props} />
             : <Text style={styles.words}>{t('session.planOutput.changesUnavailable')}</Text>}</PlanChangeFrame>;
 }
 
