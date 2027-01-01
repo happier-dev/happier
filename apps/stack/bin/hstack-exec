@@ -831,10 +831,16 @@ run_there() {
       # One to three files get a small place, whatever was asked, until one of them was stopped there at 8 GB. --large counts
       # when a script around them may build something first. Of 24 slow journeys on 1 January 2027, 16 stayed below 8 GB.
       direct='^(env ([A-Z0-9_]+=[^ ]* )+)?(pnpm ([^ ]+ )*exec |npx )?(vitest run|node ([^ ]+ )*(--test|[^ ]*run-vitest-with-heartbeat\.mjs)) '
-      known=''; if [[ "$*" =~ $direct ]] && [ -n "$brief" ]; then known=$files; large=''; fi
+      known=''; if [[ "$*" =~ $direct ]] && [ -n "$brief" ]; then
+        large='' within=''; [[ "$*" =~ pnpm\ ([^ ]+\ )*(--dir|-C)[\ =]([^ ]+) ]] && within=${BASH_REMATCH[3]}
+        # Their paths from the top of the repository, whatever folder they are named from.
+        known=$(grep -oE '[^ ]+\.(test|spec)\.[cmjt]+sx?' <<<"$*" | while IFS= read -r one; do
+          case "$one" in "$root"/*) one=${one#"$root"} ;; *) one=/$folder/$within/$one ;; esac; realpath -ms "$one"
+        done | sort -u); named=$(grep -c . <<<"$known")
+      fi
       # A journey starts a Server, a daemon and an Agent: several together need more.
       case "$*" in *.slow.e2e.test.*) [ -n "$known" ] && [ "$named" -eq 1 ] || { size=large brief=''; } ;; esac
-      for one in $known; do [ ! -e "$stopped/$one" ] || large=yes; done
+      for one in $known; do [ ! -f "$stopped$one" ] || large=yes; done
       # On 31 December 2026 a single file waited over six minutes in arrival order. Give it that lead,
       # not an hour that also lets batches of three pass older runs. Measure again when capacity changes.
       if [ "$named" -eq 1 ] && [ -z "$large" ] && [ "$shift_by" -eq 0 ]; then shift_by=-360; fi ;;
@@ -934,7 +940,9 @@ run_there() {
     esac
     connect "$@" && {
       if [ "$status $size" = '137 small' ] && [ -n "$known" ]; then
-        mkdir -p "$stopped" && (cd "$stopped" && touch $known) && say 'start it again: from now on it gets a large place'
+        # Which one of several files needed the memory is not known.
+        if [ "$named" -gt 1 ]; then say 'start its files one by one: one that is stopped alone gets a large place from then on'
+        else mkdir -p "$stopped${known%/*}" && touch "$stopped$known" && say 'start it again: from now on it gets a large place'; fi
       fi
       return "$status"
     }

@@ -612,6 +612,10 @@ test('a run is red when a test file it names was left out, or no test has the na
       assert.match(good.stdout, /1 passed/u);
     }
   }
+  write('normalize.meta.test.mjs', "import { test } from 'vitest'; test('works', () => {});");
+  const other = vitest('meta.test.mjs');
+  assert.equal(other.status, 1, other.stderr);
+  assert.match(other.stderr, /NOT RUN: meta\.test\.mjs/u, 'a file whose name only ends the same');
 });
 
 test('a named test run of a branch with Vitest 3 still prints its results', async t => {
@@ -1007,8 +1011,17 @@ test('a test file gets a large place once a small run of it was stopped for memo
   assert.equal(place([...journey, ...other]), 'large', 'two journeys at once');
   assert.equal(place(journey, 'full'), 'small');
   assert.equal(place(journey), 'large');
-  assert.deepEqual(readdirSync(join(repo, '.git/direct-tests/stopped-at-8GB')), ['a.slow.e2e.test.ts']);
   assert.equal(place(other), 'small');
+  assert.equal(place(['tools/a.slow.e2e.test.ts']), 'small', 'another file of that name');
+  // Which one of several files needed the memory is not known.
+  assert.equal(place(['suites/c.test.ts', 'suites/d.test.ts'], 'full'), 'small');
+  assert.equal(place(['suites/c.test.ts', 'tools/c.test.ts'], 'full'), 'small');
+  assert.equal(place(['suites/c.test.ts']), 'small');
+  assert.deepEqual(readdirSync(join(repo, '.git/direct-tests/stopped-at-8GB'), { recursive: true }), ['suites', 'suites/a.slow.e2e.test.ts']);
+  // The same file, named from a folder.
+  write('suites/a.slow.e2e.test.ts', '');
+  const from = run('--worker', '--cwd=suites', '--', 'node', '../run-vitest-with-heartbeat.mjs', './a.slow.e2e.test.ts');
+  assert.match(from.stdout, /runs\/large-/u);
 });
 
 test('package builds of a run know whether it only executes tests', { skip }, t => {
