@@ -6702,6 +6702,7 @@ async function settleWorkflowSessionAttentionStatus(params: Readonly<{
     cause?.kind !== 'trigger'
     || cause.triggerKind !== 'sessionLifecycle'
     || cause.evidence.event !== 'userActionRequired'
+    || row.execution?.kind !== 'action'
     || !isWorkflowJsonObject(result)
     || !isWorkflowJsonObject(result.session)
     || result.session.id !== cause.evidence.sourceSessionId
@@ -6709,6 +6710,7 @@ async function settleWorkflowSessionAttentionStatus(params: Readonly<{
     return;
   }
 
+  const evaluatesQuestion = row.execution.input.evaluateTriggeringQuestion === true;
   let reason: WorkflowSkippedReasonV1;
   let summary: string;
   if (result.triggeringPendingRequest === undefined) {
@@ -6716,15 +6718,15 @@ async function settleWorkflowSessionAttentionStatus(params: Readonly<{
     reason = available ? 'stale' : 'source_unavailable';
     summary = available ? 'Session attention request already resolved or superseded' : 'Session pending requests are unavailable';
   } else {
-    if (row.execution?.kind !== 'action' || row.execution.input.evaluateTriggeringQuestion === true) return;
+    if (evaluatesQuestion) return;
     const decision = ApprovalProfileSessionAttentionDecisionV1Schema.safeParse(result.triggeringQuestionDecision);
     if (!decision.success || decision.data.allowed) return;
 
-    // Retained starters check for an occurrence before they start a scout.
-    if (readTriggeringQuestionAnswers(context, row.blockId).length === 0) return;
     reason = 'no_work';
     summary = decision.data.reason;
   }
+  // Only a question check or the status supplying the answer's request can settle the occurrence.
+  if (!evaluatesQuestion && readTriggeringQuestionAnswers(context, row.blockId).length === 0) return;
   await context.deps.store.commitFact({ key: row.key, lifecycle: 'skipped', reason, reasonMessage: summary });
   throw new WorkflowFinishNoWorkTermination(reason, summary);
 }

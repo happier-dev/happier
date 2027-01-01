@@ -11329,6 +11329,74 @@ describe('composed fresh-process reconstruction over durable rows', () => {
     },
   );
 
+  it('replaces the causal failure when retrying the cancelled sibling', async () => {
+    const runId = randomUUID();
+    const directory = await projectDirectory();
+    const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition: fanOutDefinition('fail_stop') });
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const siblingStarted = Promise.withResolvers<void>();
+    const sessionInput = sessionInputBoundary({ bad: 'failed', good: { kind: 'cancelled' } }, {
+      onObserve: async (label, signal) => {
+        if (label === 'bad') await siblingStarted.promise;
+        if (label !== 'good') return;
+        if (!signal) throw new Error('Expected the branch cancellation signal');
+        siblingStarted.resolve();
+        if (!signal.aborted) {
+          await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        }
+      },
+    });
+    const coordinate = (attempt: number, input: typeof sessionInput) =>
+      workflowDaemonProcess({ directory, storage, sessionInput: input })({
+        runId, attempt, expectedRevision: storage.run().revision, accountCurrentness: currentness, acceptedEnvelope,
+      });
+    await expect(coordinate(0, sessionInput)).resolves.toMatchObject({ state: 'interrupted', reason: 'session_input_failed' });
+    const sibling = rowFor(storage, 'good')!;
+    const failure = rowFor(storage, 'bad')!;
+    expect(sibling).toMatchObject({ lifecycle: 'cancelled' });
+    expect(failure).toMatchObject({ lifecycle: 'failed' });
+
+    const owner = createWorkflowRunActionOwner({
+      resolveAccountId: async () => accountId, storage, definitions: unexpectedWorkflowDefinitions(),
+      resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+      observeRecovery: async () => ({ activity: 'not_active', canReattach: false, canContinueConversation: true }),
+    });
+    const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo' } as const;
+    const details = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await owner.execute({
+      actionId: 'workflow.run.invocations.get', input: { runId, invocationId: sibling.id }, context,
+    }));
+    const retry = details.invocation.recoveryAvailability?.retry;
+    if (retry?.kind !== 'available') throw new Error('Expected Retry for the cancelled sibling');
+    expect(retry.causalInvocationIds).toEqual(expect.arrayContaining([sibling.id, failure.id]));
+    await expect(owner.execute({ actionId: 'workflow.run.invocations.retry', context, input: {
+      runId, expectedRevision: storage.run().revision, invocation: { recordId: sibling.id },
+      causalInvocationIds: retry.causalInvocationIds, conversation: 'same_conversation', input: { kind: 'original' },
+    } })).resolves.toMatchObject({ disposition: 'accepted', run: { state: 'queued' } });
+    expect(storage.rowById(sibling.id)?.index.lifecycle).toBe('superseded');
+    expect(storage.rowById(failure.id)?.index.lifecycle).toBe('superseded');
+
+    await storage.execute({ operation: 'transition', runId, parentAttempt: 1,
+      expectedRevision: storage.run().revision, state: 'claimed', checkpointEnvelope: storage.checkpointEnvelope()! });
+    vi.mocked(axios.post).mockImplementation(async (url, body) => {
+      const path = new URL(url, 'http://workflow-home.test').pathname;
+      if (path === `/v2/sessions/${sessionId}/pending/good/withdraw` || path === `/v2/sessions/${sessionId}/pending/bad/withdraw`) {
+        return { status: 200, data: { outcome: 'already_delivered' } };
+      }
+      return writeSessionReadiness(url, body);
+    });
+    vi.mocked(axios.get).mockImplementation(async url => {
+      if (new URL(url, 'http://workflow-home.test').pathname === `/v2/sessions/${sessionId}/pending`) {
+        return { status: 200, data: { pending: [] } };
+      }
+      return readSessionReadiness(url);
+    });
+    const replacement = sessionInputBoundary();
+    await expect(coordinate(1, replacement)).resolves.toMatchObject({ state: 'succeeded' });
+    const recovered = storage.rows().map(({ index }) => index).find(index =>
+      openRowProgress(storage, index).previousAttemptRecordId === failure.id);
+    expect(recovered).toMatchObject({ attempt: '1', lifecycle: 'completed' });
+  });
+
   it.each([false, true])('keeps the tool refusal with the detached Workflow step (answered=%s)', async answered => {
     const runId = randomUUID();
     const directory = await projectDirectory();

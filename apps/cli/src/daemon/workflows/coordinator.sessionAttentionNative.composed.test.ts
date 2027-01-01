@@ -33,6 +33,7 @@ import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator, 
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 import { createWorkflowCodeModeConnection } from './createWorkflowCodeModeConnection';
+import { runWorkflowCodeStep } from '@/codeMode/runWorkflowCodeStep';
 import { createWorkflowDetachedExecutionRunStepExecutor } from './executionRunStepExecutor';
 import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowObservationSink } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
 
@@ -225,12 +226,13 @@ function createCoordinator(native: Awaited<ReturnType<typeof createPendingNative
   } });
   const { store } = persistence;
   const readStatus = vi.fn(native.cli.sessionStatusGet);
+  const notify = vi.fn(async (_input: { title?: string; message: string }) => ({ attemptedChannels: 1, deliveredChannels: 1 }));
   const artifactId = 'native-answer-approval';
   let disconnected = false;
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
     sessionStatusGet: readStatus, sessionUserActionAnswer: native.cli.sessionUserActionAnswer,
     sessionPermissionRespond: native.cli.sessionPermissionRespond,
-    notificationsNotifyMe: async () => ({ attemptedChannels: 1, deliveredChannels: 1 }),
+    notificationsNotifyMe: notify,
     ...(ownStepWithoutProfile ? { readActionsSettings: () => accountSettingsParse({}).actionsSettingsV1 } : {}),
     ...(ask || savedProfiles ? {
       readApprovalProfile: id => bindApprovalProfileV1(
@@ -271,7 +273,7 @@ function createCoordinator(native: Awaited<ReturnType<typeof createPendingNative
       },
     },
   });
-  return { store, persistence, readStatus, readApproval: () => persistence.approval,
+  return { store, persistence, readStatus, notify, readApproval: () => persistence.approval,
     replayApproval: () => executor.replayApprovedApprovalRequest({
       artifactId, callerAuthority: 'present_user',
       currentAccount: { accountId: 'native-owner', serverId: homeId, serverIdentityId: homeId },
@@ -347,6 +349,60 @@ function createClassifierTransport(decision: 'answer' | 'empty_answer' | 'missin
 }
 
 describe('D3 native request producer → Workflow → registered permission owner', () => {
+  it.each(['person', 'workflow'] as const)('settles the question and reads Session status when answered by the %s', async actor => {
+    const native = await createPendingNativeRequest('user_action', 'plain', { kind: 'wording' });
+    try {
+      if (actor === 'person') {
+        await native.humanAnswer({
+          id: 'native-request', turnId, approved: true, answers: { [questionId]: ['First choice'] },
+        });
+        expect(native.session.getAgentStateSnapshot()?.completedRequests?.['native-request']).toMatchObject({
+          structuredAnswersV1: { [questionId]: ['First choice'] }, answeredBy: { kind: 'person' },
+        });
+      }
+      const workflow = createCoordinator(native, createClassifierTransport('error').executeStep);
+      const sourceSession = { kind: 'input', name: 'sourceSessionId' } as const;
+      const snapshot = { sessionId: sourceSession, live: { kind: 'literal', value: false } } as const;
+      const outcome = await workflow.run({
+        version: 1,
+        inputs: [{ name: 'sourceSessionId', valueType: 'string', required: true }],
+        defaults: { agentTarget },
+        blocks: [
+          { kind: 'action', id: 'question', actionId: 'session.status.get', input: {
+            ...snapshot, evaluateTriggeringQuestion: { kind: 'literal', value: true },
+          } },
+          { kind: 'action', id: 'answer', actionId: 'session.user_action.answer', input: {
+            sessionId: sourceSession,
+            requestId: { kind: 'result', producer: { blockId: 'question', scope: { kind: 'current' } }, path: ['triggeringPendingRequest', 'requestId'] },
+            turnId: { kind: 'literal', value: turnId },
+            answers: { kind: 'literal', value: [{ question: questionId, values: ['Second choice'] }] },
+            reason: { kind: 'literal', value: 'Reviewed' },
+          } },
+          { kind: 'action', id: 'status', actionId: 'session.status.get', input: snapshot },
+          { kind: 'action', id: 'notify', actionId: 'notifications.notify_me', input: {
+            title: { kind: 'literal', value: 'Check complete' },
+            message: { kind: 'result', producer: { blockId: 'status', scope: { kind: 'current' } }, path: ['session', 'id'] },
+          } },
+        ],
+      });
+
+      if (actor === 'person') {
+        expect(outcome).toMatchObject({ state: 'skipped', skippedReason: 'stale' });
+        expect(workflow.store.list().find(row => row.blockId === 'question')).toMatchObject({ lifecycle: 'skipped', reason: 'stale' });
+        expect(workflow.notify).not.toHaveBeenCalled();
+      } else {
+        expect(native.session.getAgentStateSnapshot()?.completedRequests?.['native-request']).toMatchObject({
+          structuredAnswersV1: { [questionId]: ['Second choice'] }, answeredBy: { kind: 'automation' },
+        });
+        expect(outcome).toMatchObject({ state: 'succeeded' });
+        expect(workflow.store.list().find(row => row.blockId === 'status')).toMatchObject({
+          lifecycle: 'completed', result: { session: { id: sessionId }, pendingRequests: [] },
+        });
+        expect(workflow.notify.mock.calls.map(([notification]) => notification)).toEqual([expect.objectContaining({ message: sessionId })]);
+      }
+    } finally { await native.close(); }
+  });
+
   describe.each(['plain', 'e2ee'] as const)('%s stored Session content', mode => {
   it('lets the starter answer a typed question and retains the reason through the Session reader', async () => {
     const native = await createPendingNativeRequest('user_action', mode, { kind: 'wording' });
@@ -892,7 +948,7 @@ describe('D3 native request producer → Workflow → registered permission owne
     } finally { await native.close(); }
   });
 
-  it('records the Workflow invocation when Code answers the Session question', async () => {
+  it.each(['workflow', 'person'] as const)('runs a Code answer when the %s answers first', async actor => {
     const native = await createPendingNativeRequest('user_action', 'plain', { kind: 'wording' });
     const runId = 'native-code-run';
     const invocationRecordId = 'code-answer';
@@ -909,17 +965,32 @@ describe('D3 native request producer → Workflow → registered permission owne
         actionRequestId: createWorkflowActionRequestIdV1({ runId, logicalInvocationId: invocationRecordId, attempt: 1 }) },
     });
     try {
-      const signal = new AbortController().signal;
-      await expect(connection.execute('call', { tool: 'session.status.get', args: { sessionId } }, signal))
-        .resolves.toMatchObject({ ok: true });
-      const result = await connection.execute('call', { tool: 'session.user_action.answer', args: {
-        sessionId, requestId: 'native-request', answers: [{ question: questionId, values: [yesId] }],
-      } }, signal);
-      expect(result).toMatchObject({ ok: true });
-      expect(native.session.getAgentStateSnapshot()?.completedRequests?.['native-request']).toMatchObject({
-        structuredAnswersV1: { [questionId]: [yesId] },
-        answeredByWorkflow: { v: 2, kind: 'workflow_invocation', runId, invocationRecordId },
+      if (actor === 'person') {
+        await native.humanAnswer({
+          id: 'native-request', turnId, approved: true, answers: { [questionId]: [noId] },
+        });
+      }
+      const result = await runWorkflowCodeStep({
+        connection,
+        input: { sessionId, requestId: 'native-request', answers: [{ question: questionId, values: [yesId] }] },
+        code: `
+          await happier.session.status.get({ sessionId: input.sessionId, live: false });
+          await happier.session.user_action.answer(input);
+          return { answered: true };
+        `,
       });
+      const stored = native.session.getAgentStateSnapshot()?.completedRequests?.['native-request'];
+      if (actor === 'person') {
+        expect(result).toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+        expect(stored).toMatchObject({ structuredAnswersV1: { [questionId]: [noId] }, answeredBy: { kind: 'person' } });
+        expect(stored).not.toHaveProperty('answeredByWorkflow');
+      } else {
+        expect(result).toMatchObject({ ok: true, output: { answered: true } });
+        expect(stored).toMatchObject({
+          structuredAnswersV1: { [questionId]: [yesId] },
+          answeredByWorkflow: { v: 2, kind: 'workflow_invocation', runId, invocationRecordId },
+        });
+      }
     } finally { await native.close(); }
   });
 
