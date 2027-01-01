@@ -416,6 +416,8 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
      * from the complete review input; other variants retain their ordinary reading.
      */
     technicalInputPaths: z.optional(z.readonly(z.array(ApprovalTechnicalInputPathSchema))),
+    /** Exact technical member paths for recursive input, resolved from the reviewed content. */
+    technicalInputPathsForInput: z.optional(z.custom<(input: unknown) => readonly string[]>((value) => typeof value === 'function')),
     /** The result's own fields that say how it was carried out (its engine, its timing, its counters) and never what came of it. */
     technicalResultPaths: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
     /** The question names the repository as it is when it is asked. A spoken push or publish also gets its exact target from there, a spoken commit the number of its files. */

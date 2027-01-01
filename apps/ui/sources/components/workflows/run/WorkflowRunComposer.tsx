@@ -358,6 +358,7 @@ export type WorkflowRunComposerProps = Readonly<{
     /** Which tests of a suite, when the person asked for less than all. */
     testSelection?: WorkflowTestSelectionRequestV1,
     resolvedTestStep?: ResolvedTestStep,
+    workflowStartFormDisclosure?: WorkflowRunNowRequest['workflowStartFormDisclosure'],
   ) => void;
   definition?: WorkflowDefinitionV1;
   /** A draft can fail validation before it can produce a definition. */
@@ -700,7 +701,8 @@ export function WorkflowRunComposer(
     ...authoredValues,
     [directoryInput]: (ownsPlacementDirectory ? props.directory : authoredValues[directoryInput] ?? props.directory) ?? '',
   } : authoredValues, [authoredValues, directoryInput, ownsPlacementDirectory, props.directory]);
-  const scopedRequesterMachineId = requesterDisclosure?.signIn === 'scoped' ? reviewedMachineId : null;
+  const shownRequesterDisclosure = canChooseOwnMachine ? null : requesterDisclosure;
+  const scopedRequesterMachineId = shownRequesterDisclosure?.signIn === 'scoped' ? shownRequesterDisclosure.machineId : null;
   const { replayRunId, agentOverride } = props;
   const retainedReplay = retainedSource?.kind === 'inline' ? retainedSource.replay : undefined;
   const signInPurposes = useWorkflowRunSignInPurposes(props.serverId, React.useMemo(() => scopedRequesterMachineId && reviewedDefinition ? {
@@ -1044,15 +1046,26 @@ export function WorkflowRunComposer(
     if (disabled) return;
     const inputs = submittedInputs;
     const directory = directoryInput && ownsPlacementDirectory ? inputs?.[directoryInput] : undefined;
-    if (resultSelection !== undefined && testStep !== undefined) props.onRun(inputs, startRoleOverrides, visibleTeamId ?? undefined,
-      typeof directory === 'string' ? directory : undefined, testChoice, {
+    const resolvedTestStep = resultSelection !== undefined && testStep !== undefined ? {
         mockOutputs: filterWorkflowTestStepMockOutputs({
           draft: resultSelection.draft,
           fromOccurrencePath: testStep.fromOccurrencePath,
           pins: [...testStep.mockOutputs, ...selectedResults.results],
         }),
         lastResults: selectedResults.results,
-      });
+    } : undefined;
+    const signIn = shownRequesterDisclosure?.signIn;
+    if (shownRequesterDisclosure && (signIn === 'scoped' || signIn === 'full')) {
+      props.onRun(inputs, startRoleOverrides, visibleTeamId ?? undefined,
+        typeof directory === 'string' ? directory : undefined, testChoice, resolvedTestStep, {
+          machineId: shownRequesterDisclosure.machineId,
+          requesterDisclosure: {
+            custodianAccountId: shownRequesterDisclosure.custodianAccountId,
+            effectiveAccessClass: signIn === 'scoped' ? 'restricted' : 'full',
+          },
+        });
+    } else if (resolvedTestStep !== undefined) props.onRun(inputs, startRoleOverrides, visibleTeamId ?? undefined,
+      typeof directory === 'string' ? directory : undefined, testChoice, resolvedTestStep);
     else if (testChoice !== undefined) props.onRun(inputs, startRoleOverrides, visibleTeamId ?? undefined,
       typeof directory === 'string' ? directory : undefined, testChoice);
     else if (typeof directory === 'string') props.onRun(inputs, startRoleOverrides, visibleTeamId ?? undefined, directory);
@@ -1067,6 +1080,7 @@ export function WorkflowRunComposer(
     props.definition,
     props.onRun,
     resultSelection,
+    shownRequesterDisclosure,
     selectedResults.results,
     startRoleOverrides,
     submittedInputs,
@@ -1642,7 +1656,7 @@ export function WorkflowRunComposer(
             {...(props.maxWidthCap === undefined ? {} : { maxWidthCap: props.maxWidthCap })}
           />
         </PluginContextualResourceStoreProvider>
-        {canChooseOwnMachine ? null : <WorkflowRequesterDisclosureView model={requesterDisclosure && { ...requesterDisclosure, signInPurposes, codeStepsWithTools }} />}
+        <WorkflowRequesterDisclosureView model={shownRequesterDisclosure && { ...shownRequesterDisclosure, signInPurposes, codeStepsWithTools }} />
       </View>
       <View style={[columnStyle, phoneSheet ? styles.footerAtFoot : null]}>
         <View

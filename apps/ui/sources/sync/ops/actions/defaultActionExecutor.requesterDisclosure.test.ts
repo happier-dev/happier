@@ -556,7 +556,8 @@ describe('requester credential disclosure at the human Action front door', () =>
         ['explicit target', 'confirm', 'default'], ['origin Session', 'confirm', 'default'], ['explicit target', 'decline', 'default'],
         ['explicit target', 'confirm', 'allowed'], ['explicit target', 'confirm', 'ask'],
         ['explicit target', 'confirm', 'default', 'receiver review'],
-    ] as const)('relays a Workflow start on another person\'s Machine only after one requester review (%s, %s, %s policy)', async (targetFrom, answer, policy, daemonOutcome?) => {
+        ['form disclosure', 'confirm', 'default', 'receiver review'],
+    ] as const)('relays a Workflow start on another person\'s Machine with the requester disclosure (%s, %s, %s policy)', async (targetFrom, answer, policy, daemonOutcome?) => {
         const serverId = await addHomeWithMachineAccessClass({ name: 'Workflow requester Home', serverUrl: 'https://workflow-confirmed.test',
             serverIdentityId: 'srv_workflow_confirmed', accountId: 'bob', currentAccount: true });
         const originSessionId = 'alice-machine-origin';
@@ -610,13 +611,17 @@ describe('requester credential disclosure at the human Action front door', () =>
             runId: '44444444-4444-4444-8444-444444444444', source: { kind: 'inline', definition },
         }, { surface: 'ui', serverId, actionRequestId: 'confirmed-workflow-start',
             ...(targetFrom === 'origin Session' ? { defaultSessionId: originSessionId }
-                : { externalActionTarget: { kind: 'machine', machineId: 'alice-machine' } as const }) });
-        // The receiving daemon's acceptance of the bound confirmation belongs to MACHINE-CRED-GUARDS; this side
-        // owns one requester prompt, carrying the disclosure, before the first mint. A review the Machine itself carries back is shown once.
-        expect(prompts, JSON.stringify(prompts)).toHaveLength(daemonOutcome === 'receiver review' ? 2 : 1);
-        expect(prompts[0]).toMatchObject({ mintsBefore: 0, preview: { requesterCredentialDisclosure: {
-            disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine',
-        } } });
+                : { externalActionTarget: { kind: 'machine', machineId: 'alice-machine' } as const }),
+            ...(targetFrom === 'form disclosure' ? { workflowStartFormDisclosure: { machineId: 'alice-machine',
+                requesterDisclosure: { custodianAccountId: 'alice', effectiveAccessClass: 'full' } } } : {}) });
+        if (targetFrom === 'form disclosure') {
+            expect(prompts).toEqual([{ mintsBefore: 1, preview: expect.anything() }]);
+        } else {
+            expect(prompts, JSON.stringify(prompts)).toHaveLength(daemonOutcome === 'receiver review' ? 2 : 1);
+            expect(prompts[0]).toMatchObject({ mintsBefore: 0, preview: { requesterCredentialDisclosure: {
+                disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine',
+            } } });
+        }
         const mints = harness.requestsFor(mintPath);
         if (answer === 'decline') {
             expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
@@ -1065,6 +1070,64 @@ describe('requester credential disclosure at the human Action front door', () =>
         expect(harness.requestsFor('/v1/actions/workflow.run.start/execution-authorization')).toEqual([]);
         expect(harness.requestsFor('/v1/actions/workflow.run.start')).toEqual([]);
         expect(harness.artifacts(serverId).list()).toHaveLength(storedBefore);
+    });
+
+    it.each([
+        { mode: 'plain', accessClass: 'restricted', scenario: 'shown' },
+        { mode: 'plain', accessClass: 'full', scenario: 'shown' },
+        { mode: 'e2ee', accessClass: 'restricted', scenario: 'shown' },
+        { mode: 'e2ee', accessClass: 'full', scenario: 'shown' },
+        { mode: 'e2ee', accessClass: 'restricted', scenario: 'custody changed' },
+        { mode: 'e2ee', accessClass: 'restricted', scenario: 'ask' },
+    ] as const)('uses the Workflow form disclosure at Home ($mode / $accessClass / $scenario)', async ({ mode, accessClass, scenario }) => {
+        const homeId = 'srv_restricted_workflow_form';
+        const secret = new Uint8Array(32).fill(24);
+        const credentials = { token: createAccountTokenForTests('bob', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
+        const serverId = await addHomeWithMachineAccessClass({ name: 'Restricted Workflow form', serverUrl: 'https://restricted-workflow-form.test',
+            serverIdentityId: homeId, accountId: 'bob', currentAccount: true, accountEncryptionMode: mode,
+            ...(mode === 'e2ee' ? { credentials } : {}) });
+        harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: mode === 'e2ee'
+            ? await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId, accountId: 'bob' })
+            : createPlainAccountEncryptionCurrentnessFixture() });
+        const custodian = { accountId: 'alice', displayName: 'Alice' };
+        const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
+            installationId: 'alice-installation',
+            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+            access: { custodian, role: 'use', resourceMode: mode, accessState: 'ready' } as const };
+        const scopedStart = accessClass === 'restricted';
+        answerMachineAccessClass(serverId, machine, () => accessClass, () => scopedStart);
+        harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
+            machineId: 'alice-machine', custodian, access: { ...machine.access, effectiveAccessClass: accessClass,
+                ...(scopedStart ? { sessionStart: 'scoped' } : {}) },
+            canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
+        } });
+        harness.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
+        if (scenario === 'ask') await harness.requireUiApproval(serverId, 'workflow.run.start');
+        const mintPath = '/v1/actions/workflow.run.start/execution-authorization';
+        harness.answer(serverId, mintPath, { status: 409, body: { error: 'invalid_request', code: 'approval_stale' } });
+        const actionId = 'workflow.run.start';
+        const definition = getWorkflowStarterExamplesV1().find(example => example.key === 'ask-once')!.definition;
+        const input = WorkflowRunStartRequestV1Schema.parse({ runId: '77777777-7777-4777-8777-777777777779',
+            source: { kind: 'inline', definition }, inputs: { request: 'Say hello' } });
+        const presentUserActionConfirmation = vi.fn(async () => false);
+        const result = await createFrontDoorActionExecute(createDefaultActionExecutor({ presentUserActionConfirmation }))(
+            actionId, input, { surface: 'ui', serverId,
+                externalActionTarget: { kind: 'machine', machineId: machine.id, project: { machineId: machine.id, directory: '/repo' } },
+                workflowStartFormDisclosure: { machineId: machine.id, requesterDisclosure: {
+                    custodianAccountId: scenario === 'custody changed' ? 'old-owner' : 'alice', effectiveAccessClass: accessClass,
+                } } });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: scenario === 'shown' ? 'approval_stale' : 'approval_canceled' });
+        const mints = harness.requestsFor(mintPath);
+        expect(mints).toHaveLength(scenario === 'shown' ? 1 : 0);
+        expect(presentUserActionConfirmation).toHaveBeenCalledTimes(scenario === 'shown' ? 0 : 1);
+        if (scenario === 'shown') {
+            const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(mints[0]!.input);
+            expect(mint.workflowRequesterConfirmation).toMatchObject({
+                runId: input.runId, inputDigest: computeActionInputApprovalDigestV1(actionId, input),
+                requesterDisclosure: { custodianAccountId: 'alice', effectiveAccessClass: accessClass },
+            });
+        }
     });
 
     it.each([

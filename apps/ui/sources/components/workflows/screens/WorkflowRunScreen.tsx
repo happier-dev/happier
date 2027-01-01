@@ -2483,6 +2483,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         // prior round's results as context. It is a new Run, never a retry of this one.
         intent?: 'another_round',
         ignoreAgentOverride = false,
+        workflowStartFormDisclosure?: Parameters<WorkflowRunComposerModalProps['onRun']>[6],
     ) => {
         if (visibleDefinition === null || visibleAcceptedContext === null || summary === null) return;
         const activeAgentOverride = ignoreAgentOverride ? null : runAgainAgentOverride;
@@ -2498,6 +2499,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             refusal: 'inline',
             isInvocationCurrent: () => isContentIdentityCurrent(requestIdentity),
             ...prepared,
+            workflowStartFormDisclosure,
             // "Run again" repeats this Run. Its accepted runtime is part of what
             // it was: dropping it would silently repeat effectful work under
             // different execution, approval and lifecycle semantics.
@@ -2527,7 +2529,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     }, [runMachineGone, sharedRun, visibleAcceptedContext]);
     const privateTarget = privateStart.retainedRequest?.project ?? privatePlace ?? ownPlace;
     const startPrivateReuse = React.useCallback<WorkflowRunComposerModalProps['onRun']>(async (
-        inputs, roleOverrides, _visibleTeamId, _directory, testSelection,
+        inputs, roleOverrides, _visibleTeamId, _directory, testSelection, _resolvedTestStep, workflowStartFormDisclosure,
     ) => {
         const retained = privateStart.retainedRequest;
         const prepared = privateReview.kind === 'ready' ? privateReview.prepared : null;
@@ -2544,6 +2546,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             roleOverrides: roleOverrides === undefined ? undefined : [...roleOverrides],
             testSelection,
             project: privateTarget,
+            workflowStartFormDisclosure,
         });
         if (admitted === null || !isContentIdentityCurrent(requestIdentity)) return;
         setRunAgainInputOpen(false);
@@ -3079,7 +3082,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             startDisabled: runAgainOverrideShown !== null && runAgainOverrideShown.engine === undefined,
             retainedRequest: runAgainRetained,
             preview: visibleAcceptedContext?.metadata?.description || workflowStepNamesPreview(visibleDefinition.blocks),
-            machineId: visibleAcceptedContext?.machineId ?? null,
+            machineId: runAgainTarget?.machineId ?? null,
             directory: runAgainTarget?.directory ?? null,
             machineName: runMachineName,
             machineHomeDir: runAgainTarget?.machineId === runMachineId ? runMachineHomeDir ?? null : null,
@@ -3101,7 +3104,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     disabled={runAgainPending || runAgainRetained !== null}
                     onChange={(engine) => setRunAgainAgentOverride((current) => current === null ? null : { ...current, engine })} />,
             }) }] }),
-            onRun: (inputs) => { void admitRunAgain(inputs); },
+            onRun: (inputs, _roleOverrides, _visibleTeamId, _directory, _testSelection, _resolvedTestStep, workflowStartFormDisclosure) => {
+                void admitRunAgain(inputs, undefined, false, workflowStartFormDisclosure);
+            },
             onCancel: () => setRunAgainInputOpen(false),
             pending: runAgainPending,
             pendingApproval: runNow.pendingApproval,

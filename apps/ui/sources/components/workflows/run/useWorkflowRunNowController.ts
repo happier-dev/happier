@@ -37,6 +37,7 @@ import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { syncReliabilityTelemetry } from '@/sync/runtime/syncReliabilityTelemetry';
+import type { WorkflowStartFormDisclosure } from '@/sync/ops/actions/defaultActionExecutor';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { isWorkflowPoolProject } from '@/sync/domains/workflows/workflowProjectTarget';
@@ -80,6 +81,8 @@ export type WorkflowRunNowRequest = Readonly<{
     /** Immutable birth relationship for a Machine created for this task. */
     managedCreation?: WorkflowRunStartRequestV1['managedCreation'];
     acquiredWorkflowComputer?: true;
+    /** The requester sign-in disclosure rendered for this Start press. */
+    workflowStartFormDisclosure?: WorkflowStartFormDisclosure;
     /** Declared-input values collected by the input sheet, in the Protocol shape. */
     inputs?: WorkflowRunStartRequestV1['inputs'];
     /** Reviewed run-layer overrides; admission resolves and freezes them. */
@@ -234,7 +237,7 @@ async function prepareWorkflowRunNowRequest(request: WorkflowRunNowRequest & Rea
     const placement = await resolveWorkflowRunNowPlacement(request, computer, lifetime);
     const { project, input = reviewed } = placement;
     const acquiredWorkflowComputer = placement.acquiredWorkflowComputer ?? request.acquiredWorkflowComputer;
-    const context = project === undefined && request.originSessionId === undefined && !acquiredWorkflowComputer ? undefined : {
+    const context = project === undefined && request.originSessionId === undefined && !acquiredWorkflowComputer && !request.workflowStartFormDisclosure ? undefined : {
         ...(acquiredWorkflowComputer ? { acquiredWorkflowComputer } : {}),
         ...(request.originSessionId === undefined ? {} : { defaultSessionId: request.originSessionId }),
         ...(project === undefined ? {} : { externalActionTarget: {
@@ -242,6 +245,7 @@ async function prepareWorkflowRunNowRequest(request: WorkflowRunNowRequest & Rea
             machineId: project.machineId,
             project: projectAcceptedWorkflowRunTarget(project),
         } }),
+        ...(request.workflowStartFormDisclosure ? { workflowStartFormDisclosure: request.workflowStartFormDisclosure } : {}),
     };
     return { input, context,
         ...(request.confirmed === true ? { confirmed: true as const } : {}),

@@ -42,6 +42,7 @@ export type UiAccountActionExecute = (args: Readonly<{
     actionId: ActionId;
     input: unknown;
     context: ActionExecutorContext & Pick<UiActionExecutorContext, 'acquiredWorkflowComputer'>;
+    workflowRequesterDisclosure?: Parameters<AccountActionTransport>[0]['workflowRequesterDisclosure'];
     signal?: AbortSignal;
 }>) => Promise<unknown>;
 
@@ -101,9 +102,10 @@ export function createUiAccountActionTransport(params: Readonly<{
         const relayTarget = target?.kind === 'machine' ? { ...target, machineId } : { kind: 'machine' as const, machineId };
         // The confirmed requester disclosure goes only on the mint (workflowRequesterConfirmation). The strict
         // private invocation keeps the rest of the confirmation, reviewDigest included, for the receiving review.
-        const { requesterDisclosure, agreedWorkflowFiles } = args.context.presentUserConfirmation ?? {};
+        const { requesterDisclosure: confirmedRequesterDisclosure, agreedWorkflowFiles } = args.context.presentUserConfirmation ?? {};
+        const requesterDisclosure = confirmedRequesterDisclosure ?? args.workflowRequesterDisclosure;
         const provenance = projectExternalActionRequesterInvocationV1({ ...args, account: params.account, target: relayTarget,
-            ...(requesterDisclosure ? { context: withoutRequesterDisclosure(args.context) } : {}) });
+            ...(confirmedRequesterDisclosure ? { context: withoutRequesterDisclosure(args.context) } : {}) });
         if (!provenance) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
         if (target && target.kind !== 'machine') return { ok: false, errorCode: 'target_not_local', error: 'target_not_local' };
         if (args.actionId === 'session.agent.transition' && (target?.kind !== 'machine' || !target.machineId.trim())) {

@@ -66,7 +66,7 @@ export async function callWorkflowAction<TResult>(params: Readonly<{
     parseResult: (value: unknown) => TResult;
     /** Host-owned target facts; never merged into caller-authored Action input. */
     context?: Omit<ActionExecutorContext, 'signal'> & Pick<WorkflowActionCallerContext, 'executeChildAction'>
-        & Pick<UiActionExecutorContext, 'acquiredWorkflowComputer'>;
+        & Pick<UiActionExecutorContext, 'acquiredWorkflowComputer' | 'workflowStartFormDisclosure'>;
     workflowTriggerArmingPreset?: WorkflowTriggerArmingPreset;
     newWorkflowTriggerId?: AutomationTriggerId;
     /** Routed fields use their captured Home binding; undefined preserves incumbent workflow scope. */

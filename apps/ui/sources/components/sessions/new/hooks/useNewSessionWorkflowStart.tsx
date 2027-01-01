@@ -203,6 +203,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         roleOverrides?: readonly RoleOverrideV1[];
         visibleTeamId?: string;
         directory?: string;
+        workflowStartFormDisclosure?: Parameters<WorkflowRunComposerProps['onRun']>[6];
     }>;
     const submittedValues = React.useRef<ReviewedRunValues | null>(null);
     const submit = useEventCallback(async (review: ReviewedRunValues,
@@ -264,6 +265,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                     ...(target === null ? {} : { project: target }),
                 }),
                 ...(acquiredWorkflowComputer ? { acquiredWorkflowComputer } : {}),
+                workflowStartFormDisclosure: review.workflowStartFormDisclosure,
                 isInvocationCurrent: () => lifetime.isCurrent() && selectionRef.current === selection,
                 // New keeps its start form in place and says why beside Start (lab T4-ST).
                 refusal: 'inline',
@@ -412,7 +414,11 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         directory={retained ? retained.project?.directory ?? null : selection.repositoryProject?.directory ?? props.selectedPath}
         onChangeDirectory={retained || selection.repositoryProject || props.managedMachineDraft?.selection ? undefined : props.onChangeDirectory}
         retainedRequest={retained}
-        serverId={props.targetServerId} onRun={(inputs, roleOverrides, visibleTeamId, directory) => { void submit({ inputs, roleOverrides, visibleTeamId, directory }); }} onCancel={remove}
+        serverId={props.targetServerId}
+        onRun={(inputs, roleOverrides, visibleTeamId, directory, _testSelection, _resolvedTestStep, workflowStartFormDisclosure) => {
+            void submit({ inputs, roleOverrides, visibleTeamId, directory, workflowStartFormDisclosure });
+        }}
+        onCancel={remove}
         startDisabled={(!selection.repositoryProject && (props.managedMachineDraft?.selection
             ? !props.managedMachineDraft.onAcquisitionChange : !props.selectedMachineId)) || props.isCreating
             || !targetIsCurrent || !workflowEnabled}

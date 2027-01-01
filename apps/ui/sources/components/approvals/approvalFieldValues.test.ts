@@ -247,14 +247,19 @@ it.each([WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID] as c
 });
 
 it('shows every step and command of a Workflow written in the request', () => {
-    const { rows } = describeApprovalRequestFields({ actionId: 'workflow.run.start', actionArgs: { source: { kind: 'inline', definition: { version: 1, blocks: [
+    const { rows } = describeApprovalRequestFields({ actionId: 'workflow.run.start', actionArgs: { source: { kind: 'inline', definition: { version: 1, defaults: { profileId: 'private-preset-id' }, blocks: [
         { kind: 'step', id: 'look', name: 'Look', document: { text: 'Look at the files', references: [], attachments: [] } },
-        { kind: 'loop', id: 'again', blocks: [
+        { kind: 'loop', id: 'again', body: [
             { kind: 'step', id: 'build', name: 'Build', action: { id: 'machines.command.run', input: { command: 'make clean build' } } }] },
     ] } } } });
     const definition = rows.find(row => row.path === 'source.definition');
-    expect(definition).not.toHaveProperty('technical');
+    expect(definition).toMatchObject({ lead: true });
     const shown = definition?.kind === 'value' ? definition.entries?.filter(entry => !entry.technical).map(entry => entry.value) : [];
+    expect(shown).not.toContain('private-preset-id');
+    expect(shown).not.toContain('look');
+    expect(shown).not.toContain('again');
+    expect(shown).not.toContain('build');
+    expect(rows.find(row => row.path === 'source.kind')).toMatchObject({ technical: true });
     expect(shown).toEqual(expect.arrayContaining(['Look at the files', 'make clean build']));
 });
 

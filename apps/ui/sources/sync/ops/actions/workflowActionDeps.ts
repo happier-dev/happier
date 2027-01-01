@@ -217,7 +217,7 @@ type WorkflowStartConfirmation = Readonly<{
     requesterDisclosure?: NonNullable<WorkflowActionExecuteArgs['context']['presentUserConfirmation']>['requesterDisclosure'];
     /** The Workflow files the person agreed to in that Machine's review, by path. */
     agreedWorkflowFiles?: Readonly<Record<string, string>>;
-}>;
+}> | Readonly<{ formDisclosure: NonNullable<NonNullable<WorkflowActionExecuteArgs['context']['presentUserConfirmation']>['requesterDisclosure']> }>;
 
 /** Compose Account content owners and the existing exact-Machine effect relay. */
 export async function readUiWorkflowRoleSelection(
@@ -1371,7 +1371,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             if (startingRun) {
                 let startContext = await resolveStartContext(args);
                 if ('ok' in startContext) return startContext;
-                if (confirmation) {
+                if (confirmation && !('formDisclosure' in confirmation)) {
                     startContext = bindPresentUserActionConfirmation(args.actionId, args.input, startContext, confirmation.reviewDigest);
                     if (startContext.presentUserConfirmation && confirmation.requesterDisclosure) startContext = { ...startContext,
                         presentUserConfirmation: { ...startContext.presentUserConfirmation, requesterDisclosure: confirmation.requesterDisclosure,
@@ -1486,7 +1486,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 result = await (accountOperation
                     ? executeAccount(prepareSchedule ? { ...args, context: { ...args.context,
                         cloudSocialPost: { prepareSchedule },
-                    } } : args) : executeRelay(relayArgs));
+                    } } : args) : executeRelay(confirmation && 'formDisclosure' in confirmation
+                        ? { ...relayArgs, workflowRequesterDisclosure: confirmation.formDisclosure }
+                        : relayArgs));
             }
         } catch (error) {
             try { account.assertCurrent(); } catch { return unavailable; }

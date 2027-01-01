@@ -1,7 +1,7 @@
 import { DiscussionAddressV1Schema, DiscussionSessionParticipantRefV1Schema } from '../discussions/references.js';
 import { DiscussionModelParticipantRefV1Schema } from '../discussions/participants.js';
 import { ManagedSessionPlacementV1Schema } from '../teams/managedSessionDefaultsV1.js';
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from './actionIds.js';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { MachineReachabilityConfigureResultV1Schema, readMachineReachabilityResultWarnings } from '../machines/reachability/actionsV1.js';
 import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '../machines/reachability/actionIdsV1.js';
 import { buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
@@ -1890,6 +1890,7 @@ export function describeApprovalActionFields(input: Readonly<{
   const createdIdentityPath = describeCreatedIdentityPath(input.actionId);
   const technicalPaths = [
     ...(createdIdentityPath ? [createdIdentityPath] : []),
+    ...(review?.technicalInputPathsForInput?.(presentationInput) ?? []),
     ...(spec.approvalPresentation?.technicalInputPaths ?? []).flatMap((entry: ApprovalTechnicalInputPath) => {
       if (typeof entry === 'string') return [entry];
       const discriminant = getApprovalFieldValues(presentationInput, entry.when.path);
@@ -2120,6 +2121,8 @@ export function describeApprovalActionFields(input: Readonly<{
         : values.length === 1 && isApprovalTimestamp(field.path.split('.').at(-1), values[0]) ? { valueFormat: 'timestamp' as const } : {}),
       ...(entries ? { entries } : {}),
       ...(formattedChoice?.note ? { note: formattedChoice.note } : {}),
+      ...(input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && field.path === 'source.definition' && entries
+        ? { lead: true as const } : {}),
       ...(technical || lifted ? { technical: true as const } : {}),
     });
     // The Preset reads by its name; files the start brings along stay their own fact.

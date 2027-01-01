@@ -19,6 +19,11 @@ type WorkflowRequesterDisclosureProps = Readonly<{
     allowRestrictedSchedule?: boolean;
 }>;
 
+type WorkflowRequesterDisclosureModel = RequesterDisclosureModel & Readonly<{
+    machineId: string;
+    custodianAccountId: string;
+}>;
+
 const selectCustodian = (machine: Machine | null) => machine?.access?.custodian ?? null;
 const selectAccessClass = (machine: Machine | null) => machine?.accessClass;
 
@@ -27,7 +32,7 @@ const selectAccessClass = (machine: Machine | null) => machine?.accessClass;
  * A non-null model is the one "runs on someone else's Machine" fact: surfaces that otherwise say the
  * work runs on the person's own machines read it here rather than deciding placement again.
  */
-export function useWorkflowRequesterDisclosure(props: WorkflowRequesterDisclosureProps): RequesterDisclosureModel | null {
+export function useWorkflowRequesterDisclosure(props: WorkflowRequesterDisclosureProps): WorkflowRequesterDisclosureModel | null {
     const lifetime = useWorkflowAccountLifetime(props.accountLifetime);
     const activeScope = useActiveServerAccountScope(props.serverId === null ? undefined : props.serverId);
     const scope = lifetime === undefined ? activeScope : lifetime?.scope ?? null;
@@ -37,8 +42,8 @@ export function useWorkflowRequesterDisclosure(props: WorkflowRequesterDisclosur
         props.allowRestrictedSchedule ? 'keptSchedule' : props.retention);
     const machineLabel = useServerScopedMachine(serverId, props.machineId, readMachineNameBesideOwner);
     const serverIdentityId = resolvePortableServerIdentityForRoutingId(serverId);
-    return React.useMemo<RequesterDisclosureModel | null>(() => scope && custodian && custodian.accountId !== scope.accountId && props.machineId
-        ? { owner: custodian.displayName || null, machine: machineLabel || props.machineId,
+    return React.useMemo<WorkflowRequesterDisclosureModel | null>(() => scope && custodian && custodian.accountId !== scope.accountId && props.machineId
+        ? { machineId: props.machineId, custodianAccountId: custodian.accountId, owner: custodian.displayName || null, machine: machineLabel || props.machineId,
             ...(serverIdentityId ? { machineKey: { serverIdentityId, machineId: props.machineId } } : {}),
             signIn, retention: props.retention }
         : null, [custodian, machineLabel, props.machineId, props.retention, scope, serverIdentityId, signIn]);

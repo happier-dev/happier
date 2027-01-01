@@ -351,7 +351,7 @@ function TriggerWorkflowApprovalFields(props: WorkflowTriggerApprovalFieldsProps
             title: localizeBuiltinInputFieldTitle('Workflow'), value: workflow, lead: true as const, reference: { kind: 'workflow' as const, id: workflow } }] : []),
         ...presentation.rows.map(row => row.path === 'workflow' ? { ...row, lead: true as const } : row),
         ...(definition && showsSteps ? describeApprovalRequestFields({ actionId: 'workflow.run.start', actionArgs: { source: { kind: 'inline', definition } } })
-            .rows.filter(row => row.path === 'source.definition').map(row => ({ ...row, lead: true as const })) : []),
+            .rows.filter(row => row.path === 'source.definition') : []),
     ], [definition, presentation.rows, showsSteps, workflow]);
     // A saved Workflow is named above; a trigger's own steps go by the name of the trigger.
     return <WorkflowTriggerApprovalFields {...props} automationId={workflow ? null : automationId} presentation={{ ...presentation, rows }} />;

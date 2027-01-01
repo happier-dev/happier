@@ -337,6 +337,34 @@ describe('workflow composer admission', () => {
         }
     });
 
+    it.each(['saved', 'unsaved'].flatMap(source =>
+        (['plain', 'e2ee'] as const).flatMap(mode =>
+            (['restricted', 'full'] as const).map(accessClass => ({ source, mode, accessClass }))),
+    ))('carries the sign-in shown when Start is pressed for $source / $mode / $accessClass', async ({ source, mode, accessClass }) => {
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { AccessibleMachineAccessV1Schema } = await import('@happier-dev/protocol/machines/machineAccessV1');
+        const machine = createMachineFixture({ accessClass, access: AccessibleMachineAccessV1Schema.parse({
+            custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+            role: 'use', resourceMode: mode, accessState: 'ready', effectiveAccessClass: accessClass,
+        }) });
+        getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [appliedHome.serverId]: [machine] } });
+        home.answer(appliedHome.serverId, '/v1/account/encryption', { body: { mode, updatedAt: 0 } });
+        const onRun = vi.fn();
+        const screen = await renderScreen(<WorkflowRunComposer sourceArtifactId={source === 'saved' ? 'saved-workflow' : undefined}
+            machineId={machine.id} serverId={appliedHome.serverId} definition={createWorkflowDefinitionFixture({ inputs: [], defaults: STARTABLE_DEFAULTS })}
+            inputs={[]} values={{}} onChangeValues={() => {}} onRun={onRun} onCancel={() => {}} />);
+        expect(screen.getTextContent()).toContain(t('machineRequester.runsOn', { owner: 'Machine owner', machine: 'tester.local', nameOnly: false }));
+        expect(screen.getTextContent()).toContain(accessClass === 'restricted'
+            ? t('machineRequester.scopedRunSignIn', { machine: 'tester.local' })
+            : t('machineRequester.fullSignIn', { machine: 'tester.local', retention: 'run' }));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        expect(onRun).toHaveBeenCalledTimes(1);
+        expect(onRun.mock.calls[0]?.[6]).toEqual({
+            machineId: machine.id, requesterDisclosure: { custodianAccountId: 'machine-owner', effectiveAccessClass: accessClass },
+        });
+    });
+
     it.each([
         { goesAlong: 'a saved secret', execution: { secretReferenceOverlay: { v: 1 as const, bindings: {
             SHOP_API_KEY: { ref: 'happier:shared-secret:v1:11111111-1111-4111-8111-111111111111', revision: 1 } } } }, purposes: 'SHOP_API_KEY' },

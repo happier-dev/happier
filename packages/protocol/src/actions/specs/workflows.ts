@@ -16,7 +16,7 @@ import { readRecord } from '../../inputs/inputRecords.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunStartRequestV1Schema, workflowActionAddressesRepositoryV1, workflowRunSummariesRequireAccountContentV1, type WorkflowActionIdV1 } from '../../workflows/actionsV1.js';
 import { WorkflowTriggerUpdateRequestV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
-import { walkWorkflowBlocks, type WorkflowStepSelectionV1 } from '../../workflows/workflowV1.js';
+import { walkWorkflowBlocks, workflowChildLists, type WorkflowStepSelectionV1 } from '../../workflows/workflowV1.js';
 import { WORKFLOW_ACTION_IDS_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_DANGER_ACTION_IDS, WORKFLOW_READ_ACTION_IDS,
   WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1, WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1,
   WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1,
@@ -28,6 +28,26 @@ import { WORKFLOW_ACTION_IDS_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_D
 import { isPrivateSearchConsoleEnrollmentInputV1 } from '../presentUserApprovalAuthority.js';
 import { getWorkflowInputHints, getWorkflowRunStartToolInputHints, WORKFLOW_AUTOMATION_REMOVAL_WARNING, WORKFLOW_MAY_STILL_START_REMOVAL_WARNING } from './workflowInputHints.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_LIST_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../workflowTriggerActionIds.js';
+
+function readWorkflowStartBlockTechnicalPaths(input: unknown): readonly string[] {
+  const definition = readRecord(readRecord(readRecord(input).source).definition);
+  if (!Array.isArray(definition.blocks)) return [];
+  const paths = new Set<string>();
+  const pending: { blocks: readonly unknown[]; path: string }[] = [{ blocks: definition.blocks, path: 'source.definition.blocks.[]' }];
+  while (pending.length > 0) {
+    const { blocks, path } = pending.pop()!;
+    paths.add(`${path}.id`);
+    paths.add(`${path}.kind`);
+    paths.add(`${path}.execution.profileId`);
+    for (const block of blocks) {
+      for (const children of workflowChildLists(block, true)) {
+        const childPath = children.path.map(member => typeof member === 'number' ? '[]' : member).join('.');
+        pending.push({ blocks: children.blocks, path: `${path}.${childPath}.[]` });
+      }
+    }
+  }
+  return [...paths];
+}
 
 function editsScheduleSpendingLimit(actionId: WorkflowActionIdV1, input: unknown): boolean {
   const request = readRecord(input);
@@ -421,8 +441,9 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
           return deriveActionInputHints(zodSchemaToJsonSchemaObject(WorkflowRunStartRequestV1Schema, { unrepresentable: 'any' }), reviewHints)
             ?? reviewHints;
         }),
-        leadInputPaths: ['metadata.title', 'inputs', 'workspaceTarget.project.machineId', 'workspaceTarget.project.directory', 'executionTarget'],
-        technicalInputPaths: ['runId', 'source.revision'],
+        leadInputPaths: ['metadata.title', 'inputs', 'source.definition', 'workspaceTarget.project.machineId', 'workspaceTarget.project.directory', 'executionTarget'],
+        technicalInputPaths: ['runId', 'source.kind', 'source.revision', 'source.definition.version', 'source.definition.defaults.profileId'],
+        technicalInputPathsForInput: readWorkflowStartBlockTechnicalPaths,
       } : {}),
       ...(actionId === 'workflow.run.read_state.set' ? { technicalInputPaths: ['revision'] } : {}),
       ...(isTriggerWrite ? {

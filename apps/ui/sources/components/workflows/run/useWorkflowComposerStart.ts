@@ -88,6 +88,7 @@ export function useWorkflowComposerStart(params: Readonly<{
         visibleTeamId?: string,
         testSelection?: WorkflowTestSelectionRequestV1,
         resolvedTestStep?: Parameters<WorkflowRunComposerModalProps['onRun']>[5],
+        workflowStartFormDisclosure?: WorkflowRunNowRequest['workflowStartFormDisclosure'],
     ) => {
         const isCurrent = () => mounted.current && selected.lifetime.isCurrent() && pendingRef.current === selected;
         if (!isCurrent() || params.project === null) return;
@@ -108,6 +109,7 @@ export function useWorkflowComposerStart(params: Readonly<{
             ...(roleOverrides === undefined ? {} : { roleOverrides: [...roleOverrides] }),
             ...(testSelection === undefined ? {} : { testSelection }),
             project: selected.project,
+            workflowStartFormDisclosure,
             originSessionId: selected.originSession?.sessionId,
             origin: selected.origin.current,
             onComplete: selected.onComplete,
@@ -266,9 +268,10 @@ export function useWorkflowComposerStart(params: Readonly<{
             sessionId: pending.originSession.sessionId } : undefined,
         onRun: (inputs: Readonly<Record<string, JsonValue>> | undefined, roleOverrides?: readonly RoleOverrideV1[], visibleTeamId?: string,
             _directory?: string, testSelection?: WorkflowTestSelectionRequestV1,
-            resolvedTestStep?: Parameters<WorkflowRunComposerModalProps['onRun']>[5]) => {
+            resolvedTestStep?: Parameters<WorkflowRunComposerModalProps['onRun']>[5],
+            workflowStartFormDisclosure?: WorkflowRunNowRequest['workflowStartFormDisclosure']) => {
             const selected = pendingRef.current;
-            if (selected) void admit(selected, inputs, roleOverrides, visibleTeamId, testSelection, resolvedTestStep);
+            if (selected) void admit(selected, inputs, roleOverrides, visibleTeamId, testSelection, resolvedTestStep, workflowStartFormDisclosure);
         },
         onCancel: cancel,
         retainedRequest,

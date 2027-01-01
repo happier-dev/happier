@@ -232,6 +232,7 @@ import { doesExternalActionConsumeRequesterAccountContentV1, getActionContextual
 import { ACTION_INVOKE_ACTION_ID_V1, AGENT_BACKENDS_LIST_ACTION_ID_V1, ActionIdSchema, isWorkspaceSyncRelationshipWriteActionId,
   WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIds';
+import { readExplicitActionApprovalPreferenceV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkspaceSyncRelationshipWriteActionInputV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
@@ -1653,7 +1654,9 @@ function deferActionPort<T>(create: () => T): () => T {
       // admitting the same request against a second, app-local review digest.
       const start = { actionId: args.actionId, input: WorkflowRunStartRequestV1Schema.parse(args.input), context: args.context,
         ...(args.context.signal ? { signal: args.context.signal } : {}) } as const;
-      if (!args.confirmInFlow) return workflowAction(start);
+      if (!args.confirmInFlow) return args.requesterDisclosure && !opts?.workflowAction && readOwnedWorkflowAction
+        ? readOwnedWorkflowAction()(start, { formDisclosure: args.requesterDisclosure })
+        : workflowAction(start);
       if (!opts?.workflowAction && readOwnedWorkflowAction) return readOwnedWorkflowAction()(start, { reviewDigest: args.reviewDigest,
         requesterDisclosure: args.requesterDisclosure, ...(args.agreedWorkflowFiles ? { agreedWorkflowFiles: args.agreedWorkflowFiles } : {}) });
       return workflowAction({ ...start, context: bindPresentUserActionConfirmation(args.actionId, start.input, args.context, args.reviewDigest) });
@@ -7729,7 +7732,8 @@ function deferActionPort<T>(create: () => T): () => T {
     }
   };
   const executeMachineAction = async (actionId: ActionId, input: unknown,
-    context: ActionExecutorContext & Pick<UiActionExecutorContext, 'rollbackResponseRecovery'>, confirmInFlow = false): Promise<ActionExecuteResult> => {
+    context: ActionExecutorContext & Pick<UiActionExecutorContext, 'rollbackResponseRecovery' | 'workflowStartFormDisclosure'>,
+    confirmInFlow = false): Promise<ActionExecuteResult> => {
     // Direct Machine ingress shares the canonical Home normalization used by the core executor,
     // before input-bound consent and the signed receiving request are created.
     if (isDeploymentActionIdV1(actionId)) {
@@ -7739,7 +7743,9 @@ function deferActionPort<T>(create: () => T): () => T {
     }
     let originalDeploymentAuthorization: string | undefined;
     let preparedSpawnInput: SessionSpawnNewActionAuthoringInputV2 | undefined;
-    return executeMachineActionAtDaemon(actionId, input, context, async (actionInput, reviewDigest, reviewedDeploymentInput, preview) => {
+    const formDisclosure = actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+      ? context.workflowStartFormDisclosure?.requesterDisclosure : undefined;
+    const result = await executeMachineActionAtDaemon(actionId, input, context, async (actionInput, reviewDigest, reviewedDeploymentInput, preview) => {
       // The relay's boundary has admitted the caller and parsed authoring input.
       // Settle omissions once; a carried review reuses these same captured facts.
       if (!reviewDigest && isSessionSpawnNewActionIdV1(actionId)) {
@@ -7777,6 +7783,7 @@ function deferActionPort<T>(create: () => T): () => T {
       }
       const dispatchedInput = preparedSpawnInput ?? actionInput;
       if (!reviewDigest) return executeMachineOwnedAction({ actionId, input: dispatchedInput, context, confirmInFlow,
+        ...(formDisclosure ? { requesterDisclosure: formDisclosure } : {}),
         ...(actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && context.rollbackResponseRecovery
           ? { responseRecovery: context.rollbackResponseRecovery } : {}),
         ...(isDeploymentMembershipActionIdV1(actionId) ? {
@@ -7792,8 +7799,11 @@ function deferActionPort<T>(create: () => T): () => T {
         ...(serviceStartReview?.ok ? { nativeServiceStartApproval: serviceStartReview.review } : {}),
         ...(candidate && originalDeploymentAuthorization ? { deploymentReview: { candidate,
           originalAuthorizationToken: originalDeploymentAuthorization } } : {}) });
-    }, deps.presentUserActionConfirmation, deps.buildApprovalPreview,
+    }, formDisclosure ? undefined : deps.presentUserActionConfirmation, deps.buildApprovalPreview,
       actionId === 'plugins.install' ? preview => declinePluginInstallReview(input, context, preview) : undefined);
+    return formDisclosure
+      ? confirmCarriedReview(actionId, input, { ...context, requesterReviewRequired: true }, result)
+      : result;
   };
 
   // Bind review and transport to the same portable Home before terminal approval is prepared.
@@ -7822,14 +7832,12 @@ function deferActionPort<T>(create: () => T): () => T {
     }
   };
 
-  // The effective-class owner decides whose Machine this is; an unconfirmed start never reaches it first.
   // A target whose access is not ready refuses with the same typed result a Session spawn gets, before any mint.
-  const readRequesterWorkflowStartDisposition = async (context: ActionExecutorContext):
-    Promise<'requester' | 'own' | ActionExecuteFailure> => {
+  const readRequesterWorkflowStartDisposition = async (context: ActionExecutorContext) => {
     const target = context.externalActionTarget;
     const machineAccessAction = readMachineAccessAction();
     if (target?.kind !== 'machine' || !accountContext || !machineAccessAction
-      || context.presentUserConfirmation || context.presentUserApproval) return 'own';
+      || context.presentUserConfirmation || context.presentUserApproval) return 'own' as const;
     const machine = resolveServerScopedMachine(storage.getState(), accountContext.serverId, target.machineId);
     const disposition = await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId, machineId: target.machineId,
       publishedAccess: machine?.access, readAccess: () => machineAccessAction({ actionId: 'machines.access.grants.list',
@@ -7837,7 +7845,8 @@ function deferActionPort<T>(create: () => T): () => T {
         ...(context.signal ? { signal: context.signal } : {}) }) });
     if (disposition.kind === 'refused' && 'failure' in disposition) return disposition.failure;
     accountContext.assertCurrent();
-    return disposition.kind === 'refused' ? projectRequesterSessionSpawnRefusal(disposition) : disposition.kind;
+    if (disposition.kind === 'refused') return projectRequesterSessionSpawnRefusal(disposition);
+    return disposition.kind === 'own' ? 'own' as const : disposition;
   };
 
   /** An open Session answers its own Goal and usage-limit controls; its Machine runs them once nothing else can. */
@@ -7851,8 +7860,8 @@ function deferActionPort<T>(create: () => T): () => T {
   };
 
   const resolveMachineAdmissionContext = async (actionId: ActionId, input: unknown,
-    context: ActionExecutorContext & Pick<UiActionExecutorContext, 'acquiredWorkflowComputer'>):
-    Promise<ActionExecutorContext | ActionExecuteFailure | null> => {
+    context: ActionExecutorContext & Pick<UiActionExecutorContext, 'acquiredWorkflowComputer' | 'workflowStartFormDisclosure'>):
+    Promise<(ActionExecutorContext & Pick<UiActionExecutorContext, 'workflowStartFormDisclosure'>) | ActionExecuteFailure | null> => {
     // The person's Account socket carries Session write permission for their answer, including when its Machine writes it.
     if (actionId === SESSION_GOAL_ACTION_IDS_V1.set && readRecord(input).conditionAnswer !== undefined) return null;
     if (context.surface === 'plugin' && !isSessionSpawnNewActionIdV1(actionId)
@@ -7869,7 +7878,7 @@ function deferActionPort<T>(create: () => T): () => T {
         && isPresentUserHostInvocation(context) && requiresReviewWorkflowCompositionV1(readRecord(input))) {
         // A guest's App composes the Workflow before Home admits its start, including for a detached folder.
         const disposition = await readRequesterWorkflowStartDisposition(context);
-        if (disposition !== 'own') return disposition === 'requester' ? null : disposition;
+        if (disposition !== 'own') return 'ok' in disposition ? disposition : null;
       }
       if (actionId === PROJECT_SERVICE_RELOCATE_ACTION_ID_V1 && accountContext) {
         const move = ProjectServiceRelocateInputV1Schema.safeParse(input);
@@ -7877,15 +7886,26 @@ function deferActionPort<T>(create: () => T): () => T {
         if (move.success && await movesServiceFromDevice(accountContext, move.data, context)) return null;
       }
       if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1) return context;
+      const { workflowStartFormDisclosure, ...workflowContext } = context;
       // The encrypted acquire's transport checks the exact installation's custody before sealing.
       if (context.acquiredWorkflowComputer && accountContext
-        && await accountContext.resolveAccountMode(context.signal) === 'e2ee') return context;
-      // The core review carries the requester disclosure for a start on another person's Machine.
-      const disposition = await readRequesterWorkflowStartDisposition(context);
-      // Only the person's own press can answer that review, including a Board button they press; automation keeps the Home's typed refusal.
-      if (disposition === 'requester') return context.surface === 'ui' && isPresentUserHostInvocation(context)
-        ? { ...context, requesterReviewRequired: true } : null;
-      return disposition === 'own' ? context : disposition;
+        && await accountContext.resolveAccountMode(context.signal) === 'e2ee') return workflowContext;
+      const disposition = await readRequesterWorkflowStartDisposition(workflowContext);
+      if (disposition === 'own') return workflowContext;
+      if ('ok' in disposition) return disposition;
+      if (context.surface !== 'ui' || !isPresentUserHostInvocation(context)) return null;
+
+      const target = context.externalActionTarget;
+      if (workflowStartFormDisclosure && !context.actionRequestAttributionV1 && !context.approvedActionReplay
+        && target?.kind === 'machine' && target.machineId === workflowStartFormDisclosure.machineId
+        && disposition.disclosure.custodian.accountId === workflowStartFormDisclosure.requesterDisclosure.custodianAccountId
+        && disposition.accessClass?.effective === workflowStartFormDisclosure.requesterDisclosure.effectiveAccessClass
+        && context.actionsSettings
+        && readExplicitActionApprovalPreferenceV1(actionId, context.actionsSettings, context) !== true) {
+        // The form answered the sign-in question. The receiving Machine still owns its own review.
+        return context;
+      }
+      return { ...workflowContext, requesterReviewRequired: true };
     }
     if (actionId !== MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 || !accountContext) return null;
     const target = await resolveUiMachinePresetArchiveExecutionTarget(input, accountContext, context.signal);
@@ -7925,7 +7945,8 @@ function deferActionPort<T>(create: () => T): () => T {
   };
 
   /** That Machine may run the Session without the person's sign-in. What the Session itself serves is then asked of the Session, and a Review is started from here. */
-  const executeAtMachineOrSession = async (actionId: ActionId, input: unknown, machineContext: ActionExecutorContext,
+  const executeAtMachineOrSession = async (actionId: ActionId, input: unknown,
+    machineContext: ActionExecutorContext & Pick<UiActionExecutorContext, 'workflowStartFormDisclosure'>,
     context: ActionExecutorContext, confirmInFlow = false) => {
     const result = await executeMachineAction(actionId, input, machineContext, confirmInFlow);
     return isActionRefusedWithoutRequesterSignInV1(result) && (isSessionChannelActionV1(actionId) || startsRunsFromOwnDeviceV1(actionId, input))
@@ -8119,6 +8140,11 @@ function deferActionPort<T>(create: () => T): () => T {
 
 
 export type DefaultActionExecutorOptions = Parameters<typeof buildDefaultActionExecutor>[0];
+export type WorkflowStartFormDisclosure = Readonly<{
+  machineId: string;
+  requesterDisclosure: NonNullable<NonNullable<ActionExecutorContext['presentUserConfirmation']>['requesterDisclosure']>;
+}>;
+
 /** UI-only projection qualifier; the captured Account owner enforces it before admission. */
 export type UiActionExecutorContext = import('@/components/plugins/surfaces/pluginSurfaceActionDispatch').PluginSurfaceActionExecutorContext & NativeAnswerDeliveryContext & Readonly<{
   expectedAccountId?: string;
@@ -8147,6 +8173,8 @@ export type UiActionExecutorContext = import('@/components/plugins/surfaces/plug
   recoverScopedSessionStart?: import('@/sync/api/externalActionAccountTransport').RecoverScopedSessionStart;
   foregroundCreationSetup?: import('@/sync/api/externalActionAccountTransport').ForegroundManagedCreationSetup;
   acquiredWorkflowComputer?: true;
+  /** The requester sign-in disclosure rendered for this native Workflow Start press. */
+  workflowStartFormDisclosure?: WorkflowStartFormDisclosure;
   /** Local read-aloud presentation only; never serialized into Action custody. */
   voiceSpeechSource?: import('@/voice/backends/tts/localVoiceTtsProviderControllers').VoiceReadAloudSource;
   /** Reviewed Delete routing only; the receiving owner still admits expectedRevision and authority. Never serialized. */
