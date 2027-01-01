@@ -718,7 +718,11 @@ describe('workflow Run Actions', () => {
       }
       if (editedShell && opened.kind === 'available') {
         const actionId = MACHINES_COMMAND_RUN_ACTION_ID_V1;
-        expect(opened.content.approvedOperation?.steps).toEqual([{ actionId, input: { command: siblingCommand } }]);
+        if (repository) {
+          expect(opened.content.approvedOperation).toBeUndefined();
+        } else {
+          expect(opened.content.approvedOperation?.steps).toEqual([{ actionId, input: { command: siblingCommand } }]);
+        }
         const chosenCommand = opened.content.materializedLeaves.find(leaf => leaf.blockId === 'check')?.actionInput;
         expect(chosenCommand).toEqual({ command: 'echo accepted' });
         expect(resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), input: chosenCommand,
