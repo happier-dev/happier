@@ -7,15 +7,10 @@ import type { PromptArtifactRefV1 } from '@happier-dev/protocol/prompts/library/
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
-import { useActiveServerAccountScope, useArtifacts, useArtifactsLoaded } from '@/sync/domains/state/storage';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { promptStackDocumentChoices, type PromptStackDocumentChoice } from './promptStackDocumentChoices';
+import type { PromptStackDocumentChoice } from './promptStackDocumentChoices';
+import { usePromptStackDocuments } from './usePromptStackDocuments';
 import { t } from '@/text';
 const EMPTY_ATTACHED_REFS: readonly PromptArtifactRefV1[] = Object.freeze([]);
-const INSTRUCTION_KINDS: readonly string[] = Object.freeze(['prompt_doc.v2']);
-const CONTEXT_KINDS: readonly string[] = Object.freeze(['memory_doc.v1', 'prompt_doc.v2']);
-const NO_KINDS: readonly string[] = Object.freeze([]);
 
 /**
  * "Add document" for every Context layer (Settings, a Project, a Session's Work › Context): the
@@ -36,20 +31,8 @@ export function PromptStackDocumentMenu(props: Readonly<{
     onPick: (ref: PromptArtifactRefV1, title: string, kind: PromptStackDocumentChoice['kind']) => void;
 }>) {
     const { theme } = useUnistyles();
-    const artifacts = useArtifacts('promptLibrary');
     const { attachedRefs = EMPTY_ATTACHED_REFS, onPick, serverId, purpose } = props;
-    const scope = useActiveServerAccountScope(serverId);
-    const lifetime = React.useMemo(() => captureActiveServerAccountScopeLifetime(), [scope?.serverId, scope?.accountId]);
-    const admitted = Boolean(scope && lifetime?.isCurrent());
-    const kinds = purpose === 'instructions' ? INSTRUCTION_KINDS : CONTEXT_KINDS;
-    const loaded = useArtifactsLoaded(kinds);
-    // The picker is the demand boundary. Reuse Sync's selected inventory, including recovery and
-    // cancellation; a snapshot with no rows is not evidence that the requested library is empty.
-    const inventory = useArtifactInventoryRead(admitted && !loaded, admitted ? kinds : NO_KINDS);
-    const unavailable = !admitted || inventory.failed;
-    const choices = React.useMemo(() => !scope || !lifetime?.isCurrent() ? [] : promptStackDocumentChoices({
-        artifacts, attachedRefs, purpose, serverId: scope.serverId, untitled: t('promptLibrary.untitledPrompt'),
-    }), [artifacts, attachedRefs, purpose, scope, lifetime]);
+    const { choices, loaded, unavailable, admitted, retry, lifetime } = usePromptStackDocuments({ enabled: true, serverId, purpose, attachedRefs });
     const items = React.useMemo((): DropdownMenuItem[] => choices.map((choice) => ({
         id: choice.id,
         title: choice.label,
@@ -69,7 +52,7 @@ export function PromptStackDocumentMenu(props: Readonly<{
                 lineDensity="menu"
                 kind={unavailable ? 'unavailable' : 'loading'}
                 title={t(unavailable ? 'common.error' : 'common.loading')}
-                action={unavailable && admitted ? { label: t('common.retry'), onPress: inventory.retry } : undefined}
+                action={unavailable && admitted ? { label: t('common.retry'), onPress: retry } : undefined}
             /> : undefined}
             search
             searchPlaceholder={props.searchPlaceholder ?? t('contextPages.addDocument')}

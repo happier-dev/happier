@@ -1,3 +1,4 @@
+import { PromptDocReadResultV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { DISCUSSION_READ_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/actionIds';
 import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
@@ -1980,11 +1981,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     return result;
   };
 
-  commitContainerResult = async ({ key, container, advanceFrontierTo }: Readonly<{
-    key: string;
-    container?: Parameters<WorkflowCoordinatorStore['commitFact']>[0]['container'];
-    advanceFrontierTo?: number;
-  }>) => {
+  commitContainerResult: WorkflowCoordinatorStore['commitContainerResult'] = async ({ key, container, result, advanceFrontierTo }) => {
     const current = this.records.get(key);
     if (!current) throw new Error('workflow_invocation_intent_missing');
     return await this.commitFact({
@@ -1992,7 +1989,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       lifecycle: 'completed',
       ...(container ? { container } : {}),
       ...(advanceFrontierTo === undefined ? {} : { advanceFrontierTo }),
-      containerResult: { kind: 'container', containerRecordId: current.recordId },
+      ...(result === undefined ? { containerResult: { kind: 'container', containerRecordId: current.recordId } } : { result }),
     });
   };
 
@@ -5527,6 +5524,13 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       } : {}),
       store: durableStore,
       settleReviewUpdate: row => durableStore.settleReviewUpdate(row, accepted, params.isAcceptedAuthorizationCurrent, claim.signal),
+      readSavedPrompt: async (artifactId, signal) => {
+        const context = await params.resolveControllerContext({ runId: claim.runId, accepted,
+          ...(automationOrigin ? { automation: { id: automationId!, cause: automationOrigin.cause } } : {}), signal });
+        const response = await params.execution.detachedRun.actionExecutor.execute('prompt_doc.get', { artifactId }, context);
+        if (!response.ok) throw createActionExecuteFailureError(response);
+        return PromptDocReadResultV1Schema.parse(response.result).markdown;
+      },
       readPriorWorkflowActionLook: async (blockId, actionId, current, previousSampleInput) => {
         const prior = await readPriorLook(blockId);
         const execution = prior?.progress.execution;

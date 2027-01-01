@@ -29,6 +29,8 @@ export function WorkflowCheckoutField(props: Readonly<{
     /** The words of the row this field stands in. */
     label: string;
     onChange: (value: JsonValue) => void;
+    /** Offers only the checkouts of this computer, for a host that runs nowhere else. */
+    machineId?: string;
     testID: string;
 }>): React.ReactElement {
     const { value } = props;
@@ -37,13 +39,14 @@ export function WorkflowCheckoutField(props: Readonly<{
     // The list is the active Account's; a Workflow opened for another one can't choose from it.
     const scope = editorLifetime === undefined || editorLifetime && activeLifetime && areServerAccountScopesEqual(editorLifetime.scope, activeLifetime.scope)
         ? activeLifetime?.scope : undefined;
-    const { checkouts, status } = useAccountCheckouts(scope?.serverId ?? '');
+    const { checkouts: everywhere, status } = useAccountCheckouts(scope?.serverId ?? '');
+    const checkouts = props.machineId === undefined ? everywhere : everywhere.filter(({ workspace }) => workspace.machineId === props.machineId);
     const nameCheckout = useCheckoutName();
     const computers = useMachineDisplayNamesById(checkouts.map(({ workspace }) => workspace.machineId), { serverId: scope?.serverId });
     const loading = scope !== undefined && status === 'loading';
 
     const address = WorkspaceAddressV1Schema.safeParse(value).data;
-    if (checkouts.length === 0 && !loading) return (
+    if (checkouts.length === 0 && !loading && props.machineId === undefined) return (
         <WorkflowLiteralInput rowId={`${props.testID}-input-0`} value={value}
             displayLabel={address === undefined ? null : nameCheckout(address)} onChange={props.onChange} />
     );

@@ -2988,6 +2988,47 @@ describe('authenticated finite Project Action owner', () => {
         }
     });
 
+    it('keeps a reviewed script current across new readings and refuses a changed command', async () => {
+        const manifest = (command: string) => ({ version: 1, scripts: { checked: { source: { kind: 'command', command } } } });
+        const h = await harness(manifest('echo reviewed'));
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        const selection = { kind: 'named', name: 'checked' };
+        const firstReading = { value: 18, period: '2026-03-01' };
+        const nextReading = { value: 42, period: '2026-03-08' };
+        const input = { workspace: h.address, selection };
+        const run = (id: string, scriptInput: typeof firstReading, expectedEffectDigest: string) =>
+            h.rpcInvoke('projects.script.run', { ...input, scriptInput, expectedEffectDigest },
+                { ...h.context, transportRequestId: id });
+
+        expect(await run('review', firstReading, '0'.repeat(64))).toMatchObject({ operation: { operationId: 'operation' } });
+        const review = await h.operationRuntime.runner.waitForTerminal(scope, 'operation');
+        expect(review).toMatchObject({ state: 'failed', error: { errorCode: 'project_script_effect_changed' } });
+        const details = review?.error?.details;
+        if (!details || typeof details !== 'object' || !('reviewedEffectDigest' in details)
+            || typeof details.reviewedEffectDigest !== 'string') throw new Error('Expected the current script review');
+        const { reviewedEffectDigest } = details;
+
+        expect(await run('first-reading', firstReading, reviewedEffectDigest)).toMatchObject({ operation: { operationId: 'operation-2' } });
+        await expect.poll(() => h.spawned[0]?.params.options.env?.HAPPIER_SCRIPT_INPUT)
+            .toBe(JSON.stringify(firstReading));
+        h.spawned[0]!.pty.exit(0);
+        expect(await h.operationRuntime.runner.waitForTerminal(scope, 'operation-2')).toMatchObject({ state: 'succeeded' });
+
+        expect(await run('next-reading', nextReading, reviewedEffectDigest)).toMatchObject({ operation: { operationId: 'operation-3' } });
+        await expect.poll(() => h.spawned[1]?.params.options.env?.HAPPIER_SCRIPT_INPUT)
+            .toBe(JSON.stringify(nextReading));
+        h.spawned[1]!.pty.exit(0);
+        expect(await h.operationRuntime.runner.waitForTerminal(scope, 'operation-3')).toMatchObject({ state: 'succeeded' });
+
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify(manifest('echo changed')));
+        expect(await run('changed-command', nextReading, reviewedEffectDigest)).toMatchObject({ operation: { operationId: 'operation-4' } });
+        expect(await h.operationRuntime.runner.waitForTerminal(scope, 'operation-4')).toMatchObject({
+            state: 'failed', error: { errorCode: 'project_script_effect_changed',
+                details: { kind: 'pendingApproval', reviewedEffect: { command: { source: { command: 'echo changed' } } } } },
+        });
+        expect(h.spawned).toHaveLength(2);
+    });
+
     it('revalidates the exact script after queued admission and refuses changed native bytes without a second launch', async () => {
         const h = await harness(undefined, 1);
         const input = { workspace: h.address, selection: { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } };

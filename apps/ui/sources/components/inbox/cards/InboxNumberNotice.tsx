@@ -9,6 +9,7 @@ import { readWorkflowActionInvocationV1 } from '@happier-dev/protocol/workflows/
 import { HAPPIER_WORK_PAGE_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { showPauseMetricCheckSheet } from '@/components/projects/deployments/PauseMetricCheckSheet';
+import { metricCheckLookAction, type MetricCheckLook } from '@/components/projects/deployments/metricCheckRows';
 import { openMetricCheckRow } from '@/components/projects/deployments/useMetricCheckRowActions';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -73,6 +74,14 @@ export function InboxNumberMark() {
   return <View style={styles.mark}><Icon name="bell" size={18} color={theme.colors.state.attention.foreground} /></View>;
 }
 
+/** What became of the crossing, and what a Workflow of the person's own returned. */
+export function InboxNumberLook({ testID, look }: Readonly<{ testID: string; look: MetricCheckLook }>) {
+  return <View style={styles.look}>
+    <Text testID={`${testID}.look`} variant="meta" style={styles.quiet}>{look.words}</Text>
+    {look.own?.returned ? <Text testID={`${testID}.returned`} variant="body">{look.own.returned}</Text> : null}
+  </View>;
+}
+
 /**
  * Under the row of a number's notice: the numbers as they were read then, and what can be done with the check. The
  * numbers come with the notice, so nothing is asked of their source and a limit changed since changes nothing here.
@@ -131,7 +140,7 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
       {props.curve.points.length > 1 ? (
         <CheckToldChart testID={`${testID}.chart`} name={props.title} curve={props.curve} phone={phone} onPress={onOpen} />
       ) : null}
-      {look ? <Text testID={`${testID}.look`} variant="meta" style={styles.look}>{look.words}</Text> : null}
+      {look ? <InboxNumberLook testID={testID} look={look} /> : null}
       <View style={styles.actions}>
         <View style={styles.menu}>{props.menu}</View>
         {check ? <RoundButton testID={`${testID}.change`} size="small" display="inverted" title={t(`${n}.change`)}
@@ -140,7 +149,7 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
           loading={resuming} onPress={resume} />
           : check && pause && kind !== 'stopped' ? <RoundButton testID={`${testID}.pause`} size="small" display="inverted" title={t(`${n}.pause`)}
             onPress={(event) => showPauseMetricCheckSheet({ onPause: (until) => pause(check.metric, until), anchor: resolvePressTriggerAnchor(event) })} /> : null}
-        {look ? <RoundButton testID={`${testID}.see`} size="small" title={t(look.state === 'looked' ? 'viewChecks.seeFound' : `${n}.openIt`)} onPress={() => onOpenCheck(look.route)} />
+        {look ? <RoundButton testID={`${testID}.see`} size="small" title={look.state === 'looked' ? metricCheckLookAction(look) : t(`${n}.openIt`)} onPress={() => onOpenCheck(look.route)} />
           : askable ? <RoundButton testID={`${testID}.ask`} size="small" title={t(`${n}.askWhy`)} disabled={!binding} loading={asking !== null} onPress={ask} />
           : <RoundButton testID={`${testID}.open`} size="small" title={t(`${n}.openIt`)} onPress={followsOnHome && checkRoute !== null ? () => onOpenCheck(checkRoute) : onOpen} />}
       </View>
@@ -156,6 +165,7 @@ const styles = StyleSheet.create((theme) => ({
   card: { paddingTop: theme.space.s8, paddingBottom: theme.space.s16 },
   mark: { width: 28, height: 28, borderRadius: theme.borderRadius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.state.attention.background },
   menu: { marginRight: 'auto', marginLeft: -theme.space.s4 },
-  look: { color: theme.colors.text.secondary, paddingTop: theme.space.s12 },
+  look: { gap: theme.space.s4, paddingTop: theme.space.s12 },
+  quiet: { color: theme.colors.text.secondary },
   actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: theme.space.s8, paddingTop: theme.space.s12 },
 }));

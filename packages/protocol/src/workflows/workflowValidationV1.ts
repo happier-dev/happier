@@ -899,12 +899,20 @@ function validateStepExecution(state: WalkState, step: Exclude<WorkflowLeafV1, {
 
 function validateMetricReaction(
   state: WalkState,
-  step: WorkflowStep | Extract<WorkflowLeafV1, { kind: 'workflow' }>,
+  step: WorkflowStep | Extract<WorkflowLeafV1, { kind: 'workflow' | 'action' }>,
   path: string,
 ): void {
   if (step.metricReaction) {
     const position = state.positions.at(-1)!;
     const blocks = state.definition.blocks;
+    if ('homeThreshold' in step.metricReaction) {
+      if (!state.definition.homeViewCheck || state.levels.length !== 1 || blocks[position] !== step
+        || step.onlyWhen || step.runWhen !== undefined) {
+        state.issues.push(issue('invalid_condition', joinPath(path, 'metricReaction'),
+          'A Home metric investigation must run at the root of the bound check Workflow.', step.id));
+      }
+      return;
+    }
     const notify = blocks[position - 1];
     const condition = notify?.kind === 'action' ? notify.onlyWhen : undefined;
     const series = isWorkflowSeriesCondition(condition) ? condition.series : undefined;
@@ -998,7 +1006,7 @@ function validateNonAgentLeaf(
   allowAggregateCondition = false,
 ): void {
   validateStepExecution(state, leaf, path);
-  if (leaf.kind === 'workflow') validateMetricReaction(state, leaf, path);
+  if (leaf.kind !== 'wait') validateMetricReaction(state, leaf, path);
   for (const field of WORKFLOW_AGENT_STEP_ONLY_SELECTION_FIELD_IDS) {
     if (leaf.execution?.[field] !== undefined) state.issues.push(issue('invalid_input',
       joinPath(path, 'execution', field), 'Agent launch configuration belongs to an Agent step.', leaf.id));

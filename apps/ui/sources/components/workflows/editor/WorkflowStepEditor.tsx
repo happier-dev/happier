@@ -403,7 +403,7 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                             />
                         ),
                     })}
-                    {...(editable ? {
+                    {...(editable && step.promptArtifactId === undefined ? {
                         headerAction: (
                             <WorkflowInsertButton
                                 testID={`${testIDPrefix}-step-${step.id}-insert`}
@@ -432,7 +432,8 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                     )}
                 >
                 <View ref={promptFrameRef} collapsable={false} style={workflowEditorStyles.promptFrame}>
-                    <WorkflowStepPrompt
+                    {/* A saved prompt is what the Agent is told, so there is nothing to write here. */}
+                    {step.promptArtifactId !== undefined ? <Text testID={`${testIDPrefix}-step-${step.id}-saved-prompt`} style={workflowEditorStyles.savedPrompt}>{t('viewChecks.promptThen')}</Text> : <WorkflowStepPrompt
                         ref={inputRef}
                         step={step}
                         draft={props.draft}
@@ -450,7 +451,7 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                         agentInputContext={agentInputContext}
                         editing={props.editing !== false}
                         {...(props.onRequestEdit === undefined ? {} : { onRequestEdit: props.onRequestEdit })}
-                    />
+                    />}
                 </View>
                 </WorkflowKindCard>
             </WorkflowStepSessionDropZone>

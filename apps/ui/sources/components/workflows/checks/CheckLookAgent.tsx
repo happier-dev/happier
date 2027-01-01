@@ -28,6 +28,14 @@ const TEST_ID = 'view-check-look';
 const nothing = () => {};
 const wholeDraft = (draft: WorkflowEditorDraft) => draft;
 
+/** The one step of a Home check's Workflow that an Agent works on; a saved prompt keeps its place in it. */
+function readAgentBlocks(investigation: ViewCheckValue['investigation']): CheckLookStep[] {
+    if (!investigation) return [];
+    if ('step' in investigation) return [investigation.step];
+    const saved = 'savedResponse' in investigation ? investigation.savedResponse : null;
+    return saved?.kind === 'prompt' ? [{ ...saved.step, promptArtifactId: saved.promptArtifactId }] : [];
+}
+
 /**
  * The Agent that looks into a crossing, as the card any Agent step has: who it is, what it is told and what it may do.
  * It stands in the check as it would be saved, so the number the check read can be put into the words.
@@ -48,7 +56,7 @@ export function CheckLookAgent(props: Readonly<{
         // A limit that isn't typed yet changes nothing about what the Agent is told.
         const check = props.home ? null : buildViewCheckWrite(props.source, { ...props.value, limit: props.value.limit ?? 0, care: AT_ONCE }, machineId);
         return createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({ draftId: randomUUID(), name: '',
-            definition: check?.ready ? check.write.target.definition : { version: 1, inputs: [], defaults: {}, blocks: props.value.investigation && 'step' in props.value.investigation ? [props.value.investigation.step] : [] } }));
+            definition: check?.ready ? check.write.target.definition : { version: 1, inputs: [], defaults: {}, blocks: readAgentBlocks(props.value.investigation) } }));
     });
     const change = React.useCallback((next: WorkflowEditorDraft) => {
         store.set(next);

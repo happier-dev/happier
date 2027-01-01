@@ -21,7 +21,7 @@ vi.mock('@/sync/domains/workflows/workflowRunListActions', async importActual =>
     summarizeWorkflowAutomationRuns: vi.fn() }));
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { metricCheckByline, metricCheckListRows } = await import('@/components/projects/deployments/metricCheckRows');
-const { useMetricCheckLooks } = await import('./useMetricCheckLooks');
+const { useOpenedMetricCheckLook, useMetricCheckLooks } = await import('./useMetricCheckLooks');
 
 const scope = { serverId: 'home', accountId: 'nora' };
 const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) };
@@ -52,6 +52,26 @@ it('follows the Agent that looks into the crossing the check told about, and say
     // Passed over: there is nothing to follow, so nothing is said.
     keep('skipped', '3');
     expect(hook.getCurrent().size).toBe(0);
+    await hook.unmount();
+});
+
+it('opens the selected Workflow result even when a step inside it has the same block id', async () => {
+    const runId = 'returned';
+    // The Home's check names only the Workflow it started, not what that one runs.
+    const ownMetric = { ...metric, looksInto: { blockId: 'follow-up', agentId: null } };
+    const hook = await renderHook(() => useOpenedMetricCheckLook(ownMetric, null, runId, lifetime, true));
+    const nested = createWorkflowInvocationIndexFixture({ id: 'nested', runId, lifecycle: 'completed', contentRevision: '1' });
+    const report = createWorkflowInvocationIndexFixture({ id: 'report', runId, lifecycle: 'completed', contentRevision: '1' });
+    act(() => getStorage().getState().applyWorkflowRunInvocationPage({ scope, runId, invocations: [nested, report],
+        parentRevision: 1, nextCursor: null, mode: 'delta', invocationDetails: [
+            { index: nested, parentRevision: 1, progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0',
+                logicalInvocationRecordId: nested.id, invocationPath: { blockId: 'follow-up', scope: [{ kind: 'workflow', blockId: 'follow-up' }] } } },
+            { index: report, parentRevision: 1, progress: { kind: 'happier.workflow-progress.v1', blockKind: 'workflow', attempt: '0',
+                logicalInvocationRecordId: report.id, invocationPath: { blockId: 'follow-up', scope: [] }, result: 'Checked' } },
+        ] }));
+    expect(hook.getCurrent()).toMatchObject({
+        state: 'looked', words: 'Your choice is done', own: { returned: 'Checked' }, route: expect.stringMatching(/returned.*automationId=orders-check.*invocationId=report/u),
+    });
     await hook.unmount();
 });
 

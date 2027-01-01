@@ -30,15 +30,15 @@ import type { HomeCheckImproveSetup } from './viewCheck';
 /** The Agent's card brings the Workflow editor with it, so it loads with the first check that asks an Agent. */
 const CheckLookAgent = retryableLazy(async () => ({ default: (await import('./CheckLookAgent')).CheckLookAgent }));
 
-export type CheckThen = 'tell' | 'look' | 'improve';
+export type CheckThen = 'tell' | 'look' | 'improve' | 'run_own';
 
 /** What follows a crossing. All begin with the message; only an Agent uses AI. */
-export function CheckThenChoice(props: Readonly<{ value: CheckThen; phone: boolean; onChange: (then: CheckThen) => void }>) {
+export function CheckThenChoice(props: Readonly<{ value: CheckThen; phone: boolean; canRunOwn: boolean; onChange: (then: CheckThen) => void }>) {
     return <SelectionTiles<CheckThen> value={props.value} onChange={id => { if (id !== null) props.onChange(id); }}
         options={[{ id: 'tell', title: t('viewChecks.tellMe'), icon: 'bell' }, { id: 'look', title: t('viewChecks.lookInto'), icon: 'magnifying-glass' },
-            { id: 'improve', title: t('experiments.improve'), icon: 'rocket-launch' }]}
+            { id: 'improve', title: t('experiments.improve'), icon: 'rocket-launch' }, ...(props.canRunOwn ? [{ id: 'run_own' as const, title: t('viewChecks.runOwn'), icon: 'play' as const }] : [])]}
         accessibilityLabel={t('viewChecks.then')} testIdPrefix="view-check.then" selectionMark="outline" density="compact" glyphPlacement={props.phone ? 'beside' : 'above'} tileGap="tight"
-        minimumColumns={3} minimumTileWidth={96} />;
+        minimumColumns={!props.canRunOwn ? 3 : props.phone ? 2 : 4} {...(props.canRunOwn && props.phone ? { maximumColumns: 2 } : {})} minimumTileWidth={96} />;
 }
 
 export type CheckVisitorSubject = ExperimentVisitorBinding & Readonly<{
@@ -153,12 +153,18 @@ export function CheckLooksInto(props: React.ComponentProps<typeof CheckLookAgent
     const { computer, apart, ...agent } = props;
     return <>
         <Text variant="meta" style={styles.quiet}>{t(apart ? 'viewChecks.lookOrderApart' : 'viewChecks.lookOrder')}</Text>
-        <React.Suspense fallback={<View style={styles.room}><SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /></View>}>
-            {/* The check's own Home answers which Agents and workspaces there are. */}
-            <WorkflowAccountLifetimeProvider value={agent.lifetime}><CheckLookAgent {...agent} /></WorkflowAccountLifetimeProvider>
-        </React.Suspense>
+        <CheckAgentCard {...agent} />
         <CheckStartsWhenOn testID="view-check.look.computer" computer={computer} />
     </>;
+}
+
+/** The card of the check's Agent, with its room while it is fetched. */
+export function CheckAgentCard(agent: React.ComponentProps<typeof CheckLookAgent>) {
+    const styles = stylesheet;
+    return <React.Suspense fallback={<View style={styles.room}><SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /></View>}>
+        {/* The check's own Home answers which Agents and workspaces there are. */}
+        <WorkflowAccountLifetimeProvider value={agent.lifetime}><CheckLookAgent {...agent} /></WorkflowAccountLifetimeProvider>
+    </React.Suspense>;
 }
 
 /** An Agent works on a computer, whoever looks at the number. */

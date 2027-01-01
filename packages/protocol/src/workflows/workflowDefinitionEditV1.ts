@@ -560,27 +560,33 @@ export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: Wo
       ...selection.workspace, producer: producer(selection.workspace.producer),
     } } : {}),
   } };
-  const metricReaction = (block.kind === 'step' || block.kind === 'workflow') && block.metricReaction
-    ? { metricReaction: { ...block.metricReaction,
-      notifyBlockId: producer({ blockId: block.metricReaction.notifyBlockId, scope: { kind: 'current' } }).blockId,
-    } } : {};
+  const rewriteMetricReaction = <T extends { notifyBlockId: string }>(reaction: T): T => ({
+    ...reaction, notifyBlockId: producer({ blockId: reaction.notifyBlockId, scope: { kind: 'current' } }).blockId,
+  });
   switch (block.kind) {
     case 'step': return {
       ...block, ...guarded, ...failure, ...execution,
       input: block.input.map(reference),
       ...(block.imageInputs ? { imageInputs: block.imageInputs.map(image => reference(image) as typeof image) } : {}),
       ...(block.discussionReplyTo ? { discussionReplyTo: producer(block.discussionReplyTo) } : {}),
-      ...metricReaction,
+      ...(block.metricReaction && 'notifyBlockId' in block.metricReaction
+        ? { metricReaction: rewriteMetricReaction(block.metricReaction) } : {}),
     };
     case 'action': return {
       ...block, ...guarded, ...failure, ...execution,
+      ...(block.metricReaction && 'notifyBlockId' in block.metricReaction
+        ? { metricReaction: rewriteMetricReaction(block.metricReaction) } : {}),
       ...(block.canvasDiscussionPublication ? { canvasDiscussionPublication: {
         result: producer(block.canvasDiscussionPublication.result),
       } } : {}),
       input: Object.fromEntries(Object.entries(block.input).map(([key, value]) => [key,
         mapWorkflowActionFieldReferencesV1(value, (item) => item.kind === 'origin_session_id' ? item : reference(item))])),
     };
-    case 'workflow': return { ...block, ...guarded, ...failure, ...execution, ...metricReaction, input: Object.fromEntries(Object.entries(block.input).map(([key, value]) => [key, reference(value)])) };
+    case 'workflow': return { ...block, ...guarded, ...failure, ...execution,
+      ...(block.metricReaction && 'notifyBlockId' in block.metricReaction
+        ? { metricReaction: rewriteMetricReaction(block.metricReaction) } : {}),
+      input: Object.fromEntries(Object.entries(block.input).map(([key, value]) => [key, reference(value)])),
+    };
     case 'wait': return { ...block, ...guarded, ...failure, ...execution,
       ...(block.input === undefined ? {} : { input: block.input.map(reference) }),
       ...(block.waitEndsAtFrom === undefined ? {} : { waitEndsAtFrom: reference(block.waitEndsAtFrom) }) };

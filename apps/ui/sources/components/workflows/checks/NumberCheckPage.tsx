@@ -9,7 +9,7 @@ import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { readServiceCheckRouteParams } from '@/components/projects/deployments/deploymentNavigation';
 import { formatServiceCheckMoment } from '@/components/projects/deployments/formatServiceCheckMoment';
-import { metricCheckAtReading, metricCheckByline, metricCheckCrossedLimit, MetricCheckActionsContext, metricCheckListFacts, metricCheckListRows, metricCheckPausedUntil, metricCheckReadingLimits, metricCheckState, metricCheckTitle, type MetricCheckListRow, type MetricCheckLook } from '@/components/projects/deployments/metricCheckRows';
+import { metricCheckAtReading, metricCheckByline, metricCheckCrossedLimit, MetricCheckActionsContext, metricCheckListFacts, metricCheckListRows, metricCheckLookAction, metricCheckPausedUntil, metricCheckReadingLimits, metricCheckState, metricCheckTitle, type MetricCheckListRow, type MetricCheckLook } from '@/components/projects/deployments/metricCheckRows';
 import { ServiceCheckBars, type ServiceCheckBarCell } from '@/components/projects/deployments/ServiceCheckBars';
 import { SERVICE_CHECK_ROW_BARS, serviceCheckStatusWord } from '@/components/projects/deployments/serviceCheckPresentation';
 import { useMetricCheckNow, useMetricCheckRowActions } from '@/components/projects/deployments/useMetricCheckRowActions';
@@ -32,6 +32,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { InlineStatus } from '@/components/ui/status/InlineStatus';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
+import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/workflowReferenceOptions';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { resolveTriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
 import { useNotifyMeChannelOptions } from '@/components/workflows/triggers/useTriggerThenOptions';
@@ -64,6 +65,7 @@ import { buildNumberCheckHref, readNumberCheckCrossing } from './numberCheckRout
 import { checkMessageOf, readHomeSendTo, withHomeChannel } from './useCheckEdit';
 import { useNumberCheckInvestigation } from './useMetricCheckLooks';
 import { useOpenedHomeCheck } from './useHomeCheck';
+import { useHomeCheckLook } from './homeCheckLook';
 import { NUMBER_CHECK_LOOKS, useNumberCheckLooks } from './useNumberCheckLooks';
 import { readCheckedViewId, readHomeCheckImproveSetup, readViewChecks, type CheckUnit, type ViewCheckRecord } from './viewCheck';
 import { CheckMessagePreview } from './ViewCheckSheet';
@@ -119,9 +121,15 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
     const record = useOpenedHomeCheck(listed, viewId ?? '', lifetime);
     const [viewTitle] = useArtifactTitleProjections(lifetime.scope, viewId ? [viewId] : [], viewId !== null, null, lifetime);
     const name = metric.name ?? viewTitle ?? null;
-    const named = React.useMemo(() => ({ ...metric, name }), [metric, name]);
+    // What a check of the Home starts stands in a Workflow of its own, which says whether that is something of the person's.
+    const started = useHomeCheckLook(metric.looksInto?.homeOccurrence ? checkRef : null, lifetime);
+    const startedLook = started.kind === 'ready' ? started.look : null;
+    const ownRef = startedLook?.ownWorkflow?.workflowRef;
+    const ownRuns = ownRef !== undefined || (startedLook?.savedResponse !== undefined && startedLook.savedResponse.kind !== 'prompt');
+    const named = React.useMemo(() => ({ ...metric, name, ...(metric.looksInto && ownRuns
+        ? { looksInto: { ...metric.looksInto, own: true as const, ...(ownRef === undefined ? {} : { workflowRef: ownRef }) } } : {}) }), [metric, name, ownRuns, ownRef]);
     const read = React.useMemo(() => new Map([[metric.key, looks.readings]]), [metric.key, looks.readings]);
-    const investigation = useNumberCheckInvestigation(metric, looks.readings, props.crossing, lifetime, presented);
+    const investigation = useNumberCheckInvestigation(named, looks.readings, props.crossing, lifetime, presented);
     const currentLook = props.crossing === null ? investigation : undefined;
     const row = React.useMemo(() => metricCheckListRows(lifetime.scope, [named], read,
         currentLook ? new Map([[metric.key, currentLook]]) : undefined)[0]!, [lifetime, named, read, metric.key, currentLook]);
@@ -181,6 +189,9 @@ export function NumberCheckDetail(props: Readonly<{
 }>) {
     const { row, looks, crossingLook } = props;
     const { metric, readings, look } = row;
+    const ownRef = metric.looksInto?.workflowRef;
+    const ownRefs = React.useMemo(() => ownRef === undefined ? [] : [ownRef], [ownRef]);
+    const ownTitle = useWorkflowReferenceTitles(ownRefs, ownRef !== undefined, props.lifetime)(ownRef ?? '') ?? t('viewChecks.ownThing');
     const styles = stylesheet;
     const nowMs = props.nowMs ?? Date.now();
     /** A result of today says so: its clock time alone would name no day. */
@@ -268,7 +279,7 @@ export function NumberCheckDetail(props: Readonly<{
     const meta = (text: string, testID?: string) => <Text testID={testID} variant="meta" style={styles.quiet}>{text}</Text>;
     const { lifetime } = props;
     // Found out why: the same number can now be improved. An experiment that already ran has its own way on.
-    const improve = past && look?.state === 'looked' && !look.improves && lifetime ? <CheckImproveOffer testID="number-check.improve" size="small" lifetime={lifetime} evidence={look.route}
+    const improve = past && look?.state === 'looked' && !look.improves && !look.own && lifetime ? <CheckImproveOffer testID="number-check.improve" size="small" lifetime={lifetime} evidence={look.route}
         setup={readHomeCheckImproveSetup({ name: title, side: improveLimit?.direction ?? 'either', limit: improveLimit?.value ?? null, unit: unitText ?? undefined })}
         reading={last?.value.kind === 'available' ? last.value.value : undefined} /> : null;
     // Nobody looks into it by itself, so the person can ask.
@@ -293,8 +304,8 @@ export function NumberCheckDetail(props: Readonly<{
             action={{ label: t('common.retry'), onPress: () => void looks.read(NUMBER_CHECK_LOOKS) }} /></View></ItemGroup>
             : <ItemGroup surface="none" testID="number-check.crossing-loading">{/* As high as the message with its chart, or the short one without. */}<SkeletonRows rows={facts.sealed ? 1 : 5} /></ItemGroup> : null}
         {crossingLook ? <PageNotice testID="number-check.crossing-look" tone="neutral" iconName="eye"
-            title={crossingLook.words} action={{ testID: 'number-check.look',
-                label: t(crossingLook.state === 'looked' ? 'viewChecks.seeFound' : 'common.open'),
+            title={crossingLook.words} description={crossingLook.own?.returned ?? undefined} action={{ testID: 'number-check.look',
+                label: metricCheckLookAction(crossingLook),
                 onPress: () => props.onOpenLook(crossingLook.route) }} /> : null}
         {noLook ? <ItemGroup surface="none"><View style={styles.aligned}><SurfaceStateCard testID="number-check.no-look" kind="error" size="line" title={noLook} /></View></ItemGroup> : null}
         {paused || (stopped && !readyToSaveAgain) ? <PageNotice testID={`number-check.${kind}`} tone="neutral" iconName={paused ? 'pause-circle' : 'stop-circle'}
@@ -302,8 +313,8 @@ export function NumberCheckDetail(props: Readonly<{
             action={goOn ? { testID: 'number-check.go-on', label: t(paused ? 'viewChecks.goOnNow' : `${n}.startAgain`), loading: rowActions.busy, onPress: () => goOn() } : null} /> : null}
         {past && saidAbove ? askWhy ? <ItemGroup surface="none"><View style={[styles.aligned, styles.next]}>{askWhy}</View></ItemGroup> : null : past && last ? <PageNotice testID="number-check.past" iconName="warning-circle" tone={kind === 'crossed_second_limit' ? 'danger' : 'warning'}
             title={sided ? t('viewChecks.pastOn', { ...sided, day: formatWithCachedDateTimeFormatter(last.at, undefined, { weekday: 'long' }) }) : word(metric, last)}
-            description={sided ? [t('viewChecks.messageWords', sided), look?.words].filter(Boolean).join(' ') : metricCheckByline(row)}
-            action={look ? { testID: 'number-check.look', label: t(look.state === 'looked' ? 'viewChecks.seeFound' : 'common.open'), onPress: () => props.onOpenLook(look.route) } : null}
+            description={sided ? [t('viewChecks.messageWords', sided), look?.words, look?.own?.returned].filter(Boolean).join(look?.own ? '\n' : ' ') : metricCheckByline(row)}
+            action={look ? { testID: 'number-check.look', label: metricCheckLookAction(look), onPress: () => props.onOpenLook(look.route) } : null}
             control={improve ?? askWhy} />
             : unread ? <PageNotice testID="number-check.unread" iconName="warning-circle" tone="warning" title={word(metric)} description={metricCheckByline(row)} /> : null}
         <ItemGroup surface="none" testID="number-check.recent"><View style={styles.bars}>
@@ -372,7 +383,7 @@ export function NumberCheckDetail(props: Readonly<{
                 <View style={phone ? styles.stackedFields : styles.fields}>
                     <CheckSendTo testID="number-check.to" options={withHomeChannel(props.channelOptions?.filter(option => kept?.sendTo.some(({ channelId }) => channelId === option.value)) ?? [], kept?.sendTo ?? [])}
                         selected={kept?.sendTo ?? []} onChange={null} machineId={null} homeTells={metric.looker === 'home'} failure={null} />
-                    {meta(t(!metric.looksInto ? 'viewChecks.noAi' : metric.looksInto.improves ? props.sealed ? 'viewChecks.improveOrderApart' : 'viewChecks.improveOrder'
+                    {meta(metric.looksInto?.own ? props.sealed ? t('viewChecks.ownApart', { workflow: ownTitle }) : t('viewChecks.ownOrder', { workflow: ownTitle }) : t(!metric.looksInto ? 'viewChecks.noAi' : metric.looksInto.improves ? props.sealed ? 'viewChecks.improveOrderApart' : 'viewChecks.improveOrder'
                         : props.sealed ? 'viewChecks.lookOrderApart' : 'viewChecks.lookOrder'), 'number-check.follows')}
                 </View>
             </View>

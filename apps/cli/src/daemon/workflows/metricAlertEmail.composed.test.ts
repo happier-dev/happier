@@ -1,3 +1,5 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PromptDocReadResultV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { execFileSync } from 'node:child_process';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { bindReviewedExperimentCommandsV1, IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1 } from '@happier-dev/protocol/workflows/builtins/improveThroughExperiments';
@@ -26,6 +28,11 @@ import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerpr
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ACCOUNT_NOTICE_DATA_KEY_PURPOSE, deriveAccountContentRootV2, deriveDataKeySelfWrappingKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { ActionIdSchema, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { ProjectScriptRunInputV1Schema } from '@happier-dev/protocol/actions/projectScriptRunInputV1';
+import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { readPromptDocInLibrary } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import { WorkflowAnomalyBacktestResultV1Schema } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -363,6 +370,12 @@ async function startSharedCheckHome(mode: 'plain' | 'e2ee') {
 
 const deliveries = [
   { scenario: { ...investigationScenario, name: 'runs the experiment once on a computer crossing' }, mode: 'plain', destination: 'inbox', experiment: true },
+  { scenario: { ...investigationScenario, name: 'delivers two missed crossings but runs the selected Workflow for the standing one',
+    observed: [[-1, 25], [0, 40], [1, 25], [2, 45], [3, 52]] }, mode: 'plain', destination: 'inbox', ownWorkflow: true },
+  ...(['prompt', 'script', 'automation'] as const).map(followUp => ({
+    scenario: { ...investigationScenario, name: `runs the saved ${followUp} for a crossing` },
+    mode: 'plain' as const, destination: 'inbox' as const, followUp,
+  })),
   { scenario: investigationScenario, mode: 'plain', destination: 'inbox' },
   { scenario: investigationScenario, mode: 'e2ee', destination: 'inbox' },
   { scenario: owedInvestigationScenario, mode: 'e2ee', destination: 'inbox' },
@@ -464,7 +477,9 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       input: [{ kind: 'result', producer, path: ['periods', 'last', 'value'] }],
     };
     const experiment = 'experiment' in variation;
-    const investigation = scenario.kind === 'investigation' && !experiment;
+    const ownWorkflow = 'ownWorkflow' in variation;
+    const followUp = 'followUp' in variation ? variation.followUp : undefined;
+    const investigation = scenario.kind === 'investigation' && !experiment && !ownWorkflow && !followUp;
     const fixtureAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
     const childRef = 'b6b846ff-ec80-414c-99b9-f9a14457a29d';
     const commandText = 'console.log(JSON.stringify({revision:process.env.COMMIT,environment:"receipt",runner:"fixture",reading:{kind:"value",measure:"p95",subject:"price",unit:"ms",period:{from:0,to:1},value:Number(process.env.MEASURE),coverage:"complete"}}))';
@@ -482,6 +497,33 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       metricReaction: { name: 'Daily orders', notifyBlockId: 'notice' },
       document: { text: 'Investigate the order count.', references: [], attachments: [] },
       input: [], result: { kind: 'text' } };
+    const crossingInputs = { observed: 'value', allowed: 'limit', when: 'period', chart: 'view' } as const;
+    const chosenWorkflow: WorkflowDefinitionV1 = {
+      version: 1,
+      inputs: [
+        { name: 'observed', valueType: 'number', required: true },
+        { name: 'allowed', valueType: 'number', required: true },
+        { name: 'when', valueType: 'json', required: true },
+        { name: 'chart', valueType: 'json', required: true },
+      ],
+      defaults: { agentTarget: fixtureAgent },
+      blocks: [{ ...investigate, id: 'my-step', metricReaction: undefined,
+        input: Object.keys(crossingInputs).map(name => ({ kind: 'input', name })) }],
+      finalOutput: { kind: 'result', producer: { blockId: 'my-step', scope: { kind: 'current' } }, path: [] },
+    };
+    const ownReaction = { ...investigate.metricReaction!, crossingInputs };
+    const promptId = '4bf00e99-d323-4d02-8701-b05929130b94';
+    const chosenAutomationId = '874dde09-d23f-402f-a586-531092a4f563';
+    const savedChoice: WorkflowDefinitionV1['blocks'][number] | undefined = followUp === 'prompt'
+      ? { ...investigate, promptArtifactId: promptId, metricReaction: ownReaction }
+      : followUp === 'script' ? { kind: 'action', id: 'follow-up', runWhen: 'always', actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1,
+        input: { workspace: { kind: 'literal', value: { machineId, rootPath: '/repo',
+          workspaceId: 'orders-workspace', serverId: serverIdentityId } },
+          selection: { kind: 'literal', value: { kind: 'named', name: 'orders' } } }, metricReaction: ownReaction }
+      : followUp === 'automation' ? { kind: 'action', id: 'follow-up', runWhen: 'always', actionId: WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID,
+        input: { automationId: { kind: 'literal', value: chosenAutomationId } },
+        metricReaction: investigate.metricReaction }
+      : undefined;
     const definition: WorkflowDefinitionV1 = { version: 1, inputs: [],
       defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } }, blocks: [
         { kind: 'action', id: 'series', actionId: readSeries.id, input: { viewRef: { kind: 'literal', value: viewRef },
@@ -498,10 +540,12 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         ...(experiment ? [{ kind: 'workflow' as const, id: 'experiment', workflowRef: childRef, runWhen: 'always' as const,
           metricReaction: investigate.metricReaction,
           input: Object.fromEntries(Object.entries(preparedRecipe.inputs).map(([name, value]) => [name, { kind: 'literal' as const, value }])) }]
-          : investigation ? [investigate] : []),
+          : ownWorkflow ? [{ kind: 'workflow', id: 'follow-up', workflowRef: childRef, runWhen: 'always',
+            metricReaction: ownReaction, input: {} }]
+          : savedChoice ? [savedChoice] : investigation ? [investigate] : []),
       ] };
-    const requesterAccountId = experiment ? 'check-requester-account' : accountId;
-    const authorization = { admittedPermissionCeiling: 'default' as const, principal: investigation || experiment
+    const requesterAccountId = experiment || ownWorkflow ? 'check-requester-account' : accountId;
+    const authorization = { admittedPermissionCeiling: 'default' as const, principal: investigation || experiment || ownWorkflow
       ? { kind: 'api' as const, accountId: requesterAccountId, principalId: 'saved-check-requester', credentialId: 'approval-credential' }
       : { kind: 'host' as const } };
     const executionTarget = { kind: 'session' as const };
@@ -519,9 +563,10 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           workDepthLimit: 4, callerPermissionCeiling: facts.permissionCeiling,
         }),
       }, effects: { resolveTargetAvailability: async () => true,
-        readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === childRef ? { sourceKey: childRef, definition: preparedRecipe.definition } : null,
+        readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === childRef
+          ? { sourceKey: childRef, definition: ownWorkflow ? chosenWorkflow : preparedRecipe.definition } : null,
         readActionContract: async id => freezeWorkflowActionContractV1(id === readSeries.id ? readSeries
-          : actionSpecToActionDefinitionV1(getActionSpec(experiment ? ActionIdSchema.parse(id) : NOTIFICATION_NOTIFY_ME_ACTION_ID))) } });
+          : actionSpecToActionDefinitionV1(getActionSpec(experiment || followUp ? ActionIdSchema.parse(id) : NOTIFICATION_NOTIFY_ME_ACTION_ID))) } });
       if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
       return accepted.snapshot;
     };
@@ -540,7 +585,31 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
     });
     const notify = vi.spyOn(notificationDeps, 'notificationsNotifyMe');
     let seriesUnavailable = false;
+    const starts: { runId?: string; input: unknown }[] = [];
+    let followUpResult: unknown;
+    const scriptOperation = ActionOperationSnapshotV1Schema.parse({ version: 1, revision: 1, operationId: 'orders-script',
+      actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, state: 'accepted', scope: { accountId, machineId }, title: 'Run orders script',
+      createdAt: 1, cancellation: 'supported', domainRef: { kind: 'projectCommand', purpose: 'script',
+        serverId: serverIdentityId, machineId, workspaceRefId: 'orders-workspace', cwd: '/repo' } });
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...notificationDeps,
+      ...(followUp === 'prompt' ? { promptDocGet: ({ artifactId, signal }) => readPromptDocInLibrary({ artifactId, signal,
+        store: { read: async id => id === promptId ? { id, revision: { headerVersion: 1, bodyVersion: 2 },
+          header: { v: 1, kind: 'prompt_doc.v2', title: 'Saved orders' },
+          body: JSON.stringify({ v: 1, markdown: 'Read the saved orders prompt', createdAtMs: 1, updatedAtMs: 2 }) } : null } }) } : {}),
+      ...(followUp === 'script' ? { projectAction: async ({ actionId, input }) => {
+        expect(actionId).toBe(PROJECT_SCRIPT_RUN_ACTION_ID_V1);
+        starts.push({ input: ProjectScriptRunInputV1Schema.parse(input).scriptInput });
+        return { operation: scriptOperation };
+      } } : {}),
+      ...(followUp === 'automation' ? { workflowAction: async request => {
+        if (request.actionId !== WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID) throw new Error('Unexpected Workflow action');
+        starts.push({ input: request.input });
+        return { run: { id: 'run-manual', automationId: request.input.automationId, revision: 1, triggerId: null,
+          triggerRetired: false, state: 'queued', cause: { kind: 'manual', invokedAt: 1 }, dueAt: 1, claimedAt: null,
+          startedAt: null, finishedAt: null, claimedByMachineId: null, leaseExpiresAt: null, attempt: 0, errorCode: null,
+          producedSessionId: null, executionDispatchState: null, executionAttempt: 0, replyHandoffState: 'none',
+          replyHandoffAttempt: 0, replyHandoffDueAt: null, createdAt: 1, updatedAt: 1 } };
+      } } : {}),
       ...(experiment ? { machineCommandRun: async (request: { command: string }, context) => {
         expect(context.actionCaller).toMatchObject({ kind: 'workflowRun', authorization: {
           principal: { kind: 'api', accountId: requesterAccountId },
@@ -560,7 +629,6 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
     let alertConditionStates: WorkflowProgressEnvelopeV1['alertConditionStates'];
     let checkReading: WorkflowProgressEnvelopeV1['checkReading'];
     let noticeSettlement: { lifecycle: string; reason?: string } | undefined;
-    const starts: { runId: string; input: unknown }[] = [];
     const sealedRoots = new Map<string, { recordId: string; contentEnvelope: string; key: Uint8Array; state: 'failed' | 'succeeded' }>();
     const sharedClaims = new Map<string, { sharedChartCheckArtifactId?: string }>();
     const runAt = async (runId: string, scheduledFor: number, beforeResume?: () => void, afterClaim?: () => Promise<void>) => {
@@ -618,6 +686,13 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       store.records.set(rootKey, { key: rootKey, recordId: rootKey, runId, blockId: '$root', path: { blockId: '$root', scope: [] },
         memberOrdinal: '0', attempt: 0, acceptedAtMs: scheduledFor, lifecycle: 'running', ...(alertConditionStates ? { alertConditionStates } : {}) });
       const coordinator = createTestWorkflowCoordinator({ store,
+        readSavedPrompt: async (artifactId, signal) => {
+          const result = await executor.execute('prompt_doc.get', { artifactId }, {
+            surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' }, bypassApprovals: true, signal,
+          });
+          if (!result.ok) throw createActionExecuteFailureError(result);
+          return PromptDocReadResultV1Schema.parse(result.result).markdown;
+        },
         ...(shared && (!coordination || coordination.sharedChartCheckArtifactId === viewRef.artifactId)
           ? { tellSharedChartCheckRecipients: ({ runId, kind, signal }) => shared.tell(runId, kind, signal, coordination?.attempt) }
           : {}),
@@ -638,15 +713,38 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
               idea: 'Cache prices', change: 'Added caching', lesson: 'Cache per currency',
             } };
           }
+          if (ownWorkflow) {
+            expect(step.id).toBe('my-step');
+            expect(admitted).toEqual(authorization);
+            starts.push({ runId, input: input.values });
+            return { kind: 'completed', result: 'Checked' };
+          }
           expect(step.id).toBe('investigate');
+          if (followUp === 'prompt') expect(input.text).toContain('Read the saved orders prompt');
           expect(admitted).toEqual(snapshot.authorization);
           expect(input.text).toContain('orders-view');
           starts.push({ runId, input: input.values });
           return { kind: 'completed', result: 'Investigated' };
         },
-        action: { executor, buildContext: async execution => {
+        action: { executor,
+          ...(followUp === 'script' ? {
+            observeOperation: async operation => {
+              expect(operation.operationId).toBe(scriptOperation.operationId);
+              return ActionOperationSnapshotV1Schema.parse({ ...scriptOperation, state: 'succeeded', startedAt: 2, settledAt: 3,
+                result: { checked: 'orders' } });
+            },
+          } : {}),
+          buildContext: async execution => {
           const homeContext = { runtimeAccountId: accountId, serverId: serverIdentityId, serverIdentityId, bypassApprovals: true };
-          if (!investigation && !experiment) return { ...buildWorkflowActionContext(execution), ...homeContext };
+          if (!investigation && !experiment && !ownWorkflow) return { ...buildWorkflowActionContext(execution), ...homeContext,
+            ...(followUp === 'automation' ? {
+              externalActionTarget: { kind: 'machine' as const, machineId, project: { machineId, directory: execution.workspace.directory } },
+              sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+              agentStartContext: { caller: { kind: 'originless' as const, runId: execution.runId, runDepth: execution.workDepth },
+                baseline: { machineId, directory: execution.workspace.directory }, ledSubtreeSessionIds: [], roles: {},
+                callerPermissionCeiling: execution.authorization.admittedPermissionCeiling, workDepthLimit: 4 },
+            } : {}),
+          };
           // The coordinator fixture starts with an admitted requester and supplies the Home transport context.
           const { source, automationCause } = execution;
           if (source?.kind !== 'automation' || !automationCause) throw new Error('Missing admitted check cause');
@@ -676,6 +774,13 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         const result = await run();
         expect(result.state, JSON.stringify([result, store.list()])).toBe('succeeded');
         expect(savedMessage()).toBe(admittedMessage);
+        if (ownWorkflow) {
+          const [item] = (await home.readInbox()).items;
+          const entry = await home.openNotice(item!.artifactId);
+          expect(entry.source).toMatchObject({ open: link, check: { automationId, triggerId } });
+          expect(store.list().find(row => row.runId === runId && row.blockId === 'follow-up' && row.path.scope.length === 0))
+            .toMatchObject({ lifecycle: 'completed', result: 'Checked' });
+        }
         alertConditionStates = store.records.get(rootKey)?.alertConditionStates;
         checkReading = store.records.get(rootKey)?.checkReading;
         return admittedMessage;
@@ -699,7 +804,8 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           if (!waiting) throw new Error('Expected the experiment to wait for an answer');
           await store.commitFact({ key: waiting.key, lifecycle: 'completed', result: 'finish',
             review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
-          await expect(run()).resolves.toMatchObject({ state: 'succeeded' });
+          const resumed = await run();
+          expect(resumed, JSON.stringify(resumed)).toMatchObject({ state: 'succeeded' });
         } else if (runId === 'crossing-refused') {
           expect(result).toMatchObject({ state: 'failed', reason: 'notification_delivery_unavailable' });
         } else if (runId === 'source-failed') {
@@ -712,6 +818,9 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       alertConditionStates = root?.alertConditionStates;
       checkReading = root?.checkReading;
       noticeSettlement = [...store.records.values()].find(record => record.blockId === 'notice');
+      if (followUp && runId === 'mine-crossing') {
+        followUpResult = store.list().find(row => row.blockId === (followUp === 'prompt' ? 'investigate' : 'follow-up'))?.result;
+      }
       if ((investigation || checksInbox) && root) {
         const binding = { v: 1 as const, purpose: 'invocation_progress' as const, accountId, runId, recordId: root.recordId,
           sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' };
@@ -761,6 +870,41 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       await look('experiment-replayed-crossing', 1);
       expect(experiments).toEqual(['experiment-crossing']);
       expect(measurements).toEqual(finishedMeasurements);
+      return;
+    }
+    if (ownWorkflow) {
+      const look = (label: string, offset: number, beforeResume?: () => void) =>
+        runWithServerHttpBaseUrl(serverHttpBaseUrl, () => runAt(label, jump + offset * unit, beforeResume));
+      await look('mine-baseline', 0);
+      expect(starts).toEqual([]);
+      const message = await look('mine-after-pause', 4, () => {});
+      expect(message).toEqual(expect.stringContaining('Also 40'));
+      expect(starts).toEqual([{ runId: 'mine-after-pause', input: [45, 35,
+        { from: jump + 2 * unit, to: jump + 3 * unit }, link] }]);
+      const notices = home.noticeWrites();
+      expect(notices).toBeGreaterThan(0);
+      await look('mine-same-crossing', 4);
+      expect(starts).toHaveLength(1);
+      expect(home.noticeWrites()).toBe(notices);
+      return;
+    }
+    if (followUp) {
+      const look = (label: string, offset: number) =>
+        runWithServerHttpBaseUrl(serverHttpBaseUrl, () => runAt(label, jump + offset * unit));
+      await look('mine-baseline', 0);
+      expect(starts).toHaveLength(0);
+      await look('mine-crossing', 1);
+      const reading = { observed: 40, chart: link, when: { from: jump, to: jump + unit }, allowed: expect.any(Number) };
+      expect(starts).toEqual([
+        followUp === 'prompt' ? { runId: 'mine-crossing', input: expect.arrayContaining([reading]) }
+          : followUp === 'script' ? { input: reading }
+          : { input: { automationId: chosenAutomationId, idempotencyKey: expect.any(String) } },
+      ]);
+      if (followUp === 'prompt') expect(followUpResult).toBe('Investigated');
+      else if (followUp === 'script') expect(followUpResult).toMatchObject({ operation: { result: { checked: 'orders' } } });
+      else expect(followUpResult).toMatchObject({ run: { id: 'run-manual', automationId: chosenAutomationId } });
+      await look('mine-replayed-crossing', 1);
+      expect(starts).toHaveLength(1);
       return;
     }
     if (investigation) {

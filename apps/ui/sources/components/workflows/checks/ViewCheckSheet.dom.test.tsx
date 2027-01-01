@@ -24,6 +24,9 @@ import { ReviewArtifactBodyV1Schema, ReviewArtifactHeaderV1Schema } from '@happi
 import type { WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import { WorkflowRunReadingsRequestV1Schema, WorkflowRunReadingsResultV1Schema } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
+import { WorkspaceRefV1WriteSchema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createDatabaseStatementCheckSource } from '@happier-dev/plugins-database-workbench/statement-check';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -67,9 +70,10 @@ const { showScriptCheckSheet } = await import('./ScriptCheckSheet');
 const { openMonitoringMetricCheck, projectMonitoringMetricChecks } = await import('./monitoringMetricChecks');
 const { showCheckNumberPickSheet } = await import('./CheckNumberPickSheet');
 const { showDiscussionCheckSheet } = await import('./DiscussionCheckSheet');
-const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+const { createWorkflowDefinition, deleteWorkflowDefinition, getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
 const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
 const { summary } = await import('@/sync/ops/discussions/discussionRepository.testkit');
+const { storage } = await import('@/sync/domains/state/storage');
 const { checkSpecimen } = await import('@/components/dev/deployments/MetricChecksSpecimen');
 
 let close: (() => Promise<void>) | null = null;
@@ -782,6 +786,296 @@ it('asks an Agent to look into a crossing, and shows who and what again', async 
     expect(JSON.stringify(automations.reconciles[0])).not.toContain('metricReaction');
 });
 
+it('runs a Workflow of the person\'s own at a crossing with what goes into its fields, keeps that through another answer, and shows it again', async () => {
+    const orders = await restoreOrders([60, 62, 61, 47, 62, 65]);
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const definition = { version: 1 as const, defaults: { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } }, blocks: [{ kind: 'step' as const, id: 'write', document: { text: 'Write the report.', references: [], attachments: [] }, input: [], result: { kind: 'text' as const } }],
+        inputs: [{ name: 'orderLimit', valueType: 'number' as const, required: true }, { name: 'currentOrders', valueType: 'number' as const, required: true },
+            { name: 'chart', valueType: 'json' as const, required: false }, { name: 'heading', valueType: 'string' as const, required: true, presentation: { title: 'Heading' } }] };
+    const { definitionId } = await createWorkflowDefinition({ accountLifetime: lifetime, metadata: { title: 'Marketing report' }, definition });
+    const saved = await getWorkflowDefinition({ definitionId, accountLifetime: lifetime });
+    const app = await openApp();
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.find('view-check.would'));
+    await app.type('view-check.limit-field', '50');
+    expect(app.find('view-check.then:run_own')).not.toBeNull();
+    await app.press('view-check.then:run_own');
+    const save = () => app.find('view-check.submit')!;
+    // Nothing is chosen for the person, and until something is there is nothing to save.
+    await app.until(() => save().getAttribute('aria-disabled') === 'true');
+    expect(app.find('view-check.status')?.textContent).toContain('Choose what runs');
+    await app.press('view-check.own.workflow.trigger');
+    await app.press(`view-check.own.workflow:${definitionId}`);
+    const from = (name: string) => app.find(`view-check.own.from.${name}.trigger`)?.textContent ?? '';
+    // What fits by its name is filled in, and the one field nobody can guess is named.
+    await app.until(() => from('orderLimit').includes('Your limit'));
+    expect(from('currentOrders')).toContain('The number');
+    expect(from('chart')).toContain('The chart');
+    expect(app.find('view-check.status')?.textContent).toBe('Still empty: Heading');
+    expect(save().getAttribute('aria-disabled')).toBe('true');
+    await app.until(() => app.find('view-check.own.input-heading'));
+    await act(async () => {
+        const field = app.find('view-check.own.input-heading') as HTMLTextAreaElement;
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'This week');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await app.until(() => save().getAttribute('aria-disabled') !== 'true');
+    // The message still comes first, and the Workflow follows it.
+    expect(app.find('view-check.message')?.textContent).toMatch(/below 50.*Marketing report/su);
+    await app.press('view-check.then:tell');
+    expect(app.find('view-check.own')).toBeNull();
+    await app.press('view-check.then:run_own');
+    expect(from('orderLimit')).toContain('Your limit');
+    expect((app.find('view-check.own.input-heading') as HTMLTextAreaElement).value).toBe('This week');
+    await app.press('view-check.submit');
+    await app.until(() => automations.creates.length === 1 && !app.find('view-check.submit'));
+
+    const [id] = [...automations.rows.keys()];
+    orders.answerSet(id!);
+    const [set] = await listWorkflowTriggerSets({ automationId: id! }, { accountLifetime: lifetime });
+    expect(set?.target).toMatchObject({ definition: { blocks: [expect.anything(), expect.anything(), { kind: 'workflow', workflowRef: definitionId,
+        input: { heading: { kind: 'literal', value: 'This week' } }, metricReaction: { crossingInputs: { orderLimit: 'limit', currentOrders: 'value', chart: 'view' } } }] } });
+    expect(projectMonitoringMetricChecks([set!])).toMatchObject([{ looksInto: { workflowRef: definitionId } }]);
+
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => from('orderLimit').includes('Your limit'));
+    expect(app.find('view-check.then:run_own')?.getAttribute('aria-checked')).toBe('true');
+    await app.until(() => app.find('view-check.own.workflow.trigger')?.textContent?.includes('Marketing report'));
+    // An optional field can go without, and that is all that changes.
+    await app.press('view-check.own.from.chart.trigger');
+    await app.press('view-check.own.from.chart:fixed');
+    await app.press('view-check.submit');
+    await app.until(() => automations.reconciles.length === 1 && !app.find('view-check.submit'));
+    const [changed] = await listWorkflowTriggerSets({ automationId: id! }, { accountLifetime: lifetime });
+    const last = changed?.target?.kind === 'inline' ? changed.target.definition.blocks[2] : undefined;
+    expect(last?.kind === 'workflow' ? last.metricReaction?.crossingInputs : null).toEqual({ orderLimit: 'limit', currentOrders: 'value' });
+
+    // It stayed the person's own, untouched. Once they delete it, the check says so instead of running nothing.
+    expect(await getWorkflowDefinition({ definitionId, accountLifetime: lifetime })).toEqual(saved);
+    await deleteWorkflowDefinition({ definitionId, confirmed: true, accountLifetime: lifetime });
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.find('view-check.own.gone'));
+    expect(app.find('view-check.submit')?.getAttribute('aria-disabled')).toBe('true');
+    await app.press('view-check.then:tell');
+    await app.until(() => app.find('view-check.submit')?.getAttribute('aria-disabled') !== 'true');
+});
+
+it.each([
+    ['own-reopened', /Orders now.*The number.*Limit.*Your limit/su], ['own-missing', /Still empty: Orders now, Heading/u], ['own-gone', /isn\u2019t there any more/u],
+    ['page-told-own', /Marketing report is done.*Orders fell on Tuesday.*See what it returned/su], ['page-told-own-running', /Marketing report is running/u],
+    ['home-own', /comes in the same entry.*Orders now.*The number.*Limit.*Your limit/su], ['home-own-sealed', /What it returns stands with the check/u],
+    ['page-crossing-own', /Marketing report is done.*Orders fell on Tuesday.*See what it returned/su],
+    ['inbox-own', /Marketing report is done.*Orders fell on Tuesday/su],
+    ['own-script', /orders:report.*It finds value, limit, period, view in/su], ['own-script-gone', /This script isn\u2019t in the Project any more/u],
+    ['own-prompt', /Why did it drop\?.*The Agent also gets/su], ['own-prompt-gone', /This prompt isn\u2019t there any more/u],
+    ['own-prompt-no-agent', /Choose the Agent that looks into it/u],
+    ['home-own-script', /orders:report.*Starts when/su], ['home-own-prompt', /Why did it drop\?.*Starts when/su],
+])('shows a check that runs something of one\'s own (%s)', async (scene, words) => {
+    const app = await openApp(<ViewCheckSpecimen scene={scene} name="Orders" />);
+    await app.until(() => words.test(app.text()));
+    // It stays theirs: nothing says that a check changes it, and nothing asks to improve what it returned.
+    expect(app.find('number-check.improve')).toBeNull();
+});
+
+/** Two checkouts on the check's computer and one elsewhere, and the scripts the Project declares. */
+async function answerProject(serverId: string, names: () => readonly string[]) {
+    applyProjectAccountRowsFixture(storage, { workspaceRefs: ([['shop', MACHINE, '/shop'], ['docs', MACHINE, '/docs'], ['far', 'another-computer', '/far']] as const).map(([id, machine, rootPath]) =>
+        WorkspaceRefV1WriteSchema.parse({ id, serverId, machineId: machine, rootPath, createdAtMs: 1, lastOpenedAtMs: 1 })) });
+    await answerExternalActionAccountForHome(account.home, serverId, { actionId: 'projects.inspect', machineId: MACHINE, tokenEpoch: 0, requesterInvocation: 'none', execute: () => {
+        const manifest = { version: 1, scripts: Object.fromEntries(names().map(name => [name, { execution: 'portable', source: { kind: 'command', command: `pnpm ${name}` } }])) };
+        return ProjectDefinitionInspectOutputSchema.parse({ revision: 'one', importCandidates: [],
+            detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] },
+            definition: { basis: { kind: 'present', hash: 'a'.repeat(64) }, document: { status: 'valid', diagnostics: [], manifest } },
+            effectiveDefinition: { effectiveManifest: manifest, origins: [] } });
+    } });
+}
+
+/** The saved check as its Home has it now, and its last block, which is what follows the message. */
+async function readFollowup(automationId: string) {
+    const [set] = await listWorkflowTriggerSets({ automationId }, { accountLifetime: captureActiveServerAccountScopeLifetime()! });
+    return set?.target?.kind === 'inline' ? set.target.definition.blocks[2] : undefined;
+}
+
+it('runs a script of a Project at a crossing, shows it again, takes another one, and says when it is gone', async () => {
+    const orders = await restoreOrders([60, 62, 61, 47, 62, 65]);
+    const { scope } = captureActiveServerAccountScopeLifetime()!;
+    let names = ['orders:report', 'stock:check'];
+    await answerProject(scope.serverId, () => names);
+    const app = await openApp();
+    const open = async () => { await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' })); await app.until(() => app.find('view-check.would')); };
+    const blocked = () => app.find('view-check.submit')?.getAttribute('aria-disabled') === 'true';
+    const said = () => app.find('view-check.status')?.textContent;
+    const chosen = (field: string) => app.find(`view-check.own.${field}.trigger`)?.textContent ?? '';
+    await open();
+    await app.type('view-check.limit-field', '50');
+    await app.press('view-check.then:run_own');
+    expect(app.text()).toContain('Workflow or script');
+    await app.press('view-check.own.workflow.trigger');
+    await app.press('view-check.own.workflow:script');
+    await app.until(() => said() === 'Choose the Project of the script');
+    expect(blocked()).toBe(true);
+    await app.press('view-check.own.project-checkout.trigger');
+    const checkout = (id: string) => document.querySelector<HTMLElement>(`[data-testid^="view-check.own.project-checkout:"][data-testid$=":${id}"]`);
+    await app.until(() => checkout('shop'));
+    // It runs on the check's computer, so a checkout elsewhere isn't offered.
+    expect(checkout('far')).toBeNull();
+    await act(async () => checkout('shop')!.click());
+    await app.until(() => said() === 'Choose the script');
+    expect(blocked()).toBe(true);
+    await app.press('view-check.own.script-script.trigger');
+    await app.press('view-check.own.script-script:script:orders:report');
+    await app.until(() => !blocked());
+    expect(app.find('view-check.own.handed')?.textContent).toBe('It finds value, limit, period, view in HAPPIER_SCRIPT_INPUT.');
+    expect(app.find('view-check.own.returns')?.textContent).toContain('orders:report');
+    // Only somebody who lets scripts ask first reads that each crossing waits for them.
+    expect(app.find('view-check.own.asks')).toBeNull();
+    const { settings } = storage.getState();
+    await act(async () => storage.setState({ settings: { ...settings, actionsSettingsV1: { v: 1, actions: { 'projects.script.run': { approvalRequiredSurfaces: ['agent'] } } } } } as never));
+    await app.until(() => app.find('view-check.own.asks')?.textContent === 'Each crossing waits for your yes.');
+    await act(async () => storage.setState({ settings }));
+    await app.press('view-check.submit');
+    await app.until(() => automations.creates.length === 1 && !app.find('view-check.submit'));
+    const [id] = [...automations.rows.keys()];
+    orders.answerSet(id!);
+    const block = (name: string) => ({ kind: 'action', input: { workspace: { kind: 'literal', value: { machineId: MACHINE, rootPath: '/shop' } }, selection: { kind: 'literal', value: { kind: 'named', name } } },
+        metricReaction: { crossingInputs: { value: 'value', limit: 'limit', period: 'period', view: 'view' } } });
+    expect(await readFollowup(id!)).toMatchObject(block('orders:report'));
+
+    await open();
+    await app.until(() => chosen('script-script').includes('orders:report'));
+    expect(chosen('project-checkout')).toContain('shop');
+    await app.press('view-check.own.script-script.trigger');
+    await app.press('view-check.own.script-script:script:stock:check');
+    await app.press('view-check.submit');
+    await app.until(() => automations.reconciles.length === 1 && !app.find('view-check.submit'));
+    expect(await readFollowup(id!)).toMatchObject(block('stock:check'));
+
+    names = ['orders:report'];
+    await open();
+    await app.until(() => said() === 'This script isn\u2019t in the Project any more.');
+    expect(blocked()).toBe(true);
+});
+
+it('starts a script from the Project the check already has', async () => {
+    await restoreOrders([60, 47]);
+    const { scope } = captureActiveServerAccountScopeLifetime()!;
+    applyProjectAccountRowsFixture(storage, { workspaceRefs: [WorkspaceRefV1WriteSchema.parse({ id: 'shop', serverId: scope.serverId, machineId: 'specimen', rootPath: '/work/shop', createdAtMs: 1, lastOpenedAtMs: 1 })] });
+    const app = await openApp(<ViewCheckSpecimen scene="improve" name="Orders" />);
+    await app.press('view-check.then:run_own');
+    await app.press('view-check.own.workflow.trigger');
+    await app.press('view-check.own.workflow:script');
+    await app.until(() => app.find('view-check.status')?.textContent === 'Choose the script');
+});
+
+it('gives a saved prompt to an Agent at a crossing, and keeps the Agent with another prompt', async () => {
+    const orders = await restoreOrders([60, 62, 61, 47, 62, 65]);
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const { scope } = lifetime;
+    await restoreOrdersAgent(lifetime);
+    const library = account.home.artifacts(scope.serverId);
+    const PROMPTS = { drop: '018f768d-7a8a-7aa0-8d11-333333333333', team: '018f768d-7a8a-7aa0-8d11-444444444444' };
+    for (const [id, title] of [[PROMPTS.drop, 'Why did it drop?'], [PROMPTS.team, 'Write to the team']] as const) {
+        library.replaceStoredRow(createPlainArtifactHttpFixture({ id, title, sourceServerId: scope.serverId, header: { kind: 'prompt_doc.v2', title }, body: JSON.stringify({ v: 1, markdown: title }),
+            isDecrypted: true, ownerAccountId: scope.accountId, access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, scope.accountId));
+    }
+    const app = await openApp();
+    const open = async () => { await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' })); await app.until(() => app.find('view-check.would')); };
+    const blocked = () => app.find('view-check.submit')?.getAttribute('aria-disabled') === 'true';
+    const chosen = () => app.find('view-check.own.workflow.trigger')?.textContent ?? '';
+    await open();
+    await app.type('view-check.limit-field', '50');
+    await app.press('view-check.then:run_own');
+    await app.press('view-check.own.workflow.trigger');
+    await app.press(`view-check.own.workflow:prompt:${PROMPTS.drop}`);
+    // Its words are the prompt's own, so the Agent's card has nothing to write; the usual Agent is there already.
+    await app.until(() => app.find('view-check-look-step-investigate-saved-prompt'));
+    expect(app.find('view-check-look-step-investigate-prompt')).toBeNull();
+    await app.until(() => !blocked());
+    expect(app.find('view-check.own.handed')?.textContent).toContain('the number, your limit, the day and the chart');
+    await app.press('view-check.submit');
+    await app.until(() => automations.creates.length === 1 && !app.find('view-check.submit'));
+    const [id] = [...automations.rows.keys()];
+    orders.answerSet(id!);
+    const block = (promptArtifactId: string) => ({ kind: 'step', promptArtifactId, document: { text: '' }, execution: { permissionMode: 'read-only', agentTarget: { kind: 'agent', identity: { localId: 'claude' } } },
+        metricReaction: { crossingInputs: { value: 'value', limit: 'limit', period: 'period', view: 'view' } } });
+    expect(await readFollowup(id!)).toMatchObject(block(PROMPTS.drop));
+
+    await open();
+    await app.until(() => chosen().includes('Why did it drop?'));
+    await app.press('view-check.own.workflow.trigger');
+    await app.press(`view-check.own.workflow:prompt:${PROMPTS.team}`);
+    await app.until(() => !blocked() && chosen().includes('Write to the team'));
+    await app.press('view-check.submit');
+    await app.until(() => automations.reconciles.length === 1 && !app.find('view-check.submit'));
+    expect(await readFollowup(id!)).toMatchObject(block(PROMPTS.team));
+});
+
+it('offers an Automation of a saved Workflow once, by its name and when it starts, and none that belongs to a check or a Session', async () => {
+    const orders = await restoreOrders([60, 62, 61, 47, 62, 65]);
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+    const { findHomeCheckLookSet, saveHomeCheckLook } = await import('./homeCheckLook');
+    const { createCheckLookStep } = await import('./useCheckEdit');
+    const step = { ...createCheckLookStep('Orders', true), execution: { permissionMode: 'read-only' as const, agentTarget: { kind: 'agent' as const, identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.claude!.identity } } };
+    const daily = { kind: 'schedule' as const, enabled: true, schedule: { kind: 'interval' as const, everyMs: DAY, scheduleExpr: null, timezone: 'UTC' } };
+    const schedule = async (title: string) => {
+        const { definitionId } = await createWorkflowDefinition({ accountLifetime: lifetime, metadata: { title }, definition: { version: 1, inputs: [], defaults: {}, blocks: [step] } });
+        const known = new Set(automations.rows.keys());
+        await addWorkflowTrigger({ workflow: definitionId, project: { machineId: MACHINE, directory: '/work/orders' }, executionTarget: { kind: 'session' }, inputs: {}, trigger: daily }, { accountLifetime: lifetime });
+        return [...automations.rows.keys()].find(id => !known.has(id))!;
+    };
+    const report = await schedule('Marketing report');
+    const row = automations.rows.get(report)!;
+    automations.rows.set(report, { ...row, triggers: [...row.triggers, { ...row.triggers[0]!, id: AutomationTriggerIdSchema.parse('5b0c5a0e-5f0e-4b60-9c7b-0d8a3f6f1c22') }] });
+    const inSession = await schedule('Session digest');
+    automations.rows.set(inSession, { ...automations.rows.get(inSession)!, scopeSessionId: 'session-one' });
+    const check = { automationId: 'home-check', triggerId: '3f1d4b0a-52f5-4c0e-8c1e-6e1f7f0a9b11' };
+    await saveHomeCheckLook(check, { stored: null, step, name: 'Visitors', machineId: MACHINE,
+        source: { viewRef: { artifactId: ARTIFACT, revision: { headerVersion: 1, bodyVersion: 1 } }, granularity: 'day' } }, lifetime);
+    for (const id of automations.rows.keys()) orders.answerSet(id);
+    expect(findHomeCheckLookSet(await listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime: lifetime }), check)).toBeDefined();
+    const before = new Set(automations.rows.keys());
+
+    const app = await openApp();
+    const open = async () => { await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' })); await app.until(() => app.find('view-check.would')); };
+    const offered = () => [...document.querySelectorAll('[data-testid^="view-check.own.workflow:automation:"]')].map(item => item.getAttribute('data-testid')).filter(id => !id?.endsWith(':scroll-frame'));
+    await open();
+    await app.type('view-check.limit-field', '50');
+    await app.press('view-check.then:run_own');
+    await app.press('view-check.own.workflow.trigger');
+    const item = `view-check.own.workflow:automation:${report}`;
+    await app.until(() => app.find(item)?.textContent?.includes('Marketing report'));
+    expect(app.find(item)?.textContent).toContain('Every 24 hours · 1 more');
+    expect(offered()).toEqual([item]);
+    // Nor does the Workflow that looks into the other check stand among the person's own.
+    expect(app.text()).not.toContain('Visitors');
+    await app.press(item);
+    await app.until(() => app.find('view-check.submit')?.getAttribute('aria-disabled') !== 'true');
+    await app.press('view-check.submit');
+    await app.until(() => [...automations.rows.keys()].some(id => !before.has(id)) && !app.find('view-check.submit'));
+    const id = [...automations.rows.keys()].find(key => !before.has(key))!;
+    orders.answerSet(id);
+    expect(await readFollowup(id)).toMatchObject({ kind: 'action', input: { automationId: { kind: 'literal', value: report } } });
+
+    await open();
+    await app.until(() => app.find('view-check.own.workflow.trigger')?.textContent?.includes('Marketing report'));
+    await app.press('view-check.own.workflow.trigger');
+    await app.until(() => app.find(item));
+    // The check itself isn't there either.
+    expect(offered()).toEqual([item]);
+});
+
+it('offers what starts by itself beside the Workflows, and runs it without fields', async () => {
+    const app = await openApp(<ViewCheckSpecimen scene="own-reopened" name="Orders" />);
+    await app.until(() => app.find('view-check.own.fields'));
+    await app.press('view-check.own.workflow.trigger');
+    await app.press('view-check.own.workflow:automation:specimen-digest');
+    await app.until(() => app.find('view-check.own.workflow.trigger')?.textContent?.includes('Morning digest'));
+    expect(app.find('view-check.own.fields')).toBeNull();
+    expect(app.find('view-check.own.returns')?.textContent).toContain('Morning digest');
+    expect(app.find('view-check.submit')?.getAttribute('aria-disabled')).not.toBe('true');
+});
+
 it.each([
     ['improve', false, false], ['improve-visitors', true, false], ['home-improve', false, false], ['home-improve-visitors', true, false], ['home-improve-sealed', false, true],
 ])('shows what was set up for "Try to improve it" (%s)', async (scene, visitors, sealed) => {
@@ -956,6 +1250,45 @@ it('keeps what looks into a check of the Home in a Workflow of its own, and find
     const changed = await getWorkflowDefinition({ definitionId: stored.saved.definitionId, accountLifetime: lifetime });
     expect(changed.definition).toMatchObject({ homeViewCheck: check, blocks: [{ document: { text: 'Say what changed.' } }] });
     await read.unmount();
+});
+
+it('reopens and changes the saved Workflow of a Home check, then removes only the companion', async () => {
+    const orders = await restoreOrders([60, 41]);
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { findHomeCheckLookSet, saveHomeCheckLook, useHomeCheckLook } = await import('./homeCheckLook');
+    const { createCheckLookStep } = await import('./useCheckEdit');
+    const step = { ...createCheckLookStep('Orders', true), execution: { permissionMode: 'read-only' as const,
+        agentTarget: { kind: 'agent' as const, identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.claude!.identity } } };
+    const made = await createWorkflowDefinition({ accountLifetime: lifetime, metadata: { title: 'Review orders' },
+        definition: { version: 1, inputs: [{ name: 'orders', valueType: 'number', required: true }], defaults: {}, blocks: [step] } });
+    const check = { automationId: 'home-check', triggerId: '3f1d4b0a-52f5-4c0e-8c1e-6e1f7f0a9b11' };
+    const source = { viewRef: { artifactId: ARTIFACT, revision: { headerVersion: 1, bodyVersion: 1 } }, granularity: 'day' as const };
+    const ownWorkflow = { workflowRef: made.definitionId, inputs: {}, crossingInputs: { orders: 'value' as const } };
+    const edit = { step: null, ownWorkflow, name: 'Orders', machineId: MACHINE, source,
+        homeThreshold: { direction: 'below' as const, threshold: 45 } };
+    await saveHomeCheckLook(check, { ...edit, stored: null }, lifetime);
+    for (const id of automations.rows.keys()) orders.answerSet(id);
+    const open = async () => {
+        const hook = await renderHook(() => useHomeCheckLook(check, lifetime));
+        try {
+            await vi.waitFor(async () => { await act(async () => {}); expect(hook.getCurrent()).toMatchObject({ kind: 'ready' }); });
+            const read = hook.getCurrent();
+            return read.kind === 'ready' ? read.look : null;
+        } finally { await hook.unmount(); }
+    };
+    const stored = await open();
+    expect(stored?.ownWorkflow).toEqual(ownWorkflow);
+    const before = await getWorkflowDefinition({ definitionId: made.definitionId, accountLifetime: lifetime });
+    const changed = { ...ownWorkflow, crossingInputs: { orders: 'limit' as const } };
+    await saveHomeCheckLook(check, { ...edit, stored, ownWorkflow: changed, homeThreshold: { ...edit.homeThreshold, threshold: 42 } }, lifetime);
+    const reopened = await open();
+    expect(reopened?.ownWorkflow).toEqual(changed);
+    expect(reopened?.saved.definitionId).toBe(stored?.saved.definitionId);
+    expect(reopened?.saved.definition.blocks[0]).toMatchObject({ metricReaction: { homeThreshold: { threshold: 42 } } });
+    await saveHomeCheckLook(check, { ...edit, stored: reopened, ownWorkflow: undefined }, lifetime);
+    expect(findHomeCheckLookSet(await listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime: lifetime }), check)).toBeUndefined();
+    await expect(getWorkflowDefinition({ definitionId: made.definitionId, accountLifetime: lifetime })).resolves.toEqual(before);
 });
 
 it.each([true, false])('keeps a replaced Workflow of a Home check only when it has a trigger of the person\u2019s own: %s', async hasOwnTrigger => {

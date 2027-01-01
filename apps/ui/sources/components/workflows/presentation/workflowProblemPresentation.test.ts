@@ -284,6 +284,7 @@ describe('workflowProblemPresentation', () => {
         ['manager_forbidden', 'sessionWork.putUnder.errors.forbidden'],
         // The provider started the computer; its Happier is what stayed silent.
         ['daemon_not_running', 'machineDetailPage.recovery.daemonDown'],
+        ['prompt_doc_not_found', 'artifacts.promptNotFound'],
         ['artifact_encryption_material_unavailable', 'workflows.problem.encryptedContentUnavailable'],
         ['encryption_material_unavailable', 'workflows.problem.encryptedContentUnavailable'],
         // A computer without the Account key reports only the code of a refused start.

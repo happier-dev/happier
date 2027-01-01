@@ -78,10 +78,14 @@ it.each([
     { name: 'saves a separate broker-held login for each report schedule', companionCheck: 'databaseLogin' },
     { name: 'saves and reopens a Home check experiment, then changes to Tell me', companionCheck: 'experiment' },
     { name: 'keeps a Home Look step time limit cleared when the sheet reopens', companionCheck: 'deadline' },
+    { name: 'saves a Home check with a Project script and changes only its limit', companionCheck: 'ownScript' },
+    { name: 'saves a Home check with a saved prompt and Agent and changes only its limit', companionCheck: 'ownPrompt' },
+    { name: 'saves a Home check with a saved Automation and changes only its limit', companionCheck: 'ownAutomation' },
     { name: 'Monitoring Stop removes the Home check and its armed companion Workflow', companionCheck: 'stop' },
     { name: 'Monitoring Undo restores the companion Workflow for the restored Home check', companionCheck: 'undo' },
 ] as const)('$name', async ({ companionCheck }) => {
-    if (companionCheck === 'experiment' || companionCheck === 'deadline') {
+    const ownResponse = companionCheck === 'ownScript' || companionCheck === 'ownPrompt' || companionCheck === 'ownAutomation';
+    if (companionCheck === 'experiment' || companionCheck === 'deadline' || ownResponse) {
         const { createProviderSettingsHarness, installBundledProviderDeclarationsRpcBoundary, installProviderSettingsRpcBoundary } =
             await import('@/dev/testkit/harness/providerSettingsHarness');
         const daemon = createProviderSettingsHarness({ machines: [] });
@@ -145,7 +149,7 @@ it.each([
     }) });
     home.answer(serverId, 'POST /v3/automations', { select: async (raw, request) => {
         const create = AutomationDefinitionCreateRequestSchema.parse(raw);
-        if (create.workflowDefinitionId) {
+        if (!create.cloudDataView) {
             const response = await automations.handle(new URL(request.url), request.init);
             if (!response?.ok) throw new Error('Expected the Home to create the companion trigger');
             const path = `/v3/automations/${create.automationId}`;
@@ -992,12 +996,12 @@ it.each([
                 function CheckWindow({ record }: Pick<React.ComponentProps<typeof CheckForm>, 'record'>) {
                     const [chrome, setChrome] = useState<Parameters<NonNullable<React.ComponentProps<typeof CheckForm>['setChrome']>>[0] | null>(null);
                     const experiment = companionCheck === 'experiment';
-                    const readsCompanion = experiment || companionCheck === 'deadline';
+                    const readsCompanion = experiment || companionCheck === 'deadline' || ownResponse;
                     const look = useHomeCheckLook(readsCompanion && record?.looker === 'home'
                         ? { automationId: record.set.automationId, triggerId: record.triggerId } : null, accountLifetime);
                     if (look.kind === 'loading') return null;
                     return createElement(Fragment, null, createElement(CheckForm, { artifactId, name: 'Audience', record, lifetime: accountLifetime, onNew: () => {}, onClose, setChrome,
-                        read: experiment ? { ...windowRead, machineId: experimentMachine } : windowRead, retry: () => {}, sealed: false, canApprove: true,
+                        read: experiment || ownResponse ? { ...windowRead, machineId: experimentMachine } : windowRead, retry: () => {}, sealed: false, canApprove: true,
                         homeLook: readsCompanion && look.kind === 'ready' ? look.look : undefined }), chrome && 'title' in chrome ? chrome.title : null, chrome && 'footer' in chrome ? chrome.footer : null);
                 }
                 const readSaved = async (id: string) => {
@@ -1008,7 +1012,11 @@ it.each([
                 };
                 const useWindow = async (record: Awaited<ReturnType<typeof readSaved>> | null, act: (screen: Awaited<ReturnType<typeof renderScreen>>) => Promise<void>) => {
                     onClose.mockClear();
-                    const window = await renderScreen(createElement(AppPresentationPlatformProvider, null, createElement(CheckWindow, { record }), createElement(ModalProvider, null, null)));
+                    const content = createElement(AppPresentationPlatformProvider, null, createElement(CheckWindow, { record }), createElement(ModalProvider, null, null));
+                    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+                    const window = await renderScreen(companionCheck === 'ownPrompt'
+                        ? createElement(InjectedAuthProvider, { credentials: account.credentials, children: content })
+                        : content);
                     try { await act(window); } finally { await window.unmount(); }
                 };
                 const approve = async (window: Awaited<ReturnType<typeof renderScreen>>) => {
@@ -1052,6 +1060,170 @@ it.each([
                 };
                 const newCheck = (known: readonly string[]) => [...automations.rows.keys()].find(id => !known.includes(id))!;
                 const permissionOf = (id: string) => automations.rows.get(id)!.observationOnly!.brokerDelivery!.permission;
+                if (ownResponse) {
+                    const { findHomeCheckLookCompanion } = await import('@/components/workflows/checks/homeCheckLook');
+                    const { addWorkflowTrigger } = await import('./workflowTriggerActions');
+                    const { getWorkflowDefinition } = await import('./workflowDefinitionActions');
+                    const { storage } = await import('@/sync/domains/state/storage');
+                    const { ACP_CATALOG_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
+                    const { refreshAcpCatalog } = await import('@/sync/engine/settings/acpCatalogEngine');
+                    const { MachineAgentInventoryItemSchema } = await import('@happier-dev/protocol/capabilities/machineAgentInventory');
+                    const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
+                    const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
+                    const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
+                    const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+                    const { deriveAutomationDefinitionDisplayV1 } = await import('@happier-dev/protocol/automations/automationDefinitionDisplayV1');
+                    const agentTarget = { kind: 'agent' as const, identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.claude!.identity };
+                    await home.setActionPolicy(serverId, ['workflow.definition.create', 'workflow.definition.get', 'workflow.definition.update',
+                        'workflow.definition.list'], 'ui', 'allowed');
+                    const machine = await answerExternalActionAccountForHome(home, serverId, {
+                        actionId: 'action.invoke', machineId: experimentMachine, tokenEpoch: 0,
+                        execute: () => { throw new Error('Editing must never run the saved response'); },
+                    });
+                    home.answer(serverId, 'GET /v1/machines', { body: [machine.projectMachineRow()] });
+                    storage.getState().applyMachines([machine.machineProjection], true);
+                    home.answer(serverId, `GET ${ACP_CATALOG_ROWS_ROUTE_V1}`, { body: { status: 'absent' } });
+                    await refreshAcpCatalog(accountLifetime.scope);
+                    machineAgentInventoryStore.publish(serverAccountScopedResourceKey(accountLifetime.scope, 'machine-agents', experimentMachine), {
+                        status: 'ready', lastCheckedAt: 1, items: [MachineAgentInventoryItemSchema.parse({
+                            agentId: 'claude', title: 'Claude', installed: true, version: '1', latestVersion: null,
+                            update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'login_terminal' },
+                            platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [],
+                        })],
+                    });
+
+                    const directory = '/work/audience';
+                    const scriptName = 'audience:report';
+                    const promptId = randomUUID();
+                    const promptTitle = 'Explain the change in audience';
+                    const automationTitle = 'Morning digest';
+                    let savedAutomationId: string | undefined;
+                    if (companionCheck === 'ownScript') {
+                        const { ProjectDefinitionInspectOutputSchema } = await import('@happier-dev/protocol/actions/projectDefinitionActionFamily');
+                        applyProjectAccountRowsFixture(storage, { workspaceRefs: [{ id: 'audience', serverId, machineId: experimentMachine,
+                            rootPath: directory, createdAtMs: 1, lastOpenedAtMs: 1 }] });
+                        await answerExternalActionAccountForHome(home, serverId, {
+                            actionId: 'projects.inspect', machineId: experimentMachine, tokenEpoch: 0, requesterInvocation: 'none',
+                            execute: () => {
+                                const projectManifest = { version: 1, scripts: {
+                                    [scriptName]: { execution: 'portable', source: { kind: 'command', command: './report' } },
+                                } };
+                                return ProjectDefinitionInspectOutputSchema.parse({ revision: 'one', importCandidates: [],
+                                    detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] },
+                                    definition: { basis: { kind: 'present', hash: 'a'.repeat(64) }, document: { status: 'valid', diagnostics: [], manifest: projectManifest } },
+                                    effectiveDefinition: { effectiveManifest: projectManifest, origins: [] } });
+                            },
+                        });
+                    } else if (companionCheck === 'ownPrompt') {
+                        home.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({ id: promptId, title: promptTitle,
+                            sourceServerId: serverId, header: { kind: 'prompt_doc.v2', title: promptTitle }, body: JSON.stringify({ v: 1, markdown: promptTitle }),
+                            isDecrypted: true, ownerAccountId: accountId, access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1,
+                            seq: 1, createdAt: 1, updatedAt: 1 }, accountId));
+                    } else {
+                        const result = await addWorkflowTrigger({ target: { kind: 'inline', definition: { version: 1,
+                            defaults: { agentTarget }, inputs: [],
+                            blocks: [{ id: 'digest', kind: 'step', document: { text: 'Write the digest.', references: [] }, input: [], result: { kind: 'text' } }],
+                        } }, project: { machineId: experimentMachine, directory }, executionTarget: { kind: 'session' },
+                        trigger: { kind: 'schedule', schedule, enabled: true }, display: deriveAutomationDefinitionDisplayV1({ title: automationTitle }) }, { accountLifetime });
+                        savedAutomationId = result.set.automationId;
+                    }
+                    const press = async (window: Awaited<ReturnType<typeof renderScreen>>, id: string) => {
+                        await vi.waitFor(() => expect(window.findByTestId(id), window.getTextContent()).not.toBeNull());
+                        await window.pressByTestIdAsync(id);
+                    };
+                    const ownPicker = 'view-check.own.workflow';
+                    const limitField = 'view-check.limit-field';
+                    const editLimit = (window: Awaited<ReturnType<typeof renderScreen>>, value: string) => act(async () => {
+                        const field = window.findByTestId(limitField);
+                        expect(field).not.toBeNull();
+                        field!.props.onChangeText(value);
+                    });
+                    const submit = async (window: Awaited<ReturnType<typeof renderScreen>>) => {
+                        await vi.waitFor(() => expect(window.findByTestId('view-check.submit')?.props.disabled, window.getTextContent()).toBe(false));
+                        await window.pressByTestIdAsync('view-check.submit');
+                        await approve(window);
+                        await closed(window);
+                    };
+                    const existing = [...automations.rows.keys()];
+                    await useWindow(null, async window => {
+                        await editLimit(window, '50');
+                        await press(window, 'view-check.then:run_own');
+                        await press(window, `${ownPicker}.trigger`);
+                        if (companionCheck === 'ownScript') {
+                            await press(window, `${ownPicker}:script`);
+                            const checkout = 'view-check.own.project-checkout';
+                            await press(window, `${checkout}.trigger`);
+                            const projectId = () => window.findAll(node => typeof node.props.testID === 'string'
+                                && node.props.testID.startsWith(`${checkout}:`) && node.props.testID.endsWith(':audience'))[0]?.props.testID;
+                            await vi.waitFor(() => expect(projectId(), window.getTextContent()).toBeTruthy());
+                            const id = projectId();
+                            if (typeof id !== 'string') throw new Error('Expected the Audience project');
+                            await press(window, id);
+                            await press(window, 'view-check.own.script-script.trigger');
+                            await press(window, `view-check.own.script-script:script:${scriptName}`);
+                        } else {
+                            await press(window, companionCheck === 'ownPrompt' ? `${ownPicker}:prompt:${promptId}` : `${ownPicker}:automation:${savedAutomationId}`);
+                            if (companionCheck === 'ownPrompt') {
+                                const { AgentInputChipPickerPanel } = await import('@/components/sessions/agentInput/components/AgentInputChipPickerPanel');
+                                await press(window, 'view-check-look-step-investigate-engine-agentTarget');
+                                const option = await vi.waitFor(() => {
+                                    const options: Parameters<typeof AgentInputChipPickerPanel>[0]['options'] =
+                                        window.root.findAllByType(AgentInputChipPickerPanel).flatMap(panel => panel.props.options);
+                                    const claude = options.find(candidate => candidate.label === 'Claude' && !candidate.disabled);
+                                    if (!claude) throw new Error(`Expected Claude among the Agents: ${JSON.stringify(options.map(candidate => candidate.label))}`);
+                                    return claude;
+                                });
+                                await press(window, `agent-input-chip-picker.option:${option.id}`);
+                            }
+                        }
+                        await submit(window);
+                    });
+
+                    const checkIds = [...automations.rows.values()].filter(row => !existing.includes(row.id) && row.observationOnly).map(row => row.id);
+                    expect(checkIds).toHaveLength(1);
+                    const checkId = checkIds[0]!;
+                    answerCheck(checkId);
+                    const record = await readSaved(checkId);
+                    const check = { automationId: checkId, triggerId: record.triggerId };
+                    const readCompanion = async () => {
+                        const sets = await listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime });
+                        const companion = findHomeCheckLookCompanion(sets, check);
+                        if (companion?.set.target?.kind !== 'workflow') throw new Error('Expected the Home companion Workflow');
+                        expect(sets.flatMap(set => set.triggers).filter(trigger => trigger.kind === 'pluginEvent'
+                            && trigger.homeViewCheck?.automationId === checkId)).toHaveLength(1);
+                        const { definition } = await getWorkflowDefinition({ definitionId: companion.set.target.ref, accountLifetime });
+                        expect(definition.blocks).toHaveLength(1);
+                        const block = definition.blocks[0];
+                        if (block?.kind !== 'action' && block?.kind !== 'step') throw new Error('Expected the chosen Home response');
+                        if (!block.metricReaction || !('homeThreshold' in block.metricReaction)) throw new Error('Expected a Home threshold');
+                        return { destination: companion.set.target.ref, triggerId: companion.triggerId, block, reaction: block.metricReaction };
+                    };
+                    const picked = await readCompanion();
+                    const crossingInputs = { value: 'value', limit: 'limit', period: 'period', view: 'view' };
+                    expect(picked.block).toMatchObject({
+                        metricReaction: { homeThreshold: { threshold: 50 }, ...(savedAutomationId ? {} : { crossingInputs }) },
+                        ...(companionCheck === 'ownScript' ? { kind: 'action', input: {
+                            workspace: { kind: 'literal', value: { serverId, rootPath: directory, machineId: experimentMachine } },
+                            selection: { kind: 'literal', value: { kind: 'named', name: scriptName } },
+                        } } : companionCheck === 'ownPrompt' ? { kind: 'step', promptArtifactId: promptId, execution: { agentTarget, permissionMode: 'read-only' } }
+                            : { kind: 'action', input: { automationId: { kind: 'literal', value: savedAutomationId } } }),
+                    });
+                    expect(record.value.limit).toBe(50);
+                    await useWindow(record, async window => {
+                        await vi.waitFor(() => expect(window.getTextContent()).toContain(companionCheck === 'ownScript' ? scriptName
+                            : companionCheck === 'ownPrompt' ? promptTitle : automationTitle));
+                        if (companionCheck === 'ownPrompt') expect(window.getTextContent()).toContain('Claude');
+                        await editLimit(window, '42');
+                        await submit(window);
+                    });
+                    const updated = await readCompanion();
+                    const reaction = { ...picked.reaction, homeThreshold: { ...picked.reaction.homeThreshold, threshold: 42 } };
+                    expect(updated).toEqual({ destination: picked.destination, triggerId: picked.triggerId,
+                        block: { ...picked.block, metricReaction: reaction }, reaction });
+                    expect((await readSaved(checkId)).value.limit).toBe(42);
+                    return;
+                }
+
                 const before = [...automations.rows.keys()];
                 await useWindow(null, async window => {
                     expect(window.getTextContent()).toMatch(/your\sHome\slooks/);

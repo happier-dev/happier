@@ -1088,7 +1088,7 @@ export function BesideField(props: Readonly<{ testID?: string; title: string; ch
 }
 
 /** A short choice in such a field. */
-export function BesideSelect(props: Readonly<Pick<React.ComponentProps<typeof ValueFieldSelect>, 'testID' | 'items' | 'selectedId' | 'onSelect' | 'onOpenChange' | 'keepsOpen' | 'emptyLabel' | 'invalid'> & { title: string }>) {
+export function BesideSelect(props: Readonly<Pick<React.ComponentProps<typeof ValueFieldSelect>, 'testID' | 'items' | 'selectedId' | 'onSelect' | 'onOpenChange' | 'keepsOpen' | 'emptyLabel' | 'invalid' | 'placeholder' | 'selectedLabel'> & { title: string }>) {
     const { title, ...field } = props;
     return <BesideField title={title}><ValueFieldSelect fill {...field} label={title} /></BesideField>;
 }

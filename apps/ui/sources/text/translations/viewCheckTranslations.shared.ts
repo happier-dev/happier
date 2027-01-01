@@ -57,6 +57,48 @@ export type ViewCheckCopy = Readonly<{
     /** The words after the number while nobody wrote their own. */
     messageWords: (params: Limit) => string;
     noAi: string;
+    /** The answer that starts a Workflow the person already has; `workflow` is its own name. */
+    runOwn: string;
+    ownOrder: (params: Readonly<{ workflow: string }>) => string;
+    /** Above its fields, each with where its value comes from. */
+    ownFields: string;
+    ownNoFields: string;
+    fromNumber: string;
+    fromLimit: string;
+    fromDay: string;
+    fromChart: string;
+    fixedValue: string;
+    /** Names every field that still needs a value. */
+    needsFields: (params: Readonly<{ fields: string }>) => string;
+    ownGone: string;
+    /** Under its name, in the picture of what arrives. */
+    ownReturns: string;
+    /** The same where the notice can't name its check. */
+    ownReturnsApart: string;
+    ownApart: (params: Readonly<{ workflow: string }>) => string;
+    /** Stands for its name where that can't be read. */
+    ownThing: string;
+    /** The one choice of everything that can run: a Workflow, a script, a prompt or something that starts by itself. */
+    ownWhich: string;
+    needsOwn: string;
+    ownScript: string;
+    scripts: string;
+    needsProject: string;
+    needsScript: string;
+    scriptGone: string;
+    promptGone: string;
+    promptsFailed: string;
+    /** What a check hands to a script: names in a variable of its environment. */
+    scriptGets: (params: Readonly<{ names: string; variable: string }>) => string;
+    /** Under it, while scripts ask before they run for an Agent. */
+    scriptAsks: string;
+    promptGets: string;
+    /** Stands where the Agent's words would be written. */
+    promptThen: string;
+    ownRunning: (params: Readonly<{ workflow: string }>) => string;
+    ownDone: (params: Readonly<{ workflow: string }>) => string;
+    ownStopped: (params: Readonly<{ workflow: string }>) => string;
+    seeReturned: string;
     /** The two answers to "what happens then". */
     tellMe: string;
     lookInto: string;

@@ -5,6 +5,8 @@ import { WorkflowStarterOriginV1Schema, type WorkflowStarterOriginV1 } from './w
 import { BrowserOpenViewCommandV1Schema } from '../browser/control/v1.js';
 import { WorkflowReadingReportDeclarationV1Schema, isWorkflowReadingReportActionV1,
   omitWorkflowReadingReportInputV1 } from './workflowReportDeclarationV1.js';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '../actions/projectActionIdsV1.js';
+import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/invokeActionIdV1.js';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '../discussions/idsV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
@@ -65,6 +67,7 @@ import { SessionSpawnEnvironmentVariablesV2Schema, SessionSpawnNewSelectionV2Bas
 import { isWorkflowRunReadingActionIdV1 } from '../actions/actionIds.js';
 import { WorkflowLeafExecutionTargetV1Schema, type WorkflowLeafExecutionTargetV1 } from './workflowExecutionTargetV1.js';
 export { WorkflowLeafExecutionTargetV1Schema, type WorkflowLeafExecutionTargetV1 } from './workflowExecutionTargetV1.js';
+import { workflowThresholdPolicyShape } from './workflowMetricAnomalyV1.js';
 import { WorkflowSkippedReasonV1Schema } from './workflowSkippedReasonV1.js';
 
 export {
@@ -526,10 +529,26 @@ export const WorkflowStepReportFileV1Schema = lazyZodSchema(() => z.strictObject
 }));
 
 
-const workflowMetricReactionField = z.optional(z.strictObject({
+const workflowMetricReactionFields = {
   name: z.string().check(z.minLength(1)),
   notifyBlockId: WorkflowBlockIdSchema,
+};
+const WorkflowHomeMetricThresholdV1Schema = lazyZodSchema(() => z.pick(z.strictObject(workflowThresholdPolicyShape), {
+  direction: true, threshold: true, severeThreshold: true,
 }));
+export type WorkflowHomeMetricThresholdV1 = z.infer<typeof WorkflowHomeMetricThresholdV1Schema>;
+
+export const WORKFLOW_METRIC_CROSSING_INPUT_SOURCES_V1 = ['period', 'value', 'limit', 'view'] as const;
+const WorkflowMetricCrossingInputsV1Schema = lazyZodSchema(() =>
+  z.record(WorkflowInputNameSchema, z.enum(WORKFLOW_METRIC_CROSSING_INPUT_SOURCES_V1)));
+export type WorkflowMetricCrossingInputsV1 = z.infer<typeof WorkflowMetricCrossingInputsV1Schema>;
+const WorkflowMetricReactionV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ...workflowMetricReactionFields, crossingInputs: z.optional(WorkflowMetricCrossingInputsV1Schema) }),
+  z.strictObject({ name: workflowMetricReactionFields.name, homeThreshold: WorkflowHomeMetricThresholdV1Schema,
+    crossingInputs: z.optional(WorkflowMetricCrossingInputsV1Schema) }),
+]));
+export type WorkflowMetricReactionV1 = z.infer<typeof WorkflowMetricReactionV1Schema>;
+
 const workflowStepFields = lazyZodSchema(() => z.strictObject({
   kind: z.literal('step'),
   id: WorkflowBlockIdSchema,
@@ -538,7 +557,8 @@ const workflowStepFields = lazyZodSchema(() => z.strictObject({
   /** Create or acquire the Session without admitting a turn. */
   inputMode: z.optional(z.literal('none')),
   /** Use the preceding Notify action's admitted metric crossing as structured prompt input. */
-  metricReaction: workflowMetricReactionField,
+  metricReaction: z.optional(WorkflowMetricReactionV1Schema),
+  promptArtifactId: z.optional(z.uuid()),
   /** Optional typed tool-free decision mode (`yesno` | `choice` | `score`). */
   decisionMode: z.optional(WorkflowDecisionModeV1Schema),
   /** Prepared round producer for a compiled Review verification leaf. */
@@ -559,8 +579,10 @@ const workflowStepFields = lazyZodSchema(() => z.strictObject({
   retry: z.optional(WorkflowRetryV1Schema),
 }));
 
-export const WorkflowStepSchema = lazyZodSchema(() => workflowStepFields.check(z.refine((step) => step.inputMode === 'none' || step.document.text.length > 0, {
+export const WorkflowStepSchema = lazyZodSchema(() => workflowStepFields.check(z.refine((step) => step.inputMode === 'none' || step.promptArtifactId !== undefined || step.document.text.length > 0, {
   path: ['document', 'text'], message: 'An Agent step needs a prompt or explicit inputless creation',
+}), z.refine((step) => step.promptArtifactId === undefined || (step.metricReaction !== undefined && step.inputMode !== 'none'), {
+  path: ['promptArtifactId'], message: 'A saved prompt is a metric response with Agent input',
 }), z.refine((step) => !step.imageInputs?.length || step.inputMode !== 'none', {
   path: ['imageInputs'], message: 'Image inputs require a step with a prompt',
 }), z.refine((step) => step.decisionMode === undefined || isWorkflowDecisionPromptStatic(step.document.text), {
@@ -596,6 +618,7 @@ function refineWorkflowActionBindings(value: Readonly<{ actionId: string; input:
 }
 export const WorkflowActionLeafV1Schema = lazyZodSchema(() => z.strictObject({
   ...workflowLeafFields, kind: z.literal('action'),
+  metricReaction: z.optional(WorkflowMetricReactionV1Schema),
   reviewVerification: z.optional(WorkflowAuthoredResultReferenceSchema),
   ...canonicalFailureFields(),
   retry: z.optional(WorkflowRetryV1Schema),
@@ -608,13 +631,17 @@ export const WorkflowActionLeafV1Schema = lazyZodSchema(() => z.strictObject({
   })),
   timeoutMs: z.optional(z.number().check(z.int(), z.positive(), z.int())),
   pauseForReview: z.optional(z.boolean()),
-}).check(z.superRefine(refineWorkflowActionBindings), z.overwrite((value) => {
+}).check(z.refine((leaf) => leaf.metricReaction === undefined || leaf.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1
+  || (leaf.actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID && leaf.metricReaction.crossingInputs === undefined),
+  { path: ['metricReaction'], message: 'This Action does not support the check response bindings' }),
+z.superRefine(refineWorkflowActionBindings), z.overwrite((value) => {
   const input = omitWorkflowReadingReportInputV1(value.actionId, value.input);
   return omitEmptyWorkflowBlockName(input === value.input ? value : { ...value, input });
 })));
 export type WorkflowActionLeafV1 = z.infer<typeof WorkflowActionLeafV1Schema>;
 export const WorkflowNestedLeafV1Schema = lazyZodSchema(() => z.strictObject({
-  ...workflowLeafFields, metricReaction: workflowMetricReactionField, kind: z.literal('workflow'), workflowRef: WorkflowDefinitionRefV1StringSchema,
+  ...workflowLeafFields, kind: z.literal('workflow'), workflowRef: WorkflowDefinitionRefV1StringSchema,
+  metricReaction: z.optional(WorkflowMetricReactionV1Schema),
   ...canonicalFailureFields(),
   input: z._default(z.record(WorkflowInputNameSchema, WorkflowValueReferenceSchema), {}),
 }).check(z.overwrite(omitEmptyWorkflowBlockName)));

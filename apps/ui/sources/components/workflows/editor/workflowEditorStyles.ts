@@ -542,6 +542,12 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
         ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.button.secondary.tint,
     },
+    /** What stands where a prompt is written, for a step that is told a saved one. */
+    savedPrompt: {
+        ...Typography.variant('body'),
+        color: theme.colors.text.secondary,
+        padding: theme.space.s12,
+    },
     issueText: {
         ...Typography.variant('body'),
         color: theme.colors.text.destructive,

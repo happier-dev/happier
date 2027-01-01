@@ -26,7 +26,7 @@ vi.mock('expo-updates', async () => (await import('../../../../ui/sources/dev/te
 vi.mock('react-native-unistyles', async () => (await import('../../../../ui/sources/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@shopify/react-native-skia', async () => (await import('../../../../ui/sources/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaMock());
 
-it.each(['Look', 'experiment'] as const)('keeps another trigger and admits exactly one %s Run after saving a newer View revision', async kind => {
+it.each(['Look', 'experiment', 'chosen Workflow'] as const)('keeps another trigger and admits exactly one %s Run after saving a newer View revision', async kind => {
     const sqlite = await createLightSqliteHarness({ tempDirPrefix: 'happier-look-view-revision-', initAuth: false, initEncrypt: true,
         env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
     const appAccount = createProviderSettingsAccountHarness();
@@ -54,7 +54,7 @@ it.each(['Look', 'experiment'] as const)('keeps another trigger and admits exact
         const { findHomeCheckLookSet, saveHomeCheckLook } = await import('../../../../ui/sources/components/workflows/checks/homeCheckLook');
         const { createCheckLookStep } = await import('../../../../ui/sources/components/workflows/checks/useCheckEdit');
         const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('../../../../ui/sources/agents/registry/generatedBundledPluginEntries');
-        const { getWorkflowDefinition } = await import('../../../../ui/sources/sync/domains/workflows/workflowDefinitionActions');
+        const { createWorkflowDefinition, getWorkflowDefinition } = await import('../../../../ui/sources/sync/domains/workflows/workflowDefinitionActions');
         const { addWorkflowTrigger, listWorkflowTriggerSets } = await import('../../../../ui/sources/sync/domains/workflows/workflowTriggerActions');
 
         const machineId = randomUUID();
@@ -147,6 +147,10 @@ it.each(['Look', 'experiment'] as const)('keeps another trigger and admits exact
             expect(second.triggerId).toBeDefined();
             const stored = { saved, set: second.set, step: edit.step, machineId, improve };
 
+            const chosen = kind === 'chosen Workflow' ? await createWorkflowDefinition({ accountLifetime,
+                metadata: { title: 'What I do about the audience' },
+                definition: { version: 1, inputs: [], defaults: {}, blocks: [step] } }) : undefined;
+            const ownWorkflow = chosen ? { workflowRef: chosen.definitionId, inputs: {}, crossingInputs: {} } : undefined;
             await db.dataView.update({ where: { id: view.id }, data: { revision: 2 } });
             const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
             await reconcileAutomationDefinition({ accountId, authentication, automationId, input: {
@@ -156,7 +160,8 @@ it.each(['Look', 'experiment'] as const)('keeps another trigger and admits exact
                 triggers: [{ kind: 'existing', triggerId, expectedRevision: trigger.revision, enabled: true,
                     trigger: { kind: 'schedule', schedule, advanceRevision: true } }],
             } });
-            await saveHomeCheckLook(check, { ...edit, stored, source: source(2) }, accountLifetime);
+            await saveHomeCheckLook(check, { ...edit, stored, source: source(2), ...(ownWorkflow ? { step: null, ownWorkflow,
+                homeThreshold: { direction: 'below' as const, threshold: 10 } } : {}) }, accountLifetime);
             const currentTrigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
             const scheduledAt = new Date(Date.now() - 10_000);
             const occurredAt = scheduledAt.getTime() - 1000;
@@ -185,8 +190,13 @@ it.each(['Look', 'experiment'] as const)('keeps another trigger and admits exact
                 expect.objectContaining({ homeViewCheck: { ...check, viewId: view.viewArtifactId, viewRevision: 2 } }),
             ]);
             expect(runs[0]!.triggerId).not.toBe(oldTrigger?.id);
-            expect((await getWorkflowDefinition({ definitionId: saved.definitionId, accountLifetime })).definition.homeViewCheck?.viewRef)
-                .toEqual(source(2).viewRef);
+            const current = await getWorkflowDefinition({ definitionId: saved.definitionId, accountLifetime });
+            expect(current.definition.homeViewCheck?.viewRef).toEqual(source(2).viewRef);
+            if (chosen) {
+                expect(current.definition.blocks).toMatchObject([{ kind: 'workflow', workflowRef: chosen.definitionId }]);
+                await expect(getWorkflowDefinition({ definitionId: chosen.definitionId, accountLifetime }))
+                    .resolves.toMatchObject({ definition: { blocks: [step] } });
+            }
         });
     } finally {
         await appAccount.reset();

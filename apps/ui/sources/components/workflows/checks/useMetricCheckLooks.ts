@@ -7,6 +7,8 @@ import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogPr
 import { metricCheckCrossing, type MetricCheckLook } from '@/components/projects/deployments/metricCheckRows';
 import { useWorkflowAutomationSummaries } from '@/components/workflows/library/useWorkflowLibrarySummaries';
 import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
+import { clampPreviewLines, normalizeWorkflowRunResultPreview } from '@/components/workflows/presentation/resultPreview';
+import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/workflowReferenceOptions';
 import { useWorkflowInlineRunInvocations } from '@/components/workflows/run/useWorkflowInlineRunControls';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { listWorkflowRuns } from '@/sync/domains/workflows/workflowRunListActions';
@@ -23,12 +25,16 @@ type MetricCheckCrossing = Readonly<{ metric: MetricCheckRow; runId: string; run
 
 const IMPROVE_WORDS = { looking: 'viewChecks.isImproving', looked: 'viewChecks.improved', failed: 'viewChecks.improveStopped' } as const;
 
+const OWN_WORDS = { looking: 'viewChecks.ownRunning', looked: 'viewChecks.ownDone', failed: 'viewChecks.ownStopped' } as const;
+
 const NO_LOOKS: ReadonlyMap<string, MetricCheckLook> = new Map();
 
 /** What became of "Look into it" after a crossing, by check. It is read with the Run and follows it live. */
 function useCrossingLooks(crossings: readonly MetricCheckCrossing[], lifetime: ServerAccountScopeLifetime | null, enabled: boolean): ReadonlyMap<string, MetricCheckLook> {
     const runIds = React.useMemo(() => crossings.map(({ runId }) => runId), [crossings]);
     const { byRunId } = useWorkflowInlineRunInvocations({ runIds, accountLifetime: lifetime, enabled: enabled && runIds.length > 0 });
+    const ownRefs = React.useMemo(() => crossings.flatMap(({ metric }) => metric.looksInto?.workflowRef ?? []), [crossings]);
+    const workflowTitle = useWorkflowReferenceTitles(ownRefs, enabled && ownRefs.length > 0, lifetime);
     return React.useMemo(() => {
         if (crossings.length === 0 || !lifetime) return NO_LOOKS;
         return new Map(crossings.flatMap(({ metric, runId, run: started }) => {
@@ -42,21 +48,33 @@ function useCrossingLooks(crossings: readonly MetricCheckCrossing[], lifetime: S
                 return [[key, { state, improves: true as const, words: t(state === 'looking' && started.attentionRequired ? 'viewChecks.improveAsks' : IMPROVE_WORDS[state]),
                     route: createWorkflowRunRoute(run, lifetime.scope.serverId) }] as const];
             }
-            const steps = (byRunId.get(runId) ?? []).filter(({ progress }) => looksInto && progress.invocationPath.blockId === looksInto.blockId);
-            const index = steps.reduce<(typeof steps)[number] | null>((newest, step) =>
-                newest && Number(newest.index.attempt) >= Number(step.index.attempt) ? newest : step, null)?.index;
+            const steps = (byRunId.get(runId) ?? []).filter(({ progress: { invocationPath } }) =>
+                looksInto && invocationPath.scope.length === 0 && invocationPath.blockId === looksInto.blockId);
+            const newest = steps.reduce<(typeof steps)[number] | null>((last, step) =>
+                last && Number(last.index.attempt) >= Number(step.index.attempt) ? last : step, null);
+            const index = newest?.index;
+            // A check of the Home names only the Workflow it starts; the step itself says what kind ran.
+            const own = looksInto !== undefined && !looksInto.improves
+                && (looksInto.own === true || newest?.progress.blockKind === 'workflow' || newest?.progress.blockKind === 'action');
+            const workflow = (looksInto?.workflowRef === undefined ? null : workflowTitle(looksInto.workflowRef)) ?? t('viewChecks.ownThing');
             // The computer never got as far as the Agent, and the Run says why.
-            if (looksInto && !index && failed) return [[key, { state: 'failed' as const, words: t('viewChecks.lookFailed', { agent: t('viewChecks.anAgent') }),
+            if (looksInto && !index && failed) return [[key, { state: 'failed' as const, words: own ? t(OWN_WORDS.failed, { workflow }) : t('viewChecks.lookFailed', { agent: t('viewChecks.anAgent') }),
                 route: createWorkflowRunRoute(run, lifetime.scope.serverId) }] as const];
             // The step is passed over where the crossing was told before.
             if (!looksInto || !index || index.lifecycle === 'skipped' || index.lifecycle === 'superseded') return [];
             const agent = looksInto.agentId === null ? t('viewChecks.anAgent') : resolveAgentCatalogTitle(looksInto.agentId);
             const state = index.lifecycle === 'completed' ? 'looked' as const
                 : index.lifecycle === 'failed' || index.lifecycle === 'cancelled' || index.lifecycle === 'outcome_uncertain' ? 'failed' as const : 'looking' as const;
+            if (own) {
+                const returned = state === 'looked' ? normalizeWorkflowRunResultPreview(newest?.progress.result) : null;
+                // Fields without words are read where the whole result stands.
+                return [[key, { state, words: t(OWN_WORDS[state], { workflow }), route: createWorkflowInvocationRoute(run, index.id, lifetime.scope.serverId),
+                    own: { returned: returned?.kind === 'text' && returned.display !== '' ? clampPreviewLines(returned.display).text : null } }] as const];
+            }
             const words = looksInto.improves ? t(IMPROVE_WORDS[state]) : t(state === 'looked' ? 'viewChecks.looked' : state === 'failed' ? 'viewChecks.lookFailed' : 'viewChecks.isLooking', { agent });
             return [[key, { state, words, route: createWorkflowInvocationRoute(run, index.id, lifetime.scope.serverId), ...(looksInto.improves ? { improves: true as const } : {}) }] as const];
         }));
-    }, [crossings, byRunId, lifetime]);
+    }, [crossings, byRunId, lifetime, workflowTitle]);
 }
 
 /** The same for listed checks, each at the start of its present crossing. */

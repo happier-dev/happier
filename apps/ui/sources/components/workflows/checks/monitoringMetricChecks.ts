@@ -64,6 +64,9 @@ export type MetricCheckRow = Readonly<MetricCheckIdentity & {
     /** The step that looks into a crossing, and its Agent where one is named. A check of the Home has it in a Workflow of its own. */
     looksInto?: Readonly<{
         blockId: string; agentId: string | null; automationId?: string; improves?: true;
+        /** Something of the person's own runs then; a Workflow is named by its reference. */
+        own?: true;
+        workflowRef?: string;
         homeOccurrence?: Omit<Parameters<typeof buildHomeViewCheckReachedOccurrenceV1>[0], 'at'>;
     }>;
     lastValue: MetricCheckValue<number>;
@@ -117,8 +120,10 @@ export function projectMonitoringMetricChecks(sets: readonly WorkflowTriggerSetV
         const destination = (hosted || privateCondition !== undefined) && viewId ? { kind: 'data_view', artifactId: viewId } as const
             : { kind: 'workflow_trigger' } as const;
         const looksInto = set.target?.kind === 'inline' ? walkWorkflowBlocks(set.target.definition.blocks).flatMap(block =>
-            (block.kind === 'step' || block.kind === 'workflow') && block.metricReaction
-                ? [{ blockId: block.id, agentId: block.kind === 'step' ? block.execution?.agentTarget?.identity.localId ?? null : null }]
+            (block.kind === 'step' || block.kind === 'workflow' || block.kind === 'action') && block.metricReaction
+                ? [{ blockId: block.id, agentId: block.kind === 'step' ? block.execution?.agentTarget?.identity.localId ?? null : null,
+                    ...(block.kind === 'step' ? {} : block.kind === 'action' ? { own: true as const }
+                        : block.metricReaction.crossingInputs ? { own: true as const, workflowRef: block.workflowRef } : { improves: true as const }) }]
                 : [])[0] : undefined;
         for (const trigger of set.triggers) {
             const identity = { automationId: set.automationId, triggerId: trigger.id };

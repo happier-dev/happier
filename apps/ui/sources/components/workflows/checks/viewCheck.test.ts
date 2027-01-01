@@ -7,7 +7,7 @@ import { WorkflowTriggerAddRequestV1Schema, type WorkflowTriggerSetV1 } from '@h
 import type { HostedDataViewAutomationDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
 
 import { AT_ONCE, buildCheckMessage, buildDiscussionListCheckWrite, buildHomeCheckWrite, buildViewCheckWrite, checkDomain, checkLimitStep, defaultCheckSchedule, readCheckDays, readCheckGaps, readHomeCheckImproveSetup, readViewCheckLimits, readViewChecks,
-    renderCheckMessage, roundToStep, suggestCheckLimit, suggestCheckSide, type ViewCheckValue } from './viewCheck';
+    renderCheckMessage, roundToStep, suggestCheckLimit, suggestCheckSide, CHECK_LOOK_STEP_ID, type CheckSavedResponse, type ViewCheckValue } from './viewCheck';
 
 const day = 86_400_000;
 const start = Date.UTC(2026, 1, 23);
@@ -128,6 +128,26 @@ describe('a check of a saved Data View', () => {
         expect(record).toMatchObject({ kind: 'window', looker: 'computer', value: check });
     });
 
+    const savedResponses: readonly CheckSavedResponse[] = [
+        { kind: 'prompt', promptArtifactId: '4bf00e99-d323-4d02-8701-b05929130b94',
+            step: { kind: 'step', id: CHECK_LOOK_STEP_ID, execution: { agentTarget: {
+                kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
+            } }, document: { text: '', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
+            crossingInputs: { total: 'value' } },
+        { kind: 'script', scriptName: 'orders',
+            workspace: { serverId: 'home', workspaceId: 'orders', machineId: 'machine-1', rootPath: '/repo' },
+            crossingInputs: { low: 'limit' } },
+        { kind: 'automation', automationId: '874dde09-d23f-402f-a586-531092a4f563' },
+    ];
+    it.each(savedResponses)('reopens the saved $kind choice from an ordinary Computer check', savedResponse => {
+        const check = { ...value, investigation: { name: 'Basket count', savedResponse } } satisfies ViewCheckValue;
+        const record = saved(check);
+        const built = buildViewCheckWrite(source, check, 'machine-1');
+        if (!built.ready) throw new Error(built.missing);
+        WorkflowTriggerAddRequestV1Schema.parse(built.write);
+        expect(readViewChecks([record], 'view-1')).toMatchObject([{ kind: 'window', looker: 'computer', value: check }]);
+    });
+
     it('saves and reopens an ordinary Workflow companion with fixed inputs', () => {
         const check = { ...value, investigation: { name: 'Basket experiment', workflowRef: '018f768d-7a8a-7aa0-8d11-111111111111',
             inputs: { objective: 'More baskets', goodEnough: 10, mustStay: ['checkout'] } } } satisfies ViewCheckValue;
@@ -140,6 +160,22 @@ describe('a check of a saved Data View', () => {
                 } },
         ] } });
         expect(readViewChecks([set], 'view-1')).toMatchObject([{ kind: 'window', looker: 'computer', value: check }]);
+    });
+
+    it('saves and changes the crossing bindings on its own check without writing the chosen Workflow', () => {
+        const investigation = { name: 'Basket count', workflowRef: '018f768d-7a8a-7aa0-8d11-111111111111',
+            inputs: { message: 'Stock check' }, crossingInputs: { count: 'value', date: 'period', chart: 'view' } } as const;
+        const check = { ...value, investigation };
+        const first = saved(check);
+        const [opened] = readViewChecks([first], 'view-1');
+        if (opened?.kind !== 'window' || opened.looker !== 'computer') throw new Error('Expected to reopen the check');
+        expect(opened.value.investigation).toEqual(investigation);
+        const changed = { ...investigation, crossingInputs: { count: 'limit' as const } };
+        expect(readViewChecks([saved({ ...opened.value, investigation: changed })], 'view-1'))
+            .toMatchObject([{ kind: 'window', value: { investigation: changed } }]);
+        const removed = saved({ ...opened.value, investigation: undefined });
+        expect(removed.target).toMatchObject({ kind: 'inline', definition: { blocks: [expect.anything(), expect.anything()] } });
+        expect(readViewChecks([removed], 'view-1')).toMatchObject([{ kind: 'window', value: { limit: value.limit } }]);
     });
 
     it('leaves a check somebody added a step to for the trigger window', () => {

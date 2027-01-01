@@ -193,12 +193,12 @@ export function createInMemoryWorkflowCoordinatorStore(): InMemoryWorkflowCoordi
       return admitted;
     },
     readContainerResult: async (record, resolveWorkflowOutput) => await materializeWorkflowContainerResult(record, store, resolveWorkflowOutput),
-    commitContainerResult: async ({ key, container }) => {
+    commitContainerResult: async ({ key, container, result }) => {
       const existing = records.get(key);
       if (!existing) throw new Error('workflow_invocation_intent_missing');
       const committed = { ...existing, lifecycle: 'completed' as const,
         ...(container ? { container } : {}),
-        containerResult: { kind: 'container' as const, containerRecordId: existing.recordId } };
+        ...(result === undefined ? { containerResult: { kind: 'container' as const, containerRecordId: existing.recordId } } : { result }) };
       records.set(key, committed);
       return committed;
     },

@@ -26,6 +26,8 @@ import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl, normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readHttpStatus } from '@/api/client/httpStatusError';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import type { createCliRegistryUpdateCheck } from '@/registries/updates/createCliRegistryUpdateCheck';
@@ -128,7 +130,19 @@ export function createCliPromptsActionDeps(
     },
     promptDocGet: async ({ artifactId, signal }, context) => {
       if (!approvalsStore) return notSupported();
-      return await readPromptDocInLibrary({ store: promptStoreForContext(context, 'prompt_doc.get'), artifactId, ...(signal ? { signal } : {}) });
+      const store = promptStoreForContext(context, 'prompt_doc.get');
+      return readPromptDocInLibrary({
+        store: { read: async (id, options) => {
+          try {
+            return await store.read(id, options);
+          } catch (error) {
+            // A bearer refused access to this document cannot discover whether it exists.
+            if (readHttpStatus(error) === 403 && readActionErrorCodeV1(error) === 'artifact_read_unavailable') return null;
+            throw error;
+          }
+        } },
+        artifactId, signal,
+      });
     },
     promptDocCreate: async ({ signal, ...request }, context) => {
       if (!approvalsStore) return notSupported();

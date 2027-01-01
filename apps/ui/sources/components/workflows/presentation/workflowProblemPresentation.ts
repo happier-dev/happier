@@ -1004,6 +1004,9 @@ export function describeKnownWorkflowRunFailure(
     if (code === 'database_finding_trigger_changed') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.databaseFindingTriggerChanged',
     });
+    if (code === 'prompt_doc_not_found') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'artifacts.promptNotFound',
+    });
     if (code === 'project_script_not_found') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.projectScriptNotFound',
     });

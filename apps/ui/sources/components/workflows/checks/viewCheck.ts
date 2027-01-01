@@ -1,3 +1,8 @@
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { ProjectScriptRunInputV1Schema } from '@happier-dev/protocol/actions/projectScriptRunInputV1';
+import { WorkflowTriggerRunNowRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { AnalyticsViewRevisionV1Schema, type AnalyticsViewSeriesInputV1 } from '@happier-dev/database-protocol/v1';
 import { ACTION_INVOKE_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
@@ -12,8 +17,9 @@ import { renderWorkflowActionTextV1, type WorkflowActionTextBindingV1 } from '@h
 import type { WorkflowAnomalyBacktestInputV1 } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
 import { isWorkflowMetricSevereThresholdStricter, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
-import type { WorkflowActionFieldBindingV1, WorkflowNestedLeafV1, WorkflowStep } from '@happier-dev/protocol/workflows';
+import type { WorkflowActionFieldBindingV1, WorkflowActionLeafV1, WorkflowNestedLeafV1, WorkflowStep } from '@happier-dev/protocol/workflows';
 import type { WorkflowResolvedInputsV1, WorkflowCondition, WorkflowListChangeConditionV1, WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import type { WorkflowMetricCrossingInputsV1, WorkflowMetricReactionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowReadingBindingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -103,9 +109,58 @@ export function splitCheckLookStep(block: WorkflowStep) {
     return { step, checkFields: { metricReaction, onlyWhen, runWhen, inputMode } };
 }
 export type CheckLookStep = ReturnType<typeof splitCheckLookStep>['step'];
-export type ViewCheckInvestigation = Readonly<{
-    name: string;
-}> & (Readonly<{ step: CheckLookStep }> | Readonly<{ workflowRef: string; inputs: WorkflowResolvedInputsV1; project?: WorkflowProjectTargetV1 }>);
+export function writeCheckWorkflowInputs(choice: CheckWorkflowInputs): Pick<WorkflowNestedLeafV1, 'workflowRef' | 'input'> {
+    return { workflowRef: choice.workflowRef, input: Object.fromEntries(Object.entries(choice.inputs)
+        .map(([key, value]) => [key, { kind: 'literal', value }])) };
+}
+
+type CheckWorkflowInputs = Readonly<{ workflowRef: string; inputs: WorkflowResolvedInputsV1 }>;
+export type CheckOwnWorkflow = CheckWorkflowInputs & Readonly<{ crossingInputs: WorkflowMetricCrossingInputsV1 }>;
+export type CheckSavedResponse =
+    | Readonly<{ kind: 'prompt'; promptArtifactId: string; step: CheckLookStep; crossingInputs: WorkflowMetricCrossingInputsV1 }>
+    | Readonly<{ kind: 'script'; workspace: WorkspaceAddressV1; scriptName: string; crossingInputs: WorkflowMetricCrossingInputsV1 }>
+    | Readonly<{ kind: 'automation'; automationId: string }>;
+
+export function writeCheckSavedResponse(choice: CheckSavedResponse, reaction: WorkflowMetricReactionV1): WorkflowStep | WorkflowActionLeafV1 {
+    const guard = { id: CHECK_LOOK_STEP_ID, metricReaction: { ...reaction,
+        ...('crossingInputs' in choice ? { crossingInputs: choice.crossingInputs } : {}) },
+    ...('notifyBlockId' in reaction ? { runWhen: 'always' as const } : {}) };
+    if (choice.kind === 'prompt') return { ...choice.step, ...guard, promptArtifactId: choice.promptArtifactId };
+    return choice.kind === 'script'
+        ? { ...guard, kind: 'action', actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, input: {
+            workspace: { kind: 'literal', value: choice.workspace },
+            selection: { kind: 'literal', value: { kind: 'named', name: choice.scriptName } },
+        } }
+        : { ...guard, kind: 'action', actionId: WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, input: {
+            automationId: { kind: 'literal', value: choice.automationId },
+        } };
+}
+
+export function readCheckSavedResponse(block: WorkflowStep | WorkflowActionLeafV1): CheckSavedResponse | undefined {
+    const reaction = block.metricReaction;
+    if (!reaction || block.id !== CHECK_LOOK_STEP_ID) return undefined;
+    if (block.kind === 'step') {
+        if (!block.promptArtifactId || !reaction.crossingInputs) return undefined;
+        const { promptArtifactId, ...agent } = block;
+        return { kind: 'prompt', promptArtifactId, step: splitCheckLookStep(agent).step, crossingInputs: reaction.crossingInputs };
+    }
+    const input = Object.fromEntries(Object.entries(block.input).flatMap(([key, binding]) =>
+        binding.kind === 'literal' ? [[key, binding.value]] : []));
+    if (block.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1 && reaction.crossingInputs) {
+        const script = ProjectScriptRunInputV1Schema.safeParse(input);
+        if (script.success && script.data.selection.kind === 'named') {
+            return { kind: 'script', workspace: script.data.workspace, scriptName: script.data.selection.name, crossingInputs: reaction.crossingInputs };
+        }
+    } else if (block.actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID) {
+        const automation = WorkflowTriggerRunNowRequestV1Schema.safeParse(input);
+        if (automation.success) return { kind: 'automation', automationId: automation.data.automationId };
+    }
+    return undefined;
+}
+
+type CheckExperimentWorkflow = CheckWorkflowInputs & Readonly<{ project?: WorkflowProjectTargetV1; crossingInputs?: undefined }>;
+export type ViewCheckInvestigation = Readonly<{ name: string }>
+    & (Readonly<{ step: CheckLookStep }> | CheckExperimentWorkflow | CheckOwnWorkflow | Readonly<{ savedResponse: CheckSavedResponse }>);
 export type CheckDraftValue = Readonly<{
     title: string;
     message: WorkflowActionTextBindingV1;
@@ -282,12 +337,14 @@ function buildSeriesCheckWrite(source: NumericCheckSource, value: ViewCheckValue
         buildNoticeStep(value, { ...condition, series: seriesResult([WORKFLOW_READING_RESULT_FIELD_V1]) }),
     ]);
     const investigation = value.investigation
-        ? 'step' in value.investigation
+        ? 'savedResponse' in value.investigation
+            ? writeCheckSavedResponse(value.investigation.savedResponse, { name: value.investigation.name, notifyBlockId: NOTICE_STEP_ID })
+            : 'step' in value.investigation
             ? { ...value.investigation.step, runWhen: 'always' as const, metricReaction: { name: value.investigation.name, notifyBlockId: NOTICE_STEP_ID } }
             : { kind: 'workflow' as const, id: CHECK_LOOK_STEP_ID, name: value.investigation.name, runWhen: 'always' as const,
-                workflowRef: value.investigation.workflowRef,
-                input: Object.fromEntries(Object.entries(value.investigation.inputs).map(([key, entry]) => [key, { kind: 'literal', value: entry }])),
-                metricReaction: { name: value.investigation.name, notifyBlockId: NOTICE_STEP_ID } }
+                ...writeCheckWorkflowInputs(value.investigation),
+                metricReaction: { name: value.investigation.name, notifyBlockId: NOTICE_STEP_ID,
+                    ...(value.investigation.crossingInputs ? { crossingInputs: value.investigation.crossingInputs } : {}) } }
         : null;
     const built = buildMachineCheckWrite(value.when, machineId, [
         { kind: 'action', id: SERIES_STEP_ID, actionId: SERIES_ACTION_ID, input: {
@@ -298,8 +355,8 @@ function buildSeriesCheckWrite(source: NumericCheckSource, value: ViewCheckValue
     ]);
     if (!built.ready) return built;
     const trigger: typeof built.write.trigger = { ...built.write.trigger, chartRef: source.viewRef };
-    return { ...built, write: { ...built.write, trigger,
-        project: value.investigation && 'workflowRef' in value.investigation ? value.investigation.project ?? built.write.project : built.write.project } };
+    const project = value.investigation && 'project' in value.investigation ? value.investigation.project : undefined;
+    return { ...built, write: { ...built.write, trigger, project: project ?? built.write.project } };
 }
 
 export type ViewCheckWrite = ReturnType<typeof buildSeriesCheckWrite>;
@@ -369,14 +426,22 @@ function readViewCheckInvestigation(agent: WorkflowStep): ViewCheckInvestigation
     return metricReaction && { name: metricReaction.name, step };
 }
 
-function readViewCheckWorkflowInvestigation(workflow: WorkflowNestedLeafV1, noticeId: string, project: WorkflowTriggerSetV1['project']): ViewCheckInvestigation | undefined {
-    if (workflow.metricReaction?.notifyBlockId !== noticeId) return undefined;
+export function readCheckWorkflowInputs(workflow: WorkflowNestedLeafV1): CheckWorkflowInputs | undefined {
     const inputs = Object.fromEntries(Object.entries(workflow.input).flatMap(([key, binding]) =>
         binding.kind === 'literal' ? [[key, binding.value]] : []));
     if (Object.keys(inputs).length !== Object.keys(workflow.input).length) return undefined;
+    return { workflowRef: workflow.workflowRef, inputs };
+}
+
+function readViewCheckWorkflowInvestigation(workflow: WorkflowNestedLeafV1, noticeId: string, project: WorkflowTriggerSetV1['project']): ViewCheckInvestigation | undefined {
+    const reaction = workflow.metricReaction;
+    if (!reaction || !('notifyBlockId' in reaction) || reaction.notifyBlockId !== noticeId) return undefined;
+    const saved = readCheckWorkflowInputs(workflow);
+    if (!saved) return undefined;
+    const authored = { name: reaction.name, ...saved };
+    if (reaction.crossingInputs) return { ...authored, crossingInputs: reaction.crossingInputs };
     const target = WorkflowProjectTargetV1Schema.safeParse(project);
-    return { name: workflow.metricReaction.name, workflowRef: workflow.workflowRef, inputs,
-        ...(target.success && target.data.directory !== WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 ? { project: target.data } : {}) };
+    return { ...authored, ...(target.success && target.data.directory !== WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 ? { project: target.data } : {}) };
 }
 
 function readWindowRecord(set: WorkflowTriggerSetV1, source: NumericCheckSource): Extract<ViewCheckRecord, { looker: 'computer' }> | null {
@@ -390,9 +455,13 @@ function readWindowRecord(set: WorkflowTriggerSetV1, source: NumericCheckSource)
     const condition = notice.onlyWhen;
     const { direction, threshold, cooldownMs, notifyOnMissingUpdates = false } = condition;
     const care = readCare(condition);
-    const investigation = followup?.kind === 'step' && followup.metricReaction?.notifyBlockId === notice.id
-        ? readViewCheckInvestigation(followup)
-        : followup?.kind === 'workflow' ? readViewCheckWorkflowInvestigation(followup, notice.id, set.project) : undefined;
+    const reaction = followup?.kind === 'step' || followup?.kind === 'action' ? followup.metricReaction : undefined;
+    const savedResponse = followup && (followup.kind === 'step' || followup.kind === 'action')
+        && reaction && 'notifyBlockId' in reaction && reaction.notifyBlockId === notice.id ? readCheckSavedResponse(followup) : undefined;
+    const investigation = savedResponse && reaction ? { name: reaction.name, savedResponse }
+        : followup?.kind === 'step' && reaction && 'notifyBlockId' in reaction && reaction.notifyBlockId === notice.id
+            ? readViewCheckInvestigation(followup)
+            : followup?.kind === 'workflow' ? readViewCheckWorkflowInvestigation(followup, notice.id, set.project) : undefined;
     const value: ViewCheckValue = { side: direction, limit: threshold, title: title.value, message, when, care, notifyOnMissingUpdates,
         ...(investigation ? { investigation } : {}),
         sendTo: readNotificationSendTo(Object.fromEntries(Object.entries(notice.input)

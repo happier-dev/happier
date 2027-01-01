@@ -153,7 +153,9 @@ describe('finite Project command Workflow completion', () => {
       reviewedEffectDigest: reviewed.plan.reviewedEffectDigest, approvedAtMs: 1 } };
     const processes: FinitePty[] = [];
     let stopRequests = 0;
-    const provider: PtyProvider = { spawn() {
+    const scriptInputs: string[] = [];
+    const provider: PtyProvider = { spawn({ options }) {
+      if (options?.env?.HAPPIER_SCRIPT_INPUT) scriptInputs.push(options.env.HAPPIER_SCRIPT_INPUT);
       const process = new FinitePty(12345 + processes.length);
       processes.push(process);
       return process;
@@ -275,7 +277,9 @@ describe('finite Project command Workflow completion', () => {
       { kind: 'action', id: 'script', actionId: 'projects.script.run', input: {
         workspace: { kind: 'literal', value: { workspaceId: workspace.id, serverId: workspace.serverId,
           machineId: workspace.machineId, rootPath: workspace.rootPath } },
-        selection: { kind: 'literal', value: { kind: 'named', name: 'check' } } } },
+        selection: { kind: 'literal', value: { kind: 'named', name: 'check' } },
+        ...(scenario === 'script-without-context-home'
+          ? { scriptInput: { kind: 'literal' as const, value: { observed: 50, limit: 42 } } } : {}) } },
       { kind: 'step', id: 'after', document: { text: 'after', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
     ] };
     const runInput = { runId: 'run', definition, inputs: {}, executionTarget: { kind: 'session' as const },
@@ -639,6 +643,7 @@ describe('finite Project command Workflow completion', () => {
       expect(terminals.getCustody(scriptOperation.domainRef.terminalId)).toMatchObject({ rootPath: root,
         requesterAccountId: 'account', installationId: 'installation' });
       expect(downstream).toBe(false);
+      if (scenario === 'script-without-context-home') expect(scriptInputs.map(input => JSON.parse(input))).toEqual([{ observed: 50, limit: 42 }]);
       processes[1]!.exit(scenario === 'script-without-context-home' ? 23 : 7);
     }
     const errorCode = failedPhase === 'setup' ? 'project_setup_step_failed' : 'project_command_step_failed';

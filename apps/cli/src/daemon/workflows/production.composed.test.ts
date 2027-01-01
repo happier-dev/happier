@@ -12,6 +12,7 @@ import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './wo
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
@@ -1636,7 +1637,27 @@ it.each([
   { name: 'delayed hourly start', mode: 'plain', granularity: 'hour', delay: 1, unavailable: false },
   { name: 'delayed weekly start', mode: 'plain', granularity: 'week', delay: 1, unavailable: false },
   { name: 'delayed custom-duration start', mode: 'plain', granularity: 900_000, delay: 1, unavailable: false },
-] as const)('uses the admitted Home check period on $name', async ({ mode, granularity, delay, unavailable }) => {
+  { name: 'plain saved Workflow', mode: 'plain', granularity: 'day', delay: 1, unavailable: false, own: true },
+  { name: 'encrypted saved Workflow', mode: 'e2ee', granularity: 'day', delay: 1, unavailable: false, own: true },
+  { name: 'deleted saved prompt', mode: 'plain', granularity: 'day', delay: 1, unavailable: false, prompt: true, promptReadStatus: 404 },
+  { name: 'Restricted guest saved prompt', mode: 'plain', granularity: 'day', delay: 1, unavailable: false, prompt: true, promptReadStatus: 403 },
+  { name: 'encrypted saved prompt', mode: 'e2ee', granularity: 'day', delay: 1, unavailable: false, prompt: true },
+  { name: 'plain saved script', mode: 'plain', granularity: 'day', delay: 1, unavailable: false, reply: 'script' },
+  { name: 'plain saved Automation', mode: 'plain', granularity: 'day', delay: 1, unavailable: false, reply: 'automation' },
+] as const)('uses the admitted Home check period on $name', async ({ mode, granularity, delay, unavailable, ...variant }) => {
+  const own = 'own' in variant;
+  const prompt = 'prompt' in variant;
+  const promptReadStatus = 'promptReadStatus' in variant ? variant.promptReadStatus : undefined;
+  const restricted = promptReadStatus === 403;
+  const reply = 'reply' in variant ? variant.reply : undefined;
+  const { readPromptDocInLibrary } = await import('@happier-dev/protocol/prompts/library/promptLibraryActionOperations');
+  const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
+  const { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/projectActionIdsV1');
+  const { ProjectScriptRunInputV1Schema } = await import('@happier-dev/protocol/actions/projectScriptRunInputV1');
+  const { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } = await import('@happier-dev/protocol/actions/workflowTriggerActionIds');
+  const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
+  const { readProjectManifestDocument } = await import('@happier-dev/protocol/workspaces/projectSetup/projectManifestDocument');
+  const { buildWorkflowActionContext } = await import('./workflowActionContext');
   const { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1: eventRef } = await import('@happier-dev/protocol/dataViews/homeViewCheckV1');
   const { ACTION_INVOKE_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } = await import('@happier-dev/protocol/actions/actionIds');
   const viewRef = { artifactId: 'owner-view', revision: { headerVersion: 3, bodyVersion: 7 } };
@@ -1658,13 +1679,13 @@ it.each([
     period: { from: end + (i - 4) * duration, to: end + (i - 3) * duration }, value,
   }));
   const provenance = { queryRef: viewRef.artifactId, completeness: { complete: true } };
-  const condition = { kind: 'threshold', seasonality: 'none', direction: 'below', threshold: 5, cooldownMs: duration } as const;
+  const condition = { kind: 'threshold', seasonality: 'none', direction: 'below', threshold: 5, severeThreshold: 4.5, cooldownMs: duration } as const;
   const previous = {
     condition, now: end - 3 * duration + 60_000, prior: null,
     series: { periods: periods.slice(0, 1), provenance },
   };
   const prior = foldWorkflowMetricAlertObservations(readWorkflowMetricAlertSeries(previous), previous).state ?? null;
-  const input = { condition, now: end + 60_000, prior,
+  const input = { condition, now: end + 60_000, prior, includeLimit: true,
     series: { periods: periods.slice(1, 4), provenance } };
   const look = foldWorkflowMetricAlertObservations(readWorkflowMetricAlertSeries(input), input);
   const occurredAt = look.investigation.crossing?.period.to;
@@ -1681,7 +1702,12 @@ it.each([
     evidence: { eventRef, sourceSelectorId: occurrence.sourceSelectorId } });
   const machineKey = new Uint8Array(32).fill(7);
   const contentRoot = new Uint8Array(32).fill(9);
-  const credentials = { token: 'token', encryption: mode === 'e2ee' ? {
+  const token = restricted ? `e30.${Buffer.from(JSON.stringify({
+    sub: accountId, sid: 'restricted-sign-in',
+    provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+    restrictedMachine: { v: 1, homeId: 'srv_home', machineId, installationId: 'guest-installation' },
+  })).toString('base64url')}.fixture` : 'token';
+  const credentials = { token, encryption: mode === 'e2ee' ? {
     type: 'dataKey' as const, publicKey: x25519.getPublicKey(machineKey), machineKey, contentRoot,
   } : null };
   const material = mode === 'e2ee' ? createCliAccountScopedCryptoMaterialSnapshot(credentials) : null;
@@ -1755,15 +1781,131 @@ it.each([
         provenance } };
     },
   );
-  const coordinate = () => createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage,
+  const crossingInputs = { observed: 'value', allowed: 'limit', when: 'period', chart: 'view' } as const;
+  const workflowRef = '21fbf575-4124-4dcf-9abf-547ca93bf280';
+  const step = { ...onlyStep, execution: { conversation: { kind: 'existing_session' as const, sessionId, machineId } } };
+  const chosen: WorkflowDefinitionV1 = { version: 1,
+    inputs: [
+      { name: 'observed', valueType: 'number', required: true },
+      { name: 'allowed', valueType: 'number', required: true },
+      { name: 'when', valueType: 'json', required: true },
+      { name: 'chart', valueType: 'json', required: true },
+    ],
+    defaults: {}, blocks: [{ ...step, input: Object.keys(crossingInputs).map(name => ({ kind: 'input', name })) }],
+    finalOutput: { kind: 'result', producer: { blockId: step.id, scope: { kind: 'current' } }, path: [] },
+  };
+  const promptArtifactId = '4bf00e99-d323-4d02-8701-b05929130b94';
+  const chosenAutomationId = '874dde09-d23f-402f-a586-531092a4f563';
+  const promptReadHeaders: unknown[] = [];
+  if (promptReadStatus !== undefined) {
+    const readinessGet = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      if (!url.endsWith(`/v1/artifacts/${promptArtifactId}`)) return readinessGet(url, config);
+      promptReadHeaders.push(config?.headers);
+      return { status: promptReadStatus, data: { error: restricted ? 'access_denied' : 'not_found' }, headers: {} };
+    });
+  }
+  const starts: unknown[] = [];
+  const scriptOperation = ActionOperationSnapshotV1Schema.parse({ version: 1, revision: 1, operationId: 'orders-script',
+    actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, state: 'accepted', scope: { accountId, machineId }, title: 'Run orders script',
+    createdAt: 1, cancellation: 'supported', domainRef: { kind: 'projectCommand', purpose: 'script',
+      serverId: 'server-1', machineId, workspaceRefId: 'orders-workspace', cwd: '/repo' } });
+  const approvalArtifactId = 'home-check-script-approval';
+  let scriptApproval: ApprovalRequestV2 | null = null;
+  const replyExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+    ...(reply === 'script' ? {
+      projectDefinitionAction: async () => ({
+        definition: { basis: { kind: 'present', hash: '0'.repeat(64) }, document: readProjectManifestDocument(
+          JSON.stringify({ version: 1, scripts: { orders: { source: { kind: 'command', command: 'print-orders' } } } })) },
+        detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] },
+        importCandidates: [],
+      }),
+      projectWorkerAction: async () => ({ status: 'ready', revision: 'absent', provenance: 'default',
+        preference: { enabled: false, unavailable: 'fail', allowAdHoc: false, scriptOverrides: {} } }),
+      approvalsCreate: async ({ request }) => {
+        scriptApproval = ApprovalRequestV2Schema.parse(request);
+        return { artifactId: approvalArtifactId };
+      },
+      approvalsGet: async () => scriptApproval,
+      approvalsUpdate: async ({ request }) => {
+        scriptApproval = ApprovalRequestV2Schema.parse(request);
+        return { ok: true as const };
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+    } : {}),
+    promptDocGet: ({ artifactId, signal }) => readPromptDocInLibrary({ artifactId, signal,
+      store: { read: async id => id === promptArtifactId ? { id, revision: { headerVersion: 1, bodyVersion: 2 },
+        header: { v: 1, kind: 'prompt_doc.v2', title: 'Saved orders' },
+        body: JSON.stringify({ v: 1, markdown: 'Read the saved orders prompt', createdAtMs: 1, updatedAtMs: 2 }) } : null } }),
+    projectAction: async ({ input }) => {
+      starts.push(ProjectScriptRunInputV1Schema.parse(input).scriptInput);
+      return { operation: scriptOperation };
+    },
+    workflowAction: async request => {
+      if (request.actionId !== WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID) throw new Error('Unexpected Workflow action');
+      starts.push(request.input);
+      return { run: { id: 'run-manual', automationId: request.input.automationId, revision: 1, triggerId: null,
+        triggerRetired: false, state: 'queued', cause: { kind: 'manual', invokedAt: 1 }, dueAt: 1, claimedAt: null,
+        startedAt: null, finishedAt: null, claimedByMachineId: null, leaseExpiresAt: null, attempt: 0, errorCode: null,
+        producedSessionId: null, executionDispatchState: null, executionAttempt: 0, replyHandoffState: 'none',
+        replyHandoffAttempt: 0, replyHandoffDueAt: null, createdAt: 1, updatedAt: 1 } };
+    },
+  });
+  const promptExecutor = promptReadStatus !== undefined ? createActionExecutor(createCliActionDeps({
+    token, credentials, sessionId: '', mode: 'plain', ctx: null,
+    serverId: 'server-1', serverHttpBaseUrl: 'https://home.example.test',
+  })) : replyExecutor;
+  const coordinate = () => createProductionWorkflowRunCoordinator({ token, accountId, machineId, storage,
     workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
     resolveControllerContext, resolveAccountEncryption,
-    isAcceptedAuthorizationCurrent: async () => true, resolveMaterializationHost: productionMaterializationHost,
+    isAcceptedAuthorizationCurrent: async () => true, resolveMaterializationHost: async input => {
+      const host = await productionMaterializationHost(input);
+      return { ...host, effects: { ...host.effects, readActionContract: async id =>
+        freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+        readWorkflowDefinition: async ref =>
+        formatWorkflowDefinitionRefV1(ref) === workflowRef ? { sourceKey: workflowRef, definition: chosen } : null } };
+    },
     prepareAcceptedWorkspaceTarget: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
-    execution: { ...execution, credentials, detachedRun: { ...execution.detachedRun, actionExecutor: { execute: readView } } },
+    execution: { ...execution, credentials,
+      ...(reply ? { action: { executor: replyExecutor,
+        buildContext: async (source: Parameters<typeof buildWorkflowActionContext>[0]) => ({
+          ...buildWorkflowActionContext(source), runtimeAccountId: accountId, serverId: 'server-1', serverIdentityId: 'server-1',
+          ...(reply === 'script' ? {
+            actionsSettings: ActionsSettingsV1Schema.parse({
+              v: 1, actions: { [PROJECT_SCRIPT_RUN_ACTION_ID_V1]: { approvalRequiredSurfaces: ['agent'] } },
+            }),
+          } : { bypassApprovals: true }),
+          externalActionTarget: { kind: 'machine' as const, machineId, project: { machineId, directory: source.workspace.directory } },
+          sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+          agentStartContext: { caller: { kind: 'originless' as const, runId: source.runId, runDepth: source.workDepth },
+            baseline: { machineId, directory: source.workspace.directory }, ledSubtreeSessionIds: [], roles: {},
+            workDepthLimit: 4, callerPermissionCeiling: source.authorization.admittedPermissionCeiling },
+        }),
+        observeOperation: async () => ActionOperationSnapshotV1Schema.parse({
+          ...scriptOperation, state: 'succeeded', startedAt: 2, settledAt: 3, result: { checked: 'orders' },
+        }),
+        observeRun: async () => { throw new Error('Unexpected awaited Run'); },
+      } } : {}),
+      detachedRun: { ...execution.detachedRun, actionExecutor: { execute: (id, input, context) =>
+        id === 'prompt_doc.get' ? promptExecutor.execute(id, input, context) : readView(id, input, context) } },
+    },
   });
-  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], homeViewCheck, defaults: {}, blocks: [{ ...onlyStep,
-    execution: { conversation: { kind: 'existing_session', sessionId, machineId } } }] };
+  const reaction = { name: 'Owner only', crossingInputs, homeThreshold: {
+    direction: condition.direction, threshold: condition.threshold, severeThreshold: condition.severeThreshold,
+  } };
+  const followup: WorkflowDefinitionV1['blocks'][number] = own
+    ? { kind: 'workflow', id: 'investigate', workflowRef, input: {}, metricReaction: reaction }
+    : prompt ? { ...step, document: { text: '', references: [], attachments: [] }, promptArtifactId, metricReaction: reaction }
+    : reply === 'script' ? { kind: 'action', id: 'investigate', metricReaction: reaction,
+      actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, input: {
+        workspace: { kind: 'literal', value: { serverId: 'server-1', workspaceId: 'orders-workspace', machineId, rootPath: '/repo' } },
+        selection: { kind: 'literal', value: { kind: 'named', name: 'orders' } },
+      } }
+    : reply === 'automation' ? { kind: 'action', id: 'investigate',
+      metricReaction: { name: reaction.name, homeThreshold: reaction.homeThreshold },
+      actionId: WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, input: { automationId: { kind: 'literal', value: chosenAutomationId } } }
+    : step;
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], homeViewCheck, defaults: {}, blocks: [followup] };
   const payload = { inlineDefinition: definition, workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } };
   const claim = { runId, attempt: 0, expectedRevision: 0, accountCurrentness: witness, automationId,
     automationCause, causeWorkDepth: 0, automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: occurrence }),
@@ -1788,12 +1930,74 @@ it.each([
   if (mode === 'e2ee') expect(acceptedEnvelope).not.toContain('homeViewCheckCurrentValue');
   // Move the wall clock again before resuming the admitted Run.
   clock.mockReturnValue(end + 2 * duration + 60_000);
-  const completion = await coordinate()({ runId, attempt: 0, expectedRevision: stored.run().revision,
+  const resume = () => coordinate()({ runId, attempt: 0, expectedRevision: stored.run().revision,
     accountCurrentness: witness, acceptedEnvelope });
+  let completion = await resume();
+  if (reply === 'script') {
+    expect(completion).toMatchObject({ state: 'paused', reason: 'approval_required' });
+    expect(scriptApproval).toMatchObject({
+      actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, status: 'open',
+      actionArgs: { scriptInput: { observed: 4, when: range } },
+      executionOriginV1: { caller: { kind: 'workflowRun', runId } },
+    });
+    expect(starts).toEqual([]);
+    const decision = await replyExecutor.execute('approval.request.decide', { artifactId: approvalArtifactId, decision: 'approve' }, {
+      surface: 'ui', authority: 'present_user', serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: accountId,
+    });
+    expect(decision.ok, JSON.stringify(decision)).toBe(true);
+    completion = await resume();
+  }
   expect(readView).toHaveBeenCalledTimes(1);
   expect(readView.mock.lastCall?.[1]).toMatchObject({ input: { range } });
+  if (promptReadStatus !== undefined) {
+    expect(promptReadHeaders).toEqual([expect.objectContaining({ Authorization: `Bearer ${token}` })]);
+    expect(stored.run()).toMatchObject({ state: restricted ? 'failed' : 'interrupted', errorCode: 'prompt_doc_not_found' });
+    expect(sent).toEqual([]);
+    return;
+  }
   expect(completion.state, JSON.stringify(completion)).toBe('succeeded');
+  const chart = { kind: 'data_view', artifactId: viewRef.artifactId, revision: viewRef.revision.bodyVersion };
+  const reading = { observed: 4, allowed: 4.5, when: range, chart };
+  if (reply) {
+    expect(starts).toEqual([reply === 'script' ? reading
+      : { automationId: chosenAutomationId, idempotencyKey: expect.any(String) }]);
+    expect(sent).toEqual([]);
+    return;
+  }
   expect(sent).toHaveLength(1);
+  if (prompt) {
+    expect(sent[0]).toContain('Read the saved orders prompt');
+    const fragments = sent[0]!.split('\n').filter(line => line.startsWith('{"author":'))
+      .map(line => z.object({ text: z.string() }).parse(JSON.parse(line)).text);
+    expect(fragments.filter(fragment => fragment.startsWith('{')).map(fragment => JSON.parse(fragment))).toContainEqual(reading);
+    expect(claim.definitionEnvelope).not.toContain('Owner only');
+    expect(claim.automationEvidenceEnvelope).not.toContain('threshold');
+    return;
+  }
+  if (own) {
+    expect(look.investigation.crossing).toMatchObject({ value: 4, limit: 4.5 });
+    const fragments = sent[0]!.split('\n').filter(line => line.startsWith('{"author":'))
+      .map(line => z.object({ text: z.string() }).parse(JSON.parse(line)).text);
+    expect(fragments).toEqual(expect.arrayContaining(['4', '4.5', JSON.stringify(range),
+      JSON.stringify({ kind: 'data_view', artifactId: viewRef.artifactId, revision: viewRef.revision.bodyVersion })]));
+    const { resolveWorkflowRunDataKeyV1, WorkflowRunRecipientCensusResponseV1Schema } = await import('@happier-dev/protocol');
+    const key = await resolveWorkflowRunDataKeyV1({ encryption: await resolveAccountEncryption(),
+      census: WorkflowRunRecipientCensusResponseV1Schema.parse(await stored.execute({ operation: 'run-key.census', runId })) });
+    if (key.kind !== 'available') throw new Error(key.reason);
+    const completed = stored.rows().filter(row => row.index.lifecycle === 'completed').map(row => {
+      const { id, sequence, parentRecordId, memberOrdinal, attempt } = row.index;
+      return openWorkflowProgressStoredEnvelopeV1({ ...key.encryption.runCrypto, envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
+        binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: id, sequence, parentRecordId, memberOrdinal, attempt } });
+    });
+    expect(completed).toContainEqual(expect.objectContaining({ kind: 'available', content: expect.objectContaining({
+      invocationPath: { blockId: 'investigate', scope: [] }, result: 'investigated',
+    }) }));
+    if (mode === 'e2ee') {
+      expect(claim.definitionEnvelope).not.toContain('Owner only');
+      expect(claim.automationEvidenceEnvelope).not.toContain('threshold');
+    }
+    return;
+  }
   expect(sent[0]?.split('\n\n')).toContain(`For ${label} the number was 4.`);
   expect(sent[0]).not.toContain('The number is now');
 });

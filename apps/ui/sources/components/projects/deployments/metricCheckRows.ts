@@ -14,8 +14,14 @@ import { SERVICE_CHECK_ROW_BARS, serviceCheckStatusWord, type ServiceCheckListFa
 
 const n = 'projects.deployments.monitoring.metric' as const;
 
-/** What an Agent makes of a crossing it was asked to look into, and where its work is. */
-export type MetricCheckLook = Readonly<{ state: 'looking' | 'looked' | 'failed'; words: string; route: string; improves?: true }>;
+/** What became of a crossing: an Agent that looks into it, an experiment, or a Workflow of the person's own; and where its work is. */
+export type MetricCheckLook = Readonly<{ state: 'looking' | 'looked' | 'failed'; words: string; route: string; improves?: true;
+  /** A Workflow of the person's own ran, with what it returned where that is words. */
+  own?: Readonly<{ returned: string | null }> }>;
+
+/** Leads to what came of it. */
+export const metricCheckLookAction = (look: MetricCheckLook): string =>
+  t(look.state !== 'looked' ? 'common.open' : look.own ? 'viewChecks.seeReturned' : 'viewChecks.seeFound');
 
 /** A check of a number in the Checks list, with its last looks once the page has read them. */
 export type MetricCheckListRow = Readonly<{
