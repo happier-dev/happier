@@ -56,14 +56,15 @@ describe('createActionExecutor (Session Board family)', () => {
     for (const [invalid, repair] of [
       [{ ...root, data: { ...root.data, value: [group, { ...group, state: 'later' }] } }, /group 2.*state.*known.*needsYou.*asks/i],
       ...[-1, 1.5, '40'].map(count => [{ ...root, data: { ...root.data, value: [{ ...group, count }] } }, /group 1.*count.*whole number.*0/i] as const),
-      [{ ...root, total: 40 }, /unrecognized input fields: total/i],
+      [{ ...root, total: 39 }, /total must cover all displayed groups/i],
+      [{ ...root, unknownTotal: 40 }, /unrecognized input fields: unknownTotal/i],
     ] as const) {
       await expect(execute(invalid)).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters',
         details: { issues: expect.arrayContaining([expect.objectContaining({ message: expect.stringMatching(repair) })]) },
       });
     }
     expect(save).not.toHaveBeenCalled();
-    await expect(execute(root)).resolves.toMatchObject({ ok: true, result: { result: { itemRevision: revision } } });
+    await expect(execute({ ...root, total: 40 })).resolves.toMatchObject({ ok: true, result: { result: { itemRevision: revision } } });
   });
   it('publishes the canonical Home identity only after validating the exact transport target', async () => {
     let transportHome = 'daemon-profile';

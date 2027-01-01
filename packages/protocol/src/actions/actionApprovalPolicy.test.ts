@@ -14,7 +14,7 @@ import {
   type ActionsSettingsV1,
 } from './actionSettings.js';
 import { getActionSpec } from './actionSpecs.js';
-import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from './projectActionIdsV1.js';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1, PROJECT_SETUP_SET_ACTION_ID_V1 } from './projectActionIdsV1.js';
 import { readProjectManifestDocument } from '../workspaces/projectSetup/projectManifestDocument.js';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from './operations/actionIdsV1.js';
 import { requiresPresentUserExecutionAuthorityForActionInputV1 } from './decisionAuthority.js';
@@ -74,7 +74,7 @@ describe('confirmation after a person’s own app press', () => {
     'notifications.push.test', 'notifications.push.tokens.list', 'notifications.sounds.preview',
     'notifications.webhooks.add', 'notifications.webhooks.list', 'notifications.webhooks.signingSecret.set',
     'notifications.webhooks.test', 'notifications.webhooks.update', 'plugin.webhook.delivery.movePending',
-    'plugin.webhook.delivery.replay', 'providers.connections.enable_detected', 'providers.connections.secrets.bind',
+    'plugin.webhook.delivery.replay', PROJECT_SETUP_SET_ACTION_ID_V1, 'providers.connections.enable_detected', 'providers.connections.secrets.bind',
     'remote_hosts.add', 'remote_hosts.cli.install_or_update', 'remote_hosts.connect', 'remote_hosts.credential.change',
     'remote_hosts.daemon.install_or_update', 'remote_hosts.daemon.restart', 'remote_hosts.daemon.start',
     'remote_hosts.duplicate', 'remote_hosts.edit', 'remote_hosts.relay.install_or_update', 'remote_hosts.relay.start',

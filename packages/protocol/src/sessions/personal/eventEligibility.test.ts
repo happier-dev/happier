@@ -95,7 +95,7 @@ describe('resolveSessionPersonalEventEligibilityV1', () => {
       onceOccurrence: { event: 'permission_required', requestId: 'confirmation', agentStateVersion: 2 },
     })).toEqual({ eligible: true, reason: 'follow_once' });
   });
-  it('admits the exact one-shot occurrence without turning suppression into ongoing interest', () => {
+  it('admits a finished one-shot without turning suppression into ongoing interest', () => {
     const reader = { ...TEAM_READER, followFacts: {
       follows: false, notificationLevel: 'none' as const,
       once: { kind: 'turn_finished' as const, sourceTurnId: 'turn-a' }, onceAfterAgentStateVersion: 3,
@@ -104,7 +104,7 @@ describe('resolveSessionPersonalEventEligibilityV1', () => {
       onceOccurrence: { event: 'ready', turnId: 'turn-a', agentStateVersion: 4 },
     })).toEqual({ eligible: true, reason: 'follow_once' });
     expect(resolveSessionPersonalEventEligibilityV1({ ...reader,
-      onceOccurrence: { event: 'ready', turnId: 'turn-b', agentStateVersion: 4 },
+      onceOccurrence: { event: 'ready', turnId: 'turn-b', helpersOut: 'other_requests', agentStateVersion: 4 },
     })).toEqual({ eligible: false });
     expect(resolveSessionPersonalEventEligibilityV1({ ...reader, event: 'message' })).toEqual({ eligible: false });
   });

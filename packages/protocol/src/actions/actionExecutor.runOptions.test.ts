@@ -1360,7 +1360,7 @@ it.each(['subagents.plan.start', 'subagents.delegate.start'] as const)(
       expect(result).toMatchObject({ ok: true });
       const request = ExecutionRunStartRequestSchema.parse(vi.mocked(deps.executionRunStart).mock.calls[0]?.[1]);
       expect(request).toMatchObject({ notifyParentOnCompletion });
-      expect(request.intentInput).not.toHaveProperty('notifyParentOnCompletion');
+      expect(request).not.toHaveProperty('intentInput.notifyParentOnCompletion');
     }
   },
 );
@@ -2928,7 +2928,7 @@ describe('createActionExecutor run options parity (model + effort)', () => {
       undefined,
     );
     const runRequest = executionRunStart.mock.calls[0]?.[1] as Record<string, unknown>;
-    expect(runRequest.intentInput).not.toHaveProperty('teamCredentialSessionBindingConsent');
+    expect(runRequest).not.toHaveProperty('intentInput.teamCredentialSessionBindingConsent');
   });
 
   it.each([

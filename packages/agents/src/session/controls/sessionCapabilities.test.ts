@@ -73,6 +73,9 @@ describe('sessionCapabilities', () => {
       sessionRollback: {
         conversation: 'supported',
       },
+      stopScope: {
+        backgroundCommands: 'ends',
+      },
       usageLimitRecovery: {
         checkNow: 'supported',
         consumeResetCredit: 'supported',
