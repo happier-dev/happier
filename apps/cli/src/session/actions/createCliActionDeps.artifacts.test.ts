@@ -1,3 +1,11 @@
+import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { createAdmittedRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { rememberRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 import { CrewArtifactV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { CrewActionOutputSchemasV1 } from '@happier-dev/protocol/sessions/crews/crewActionsV1';
 import type { CrewActionIdV1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
@@ -2690,11 +2698,18 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     expect(bodies).toEqual([{ body: 'run bytes' }, { body: 'session bytes' }]);
   });
 
-  it.each(['plain', 'e2ee'] as const)('publishes in the guest’s launched workspace and reopens in their %s Account', async mode => {
-    const accountId = 'guest';
+  it.each([
+    { mode: 'plain', replay: 'save' },
+    { mode: 'e2ee', replay: 'save' },
+    { mode: 'e2ee', replay: 'models' },
+    { mode: 'e2ee', replay: 'off' },
+    { mode: 'e2ee', replay: 'no app choices' },
+  ] as const)('applies the guest’s Action policy at approved replay ($mode, $replay)', async ({ mode, replay }) => {
+    const accountId = `guest-${crypto.randomUUID()}`;
     const custodianAccountId = 'owner';
     const machineId = 'local-machine';
-    const installationId = 'installation';
+    const installation = await readOrCreateInstallationIdentity();
+    const { installationId } = installation;
     const serverIdentityId = 'srv_guest-publication';
     const serverHttpBaseUrl = 'https://guest-publication.test';
     const sessionId = crypto.randomUUID();
@@ -2893,11 +2908,24 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       .resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden' });
     expect(rows.size).toBe(2);
     await persistPlacement(directory);
-    const installationKey = tweetnacl.sign.keyPair();
+    const installationKey = {
+      publicKey: Buffer.from(installation.publicKey, 'base64url'),
+      secretKey: Buffer.from(installation.privateKey, 'base64url'),
+    };
+    const channel = mode === 'e2ee' ? await createRequesterCurrentnessSocketHarness() : undefined;
+    onTestFinished(async () => { await channel?.close(); });
     let approval: ApprovalRequestV2 | null = null;
-    const settings = normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } });
-    const createExecutor = (decidingAccount: string) => createActionExecutor({
+    const approvedActionId = replay === 'models' ? 'agents.models.list' : actionId;
+    const approvalRoot = { ...authorization, binding: { ...authorization.binding, actionId: approvedActionId } };
+    const offeredModels = { items: [{ modelId: 'fixture-model', label: 'Fixture model' }] };
+    const settings = normalizeActionsSettingsV1({ v: 1, actions: { [approvedActionId]: { approvalRequiredSurfaces: ['agent'] } } });
+    if (mode === 'e2ee' && replay !== 'no app choices') {
+      rememberRequesterActionChoices(accountId, { v: 1, settingsVersion: 1, settings });
+    }
+    const createExecutor = (decidingAccount: string): ReturnType<typeof createActionExecutor> => createActionExecutor({
       ...createHost(),
+      // The native Agent inventory probe is outside the replay executor.
+      agentsModelsList: async () => offeredModels,
       // Represent the Account-scoped approval store and compare-and-set at the persistence boundary.
       approvalsCreate: async ({ request }) => {
         approval = ApprovalRequestV2Schema.parse(structuredClone(request));
@@ -2912,7 +2940,8 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
         approval = next;
         return { ok: true };
       },
-      readActionsSettings: () => settings,
+      // The proposal uses the original Session's Ask. Replay may now have different choices or none.
+      readActionsSettings: ctx => ctx.actionsSettings ?? settings,
       isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentness({
         accountId, machineId, serverId: 'home',
         resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId }),
@@ -2925,18 +2954,48 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
         isSessionCallerCurrent: ({ caller }) => caller.sessionId === sessionId,
         resolveCurrentPermissionMode: async () => 'default',
       }),
-      prepareApprovalExecutionAuthorization: async ({ authorization: retained }) => {
-        const authorization = await projectRequesterAccountActionAuthorization({ authorization: retained, serverIdentityId,
-          bootstrap: { credentials, serverHttpBaseUrl, isCurrent: async () => true, getBoundSessionId: () => sessionId,
-            attribution: { serverId: 'home', accountId, machineId, installationId } } });
-        return authorization
-          ? { authorization: retainVerifiedExternalActionRequester({ authorization, isCurrent: async () => true }) }
-          : undefined;
-      },
+      prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
+        machineId, serverId: 'home', serverBaseUrl: serverHttpBaseUrl, installedAccountId: custodianAccountId,
+        receivingCustody: testAccountActionCustody, daemonWorkSignal: new AbortController().signal,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId }),
+        // Restore the signed Session's Account ports across the retained custody boundary.
+        prepareRequesterAccountContext: async ({ authorization: retained }) => {
+          const isCurrent = async () => true;
+          const bootstrap = { credentials, serverHttpBaseUrl, isCurrent, getBoundSessionId: () => sessionId,
+            attribution: { serverId: 'home', accountId, machineId, installationId } };
+          const authorization = await projectRequesterAccountActionAuthorization({
+            authorization: retained, serverIdentityId, bootstrap,
+          });
+          if (!authorization) return null;
+          if (mode === 'plain') return { authorization, actionsSettings: settings, executor: createExecutor(accountId) };
+          const observation = acquireRequesterAccountEncryptionCurrentness({
+            accountId, token: credentials.token, serverBaseUrl: serverHttpBaseUrl,
+          });
+          onTestFinished(() => observation.dispose());
+          const currentness = await observation.read();
+          await channel?.settleTransport();
+          const requester = createAdmittedRequesterAccountActionContext({
+            authorization, currentness, observation, accountSettingsContext: null, onRetire: () => observation.dispose(),
+            input: { credentials, serverIdentityId, serverHttpBaseUrl, isCurrent },
+            savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({
+              credentials, snapshot: null, serverHttpBaseUrl, isCurrent, settingsWithheld: true,
+            }),
+          });
+          return { authorization: requester.authorization, dispose: requester.dispose, executor: createExecutor(accountId) };
+        },
+      }),
     });
-    const requesterExecutor = createExecutor(accountId);
-    const proposed = await requesterExecutor.execute(actionId, { path: 'result.txt' }, {
-      ...context, authority: 'account_automation', serverId: 'home', serverIdentityId,
+    const openedApprovalRoot = approvedActionId === actionId ? admittedAuthorization
+      : await projectRequesterAccountActionAuthorization({ authorization: approvalRoot, serverIdentityId,
+        bootstrap: { credentials, serverHttpBaseUrl, isCurrent: async () => true, getBoundSessionId: () => sessionId,
+          attribution: { serverId: 'home', accountId, machineId, installationId } } });
+    if (!openedApprovalRoot) throw new Error('Requester custody did not open for the proposed Action');
+    const proposedInput = approvedActionId === actionId ? { path: 'result.txt' }
+      : { machineId, agentId: 'claude' };
+    const proposed = await createExecutor(accountId).execute(approvedActionId, proposedInput, {
+      ...context, externalActionExecutionAuthorization: retainVerifiedExternalActionRequester({
+        authorization: openedApprovalRoot, isCurrent: async () => true,
+      }), authority: 'account_automation', serverId: 'home', serverIdentityId,
       defaultSessionMachineId: machineId, actionRequestId: 'save', callerPermissionMode: 'default',
       sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'turn', via: 'action' },
       signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({
@@ -2944,33 +3003,52 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
         input: args.input, privateKey: installationKey.secretKey,
       }),
     });
-    expect(proposed).toMatchObject({ ok: true,
+    expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true,
       result: { kind: 'approval_request_created', artifactId: 'publication-approval' } });
-    expect(approval).toMatchObject({ status: 'open', actionArgs: { workspace: { machineId, rootPath: directory } } });
+    expect(approval).toMatchObject({ status: 'open',
+      actionArgs: approvedActionId === actionId ? { workspace: { machineId, rootPath: directory } } : proposedInput });
     expect(rows.size).toBe(2);
 
-    await persistPlacement(outside);
+    if (approvedActionId === actionId) await persistPlacement(outside);
     const decision = { artifactId: 'publication-approval', decision: 'approve' };
     const decider = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
       serverId: 'home', serverIdentityId, defaultSessionMachineId: machineId } as const;
     await expect(createExecutor(custodianAccountId).execute('approval.request.decide', decision,
       { ...decider, runtimeAccountId: custodianAccountId })).resolves.toMatchObject({ ok: false, errorCode: 'approval_not_found' });
     expect(approval).toMatchObject({ status: 'open' });
-    const unedited = ApprovalRequestV2Schema.parse(structuredClone(approval));
-    approval = ApprovalRequestV2Schema.parse({ ...unedited, actionArgs: { path: 'edited-fixture.txt',
-      workspace: { machineId, rootPath: directory } } });
-    await expect(createExecutor(accountId).execute('approval.request.decide', decision, { ...decider, runtimeAccountId: accountId }))
-      .resolves.toMatchObject({ ok: false, errorCode: 'approval_stale' });
-    expect(rows.size).toBe(2);
-
-    approval = structuredClone(unedited);
+    if (approvedActionId === actionId) {
+      const unedited = ApprovalRequestV2Schema.parse(structuredClone(approval));
+      approval = ApprovalRequestV2Schema.parse({ ...unedited, actionArgs: { path: 'edited-fixture.txt',
+        workspace: { machineId, rootPath: directory } } });
+      await expect(createExecutor(accountId).execute('approval.request.decide', decision, { ...decider, runtimeAccountId: accountId }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'approval_stale' });
+      expect(rows.size).toBe(2);
+      approval = structuredClone(unedited);
+    }
+    if (replay === 'off') {
+      rememberRequesterActionChoices(accountId, { v: 1, settingsVersion: 2, settings: normalizeActionsSettingsV1({
+        v: 1, actions: { [approvedActionId]: { disabledSurfaces: ['agent'] } },
+      }) });
+    }
     const approved = await createExecutor(accountId).execute('approval.request.decide', decision, { ...decider, runtimeAccountId: accountId });
-    expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true,
-      result: { status: 'executed' } });
     const settled = ApprovalRequestV2Schema.parse(approval);
-    if (settled.status !== 'executed' || !settled.execution?.ok) throw new Error('Expected a saved document');
-    await verifyReopened(settled.execution.result);
-    expect(rows.size).toBe(3);
+    if (replay === 'off' || replay === 'no app choices') {
+      expect(settled.execution).toMatchObject({
+        ok: false, effectAttempted: false, errorCode: 'action_disabled',
+        failureCause: { phase: 'action.policy', nativeErrorReason: 'disabled_by_settings' },
+      });
+      expect(rows.size).toBe(2);
+      return;
+    }
+    expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed' } });
+    if (settled.status !== 'executed' || !settled.execution?.ok) throw new Error('Expected the approved Action to succeed');
+    if (approvedActionId === actionId) {
+      await verifyReopened(settled.execution.result);
+      expect(rows.size).toBe(3);
+    } else {
+      expect(settled.execution.result).toMatchObject(offeredModels);
+      expect(rows.size).toBe(2);
+    }
   });
 
   it('refuses a guest’s admitted Run workspace outside their Session directory', async () => {

@@ -16,7 +16,7 @@ import { admitAcceptedWorkflowRunAuthorization } from '@/daemon/sessionEncryptio
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { openOwnLimitedTokenRequest, type ProvenOwnLimitedToken } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
-import { readRequesterAccountActionContext, retainApprovedAskPluginData, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionsSettings, retainApprovedAskPluginData, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isManagedEnrollmentPolicyChildAccountCustody, isOriginalOwnAccountActionCustody, readOriginalRequesterSessionCustodyId } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { admitOwnAccountAction, keepsOpenedTokenDeploymentRoot, prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
@@ -362,7 +362,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
         return null;
       }
       const actionsSettings = workflowRequester ? workflowRequester.actionsSettings : authorization.invocationTransportKey ? undefined
-        : readRequesterAccountActionContext(authorization)?.savedSecretOperationContext.readSnapshot()?.settings.actionsSettingsV1
+        : readRequesterAccountActionsSettings(authorization)
           ?? prepared.actionsSettings ?? await input.readAdmittedRequesterActionsSettings?.({ ...request, authorization });
       let workflowSessionStartRuntime = request.workflowSessionStartRuntime;
       if (binding.workflowActionOrigin?.sessionStartLeaf && !workflowSessionStartRuntime) {
