@@ -94,6 +94,7 @@ const events: string[] = [];
 const approvalArtifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
 let directSendEntered = createDeferred<void>();
 let replyTimeoutOutcome: 'queued' | 'already queued' | 'blocked' | 'delivered';
+let readOriginalInput: ((signal: AbortSignal | null | undefined) => Promise<Response>) | undefined;
 const sessionSends: Array<Extract<ReturnType<typeof SessionSendMessageInputSchema.parse>, { message: string }> & { localId: string }> = [];
 type TurnReply = { assistantText: string; actions: VoiceAssistantAction[]; speechSegments?: string[] };
 let turnReplies: (index: number, message: string) => TurnReply = () => ({ assistantText: 'Done.', actions: [] });
@@ -238,6 +239,7 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     directSendEntered = createDeferred<void>();
     sessionSends.length = 0;
     replyTimeoutOutcome = 'queued';
+    readOriginalInput = undefined;
     turnIndex = 0;
     rejectStart = false;
     handledHttpStatus = 200;
@@ -339,6 +341,10 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
       if (request.method === 'POST' && handled) {
         events.push(`settle:${decodeURIComponent(handled[1]!)}`);
         return Response.json(handledHttpStatus === 200 ? {} : { error: 'internal' }, { status: handledHttpStatus });
+      }
+      const original = /^\/v2\/sessions\/s1\/messages\/by-local-id\/([^/]+)$/.exec(request.path);
+      if (original && decodeURIComponent(original[1]!) === sessionSends.at(-1)?.localId && readOriginalInput) {
+        return readOriginalInput(request.signal);
       }
       if (/^\/v1\/sessions\/[^/]+\/messages$/.test(request.path)) return Response.json({ messages: [], hasMore: false });
       return sessionMetadata.handle(request.url, { method: request.method,
@@ -993,6 +999,65 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
       t('voiceSurface.sessionReplyAwaited', { title: 'Harbour' }), pending, 'Two plus two is four.',
     ]);
   });
+
+  it.each(['Stop before Ready', 'Stop during the Ready lookup', 'interrupt only the reply'] as const)(
+    'handles a timed-out Local answer after %s', async mode => {
+      const { sendVoiceTextTurn } = await loadSendVoiceTextTurnWithProductionBinding();
+      const { voiceHooks } = await import('@/voice/context/voiceHooks');
+      const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests, interruptVoiceSessionReply, getVoiceSessionAttemptId } =
+        await import('@/voice/session/voiceSessionStore');
+      const { getVoiceAdapterRegistry } = await import('@/voice/session/voiceAdapterRegistry');
+      const address = { serverId: account.homes.voice!.id, sessionId: 's1' };
+      const snapshot = { adapterId: 'local_conversation', sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+        status: 'connected', mode: 'listening', canStop: true } as const;
+      const settings = storage.getState().settings;
+      storage.setState({ settings: { ...settings, voice: { ...settings.voice,
+        privacy: { ...settings.voice.privacy, shareRecentMessages: true } } } });
+      setVoiceSessionSnapshot(snapshot, null, { accountScope: { serverId: address.serverId, accountId: 'account-a' }, conversationScope: null });
+      const stop = () => getVoiceAdapterRegistry().get(snapshot.adapterId)!.interrupt({ sessionId: snapshot.sessionId });
+      turnReplies = (index, message) => {
+        if (index === 0) return { assistantText: '', actions: [{ t: 'sendSessionMessage',
+          args: { sessionTitle: null, reply: 'wait', message: 'What failed?' } }] };
+        expect(parseVoiceToolResultsFollowUp(message)).toMatchObject({
+          toolResults: [{ result: { ok: false, errorCode: 'session_reply_timeout', details: {
+            admission: { status: 'accepted', localId: sessionSends[0]?.localId },
+          } } }],
+        });
+        return { assistantText: '', actions: [] };
+      };
+      const readStarted = createDeferred<AbortSignal | null | undefined>();
+      const releaseRead = createDeferred<void>();
+      let ready: Promise<void> | undefined;
+      try {
+        await sendVoiceTextTurn({ sessionId: snapshot.sessionId, settings: storage.getState().settings,
+          userText: 'Ask this Session what failed.', playbackController: createVoicePlaybackController(), voiceAgentSessions });
+        expect(sessionSends).toMatchObject([{ sessionId: 's1', reply: 'wait', message: 'What failed?' }]);
+        const read = vi.fn(async (signal: AbortSignal | null | undefined) => {
+          readStarted.resolve(signal);
+          if (mode === 'Stop during the Ready lookup') await releaseRead.promise;
+          return Response.json({}, { status: 404 });
+        });
+        readOriginalInput = read;
+        if (mode === 'Stop before Ready') await stop();
+        if (mode === 'interrupt only the reply') expect(await interruptVoiceSessionReply(getVoiceSessionAttemptId())).toBe(true);
+        ready = voiceHooks.onReady(address, []);
+        if (mode === 'Stop during the Ready lookup') {
+          const signal = await Promise.race([readStarted.promise, ready.then(() => {
+            throw new Error('Ready finished without looking up the timed-out send');
+          })]);
+          await stop();
+          expect(signal?.aborted).toBe(true);
+          releaseRead.resolve();
+        }
+        await ready;
+        expect(read).toHaveBeenCalledTimes(mode === 'Stop before Ready' ? 0 : 1);
+      } finally {
+        releaseRead.resolve();
+        await ready;
+        resetVoiceSessionStoreForTests();
+      }
+    },
+  );
 
   it('normalizes sendSessionMessage preambles without creating synthetic tool transcript rows', async () => {
     const { sendVoiceTextTurn } = await loadSendVoiceTextTurnWithProductionBinding();

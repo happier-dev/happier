@@ -19,7 +19,7 @@ import {
 import { admitVoiceVisualTurn, finishVoiceVisualTurn } from '@/voice/visual/voiceVisualTurn';
 import { resolveToolSessionAddress, resolveToolSessionId } from '@/voice/tools/resolveToolSessionId';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
-import { readAdmittedVoiceSessionExecutionTarget } from '@/voice/session/voiceSessionStore';
+import { readAdmittedVoiceSessionExecutionTarget, readVoiceSessionDeferredReplyStopSignal } from '@/voice/session/voiceSessionStore';
 import {
   attachVoiceAgentActionEffectId,
   readVoiceAgentActionEffectId,
@@ -167,6 +167,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
   }>
 > {
   throwIfAborted(params.signal);
+  const deferredReplyStopSignal = readVoiceSessionDeferredReplyStopSignal(params.sessionId);
 
   // Global Voice has no coding Session target, but its admitted conversation
   // still owns an exact Home. Capture it before any provider/tool await so
@@ -223,6 +224,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
     let allowsEffects = true;
     const value = await handler(args, {
       ...(params.signal ? { signal: params.signal } : {}),
+      deferredReplyStopSignal,
       ...(effectId ? { effectId } : {}),
       turnOrigin, personTurnSeq, endInReply, onSessionReplyAwaited, stopFurtherEffects: () => { allowsEffects = false; },
     });
