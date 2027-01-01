@@ -2449,7 +2449,10 @@ describe('ProductAnalyticsView', () => {
         });
         if (binding.status !== 'ready') throw new Error('The saved View reference did not bind after reopening');
 
-        const rows = [{ key: new Date(DAY_START).toISOString(), value, partial: false }];
+        const measuredRows = [{ key: new Date(DAY_START).toISOString(), value, partial: false }];
+        // Visits also zero-fill uncounted hours in the reopened window. Rate measures
+        // still display only the bucket with an observed value.
+        const rows = source === 'visits' ? expect.arrayContaining(measuredRows) : measuredRows;
         artifactReads.length = 0;
         const viewer = invocation(viewerId);
         const document = JSON.parse(String(await resource.read(createTestResourceInvocationContext({

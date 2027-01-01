@@ -37,7 +37,7 @@ it('retains content-free pool timeout diagnostics through the real scoped Machin
     await vi.waitFor(() => expect(dialing).toBe(true));
     await vi.advanceTimersByTimeAsync(30_000);
     const result = await pending;
-    expect(result).toEqual({ supported: false, reason: 'error', error: {
+    expect(result).toEqual({ supported: false, reason: 'error', lost: true, error: {
         name: 'Error', rpcErrorCode: 'MACHINE_RPC_TIMEOUT', connectionPhase: 'socket-connect',
     } });
 });

@@ -4109,7 +4109,7 @@ describe('voice tool handlers', () => {
     // Observe the lead's actual persisted transcript event at the Home HTTP boundary.
     const writes: Array<{ url: string; localId: string; event: ReturnType<typeof readSessionWorkEventV1> }> = [];
     const http = account.request.getMockImplementation()!;
-    const localId = `${SESSION_WORK_EVENT_LOCAL_ID_PREFIX}answered:first`;
+    const localId = `${SESSION_WORK_EVENT_LOCAL_ID_PREFIX}answered:${helperId}:first:${now - 5}`;
     account.request.mockImplementation(async (request, init) => {
       const url = new URL(String(request));
       if (url.pathname.includes('/messages/by-local-id/')) return Response.json({}, { status: 404 });
