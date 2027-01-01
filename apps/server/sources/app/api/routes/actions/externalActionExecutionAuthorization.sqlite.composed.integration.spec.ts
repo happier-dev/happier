@@ -1722,7 +1722,7 @@ describe("external Action execution authorization", () => {
             connectedAccountId: 'gsc-one', secret: { resourceId: crypto.randomUUID(), revision: 1 } };
         const definition = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'wait', id: 'notice',
             document: { text: 'Search Console' } }] });
-        const due = Date.now() - 1_000;
+        const due = Date.now() + 60_000;
         const trigger = { kind: 'schedule' as const, enabled: true as const,
             schedule: { kind: 'once' as const, scheduledAt: due } };
         const input = getActionSpec('workflow.trigger.add').inputSchema.parse({
@@ -1791,52 +1791,62 @@ describe("external Action execution authorization", () => {
                     }),
                 });
                 if (!prepared) throw new Error('Requester Account context unavailable');
-                const result = await prepared.executor.execute('workflow.trigger.add', input, {
-                    surface: 'agent', authority: 'account_automation', serverId: homeId,
-                    serverIdentityId: homeId, runtimeAccountId: requester,
-                    defaultSessionId: session.id, defaultSessionMachineId: source.machineId,
-                    actionCaller: origin.caller, actionRequestId: requestId,
-                    callerPermissionMode: origin.callerPermissionMode,
-                    sessionAgentSpawnPolicyV1: { v: 1 },
-                    agentStartContext: { caller: origin.caller,
-                        baseline: { machineId: source.machineId, directory: '/repo' },
-                        ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {},
-                        callerPermissionCeiling: 'default' },
-                    sessionInputSource: { sourceSessionId: session.id, sourceTurnId: origin.sourceTurnId, via: 'action' },
-                    externalActionTarget: prepared.authorization.binding.target,
-                    externalActionExecutionAuthorization: prepared.authorization,
-                });
-                expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-                const store = createHostedGrowthStore(requester);
-                expect(await inTx(tx => store.writeGscSnapshotInTx(tx, siteId, 1, { property: target.gscProperty,
-                    window: { windowStart: '2026-12-05', windowEnd: '2026-12-05' },
-                    latestFinalDate: '2026-12-05', syncedAt: Date.now(), dimensions: [],
-                    daily: [{ date: '2026-12-05', clicks: 4, impressions: 50, ctr: 0.08, position: 11 }],
-                }))).toEqual({ ok: true });
-                const admitted = readRequesterAccountActionContext(prepared.authorization);
-                if (!admitted) throw new Error('Expected the Agent Session requester Account custody');
-                const signal = new AbortController().signal;
-                const growthPlacement = bindGrowthPlacement({ signal,
-                    requesterAccount: admitted.savedSecretOperationContext } as Parameters<typeof bindGrowthPlacement>[0]);
-                const reportContext = { signal, services: { growthPlacement,
-                    storage: { account: { collection: () => ({ get: async () => ({ value: {
-                        id: siteId, gscProperty: target.gscProperty,
-                    } }) }) } } } } as unknown as Parameters<typeof reportPlacedSearch>[1];
-                expect(await reportPlacedSearch(gscReportInput.parse({ siteId }), reportContext)).toMatchObject({
-                    daily: [{ date: '2026-12-05', clicks: 4, impressions: 50 }],
-                    latestFinalDate: '2026-12-05',
-                });
-                await prepared.dispose();
+                try {
+                    const result = await prepared.executor.execute('workflow.trigger.add', input, {
+                        surface: 'agent', authority: 'account_automation', serverId: homeId,
+                        serverIdentityId: homeId, runtimeAccountId: requester,
+                        defaultSessionId: session.id, defaultSessionMachineId: source.machineId,
+                        actionCaller: origin.caller, actionRequestId: requestId,
+                        callerPermissionMode: origin.callerPermissionMode,
+                        sessionAgentSpawnPolicyV1: { v: 1 },
+                        agentStartContext: { caller: origin.caller,
+                            baseline: { machineId: source.machineId, directory: '/repo' },
+                            ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {},
+                            callerPermissionCeiling: 'default' },
+                        sessionInputSource: { sourceSessionId: session.id, sourceTurnId: origin.sourceTurnId, via: 'action' },
+                        externalActionTarget: prepared.authorization.binding.target,
+                        externalActionExecutionAuthorization: prepared.authorization,
+                    });
+                    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+                    const store = createHostedGrowthStore(requester);
+                    expect(await inTx(tx => store.writeGscSnapshotInTx(tx, siteId, 1, { property: target.gscProperty,
+                        window: { windowStart: '2026-12-05', windowEnd: '2026-12-05' },
+                        latestFinalDate: '2026-12-05', syncedAt: Date.now(), dimensions: [],
+                        daily: [{ date: '2026-12-05', clicks: 4, impressions: 50, ctr: 0.08, position: 11 }],
+                    }))).toEqual({ ok: true });
+                    const admitted = readRequesterAccountActionContext(prepared.authorization);
+                    if (!admitted) throw new Error('Expected the Agent Session requester Account custody');
+                    const signal = new AbortController().signal;
+                    const growthPlacement = bindGrowthPlacement({ signal,
+                        requesterAccount: admitted.savedSecretOperationContext } as Parameters<typeof bindGrowthPlacement>[0]);
+                    const reportContext = { signal, services: { growthPlacement,
+                        storage: { account: { collection: () => ({ get: async () => ({ value: {
+                            id: siteId, gscProperty: target.gscProperty,
+                        } }) }) } } } } as unknown as Parameters<typeof reportPlacedSearch>[1];
+                    expect(await reportPlacedSearch(gscReportInput.parse({ siteId }), reportContext)).toMatchObject({
+                        daily: [{ date: '2026-12-05', clicks: 4, impressions: 50 }],
+                        latestFinalDate: '2026-12-05',
+                    });
+                } finally {
+                    await prepared.dispose();
+                }
             });
             const automation = await db.automation.findFirstOrThrow({ where: { accountId: requester,
                 cloudSiteId: siteId }, select: { id: true, accountId: true,
                     assignments: { select: { machineId: true } } } });
             expect(automation).toMatchObject({ accountId: requester, assignments: [] });
-            expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
-            const claimed = await claimNextCloudAutomationRun({ workerId: crypto.randomUUID() });
-            expect(claimed).toMatchObject({ automationId: automation.id, requesterAccountId: requester,
-                jobKind: 'gsc_sync', gscTarget: target });
-            expect(claimed?.requesterAccountId).not.toBe(custodian.id);
+            const scheduledAt = new Date(due);
+            expect(await runAutomationScheduleWorkerPass({ now: scheduledAt })).toMatchObject({ failed: false, progressed: true });
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(scheduledAt);
+            try {
+                const claimed = await claimNextCloudAutomationRun({ workerId: crypto.randomUUID() });
+                expect(claimed).toMatchObject({ automationId: automation.id, requesterAccountId: requester,
+                    jobKind: 'gsc_sync', gscTarget: target });
+                expect(claimed?.requesterAccountId).not.toBe(custodian.id);
+            } finally {
+                vi.useRealTimers();
+            }
             const recipe = JSON.parse((await db.automation.findUniqueOrThrow({ where: { id: automation.id },
                 select: { templateCiphertext: true } })).templateCiphertext);
             const createAtHome = async (asToken: string, cloudGrowth: unknown) => axios.post(`${serverHttpBaseUrl}/v3/automations`, {
