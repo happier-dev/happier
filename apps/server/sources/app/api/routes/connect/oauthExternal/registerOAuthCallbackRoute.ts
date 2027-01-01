@@ -1004,9 +1004,13 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                     },
                 });
 
+                // The App asks about a key already saved on the device before an Account is created.
+                // A keyed start already generated its key, so an encrypted Account is all it can create.
                 const keyedRedirectParams = isSameServiceDirectorySignup
                     ? { ...redirectBaseParams, ...provisioningParams }
-                    : redirectBaseParams;
+                    : accountDirectoryTarget || isAlreadyLinked
+                        ? redirectBaseParams
+                        : { ...redirectBaseParams, provisioning: "required", provisioningModes: "e2ee" };
                 if (usernameRequired) {
                     return reply.redirect(buildRedirectUrl(webAppUrl, {
                         ...keyedRedirectParams,

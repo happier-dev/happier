@@ -1041,7 +1041,11 @@ it('asks once about the saved key when Terms follow the answer for a new provide
     }
 });
 
-it('shows the recovery key of a new Account when the person keeps the saved key after a keyed provider return', async () => {
+it.each([
+    'asks before creating an Account when a keyed provider return names a new one',
+    'shows the recovery key of a new Account when the person keeps the saved key after a keyed provider return',
+])('%s', async (title) => {
+    const namesNewAccount = title.startsWith('asks');
     const serverUrl = 'https://oauth-kept-key.example.test';
     const serverIdentityId = 'srv_oauth_kept_key';
     const home = await adoptHomeProfile({
@@ -1052,6 +1056,7 @@ it('shows the recovery key of a new Account when the person keeps the saved key 
     const target = { serverUrl, serverId: home.id };
     createdCredentialTarget = target;
     boundary.params.accountMode = '';
+    if (namesNewAccount) Object.assign(boundary.params, { provisioning: 'required', provisioningModes: 'e2ee' });
     const newSecret = Buffer.alloc(32, 9);
     const saved = { token: createAccountTokenForTests('saved-keyed'), secret: Buffer.alloc(32, 7).toString('base64url') };
     expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: home.id }, saved)).toBe(true);
@@ -1083,7 +1088,9 @@ it('shows the recovery key of a new Account when the person keeps the saved key 
     try {
         screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
         await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith('/setup/wizard'));
-        expect(shownKey === newSecret.toString('base64url')).toBe(true);
+        expect(asked).toHaveBeenCalledWith(t('settingsAccount.accountKeyReplacement.title'), expect.anything(), expect.anything());
+        expect(boundary.request.mock.calls.some(([, path]) => path === '/v1/auth/external/github/finalize')).toBe(!namesNewAccount);
+        expect(shownKey === newSecret.toString('base64url')).toBe(!namesNewAccount);
         expect((await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: home.id }))?.token).toBe(saved.token);
     } finally {
         shown.mockRestore();

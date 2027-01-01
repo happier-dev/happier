@@ -304,6 +304,8 @@ describe("connectRoutes (GitHub callback) external auth flow (integration)", () 
         const redirect = new URL(res.headers.location as string);
         expect(redirect.origin + redirect.pathname).toBe("https://app.example.test/oauth/github");
         expect(redirect.searchParams.get("flow")).toBe("auth");
+        expect(redirect.searchParams.get("provisioning")).toBe("required");
+        expect(redirect.searchParams.get("provisioningModes")).toBe("e2ee");
         const pending = redirect.searchParams.get("pending");
         expect(pending).toBeTruthy();
 
@@ -381,6 +383,16 @@ describe("connectRoutes (GitHub callback) external auth flow (integration)", () 
             expect(authenticated?.userId).toBe(identity.accountId);
             expect(identity).toMatchObject({ providerUserId: "123", providerLogin: "octocat" });
             expect.soft(Boolean(identity.token)).toBe(retainsToken);
+            const again = await app.inject({
+                method: "GET",
+                url: `/v1/auth/external/github/params?publicKey=${encodeURIComponent(publicKey)}`,
+            });
+            const againState = new URL(again.json().url).searchParams.get("state");
+            const returning = await app.inject({
+                method: "GET",
+                url: `/v1/oauth/github/callback?code=synthetic-code&state=${encodeURIComponent(againState!)}`,
+            });
+            expect.soft(new URL(returning.headers.location!).searchParams.has("provisioning")).toBe(false);
             expect.soft(Boolean(JSON.parse(pendingRow.value).accessTokenEnc)).toBe(retainsToken);
         } finally {
             await app.close();
