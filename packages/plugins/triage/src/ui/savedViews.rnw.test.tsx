@@ -240,6 +240,7 @@ async function mountShell(options: Readonly<{
     rejectRoute?: boolean | ((subPath: string) => boolean | Promise<boolean>);
     savedViewApprovalRequired?: boolean;
     directAccountRead?: boolean;
+    canReachSourceMachine?: () => boolean;
 }> = {}): Promise<Readonly<{
     shell: PluginUiTestkit;
     locations: readonly string[];
@@ -320,8 +321,16 @@ async function mountShell(options: Readonly<{
                 notify: ({ message }) => { notifications.push(message); },
                 executeAction: async ({ action, input }) => {
                     if (action === TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1) return await invokeMounted(input, 'ui');
-                    if (action === TRIAGE_ADMINISTER_SAVED_VIEW_ACTION_LOCAL_ID_V1 && !await admitSavedView(input)) {
-                        throw new Error('Saved-view Action was not admitted');
+                    if (action === TRIAGE_ADMINISTER_SAVED_VIEW_ACTION_LOCAL_ID_V1) {
+                        if (!await admitSavedView(input)) throw new Error('Saved-view Action was not admitted');
+                        if (options.canReachSourceMachine?.() === false) {
+                            // Model the unreachable Machine at the host transport boundary. The installed declaration
+                            // determines whether the browser can run the Account Action directly.
+                            const write = PLUGIN_MANIFEST.contributes.actions.find((entry) => entry.id === action);
+                            if (write?.execution.target !== 'account' || write.execution.invokingUi !== true) {
+                                throw new PluginError({ code: 'target_unavailable', retryable: false });
+                            }
+                        }
                     }
                     return await harness.executeAction({ action, input });
                 },
@@ -413,6 +422,31 @@ describe('the PRs & Issues saved-view lens', () => {
         expect(saved).toMatchObject({ filters: { states: ['open'] } });
         expect(parseTriageRouteSubPathV1(locations.at(-1))).toMatchObject({ selectedViewId: saved?.viewId });
         expect(intentPromptCount()).toBe(savedViewApprovalRequired ? 1 : 0);
+    });
+
+    it('creates, renames, updates and deletes a saved view after the source Machine stops', async () => {
+        let machineReachable = true;
+        const { shell, accountKv } = await mountShell({ directAccountRead: true, canReachSourceMachine: () => machineReachable });
+        await act(async () => { await shell.press(await filterFacetOption(shell, 'State', { name: 'Open' })); });
+        await act(async () => { await shell.press(await filterMenuItem(shell, 'menuitem', { name: 'Save current filters as a view…' })); });
+        await editViewName('My Account view');
+        machineReachable = false;
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Save view' })); });
+        const saved = storedValue(accountKv).views.find((view) => view.label === 'My Account view');
+        expect(saved).toMatchObject({ filters: { states: ['open'] } });
+        expect(await shell.queryByRole('textbox', { name: 'View name' })).toBeUndefined();
+
+        await act(async () => { await shell.press(await filterMenuItem(shell, 'menuitem', { name: 'Rename' })); });
+        await editViewName('Renamed while offline');
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Save view' })); });
+        expect(storedValue(accountKv).views.find((view) => view.viewId === saved?.viewId)?.label).toBe('Renamed while offline');
+
+        await act(async () => { await shell.press(await filterFacetOption(shell, 'State', { name: 'Done' })); });
+        await act(async () => { await shell.press(await filterMenuItem(shell, 'menuitem', { name: 'Update this view' })); });
+        expect(storedValue(accountKv).views.find((view) => view.viewId === saved?.viewId)?.filters.states.slice().sort()).toEqual(['done', 'open']);
+
+        await act(async () => { await shell.press(await filterMenuItem(shell, 'menuitem', { name: 'Delete' })); });
+        expect(storedValue(accountKv).views.map((view) => view.viewId)).toEqual([VIEW_ID]);
     });
 
     it.each(['create', 'rename'] as const)('retains the exact %s name after a conflict and retries it', async (kind) => {
