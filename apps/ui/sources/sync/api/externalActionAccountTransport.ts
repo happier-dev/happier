@@ -235,7 +235,7 @@ import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/action
 import { WORKSPACE_SYNC_RELATIONSHIP_WRITE_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { AccountScopedContentRootRequiredError, admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { fetchAccountEncryptionIdentity, fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
+import { fetchAccountEncryptionIdentity, fetchAccountEncryptionMode, readSettledAccountEncryptionIdentity } from '@/sync/api/account/apiAccountEncryptionMode';
 import { resolveAccountScopedCryptoMaterialFromCredentials, resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 import { HappyError } from '@/utils/errors/errors';
@@ -502,15 +502,24 @@ function readOfflineActionMachineFailure(machine: MachinePublishedRowV1 | null |
  */
 async function readOwnSignInExecutorKeyPin(
     account: LazyActionAccountContext, machineId: string, signal?: AbortSignal, admittedMachine?: MachinePublishedRowV1,
-    admittedIdentity?: AccountEncryptionIdentity,
+    admittedIdentity?: AccountEncryptionIdentity, admittedIdentitySettled?: boolean,
 ) {
     if (readActiveContentRoot(account)) {
         const machine = admittedMachine?.id === machineId
             ? admittedMachine : (await readPublishedMachineAtHome(account, machineId, signal)) ?? null;
         const confirmed = readConfirmedOwnExecutorKeyPin(account, machine);
-        const pin = confirmed || holdsReplacedAccountKeys(account.credentials)
-            || (admittedIdentity ? admittedIdentity.pqEnrollmentAvailable : (await account.resolveAccountEncryption(signal)).identity?.pqEnrollmentAvailable)
-            ? confirmed : readOpenedExecutorKeyPin(account, machineId);
+        if (confirmed || holdsReplacedAccountKeys(account.credentials)) {
+            return confirmed;
+        }
+        // A settled `true` counts; a settled `false` never opens the older pin.
+        // Only when the computer has no confirmed pin and settled pqEnrollmentAvailable is not true,
+        // read live first, then decide as today.
+        const pqEnrollmentAvailable = admittedIdentity?.pqEnrollmentAvailable === true
+            ? true
+            : admittedIdentity && !admittedIdentitySettled
+                ? admittedIdentity.pqEnrollmentAvailable
+                : (await readActionAccountFreshAuthority(account, signal, 'fresh-authority')).identity?.pqEnrollmentAvailable;
+        const pin = pqEnrollmentAvailable ? confirmed : readOpenedExecutorKeyPin(account, machineId);
         if (!pin) {
             const offline = readOfflineActionMachineFailure(machine);
             if (offline) throw createActionExecuteFailureError(offline);
@@ -1216,6 +1225,7 @@ type ActionRecipientTransportCrypto = Readonly<{
 type ActionAccountFreshAuthority = Readonly<{
     mode: 'plain' | 'e2ee';
     identity?: AccountEncryptionIdentity;
+    settled?: true;
 }>;
 
 async function readActionAccountFreshAuthority(
@@ -2985,8 +2995,12 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             ...(params.startsWithoutSignIn || plainRecapMove || plainScopedReview ? { startsWithoutSignIn: true as const } : {}),
             ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}) });
         // Runs beside the Home's admission, so an own computer waits for no extra round trip.
-        const ownSignInPin = custody && !foreignGuest && !restrictedWorkflowCandidate && params.invocation && custody.accountMode === 'e2ee' && !codecMaterial && !deploymentReadCarrier
-            ? settleRead(readOwnSignInExecutorKeyPin(account, receivingMachineId, params.signal, admitted?.machine, params.freshAccountAuthority?.identity)) : undefined;
+        // For session.message.send, execution-authorization carries installationKeySelfBindingV1 for own computers;
+        // verify it from that answer first and only fall back to read-batch if missing or mismatched.
+        const deferOwnSignInPinToAuthorization = binding.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
+            && admitted?.machine === undefined && readActiveContentRoot(account) !== undefined;
+        const ownSignInPin = custody && !foreignGuest && !restrictedWorkflowCandidate && params.invocation && custody.accountMode === 'e2ee' && !codecMaterial && !deploymentReadCarrier && !deferOwnSignInPinToAuthorization
+            ? settleRead(readOwnSignInExecutorKeyPin(account, receivingMachineId, params.signal, admitted?.machine, params.freshAccountAuthority?.identity, params.freshAccountAuthority?.settled)) : undefined;
         const signStart = () => account.request(bindExternalActionExecutionAuthorizationHttpPathV1(binding.actionId), {
             method: 'POST', headers, body: JSON.stringify(mintRequest),
             ...(params.signal ? { signal: params.signal } : {}),
@@ -3635,9 +3649,27 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         }
         const readSignInPin = async (machineId: string, own: boolean) => {
             if (!own || root.accountEncryptionMode !== 'e2ee') return readOpenedExecutorKeyPin(account, machineId);
+            if (machineId === receivingMachineId && installationRecipient
+                && installationRecipient.installationId === root.installationId
+                && installationRecipient.installationKeySelfBindingV1 !== undefined) {
+                const contentRoot = readActiveContentRoot(account)
+                    ?? (accountCrypto?.kind === 'account_owner' ? accountCrypto.material.contentRoot : undefined);
+                if (contentRoot) {
+                    if (!account.serverIdentityId) throw createActionExecuteFailureError({ ok: false, errorCode: 'home_identity_unavailable',
+                        error: 'home_identity_unavailable', effectAttempted: false });
+                    const verifiedFromAuthorization = readOwnMachineExecutorKeyPinV1({
+                        homeId: account.serverIdentityId,
+                        accountId: account.accountId,
+                        contentRoot,
+                        machine: { id: machineId, ...installationRecipient },
+                    });
+                    if (verifiedFromAuthorization) return verifiedFromAuthorization;
+                }
+            }
             const read = machineId === receivingMachineId ? await ownSignInPin : undefined;
             if (read && !read.ok) throw read.error;
-            return read ? read.value : await readOwnSignInExecutorKeyPin(account, machineId, params.signal, undefined, params.freshAccountAuthority?.identity);
+            return read ? read.value : await readOwnSignInExecutorKeyPin(account, machineId, params.signal, admitted?.machine,
+                params.freshAccountAuthority?.identity, params.freshAccountAuthority?.settled);
         };
         const wake = executionAuthorization.managedFiniteWake;
         const readRecipient = async () => startRecipient ?? await readAuthorizationRecipientV1(authorization.data);
@@ -3975,7 +4007,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         ...recipient, randomBytes: getRandomBytes,
                         executorKeyPin: fillPin ?? params.executorKeyPin ?? await readSignInPin(executionAuthorization.binding.machineId, !foreignGuest),
                         ...(foreignGuest && (params.browserFillAnswer || !syncRows.workspaceSyncRows) ? {} : { accountProofKeys: resolveAccountProofKeys(account.credentials,
-                            custody.accountMode === 'plain' && isEncryptedSessionHere(account, spawnInput?.sourceContext?.sourceSessionId)
+                            (custody.accountMode === 'plain' && isEncryptedSessionHere(account, spawnInput?.sourceContext?.sourceSessionId))
+                            || (custody.accountMode === 'e2ee' && accountCrypto?.kind === 'account_owner' && readAccountE2eeCustody(account.credentials) === 'historical')
                                 ? 'historical' : 'active') }),
                         ...(params.invocation ? { invocation: params.invocation } : {}) });
                     } finally {
@@ -4529,6 +4562,13 @@ export function executeOriginalAccountMachineAction(params: OriginalAccountMachi
 export function executeOriginalAccountMachineAction(params: OriginalAccountMachineActionParams): Promise<ActionExecuteResult>;
 /** A stopped Machine is valid; foreign custody uses the incumbent private requester carrier. */
 export async function executeOriginalAccountMachineAction(params: OriginalAccountMachineActionParams & Readonly<{ foreignTargetOnly?: boolean }>): Promise<ActionExecuteResult | null> {
+    return await executeOriginalAccountMachineActionWithAuthority(params, false);
+}
+
+async function executeOriginalAccountMachineActionWithAuthority(
+    params: OriginalAccountMachineActionParams & Readonly<{ foreignTargetOnly?: boolean }>,
+    forceLiveAccountAuthority: boolean,
+): Promise<ActionExecuteResult | null> {
     const { account } = params;
     const invocation = resolveOriginalAccountPluginInvocation(params.actionCaller);
     if (!invocation.ok) return invocation;
@@ -4646,11 +4686,14 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const settleRead = <T>(promise: Promise<T>): Promise<Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: unknown }>> =>
         promise.then((value) => ({ ok: true as const, value }), (error) => ({ ok: false as const, error }));
     const eagerFreshAuthority = params.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && !workflowPlacement?.retainedRoot;
+    const settledSendIdentity = eagerFreshAuthority && !forceLiveAccountAuthority
+        ? readSettledAccountEncryptionIdentity(account.credentials, { request: account.request })
+        : null;
     const needsHomeRead = !(telemetryRead || buildLogInstallationId || scopedController || currentOwnRow);
     const [homeReadOutcome, freshAuthorityOutcome] = needsHomeRead
         ? await Promise.all([
             settleRead(readActionMachineAtHome(account, params.machineId, params.signal)),
-            eagerFreshAuthority
+            eagerFreshAuthority && !settledSendIdentity
                 ? settleRead(readActionAccountFreshAuthority(account, params.signal, 'fresh-authority'))
                 : Promise.resolve(undefined),
         ])
@@ -4824,7 +4867,9 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     let freshAccountAuthority: ActionAccountFreshAuthority | undefined;
     let accountMode: 'plain' | 'e2ee';
     if (eagerFreshAuthority) {
-        if (freshAuthorityOutcome) {
+        if (!foreignCustody && settledSendIdentity) {
+            freshAccountAuthority = { mode: settledSendIdentity.mode, identity: settledSendIdentity, settled: true };
+        } else if (freshAuthorityOutcome) {
             if (!freshAuthorityOutcome.ok) throw freshAuthorityOutcome.error;
             freshAccountAuthority = freshAuthorityOutcome.value;
         } else {
@@ -4833,6 +4878,10 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         accountMode = freshAccountAuthority.mode;
     } else {
         accountMode = workflowMode ?? await account.resolveAccountMode(params.signal);
+    }
+    if (custody && !scopedController && !foreignCustody && custody.resourceMode !== accountMode && freshAccountAuthority?.settled === true) {
+        freshAccountAuthority = await readActionAccountFreshAuthority(account, params.signal, 'fresh-authority');
+        accountMode = freshAccountAuthority.mode;
     }
     const foreground = params.foregroundCreationSetup;
     if (foreground && (accountMode !== 'e2ee' || account.credentialAuthorityKind !== 'account'
@@ -4931,6 +4980,14 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
             ...(foreground ? { foregroundCreationSetup: foreground.creationSetup } : {}) });
     if (settledOwnMachine && isStaleSettledOwnMachineRefusal(result)) {
         refusedSettledOwnMachines.add(settledOwnMachine);
+    }
+    if (freshAccountAuthority?.settled === true
+        && !forceLiveAccountAuthority
+        && !result.ok
+        && result.effectAttempted !== true
+        && (result.errorCode === 'invalid_envelope' || result.errorCode === 'invalid_encrypted_envelope')) {
+        if (settledOwnMachine) refusedSettledOwnMachines.add(settledOwnMachine);
+        return await executeOriginalAccountMachineActionWithAuthority(params, true);
     }
     return result;
 }

@@ -693,6 +693,25 @@ export async function fetchAccountEncryptionIdentity(
 }
 
 /**
+ * Read the already-settled Account encryption identity only when the Home socket
+ * observation for this exact Home, Account, and sign-in is currently connected
+ * and settled. Reconnects, boot phase, and missing observations return null.
+ * Local downgrade-pin admission is enforced before returning.
+ */
+export function readSettledAccountEncryptionIdentity(
+    credentials: AuthCredentials,
+    options: Readonly<{ request?: ServerFetch }> = {},
+): AccountEncryptionIdentity | null {
+    const binding = options.request
+        ? readAccountEncryptionObservationBinding(options.request, credentials)
+        : sync?.getAccountEncryptionObservationBinding(credentials) ?? null;
+    const peeked = binding?.peek() ?? null;
+    if (!peeked) return null;
+    admitReportedAccountMode({ reported: peeked.mode, custody: readAccountE2eeCustody(credentials) });
+    return peeked;
+}
+
+/**
  * A finite Session read borrows the settled socket identity. The Home reports both
  * facts and enforces persisted mode on each read and write CAS, so a fresh GET adds
  * no boundary here; the local downgrade admission stays. An unsettled observation

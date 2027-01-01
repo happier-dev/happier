@@ -14,7 +14,7 @@ import { readSessionTargetForInstalledControllerCodecV1 } from '@happier-dev/pro
 import { isOwnSessionReviewCountActionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
 import { readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { projectMachineInstallationRecipient, readStoredEnrolledInstallationBinding } from "@/app/machines/installationProof";
+import { projectMachineInstallationRecipient, projectOwnMachineInstallationKeySelfBinding, readStoredEnrolledInstallationBinding } from "@/app/machines/installationProof";
 import { isArmedActionV1 } from '@happier-dev/protocol/automations/armedActionCommitmentV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { isManagedEnrollmentPolicyChildActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -1534,6 +1534,7 @@ export function registerExternalActionRoutes(
                     accessClass: true,
                     installationXWingPublicKey: true,
                     installationBinding: true,
+                    installationKeySelfBindingV1: true,
                 },
                 });
                 const effectiveAccessClass = enrolledWorkflowRunStep?.pressed ? 'restricted'
@@ -1639,6 +1640,8 @@ export function registerExternalActionRoutes(
                         installationMlDsa65PublicKey: Buffer.from(installationMlDsa65PublicKey).toString('base64url'),
                         accessClass: installed.accessClass,
                         ...installationKeys,
+                        ...(principal.accountId === admission.custodianAccountId
+                            ? projectOwnMachineInstallationKeySelfBinding(installed.installationKeySelfBindingV1) : {}),
                         ...(enrolledWorkflowRunStep || restrictedWorkflowStart || plainScopedBackgroundStart
                             || fullRequesterStart && actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1 && workflowConfirmation
                             ? readStoredEnrolledInstallationBinding(installed.installationBinding) : {}),
