@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { PLUGIN_UI_PRIVATE_HOSTED_WEB_ACCOUNT_DATA_TRANSPORT_KEY } from '../../../../plugin-sdk/src/ui/privateCarrierKeys.js';
-import type { PluginHostedWebArtifactBinaryOperationV1 } from '@happier-dev/plugin-sdk/ui';
+import type { PluginHostedWebArtifactBinaryOperationV1, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import {
     DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_KEEP_BEST_ID, DESIGN_PANEL_PREPARE_DRAFT_ID, DesignPanelCandidateSchema,
@@ -2835,6 +2835,7 @@ describe('Design Panel journeys from the mounted card', () => {
         detailsInput?: import('@happier-dev/plugin-sdk').JsonValue,
         surfaceFacts?: Partial<import('@happier-dev/plugin-sdk/ui').SurfaceContext>,
         readBinary?: (address: Extract<PluginHostedWebArtifactBinaryOperationV1, { operation: 'artifact.blob.read' }>['arguments'][0]) => Uint8Array | undefined,
+        activity?: { active: boolean },
     ) {
         const element = document.createElement('main');
         element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
@@ -2851,7 +2852,7 @@ describe('Design Panel journeys from the mounted card', () => {
         await act(async () => mountDesignPageFixture({
             surface: { ...surfaceFacts, mount: { kind: 'embedded', role: detailsInput ? 'detailsTab' : 'widget' },
                 target: { kind: 'session', sessionId: targetSession.sessionId }, accountScope: scoped },
-            launchInput: detailsInput ?? binding.input, signal: lifetime.signal, hostApi,
+            launchInput: detailsInput ?? binding.input, signal: lifetime.signal, hostApi, activity,
             ...(readBinary ? { [PLUGIN_UI_PRIVATE_HOSTED_WEB_ACCOUNT_DATA_TRANSPORT_KEY]: {
                 kind: 'available',
                 acquireTransport: async () => ({ async request(operation: PluginHostedWebArtifactBinaryOperationV1) {
@@ -3173,6 +3174,79 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(await deliveredFrame(native)).toMatchObject({
             destination: { ref: original.ref, revision: blocked ? refined : original.revision },
         });
+    });
+
+    it.each(['same choice', 'newer choice'] as const)('settles Build through an activity refresh with the %s', async choice => {
+        const { native, hostApi } = await mixedDesigns();
+        const original = pinned('destination');
+        const displayed = designDisplayedRevision(hostApi);
+        const options = { signal: new AbortController().signal };
+        const releasePreview = Promise.withResolvers<void>();
+        const previewRequested = vi.fn();
+        const activity = { active: false };
+        let reportActivity!: (surface: SurfaceContext) => void;
+        native.advance(original.ref.artifactId, work('Refined pricing', original));
+        const refined = native.revisions.get(original.ref.artifactId)!;
+        const surface = createSurfaceContextFixture({ accountScope: scoped });
+        const card = await mountJourney(runId, {
+            ...hostApi,
+            async watchContext(listener) {
+                reportActivity = listener;
+                return { dispose() {} };
+            },
+            async executeAction(id, value, opts) {
+                if (id === 'artifact.get' && ArtifactActionInputSchemasV1['artifact.get'].safeParse(value).data?.revision?.bodyVersion === refined.bodyVersion) {
+                    previewRequested();
+                    await releasePreview.promise;
+                }
+                return hostApi.executeAction!(id, value, opts);
+            },
+        }, undefined, undefined, undefined, activity);
+        await displayed.write(original.ref, refined, options);
+        await card.click('Build this');
+        expect(previewRequested).toHaveBeenCalledOnce();
+        expect(native.messageWrites).toHaveLength(0);
+        let chosen = refined;
+        if (choice === 'newer choice') {
+            native.advance(original.ref.artifactId, work('Newest pricing', original));
+            chosen = native.revisions.get(original.ref.artifactId)!;
+            await displayed.write(original.ref, chosen, options);
+        }
+        activity.active = true;
+        await act(async () => reportActivity(surface));
+        await act(async () => releasePreview.resolve());
+        const preview = card.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent;
+        expect(preview).toContain(choice === 'same choice' ? 'Refined pricing' : 'Newest pricing');
+        if (choice === 'newer choice') {
+            expect(native.messageWrites).toHaveLength(0);
+            await card.click('Build this');
+        }
+        expect(native.messageWrites).toHaveLength(1);
+        expect(await deliveredFrame(native)).toMatchObject({ destination: { ref: original.ref, revision: chosen } });
+    });
+
+    it('keeps both parts of one design when the selection reads overlap', async () => {
+        const { hostApi, native } = await mixedDesigns();
+        native.rows.get('destination')!.frames[frameId]!.layerTree = importDesignHtml('<main><h1>Title</h1><p>Price</p></main>');
+        const release = Promise.withResolvers<void>();
+        const firstRead = vi.fn();
+        let holdFirst = false;
+        const card = await mountJourney(runId, { ...hostApi, async deviceState(request, options) {
+            const response = await hostApi.deviceState!(request, options);
+            if (holdFirst && request.operation === 'read' && request.key.startsWith('displayedRevision:')) {
+                holdFirst = false;
+                firstRead();
+                await release.promise;
+            }
+            return response;
+        } });
+        await card.click('Select parts');
+        holdFirst = true;
+        await card.pick(['ArrowDown', ' ']);
+        expect(firstRead).toHaveBeenCalledOnce();
+        await card.pick(['ArrowDown', ' ']);
+        await act(async () => release.resolve());
+        expect(selectedIn(card, 1)).toContain('2 selected');
     });
 
     it('opens the first variant card in the same frame, dark mode and 390px viewport as Details', async () => {
