@@ -17,6 +17,7 @@ import { WORKFLOW_SETTING_IDS, WORKFLOW_SETTINGS, withoutLeveledSettingChoice, t
 type Value<Id extends WorkflowSettingId> = LeveledSettingValueV1<Id>;
 
 const INHERITED = 'inherited';
+const FIXED = 'fixed';
 const MENU_WIDTH = 240;
 
 function chipWords<Id extends WorkflowSettingId>(id: Id, value: Value<Id>): string {
@@ -42,7 +43,9 @@ export type WorkSettingsReading = Readonly<{
 
 /** Which value counts for some work. `unknown`: a place that could decide it isn't known here. */
 export type WorkSettingDecision<Id extends WorkflowSettingId = WorkflowSettingId> =
-    | Readonly<{ state: 'known'; value: Value<Id>; source: LeveledSettingDecisionV1<unknown>['source'] }>
+    | Readonly<{ state: 'known'; value: Value<Id>; source: LeveledSettingDecisionV1<unknown>['source'];
+        /** The Team or Home that fixed it: then nothing chosen here counts. */
+        fixedBy?: string }>
     | Readonly<{ state: 'unknown' | 'unreadable' }>;
 
 /** `reading` and `nearer` together are every place that counts, unless one is missing (`complete: false`, or no reading yet). */
@@ -56,7 +59,8 @@ export function decideWorkSetting<Id extends WorkflowSettingId>(id: Id, input: R
     // The work's own choice stands before every place that could be missing.
     const authored = decision.source === 'request' || decision.source === 'step' || decision.source === 'workflow';
     return authored || (input.reading && input.complete !== false)
-        ? { state: 'known', value: decision.value, source: decision.source } : { state: 'unknown' };
+        ? { state: 'known', value: decision.value, source: decision.source, ...(decision.lock ? { fixedBy: decision.lock.organization } : {}) }
+        : { state: 'unknown' };
 }
 
 /** The decision for any one of these settings, for work whose places are the same for all of them. */
@@ -102,13 +106,17 @@ export function WorkSettingOption<Id extends WorkflowSettingId>(props: OptionPro
     const [open, setOpen] = React.useState(false);
     const own = readLeveledSettingChoiceV1(settings, id);
     const values = optionsWith(id, own?.ok ? own.value : null);
+    const fixed = decision.state === 'known' && decision.fixedBy !== undefined ? decision : null;
     // Its own choice is the one that is checked; without one the workflow's line is.
-    const selectedId = own === undefined ? INHERITED : values.selectedId;
+    const selectedId = fixed ? FIXED : own === undefined ? INHERITED : values.selectedId;
     // Changed, the chip names its field itself, so the value reads as the settings pages say it.
     const said = own === undefined ? describeWorkSettingDecision(id, decision)
         : decision.state === 'known' ? words.field(decision.value) : t('leveledSettings.source.unreadable');
-    const items = [{ id: INHERITED, title: props.resetLabel, category: INHERITED },
-        ...values.all.map(option => ({ id: option.id, title: words.field(option.value), category: 'values' }))];
+    const inherited = { id: INHERITED, title: props.resetLabel, category: INHERITED };
+    const items = fixed
+        ? [{ id: FIXED, title: words.field(fixed.value), subtitle: t('leveledSettings.source.fixedBy', { name: fixed.fixedBy ?? '' }), category: 'values' },
+            ...(own === undefined ? [] : [inherited])]
+        : [inherited, ...values.all.map(option => ({ id: option.id, title: words.field(option.value), category: 'values' }))];
     return <DropdownMenu
         open={open} onOpenChange={setOpen} variant="selectable" search={false} rowKind="item" separateCategories
         matchTriggerWidth={false} maxWidthCap={MENU_WIDTH} placement="auto-vertical" popoverPhonePresentation="sheet"
@@ -121,6 +129,7 @@ export function WorkSettingOption<Id extends WorkflowSettingId>(props: OptionPro
             open={shown} disabled={props.disabled} onPress={toggle} />}
         onSelect={selected => {
             setOpen(false);
+            if (selected === FIXED) return;
             const option = values.all.find(candidate => candidate.id === selected);
             if (option) props.onChange({ ...settings, [id]: option.value });
             else if (own !== undefined) props.onChange(withoutLeveledSettingChoice(settings, id));
@@ -145,7 +154,7 @@ export function WorkSettingField<Id extends WorkflowSettingId>(props: Readonly<{
     next: WorkSettingDecision<Id>;
     names: LeveledSettingNames;
     onChange: (settings: LeveledSettingChoicesV1 | undefined) => void;
-    /** The value alone, for somebody who can't change it. */
+    /** The value alone, for somebody who can't change it. A fixed value always stands alone. */
     readOnly?: boolean;
     testID: string;
 }>) {
@@ -155,8 +164,10 @@ export function WorkSettingField<Id extends WorkflowSettingId>(props: Readonly<{
     const value = decision.state === 'known' ? decision.value : null;
     const values = optionsWith(id, value);
     const detail = value ? words.field(value) : decision.state === 'unreadable' ? t('leveledSettings.source.unreadable') : t('common.default');
-    const secondary = decision.state === 'known' && decision.source === 'default' ? t('common.default') : null;
-    if (props.readOnly === true) return <FieldValueText testID={props.testID}>{secondary === null ? detail : `${detail} \u00b7 ${secondary}`}</FieldValueText>;
+    const fixedBy = decision.state === 'known' ? decision.fixedBy : undefined;
+    const secondary = fixedBy !== undefined ? t('leveledSettings.source.fixedBy', { name: fixedBy })
+        : decision.state === 'known' && decision.source === 'default' ? t('common.default') : null;
+    if (props.readOnly === true || fixedBy !== undefined) return <FieldValueText testID={props.testID}>{secondary === null ? detail : `${detail} \u00b7 ${secondary}`}</FieldValueText>;
     return <LeveledSettingField testID={props.testID} title={t(work.title)}
         detail={detail}
         quiet={value === null}

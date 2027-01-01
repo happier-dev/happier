@@ -106,6 +106,27 @@ it('names what returns on the workflow’s own line once it chose something', as
     expect(onChange).toHaveBeenCalledWith(undefined);
 });
 
+it('offers no other value where the Team fixed one, and a choice made before can still go', async () => {
+    const atOnceId = 'coordinationWorkAtOnce';
+    const onChange = vi.fn();
+    const own = { [atOnceId]: { limit: 8 } };
+    const team = { names: { teamName: 'Little Kiln' }, context: {
+        primaryTeamId: 'team-1', teamName: 'Little Kiln', teamDefaults: { team: { fixedSettings: { [atOnceId]: { limit: 4 } } }, groups: {} },
+    } } as const;
+    const decision = decideWorkSetting(atOnceId, { reading: team, nearer: [{ source: 'workflow', settings: own }] });
+    const line = await renderScreen(<WorkSettingField id={atOnceId} settings={own} decision={decision} next={decision} names={team.names} onChange={onChange} testID="line" />);
+    expect(line.getTextContent()).toContain('Four');
+    expect(line.getTextContent()).toContain('Fixed by Little Kiln');
+    expect(line.tree.root.findAllByType(DropdownMenu)).toHaveLength(0);
+
+    const step = await renderScreen(<WorkSettingOption id={atOnceId} settings={own} decision={decision} onChange={onChange} resetLabel="Use workflow's" testID="step" />);
+    const menu = step.tree.root.findAllByType(DropdownMenu)[0]!.props.items as readonly DropdownMenuItem[];
+    expect(menu.map(item => [item.id, item.subtitle])).toEqual([['fixed', 'Fixed by Little Kiln'], ['inherited', undefined]]);
+    await press(step, 'step');
+    await press(step, 'step:inherited');
+    expect(onChange).toHaveBeenCalledWith(undefined);
+});
+
 it('says on a step how many helpers work at the same time, also a number that isn’t in the list', async () => {
     const atOnceId = 'coordinationWorkAtOnce';
     const onChange = vi.fn();
