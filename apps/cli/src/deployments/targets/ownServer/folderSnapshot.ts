@@ -69,8 +69,7 @@ export async function openDeploymentFolderSnapshot(input: Readonly<{
     snapshot: FolderSnapshot;
     manifestFingerprint: string;
     environmentId: string;
-    isHolder: boolean;
-    copy(destination: Pick<FolderSnapshot['holder'], 'rootPath' | 'path'>): Promise<unknown>;
+    copy?(destination: Pick<FolderSnapshot['holder'], 'rootPath' | 'path'>): Promise<unknown>;
     signal: AbortSignal;
 }>): Promise<FolderExport> {
     const destination = archivePath(input.placement, input.snapshot.sha256);
@@ -79,7 +78,7 @@ export async function openDeploymentFolderSnapshot(input: Readonly<{
         source: destination, candidateFolder: true }, input.snapshot.sha256);
     const archive = await resolveArchive().catch(async error => {
         if (error?.code !== 'ENOENT') throw error;
-        if (input.isHolder) return refuse();
+        if (!input.copy) return refuse();
         await input.copy(destination);
         return await resolveArchive();
     });

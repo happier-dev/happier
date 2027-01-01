@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { delimiter, isAbsolute, join, relative, sep } from 'node:path';
 
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -31,8 +31,9 @@ import {
 import { ProjectSourcesCreateOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
 import { buildDeploymentFleetWorkflowDefinition } from '@happier-dev/deployments';
+import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { WorkflowInvocationListResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
+import { readDeploymentEnvironmentArtifactV1, readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { reloadConfiguration } from '@/configuration';
@@ -74,7 +75,8 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
         { topology: 'split builder', lateJoin: false, changeWhileJoining: false },
         { topology: 'two successive late servers', lateJoin: true, changeWhileJoining: false },
         { topology: 'changed folder during join', lateJoin: true, changeWhileJoining: true },
-    ])('serves the captured mount through redeploy and retained rollback with a $topology', async ({ lateJoin, changeWhileJoining }) => {
+        { topology: 'builder still on the link after the original folder is lost', lateJoin: true, changeWhileJoining: false, joinFirst: true },
+    ])('serves the captured mount through redeploy and retained rollback with a $topology', async ({ lateJoin, changeWhileJoining, joinFirst }) => {
         const workflowJoin = lateJoin && !changeWhileJoining;
         if (workflowJoin) {
             workflowFeatures = createEnvKeyScope(['HAPPIER_FEATURE_WORKFLOWS__ENABLED', 'HAPPIER_FEATURE_AUTOMATIONS__ENABLED']);
@@ -167,8 +169,9 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
                     const cause = result.failureCause;
                     const receiptFailure = DeploymentExecutionFailureDetailsV1Schema.safeParse(result.details);
                     const failure = receiptFailure.success ? receiptFailure.data.failure : undefined;
+                    const knownCause = cause && !('kind' in cause) ? cause : undefined;
                     const diagnostic = [failure?.phase, failure?.failureCause?.errorCode, cause?.phase, cause?.errorCode,
-                        cause?.httpStatus, cause?.nativeErrorCode, cause?.nativeErrorReason].filter(value => value != null).join(', ');
+                        cause?.httpStatus, knownCause?.nativeErrorCode, knownCause?.nativeErrorReason].filter(value => value != null).join(', ');
                     const dockerFailures = await Promise.all([builder, ...runners].map(machine => machine.docker.readFailures()));
                     throw new Error(`${actionId}: ${result.errorCode}${diagnostic ? ` (${diagnostic})` : ''} ${JSON.stringify(dockerFailures)}`);
                 }
@@ -180,7 +183,7 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
                 if (!parsed.success) return output;
                 const { artifactId } = parsed.data;
                 await invoke('approval.request.decide', { artifactId, decision: 'approve' });
-                const opened = getActionSpec('approval.request.get').outputSchema.parse(await invoke('approval.request.get', { artifactId }));
+                const opened = getActionSpec('approval.request.get').outputSchema?.parse(await invoke('approval.request.get', { artifactId }));
                 if (!opened || typeof opened !== 'object' || !('request' in opened)) throw new Error('Expected a decided approval');
                 const { execution } = ApprovalRequestPublicSettlementSchema.parse(opened.request);
                 if (!execution.ok) throw new Error(`${actionId} approval execution: ${execution.errorCode}`);
@@ -253,15 +256,19 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
             };
 
             const first = await requireServing(await deploy(), 'captured A\n', firstImage.configDigest);
+            const firstActivation = (await builder.docker.readInvocations()).findLast(call => call.args[0] === 'compose' && call.args.includes('up'));
+            const projectFlag = firstActivation?.args.indexOf('--project-directory') ?? -1;
+            const firstProjectDirectory = projectFlag >= 0 ? firstActivation?.args[projectFlag + 1] : undefined;
+            if (joinFirst && !firstProjectDirectory) throw new Error('Expected the original builder runtime folder');
             await writeFile(join(folder, marker), 'captured B\n');
             for (const runner of runners.filter(runner => runner !== builder)) {
                 expect((await runner.docker.readInvocations()).some(call => call.args[0] === 'image' && call.args[1] === 'load')).toBe(true);
             }
             const secondImage = await registerBuild('split-folder-b');
-            const second = await requireServing(await deploy(), 'captured B\n', secondImage.configDigest);
-            expect(second).not.toBe(first);
+            const second = joinFirst ? first : await requireServing(await deploy(), 'captured B\n', secondImage.configDigest);
+            if (!joinFirst) expect(second).not.toBe(first);
             await writeFile(join(folder, marker), 'working tree only\n');
-            let expectedBuilds = 2;
+            let expectedBuilds = joinFirst ? 1 : 2;
             if (lateJoin) {
                 const startJoiningMachine = async (label: string) => {
                     const runner = await startMachine(label);
@@ -292,24 +299,39 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
                 };
                 const runner = await startJoiningMachine('runner-b');
                 if (!changeWhileJoining) {
+                    const selectedRelease = joinFirst ? first : second;
                     const metadata = DeploymentReceiptGetResultV1Schema.parse(await invoke(DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1,
-                        { ...address, deploymentId: second }));
+                        { ...address, deploymentId: selectedRelease }));
                     if (!metadata.ok) throw new Error(metadata.error);
                     const artifacts = createCredentialedAccountArtifactStore(credentials);
-                    const serving = readDeploymentReceiptArtifactV1(metadata.deployment, await runWithServerHttpBaseUrl(baseUrl,
-                        () => artifacts.read(metadata.deployment.contentArtifactId)));
-                    if (!serving.ok) throw new Error('Expected the serving receipt content');
+                    const readOwnServerRelease = async (deployment: typeof metadata.deployment) => {
+                        const { contentArtifactId } = deployment;
+                        if (!contentArtifactId) throw new Error('Expected a visible release artifact');
+                        const opened = readDeploymentReceiptArtifactV1({ ...deployment, contentArtifactId },
+                            await runWithServerHttpBaseUrl(baseUrl, () => artifacts.read(contentArtifactId)));
+                        if (!opened.ok) throw new Error(opened.error);
+                        return DeploymentOwnServerContentV1Schema.parse(opened.content);
+                    };
+                    const serving = await readOwnServerRelease(metadata.deployment);
                     const joinServing = async (joining: Awaited<ReturnType<typeof startJoiningMachine>>) => {
                         const before = await readEnvironment();
                         const link = before.targetLinks.find(link => link.id === runtimeTargetLinkId);
                         if (link?.source.kind !== 'host') throw new Error('Expected the serving host runtime target');
                         const existingRunners = runners.filter(member => member !== joining);
                         const containerIds = await Promise.all(existingRunners.map(member => member.docker.readContainerIds()));
+                        const { contentArtifactId } = before.environment;
+                        if (!contentArtifactId) throw new Error('Expected the saved Environment artifact');
+                        const artifact = await runWithServerHttpBaseUrl(baseUrl, () => artifacts.read(contentArtifactId));
+                        if (!artifact) throw new Error('Expected the saved Environment artifact');
+                        const opened = readDeploymentEnvironmentArtifactV1(before.environment, artifact);
+                        if (!opened.ok) throw new Error(opened.error);
                         const runId = randomUUID();
                         const workflow = buildDeploymentFleetWorkflowDefinition({
-                            serverId, environment: before, runtimeLink: { ...link, source: link.source }, requestId: runId,
+                            serverId, environment: { environment: before.environment, content: opened.content,
+                                contentStorageMode: artifact.encryptionMode, targetLinks: before.targetLinks.map(targetLink => ({ targetLink })) },
+                            runtimeLink: { ...link, source: link.source }, requestId: runId,
                             change: { kind: 'add', member: { machineId: joining.machineId, installationId: joining.installationId },
-                                sourceIntent: serving.content.sourceIntent },
+                                sourceIntent: serving.sourceIntent },
                         });
                         await settle('workflow.run.start', { runId, executionTarget: { kind: 'session' },
                             source: { kind: 'inline', definition: workflow.definition }, inputs: workflow.inputs }, true);
@@ -321,12 +343,27 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
                             observation: 'terminal', run: { id: runId, state: 'succeeded' },
                         });
                         runtimeTargetLinkId = (await readEnvironment()).environment.runtimeTargetLinkId;
-                        await requireServing(deployment?.progress.result, 'captured B\n', secondImage.configDigest, second);
+                        const joinId = await requireServing(deployment?.progress.result,
+                            joinFirst ? 'captured A\n' : 'captured B\n', joinFirst ? firstImage.configDigest : secondImage.configDigest, selectedRelease);
+                        if (joinFirst) {
+                            const receipt = DeploymentReceiptGetResultV1Schema.parse(await invoke(DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1,
+                                { ...address, deploymentId: joinId }));
+                            if (!receipt.ok) throw new Error(receipt.error);
+                            expect(receipt.deployment.predecessorDeploymentId).toBe(first);
+                            const joinContent = await readOwnServerRelease(receipt.deployment);
+                            expect(joinContent.sourceIntent).toEqual(serving.sourceIntent);
+                            expect(joinContent.images).toEqual(serving.images);
+                            const archive = joinContent.servingFolderSnapshot;
+                            if (!archive) throw new Error('Expected the successful join to capture the serving folder');
+                            expect((await stat(archive.holder.path)).size).toBe(archive.sizeBytes);
+                        }
                         expect(await Promise.all(existingRunners.map(member => member.docker.readContainerIds()))).toEqual(containerIds);
                     };
                     await joinServing(runner);
-                    await joinServing(await startJoiningMachine('runner-c'));
-                    await enableStartFirst();
+                    if (!joinFirst) {
+                        await joinServing(await startJoiningMachine('runner-c'));
+                        await enableStartFirst();
+                    }
                 } else {
                     await replaceMembership(runner);
                 }
@@ -341,7 +378,12 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
                     if (!releaseFolder || activations.length < 2) throw new Error('Expected serving restore before candidate activation');
                     expect(await readFile(join(releaseFolder, marker), 'utf8')).toBe('captured B\n');
                 }
-                if (!changeWhileJoining) {
+                if (joinFirst) {
+                    // Simulate the recorded missing retained root while the original
+                    // builder is on the link and the successful A join is retained.
+                    await rename(firstProjectDirectory!, join(builder.directory, 'removed-retained-source'));
+                }
+                if (!changeWhileJoining && !joinFirst) {
                     await writeFile(join(folder, marker), 'unhealthy candidate\n');
                     const unhealthy = await registerBuild('split-folder-unhealthy');
                     expectedBuilds++;

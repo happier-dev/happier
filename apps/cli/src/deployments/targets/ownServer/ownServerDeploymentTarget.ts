@@ -134,6 +134,7 @@ export type OwnServerDomainCaddyPreparation = Readonly<{
 export type OwnServerDeploymentRuntime = Readonly<{
     publishRetainedFolderSnapshot?(input: Readonly<{
         retained: OwnServerDeploymentReceipt;
+        history?: AsyncIterable<OwnServerDeploymentReceipt>;
         builder: Readonly<{ machineId: string; installationId: string }>;
         contentArtifactId: string;
         context: ActionExecutorContext;

@@ -4002,9 +4002,16 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         const link = environment.targetLinks.find(row => row.targetLink.contentArtifactId === targetLinkArtifactId)?.targetLink;
                         const retainedContent = retained.content;
                         if (installationId && link?.members.some(member => !findOwnServerRetainedFolderSource(retainedContent, member))) {
+                            const retainedLinks = environment.targetLinks.map(item => item.targetLink);
+                            const history = readReceiptHistory({ environmentId: environment.environment.id, context,
+                                requestedAt: { requestedAtFromMs: retained.deployment.requestedAtMs },
+                                skip: deployment => deployment.operation !== 'deploy'
+                                    || deployment.predecessorDeploymentId !== retained.deployment.id
+                                    || (deployment.state !== 'succeeded' && deployment.state !== 'running_unverified'),
+                            }, getDeploymentTargetLinkCustodyLineageV1(link, retainedLinks));
                             const folderSnapshot = await host.runtime.publishRetainedFolderSnapshot({
                                 retained: { ...retained, content: retainedContent }, builder: { machineId: host.machineId, installationId },
-                                contentArtifactId: created.artifactId, context,
+                                contentArtifactId: created.artifactId, context, history,
                             });
                             stagedContent = DeploymentOwnServerContentV1Schema.parse({ ...content, folderSnapshot });
                             const updated = await atHome(() => artifacts.update({ artifactId: created.artifactId, expectedRevision: revision,

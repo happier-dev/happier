@@ -1,4 +1,5 @@
 import { createActionExecuteFailureError, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { DEPLOYMENT_COLLECTOR_PRIVATE_BINDING_FAILURE_PHASE_V1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { refuseDeploymentAuthorization } from '@/deployments/deploymentAuthorizationFailure';
 import { join } from 'node:path';
@@ -245,20 +246,25 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     const folderExport = await openDeploymentFolderSnapshot({ snapshot: folderSnapshot, signal,
                         placement: { ...rootIdentity, deploymentId: contentArtifactId }, environmentId: request.input.environmentId,
                         manifestFingerprint: sourceIntent.manifestFingerprint,
-                        isHolder: folderSnapshot.holder.machineId === host.machineId
-                            && folderSnapshot.holder.installationId === identity.installationId,
-                        copy: destination => nativeArchiveCopy()({ archive: folderSnapshot, candidateFolder: true, destination,
-                            context: request.context, signal, assertCurrent: assertAuthority }) });
+                        ...(folderSnapshot.holder.machineId === host.machineId
+                            && folderSnapshot.holder.installationId === identity.installationId ? {} : {
+                            copy: destination => nativeArchiveCopy()({ archive: folderSnapshot, candidateFolder: true, destination,
+                                context: request.context, signal, assertCurrent: assertAuthority }),
+                        }) });
                     return { sourceIntent, folderExport, assertSourceCurrent: assertAuthority };
                 };
                 const repoOnlyBackup = content !== undefined && (request.actionId === 'deployments.backups.inventory'
                     || request.actionId === 'deployments.backups.verify'
                     || request.actionId === 'deployments.backups.prune');
+                const retainedFolder = !repoOnlyBackup && retained && retainedReceipt
+                    ? await readRetainedFolder(retainedReceipt.deployment.environmentId, retained, assertAuthority).catch(error => {
+                        if (candidateFolder && readActionErrorCodeV1(error) === 'deployment_source_unavailable') return undefined;
+                        throw error;
+                    }) : undefined;
                 const capturedSource = captured = repoOnlyBackup
                     ? { sourceIntent: content.sourceIntent, folderExport: undefined, assertSourceCurrent: assertAuthority }
-                    : folderIntent && retained && retainedReceipt ? { sourceIntent: folderIntent,
-                        folderExport: await readRetainedFolder(retainedReceipt.deployment.environmentId, retained, assertAuthority),
-                        assertSourceCurrent: assertAuthority }
+                    : folderIntent && retainedFolder ? { sourceIntent: folderIntent,
+                        folderExport: retainedFolder, assertSourceCurrent: assertAuthority }
                     : folderIntent && candidateFolder ? await openCandidateFolder(folderIntent, candidateFolder)
                     : folderIntent && retainedReceipt ? refuse('deployment_source_unavailable')
                     : await readDeploymentSourceIntentForHost({ host: { ...host, signal, assertAuthority,
@@ -726,12 +732,12 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
         } };
     };
     return {
-        async publishRetainedFolderSnapshot({ retained, builder, contentArtifactId, context }) {
+        async publishRetainedFolderSnapshot({ retained, history, builder, contentArtifactId, context }) {
             const identity = readInstallationIdentityIfExistsSync();
             if (builder.machineId !== host.machineId || !identity || builder.installationId !== identity.installationId)
                 return refuse('deployment_source_unavailable');
-            const source = findOwnServerRetainedFolderSource(retained.content, builder);
-            if (!source) return refuse('deployment_source_unavailable');
+            const { sourceIntent } = retained.content;
+            if (sourceIntent.kind !== 'folder') return refuse('deployment_source_unavailable');
             const signal = host.signal && context.signal ? AbortSignal.any([host.signal, context.signal])
                 : host.signal ?? context.signal ?? new AbortController().signal;
             const assertCurrent = async () => { signal.throwIfAborted(); };
@@ -739,15 +745,50 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
             await host.assertInstalledCurrent?.();
             const environmentId = retained.deployment.environmentId;
             const placement = await readRootIdentity(environmentId);
-            const folderExport = await readRetainedFolder(environmentId, source, assertCurrent);
+            let folderExport: Awaited<ReturnType<typeof openDeploymentFolderSnapshot>> | undefined;
+            const source = findOwnServerRetainedFolderSource(retained.content, builder);
+            if (source) {
+                try {
+                    folderExport = await readRetainedFolder(environmentId, source, assertCurrent);
+                } catch (error) {
+                    if (readActionErrorCodeV1(error) !== 'deployment_source_unavailable') throw error;
+                }
+            }
+            if (!folderExport) {
+                // A successful join captured the serving release under its own artifact. Re-stage those bytes
+                // if the original runtime has since been removed, without opening the editing folder.
+                for await (const joined of history ?? []) {
+                    const { deployment, content } = joined;
+                    const snapshot = content.servingFolderSnapshot;
+                    if (deployment.environmentId !== environmentId || deployment.operation !== 'deploy'
+                        || deployment.predecessorDeploymentId !== retained.deployment.id
+                        || (deployment.state !== 'succeeded' && deployment.state !== 'running_unverified')
+                        || !snapshot || snapshot.holder.serverId !== placement.homeServerIdentityId
+                        || !isDeepStrictEqual(content.sourceIntent, sourceIntent)
+                        || !isDeepStrictEqual(content.images, retained.content.images)
+                        || !content.ownServer?.sources?.some(source => source.role === 'runtime'
+                            && source.deploymentId === retained.deployment.id && source.restorationForDeploymentId === deployment.id
+                            && source.manifestFingerprint === sourceIntent.manifestFingerprint)) continue;
+                    try {
+                        folderExport = await openDeploymentFolderSnapshot({ snapshot, signal, environmentId,
+                            placement: { ...placement, deploymentId: deployment.contentArtifactId },
+                            manifestFingerprint: sourceIntent.manifestFingerprint });
+                        break;
+                    } catch (error) {
+                        if (readActionErrorCodeV1(error) !== 'deployment_source_unavailable') throw error;
+                    }
+                }
+            }
+            if (!folderExport) return refuse('deployment_source_unavailable');
+            const captured = folderExport;
             try {
                 return await publishDeploymentFolderSnapshot({
                     placement: { ...placement, deploymentId: contentArtifactId },
                     holder: { ...builder, serverId: placement.homeServerIdentityId },
-                    source: folderExport, signal, assertCurrent,
+                    source: captured, signal, assertCurrent,
                 });
             } finally {
-                await settleDeploymentCleanup('folder_export', () => folderExport.dispose(), 'deployment.own_server.runtime.cleanup');
+                await settleDeploymentCleanup('folder_export', () => captured.dispose(), 'deployment.own_server.runtime.cleanup');
             }
         },
         async prepareBackupSourceChoices({ environment: rawEnvironment, context }) {

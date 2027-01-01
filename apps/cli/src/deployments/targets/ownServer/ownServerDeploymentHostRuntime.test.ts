@@ -32,6 +32,9 @@ import { once } from 'node:events';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { authorizePluginExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 import { createOwnServerDockerBoundary } from './ownServerDeployment.testkit';
+import { openDeploymentFolderSnapshot, publishDeploymentFolderSnapshot } from './folderSnapshot';
+import { fingerprintWorkspaceManifest } from '@/scm/workspace/workspaceExportPackaging/fingerprintWorkspaceManifest';
+import { computeWorkspaceSyncRootFingerprint } from '@/workspaces/sync/workspaceSyncRootIdentity';
 import { createRelayDockerFixture, readRelayHttpBody } from './privateServiceContainerBridge.testkit';
 import { projectDeploymentException } from '../../deploymentFailure';
 import { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
@@ -280,6 +283,106 @@ beforeEach(async () => {
 });
 
 describe('own-server installed host acquisition', () => {
+    it.each(['missing original root', 'kept original root', 'original file access refused'] as const)(
+        'stages exact rollback bytes with %s', async original => {
+        const builder = { machineId: 'machine', installationId: 'installation' };
+        const survivor = { machineId: 'nl3', installationId: 'nl3-installation' };
+        const keys = nacl.sign.keyPair();
+        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
+            installationId: builder.installationId, createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+        const environmentId = 'split-folder-rollback';
+        const placement = await resolveOwnServerDeploymentIdentityForHost({
+            happierHomeDir: configuration.happyHomeDir, serverId: 'home', environmentId });
+        const joinArtifact = { ...placement, deploymentId: 'nl3-join-artifact' };
+        const candidateArtifact = { ...placement, deploymentId: 'new-rollback-artifact' };
+        const directory = await mkdtemp(join(tmpdir(), 'split-folder-rollback-'));
+        const signal = new AbortController().signal;
+        const assertCurrent = async () => { signal.throwIfAborted(); };
+        onTestFinished(() => rm(directory, { recursive: true, force: true }));
+        onTestFinished(() => rm(join(placement.deploymentRoot, placement.environmentInstanceId), { recursive: true, force: true }));
+        const v1 = 'QA SERVERS 0101 version 1\n';
+        const v2 = 'QA SERVERS 0101 version 2\n';
+        const entries = [
+            { relativePath: 'compose.yaml', bytes: 'services:\n  web:\n    build: .\n' },
+            { relativePath: 'index.html', bytes: v1 },
+        ].map(({ relativePath, bytes }) => ({
+            relativePath, bytes, digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}`,
+        }));
+        for (const entry of entries) await writeFile(join(directory, entry.digest.slice(7)), entry.bytes);
+        const manifestEntries = entries.map(({ relativePath, bytes, digest }) => ({
+            relativePath, kind: 'file' as const, sizeBytes: Buffer.byteLength(bytes), digest, executable: false,
+        }));
+        const manifestFingerprint = fingerprintWorkspaceManifest({ entries: manifestEntries });
+        const sourceIntent = { kind: 'folder' as const, workspaceId: 'editor-on-nl1', manifestFingerprint,
+            fileCount: manifestEntries.length, totalBytes: manifestEntries.reduce((total, entry) => total + entry.sizeBytes, 0), excludedPaths: [],
+            compose: { path: 'compose.yaml', profiles: [], services: [] } };
+        const folderSnapshot = await publishDeploymentFolderSnapshot({
+            placement: joinArtifact, holder: { ...builder, serverId: placement.homeServerIdentityId },
+            source: { workspaceExportArtifacts: { manifest: { entries: manifestEntries, fingerprint: manifestFingerprint } },
+                blobProvider: { getBlobFilePath: digest => join(directory, digest.slice(7)) }, dispose: async () => {} },
+            assertCurrent, signal,
+        });
+        // The captured bytes now live only in the archive and the working folder has moved on.
+        await writeFile(join(directory, entries[1]!.digest.slice(7)), v2);
+        const originalRoot = resolveDeploymentSourcePathForHost({ ...placement, deploymentId: 'release-v1' });
+        if (original !== 'missing original root') {
+            await mkdir(originalRoot, { recursive: true });
+            for (const entry of entries) await writeFile(join(originalRoot, entry.relativePath), entry.bytes);
+        }
+        const originalSource = { ...builder, role: 'runtime' as const, deploymentId: 'release-v1',
+            rootFingerprint: original === 'missing original root'
+                ? 'removed-original-runtime-root' : await computeWorkspaceSyncRootFingerprint(originalRoot),
+            manifestFingerprint, manifestEntries, sharedBinds: [] };
+        const images = [{ service: 'web', platform: 'linux/amd64', configDigest: `sha256:${'1'.repeat(64)}`, manifestDigest: `sha256:${'2'.repeat(64)}` }];
+        const provenance = { approvedInputBasis: { v: 1 as const, environmentId, environmentRevision: 1,
+            targetLinkId: 'link', targetLinkRevision: 1, sourceIntent, manifestFingerprint, configInputDigests: [],
+            physicalProjectName: 'qa-site', toolVersion: '2.40.1', services: ['web'], profiles: [], members: [builder], bindings: [], images } };
+        const retained: OwnServerDeploymentReceipt = {
+            deployment: { ...receipt.deployment, id: 'release-v1', environmentId, contentArtifactId: 'release-v1-artifact',
+                state: 'running_unverified', settledAtMs: 2 },
+            content: { ...receipt.content, sourceIntent,
+                images,
+                ownServer: { ...provenance, sources: [originalSource] } },
+        };
+        const joined: OwnServerDeploymentReceipt = {
+            deployment: { ...retained.deployment, id: 'nl3-join', predecessorDeploymentId: retained.deployment.id,
+                requestedAtMs: 3, settledAtMs: 4, contentArtifactId: joinArtifact.deploymentId },
+            content: { ...retained.content, folderSnapshot, servingFolderSnapshot: folderSnapshot,
+                ownServer: { ...provenance, sources: [{ ...originalSource, ...survivor, restorationForDeploymentId: 'nl3-join' }] },
+                machineResults: [{ ...survivor, currentDeploymentId: retained.deployment.id, steps: [], activation: 'succeeded', health: 'unverified' }] },
+        };
+        const runtime = createOwnServerDeploymentRuntimeForHost({ credentials: { token: 'fixture', encryption: null },
+            serverId: 'home', serverHttpBaseUrl: collectorHome.url, machineId: builder.machineId,
+            async resolveRequesterIdentity() { throw new Error('Rollback must use the captured release instead of opening the editor'); },
+            async acquirePluginRuntimeRegistryLease() { throw new Error('Restaging the capture must not start any native effect'); } });
+        const history = async function* () {
+            if (original !== 'missing original root') throw new Error('Opened join history before resolving the kept source');
+            yield joined;
+        };
+        const input = { retained, builder, contentArtifactId: candidateArtifact.deploymentId,
+            context: { ...request.context, signal }, history: history(),
+        };
+        if (original === 'original file access refused') {
+            const nativeError = Object.assign(new Error('Cannot read the retained file'), { code: 'EACCES' });
+            const open = filesystem.open;
+            vi.spyOn(filesystem, 'open').mockImplementation(async (path, ...args) => {
+                if (typeof path === 'string' && path.endsWith('/index.html')) throw nativeError;
+                return open(path, ...args);
+            });
+            await expect(runtime.publishRetainedFolderSnapshot!(input)).rejects.toBe(nativeError);
+            return;
+        }
+        const staged = await runtime.publishRetainedFolderSnapshot!(input);
+        const captured = await openDeploymentFolderSnapshot({ placement: candidateArtifact, snapshot: staged, manifestFingerprint,
+            environmentId, signal });
+        try {
+            const html = captured.blobProvider.getBlobFilePath(entries[1]!.digest);
+            expect(html).toBeDefined();
+            expect(await readFile(html!, 'utf8')).toBe(v1);
+        } finally { await captured.dispose(); }
+    });
+
     it('offers active managed PostgreSQL sources without checking out a data-only Environment', async () => {
         const keys = nacl.sign.keyPair();
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
