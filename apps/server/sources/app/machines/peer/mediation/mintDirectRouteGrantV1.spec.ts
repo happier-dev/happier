@@ -10,7 +10,6 @@ import {
     mintDirectRouteGrantV2,
     resolvePeerMediationGrantSigningConfig,
 } from "./mintDirectRouteGrantV1";
-import { resolveAccountDirectorySigningKeyPair } from "@/app/accountDirectory/accountDirectorySigner";
 import { readPeerMediationFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -317,23 +316,6 @@ describe("mintDirectRouteGrantV2", () => {
             Buffer.from(minted.grant.signature.valueBase64Url, "base64url"),
             publicKey,
         )).toBe(true);
-    });
-
-    it("uses a distinct derivation domain from the Account Directory signer", () => {
-        const masterSecret = "shared-personal-home-master-secret";
-        const routeGrantSigning = resolvePeerMediationGrantSigningConfig({
-            HAPPIER_MANAGED_RELAY_PURPOSE: "personal-home",
-            HANDY_MASTER_SECRET: masterSecret,
-        } as NodeJS.ProcessEnv);
-
-        expect(routeGrantSigning).toEqual(expect.objectContaining({ ok: true }));
-        if (!routeGrantSigning.ok) throw new Error("expected derived Personal Home signer");
-        const routeGrantPublicKey = tweetnacl.sign.keyPair.fromSecretKey(routeGrantSigning.secretKey).publicKey;
-        const accountDirectoryPublicKey = resolveAccountDirectorySigningKeyPair({
-            HANDY_MASTER_SECRET: masterSecret,
-        } as NodeJS.ProcessEnv).publicKey;
-
-        expect(routeGrantPublicKey).not.toEqual(accountDirectoryPublicKey);
     });
 
     it("issues with the active key and still advertises trust roots for pre-rotation grants", () => {

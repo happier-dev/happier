@@ -479,7 +479,7 @@ describe('account directory client', () => {
             issuedAtMs: 1,
             expiresAtMs: 120001,
             keyId: 'a'.repeat(64),
-            signatureBase64Url: 'A'.repeat(86),
+            signatureBase64Url: 'A'.repeat(4412),
         });
         expect(createServerFetchAtEndpointMock).toHaveBeenCalledWith({
             endpointUrl: 'https://home.internal.test',
@@ -498,7 +498,7 @@ describe('account directory client', () => {
             issuerServerIdentityId: 'srv_dir1',
             issuerSubjectId: 'account-1',
             issuerSigningKeyId: 'a'.repeat(64),
-            issuerSigningPublicKeyBase64Url: 'A'.repeat(43),
+            issuerSigningPublicKeyBase64Url: 'A'.repeat(2603),
         }));
         const { putHomeDirectoryLink } = await import('./accountDirectoryClient');
         const { resolveHomeEnrollmentTransport } = await import('@/auth/enrollment/homeEnrollmentTransport');
@@ -514,7 +514,7 @@ describe('account directory client', () => {
             issuerServerIdentityId: 'srv_dir1',
             issuerSubjectId: 'account-1',
             issuerSigningKeyId: 'a'.repeat(64),
-            issuerSigningPublicKeyBase64Url: 'A'.repeat(43),
+            issuerSigningPublicKeyBase64Url: 'A'.repeat(2603),
         }, { credentials: { token: 'home-token' } });
 
         expect(createServerFetchAtEndpointMock).toHaveBeenCalledWith({
@@ -532,7 +532,7 @@ describe('account directory client', () => {
             issuerServerIdentityId: 'srv_dir1',
             issuerSubjectId: 'account-1',
             issuerSigningKeyId: 'a'.repeat(64),
-            issuerSigningPublicKeyBase64Url: 'A'.repeat(43),
+            issuerSigningPublicKeyBase64Url: 'A'.repeat(2603),
             relink: false,
         });
         expect(endpointFetchMock.mock.calls[0]?.[2]).toEqual({ includeAuth: true, retry: 'none' });
@@ -544,7 +544,7 @@ describe('account directory client', () => {
             issuerServerIdentityId: 'srv_dir1',
             issuerSubjectId: 'account-1',
             issuerSigningKeyId: 'a'.repeat(64),
-            issuerSigningPublicKeyBase64Url: 'A'.repeat(43),
+            issuerSigningPublicKeyBase64Url: 'A'.repeat(2603),
         }));
         const { putHomeDirectoryLink } = await import('./accountDirectoryClient');
         const { resolveHomeEnrollmentTransport } = await import('@/auth/enrollment/homeEnrollmentTransport');
@@ -561,7 +561,7 @@ describe('account directory client', () => {
             issuerServerIdentityId: 'srv_dir1',
             issuerSubjectId: 'account-1',
             issuerSigningKeyId: 'a'.repeat(64),
-            issuerSigningPublicKeyBase64Url: 'A'.repeat(43),
+            issuerSigningPublicKeyBase64Url: 'A'.repeat(2603),
         }, { credentials: { token: 'home-token' }, relink: true });
 
         const init = endpointFetchMock.mock.calls[0]?.[1] as RequestInit;

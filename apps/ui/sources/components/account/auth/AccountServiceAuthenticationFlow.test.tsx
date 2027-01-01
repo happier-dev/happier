@@ -51,7 +51,7 @@ const capability = {
     version: 1 as const,
     homeDirectory: true,
     homeEnrollment: true,
-    homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) },
+    homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(2603) },
 };
 
 function directoryActions(actions: Extract<AuthEntryActionV1, { kind: 'authenticate' }>[]): AccountServiceAuthenticationFlowProps['service']['authenticationActions'] {

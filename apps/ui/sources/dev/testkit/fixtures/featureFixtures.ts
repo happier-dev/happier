@@ -800,7 +800,7 @@ export function createSignInServiceFeaturesResponse(endpointUrl: string): RootLa
                 serverIdentity: { serverIdentityId: 'srv_accounts_entry' },
                 accountDirectory: {
                     version: 1, homeDirectory: true, homeEnrollment: true,
-                    homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) },
+                    homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(2603) },
                 },
                 auth: {
                     methods: [{ id: 'key_challenge', actions: [{ id: 'login', enabled: true, mode: 'keyed' }] }],

@@ -68,7 +68,7 @@ function createAssertion(
     issuedAtMs: 1_700_000_000_000,
     expiresAtMs: 1_700_000_120_000,
     keyId: 'a'.repeat(64),
-    signatureBase64Url: 'A'.repeat(86),
+    signatureBase64Url: 'A'.repeat(4412),
     ...overrides,
   };
 }
@@ -814,7 +814,7 @@ describe('Account Service deterministic domain operations', () => {
       home: HOME_B,
       issuerServerIdentityId: 'srv_directory',
       issuerSigningKeyId: 'a'.repeat(64),
-      issuerSigningPublicKeyBase64Url: 'A'.repeat(43),
+      issuerSigningPublicKeyBase64Url: 'A'.repeat(2603),
       adapters: {
         readHomeCredential,
         readAccountServiceCredential,
@@ -844,7 +844,7 @@ describe('Account Service deterministic domain operations', () => {
       home: HOME_B,
       issuerServerIdentityId: 'srv_directory',
       issuerSigningKeyId: 'a'.repeat(64),
-      issuerSigningPublicKeyBase64Url: 'A'.repeat(43),
+      issuerSigningPublicKeyBase64Url: 'A'.repeat(2603),
       shouldCancel,
       adapters: {
         readHomeCredential: vi.fn(async () => ({ token: 'home-token' })),
@@ -871,7 +871,7 @@ describe('Account Service deterministic domain operations', () => {
       home: HOME_B,
       issuerServerIdentityId: 'srv_directory',
       issuerSigningKeyId: 'a'.repeat(64),
-      issuerSigningPublicKeyBase64Url: 'A'.repeat(43),
+      issuerSigningPublicKeyBase64Url: 'A'.repeat(2603),
       shouldCancel: () => cancelled,
       adapters: {
         readHomeCredential: vi.fn(async () => ({ token: 'home-token' })),
@@ -895,7 +895,7 @@ describe('Account Service deterministic domain operations', () => {
       home: HOME_B,
       issuerServerIdentityId: 'srv_directory',
       issuerSigningKeyId: 'a'.repeat(64),
-      issuerSigningPublicKeyBase64Url: 'A'.repeat(43),
+      issuerSigningPublicKeyBase64Url: 'A'.repeat(2603),
       shouldCancel: () => true,
       adapters: {
         readHomeCredential: vi.fn(async () => ({ token: 'home-token' })),
@@ -922,7 +922,7 @@ describe('Account Service deterministic domain operations', () => {
       home: HOME_B,
       issuerServerIdentityId: 'srv_directory',
       issuerSigningKeyId: 'a'.repeat(64),
-      issuerSigningPublicKeyBase64Url: 'A'.repeat(43),
+      issuerSigningPublicKeyBase64Url: 'A'.repeat(2603),
       adapters: {
         readHomeCredential: vi.fn(async () => ({ token: 'home-token' })),
         readAccountServiceCredential: vi.fn(async () => ({ token: 'directory-token' })),
@@ -945,7 +945,7 @@ describe('Account Service deterministic domain operations', () => {
       home: HOME_B,
       issuerServerIdentityId: 'srv_directory',
       issuerSigningKeyId: 'a'.repeat(64),
-      issuerSigningPublicKeyBase64Url: 'A'.repeat(43),
+      issuerSigningPublicKeyBase64Url: 'A'.repeat(2603),
       adapters: {
         readHomeCredential: vi.fn(async () => ({ token: 'home-token' })),
         readAccountServiceCredential: vi.fn(async () => ({ token: 'directory-token' })),

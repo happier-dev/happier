@@ -303,7 +303,7 @@ function readyAccountServiceEntry(
                 homeEnrollment: true,
                 homeLoginAssertion: {
                     keyId: 'a'.repeat(64),
-                    publicKeyBase64Url: 'A'.repeat(43),
+                    publicKeyBase64Url: 'A'.repeat(2603),
                 },
             },
             keyLoginAvailable: options.keyLoginAvailable ?? false,
@@ -342,7 +342,7 @@ function readyAccountServiceEntry(
                             homeEnrollment: true,
                             homeLoginAssertion: {
                                 keyId: 'a'.repeat(64),
-                                publicKeyBase64Url: 'A'.repeat(43),
+                                publicKeyBase64Url: 'A'.repeat(2603),
                             },
                         },
                         server: { canonicalServerUrl: 'https://api.happier.dev' },

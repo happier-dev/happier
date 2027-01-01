@@ -74,7 +74,7 @@ describe('auth command error presentation', () => {
             homeDirectory: true,
             homeEnrollment: true,
             deviceApproval: true,
-            homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) },
+            homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(2603) },
           },
         },
       });

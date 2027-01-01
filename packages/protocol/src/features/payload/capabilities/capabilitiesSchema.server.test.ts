@@ -105,7 +105,7 @@ describe('CapabilitiesSchema (server capabilities)', () => {
     } }],
     ['account directory', { accountDirectory: {
       version: 2, homeDirectory: true, homeEnrollment: true,
-      homeLoginAssertion: { keyId: '0'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) },
+      homeLoginAssertion: { keyId: '0'.repeat(64), publicKeyBase64Url: 'A'.repeat(2603) },
     } }],
     ['retention', { retention: { ...retention, policyVersion: 2 } }],
     ['legacy retention', { server: { retention: { ...retention, policyVersion: 2 } } }],

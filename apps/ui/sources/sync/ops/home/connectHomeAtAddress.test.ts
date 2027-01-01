@@ -49,7 +49,7 @@ function featurePayload(input?: { serviceMode?: 'self' | 'disabled' | 'external'
                     homeEnrollment: true,
                     homeLoginAssertion: {
                         keyId: 'a'.repeat(64),
-                        publicKeyBase64Url: 'A'.repeat(43),
+                        publicKeyBase64Url: 'A'.repeat(2603),
                     },
                 },
                 auth: {

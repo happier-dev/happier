@@ -60,7 +60,7 @@ describe('organization Account Service setup admission', () => {
           capabilities: {
             accountDirectory: {
               version: 1, homeDirectory: true, homeEnrollment: true, deviceApproval: true,
-              homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) },
+              homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(2603) },
             },
             server: { canonicalServerUrl: endpoint },
             serverIdentity: { serverIdentityId: `srv_${'A'.repeat(43)}` },
@@ -156,7 +156,7 @@ describe('organization Account Service setup admission', () => {
             capabilities: {
               accountDirectory: {
                 version: 1, homeDirectory: true, homeEnrollment: true, deviceApproval: true,
-                homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) },
+                homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(2603) },
               },
               server: { canonicalServerUrl: observedCanonicalUrl() },
               serverIdentity: { serverIdentityId: observedIdentity() },

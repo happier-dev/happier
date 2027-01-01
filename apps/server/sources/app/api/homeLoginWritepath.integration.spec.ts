@@ -1,5 +1,5 @@
 import Fastify, { type LightMyRequestResponse } from 'fastify';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import tweetnacl from 'tweetnacl';
@@ -12,7 +12,7 @@ import { db } from '@/storage/db';
 import { initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
 import { resetHomeConnectionDescriptorRevisionOwnerForTests } from '@/app/features/homeConnectionDescriptorPublication';
 import { createHomeConnectionDescriptorContinuityStoreForServer } from '@/app/features/homeConnectionDescriptorContinuity';
-import { canonicalHomeLoginAssertionBytes } from '@/app/accountDirectory/accountDirectorySigner';
+import { createTestIssuerKey, signTestHomeLoginAssertion } from '@/app/accountDirectory/accountDirectorySigner.testkit';
 import { registerApiRoutes } from './api';
 import type { Fastify as TypedFastify } from './types';
 import { enableAuthentication } from './utils/enableAuthentication';
@@ -50,14 +50,14 @@ it.each([false, true])('prepares file continuity outside token issuance and reje
         v: 1 as const, homeServerIdentityId, canonicalServerUrl: origin, revision: 1,
         endpoints: [{ kind: 'https' as const, url: origin }],
     };
-    const issuer = tweetnacl.sign.keyPair();
+    const issuer = createTestIssuerKey();
     const client = await createHomeEnrollmentTokenRecipient(tweetnacl.randomBytes);
     const account = await db.account.create({ data: { publicKey: randomUUID() }, select: { id: true } });
     const issuerId = `srv_${randomUUID()}`;
-    const keyId = createHash('sha256').update(issuer.publicKey).digest('hex');
+    const keyId = issuer.keyId;
     await db.accountDirectoryLink.create({ data: {
         accountId: account.id, issuerServerIdentityId: issuerId, issuerSubjectId: account.id,
-        issuerSigningKeyId: keyId, issuerSigningPublicKey: new Uint8Array(issuer.publicKey),
+        issuerSigningKeyId: keyId, issuerSigningPublicKey: issuer.publicKey,
     } });
     const issuedAtMs = Date.now();
     const unsigned: Omit<HomeLoginAssertionV1, 'signatureBase64Url'> = {
@@ -67,10 +67,7 @@ it.each([false, true])('prepares file continuity outside token issuance and reje
         clientBoxPublicKeyBase64: encodeBase64(client.publicKey, 'base64'),
         issuedAtMs, expiresAtMs: issuedAtMs + 120_000, keyId,
     };
-    const assertion: HomeLoginAssertionV1 = {
-        ...unsigned,
-        signatureBase64Url: encodeBase64(tweetnacl.sign.detached(canonicalHomeLoginAssertionBytes(unsigned), issuer.secretKey), 'base64url'),
-    };
+    const assertion: HomeLoginAssertionV1 = await signTestHomeLoginAssertion(unsigned, issuer.seed);
     const actualStore = createHomeConnectionDescriptorContinuityStoreForServer(process.env);
     if (!actualStore) throw new Error('Fixture file store unavailable');
     const transactionsAtFileBoundary: boolean[] = [];

@@ -324,7 +324,7 @@ describe('Home Iroh startup through real publication, HTTP and persistence', () 
             await db.accountDirectoryLink.create({ data: {
                 accountId: owner.id, issuerServerIdentityId: serverId, issuerSubjectId: owner.id,
                 issuerSigningKeyId: signing.keyId,
-                issuerSigningPublicKey: new Uint8Array(signer.resolveAccountDirectorySigningKeyPair(process.env).publicKey),
+                issuerSigningPublicKey: Buffer.from(signing.publicKeyBase64Url, 'base64url'),
             } });
             const recipient = await createHomeEnrollmentTokenRecipient(randomBytes);
             const mintAssertion = () => signer.mintHomeLoginAssertion({

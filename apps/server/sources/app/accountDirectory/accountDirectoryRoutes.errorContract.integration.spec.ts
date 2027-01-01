@@ -56,7 +56,7 @@ const ASSERTION = {
     issuedAtMs: 1_700_000_000_000,
     expiresAtMs: 1_700_000_180_000,
     keyId: "a".repeat(64),
-    signatureBase64Url: "A".repeat(86),
+    signatureBase64Url: "A".repeat(4412),
 };
 
 async function createTestApp(

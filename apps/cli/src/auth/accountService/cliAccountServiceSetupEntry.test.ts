@@ -306,7 +306,7 @@ function readyAccountServiceFeatures(
           deviceApproval: true,
           homeLoginAssertion: {
             keyId: 'a'.repeat(64),
-            publicKeyBase64Url: 'A'.repeat(43),
+            publicKeyBase64Url: 'A'.repeat(2603),
           },
         },
         server: { canonicalServerUrl: service.canonicalServerUrl },
@@ -425,7 +425,7 @@ async function configureProductionJourney(options: Readonly<{
               deviceApproval: true,
               homeLoginAssertion: {
                 keyId: 'a'.repeat(64),
-                publicKeyBase64Url: 'A'.repeat(43),
+                publicKeyBase64Url: 'A'.repeat(2603),
               },
             },
             server: { canonicalServerUrl: service.canonicalServerUrl },
@@ -546,7 +546,7 @@ async function configureProductionJourney(options: Readonly<{
         issuedAtMs: nowMs,
         expiresAtMs: nowMs + 120_000,
         keyId: 'a'.repeat(64),
-        signatureBase64Url: 'A'.repeat(86),
+        signatureBase64Url: 'A'.repeat(4412),
       });
     }
     if (url.endsWith('/v1/auth/home-login')) {
@@ -2333,7 +2333,7 @@ describe('production CLI Account Service approval continuation', () => {
             deviceApproval: true,
             homeLoginAssertion: {
               keyId: 'a'.repeat(64),
-              publicKeyBase64Url: 'A'.repeat(43),
+              publicKeyBase64Url: 'A'.repeat(2603),
             },
           },
           server: { canonicalServerUrl: accountService.canonicalServerUrl },
@@ -2378,7 +2378,7 @@ describe('production CLI Account Service approval continuation', () => {
             deviceApproval: true,
             homeLoginAssertion: {
               keyId: 'a'.repeat(64),
-              publicKeyBase64Url: 'A'.repeat(43),
+              publicKeyBase64Url: 'A'.repeat(2603),
             },
           },
           server: { canonicalServerUrl: accountService.canonicalServerUrl },

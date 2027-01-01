@@ -79,7 +79,7 @@ const certificateHomeIdentity = 'srv_certificate_home';
 const issuerIdentity = 'srv_fixture_account_service';
 const issuerSigning = {
   keyId: '0'.repeat(64),
-  publicKeyBase64Url: Buffer.alloc(32).toString('base64url'),
+  publicKeyBase64Url: Buffer.alloc(1952).toString('base64url'),
 };
 const directoryLinkPath = buildAccountDirectoryLinkHttpPathV1(issuerIdentity);
 
@@ -217,7 +217,7 @@ async function withCertificateHome(run: (home: Readonly<{
             ...CURRENT_HOME_CAPABILITIES,
             ...(options.recommendSelfSignInService ? { accountDirectory: {
               version: 1, homeDirectory: true, homeEnrollment: true,
-              homeLoginAssertion: { keyId: '0'.repeat(64), publicKeyBase64Url: Buffer.alloc(32).toString('base64url') },
+              homeLoginAssertion: { keyId: '0'.repeat(64), publicKeyBase64Url: Buffer.alloc(1952).toString('base64url') },
             } } : {}),
             serverIdentity: { serverIdentityId: route === 'announced' ? announcedIdentity : savedIdentity },
             server: options.setByUrl === 'unadvertised' ? {} : { canonicalServerUrl: canonical },

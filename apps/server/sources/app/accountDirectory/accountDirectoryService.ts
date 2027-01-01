@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readHomeLoginEligibilityEnv } from "@/app/home/settings/homeSettings";
 import type { Prisma } from "@prisma/client";
-import tweetnacl from "tweetnacl";
 import { db } from "@/storage/db";
 import { isPrismaUniqueConstraintError } from "@/storage/prisma";
 import { acquireAccountSessionOwnerMetadataFencesInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
@@ -51,6 +50,7 @@ import {
 } from '@happier-dev/protocol/auth/accountDirectory';
 import { serializePrivateLabelStoredV1, type PrivateLabelStoredV1 } from '@happier-dev/protocol';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/accountMlDsa65WireSizes';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealHomeEnrollmentTokenOther } from '@happier-dev/protocol/crypto/homeEnrollmentTokenOther';
 import { readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
@@ -397,7 +397,7 @@ function decodeAndValidateIssuerSigningPublicKey(params: Readonly<{
     } catch {
         throw new AccountDirectoryError("invalid_request", "Invalid issuer signing public key");
     }
-    if (publicKey.length !== tweetnacl.sign.publicKeyLength) throw new AccountDirectoryError("invalid_request", "Invalid issuer signing public key");
+    if (publicKey.length !== ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES) throw new AccountDirectoryError("invalid_request", "Invalid issuer signing public key");
     if (createHash("sha256").update(publicKey).digest("hex") !== params.issuerSigningKeyId) {
         throw new AccountDirectoryError("invalid_request", "Issuer signing key ID does not match the public key");
     }
@@ -415,6 +415,8 @@ async function upsertAccountDirectoryLinkInTx(
         issuerSigningKeyId: string;
         issuerSigningPublicKey: Uint8Array<ArrayBuffer>;
         relink?: boolean;
+        /** The issuer is this Home, so its current signing key is the only valid pin. */
+        issuerIsThisHome?: boolean;
     }>,
 ): Promise<void> {
     // Serialize replacement with deletion and approval invalidation before
@@ -429,7 +431,7 @@ async function upsertAccountDirectoryLinkInTx(
         const keyIdChanged = existing.issuerSigningKeyId !== params.issuerSigningKeyId;
         const rawKeyChanged = !Buffer.from(existing.issuerSigningPublicKey).equals(Buffer.from(params.issuerSigningPublicKey));
         if (!subjectChanged && !keyIdChanged && !rawKeyChanged) return;
-        if (params.relink !== true) {
+        if (params.relink !== true && (subjectChanged || params.issuerIsThisHome !== true)) {
             throw new AccountDirectoryError("directory_link_conflict", "Issuer link changes require explicit relink");
         }
         await invalidateAccountAssertionApprovalsForLink(tx, existing);
@@ -654,6 +656,7 @@ export async function ensureSameServiceHomeEntryInTx(
         issuerSubjectId: params.accountId,
         issuerSigningKeyId: preparation.signingKeyId,
         issuerSigningPublicKey: preparation.signingPublicKey,
+        issuerIsThisHome: true,
     });
     const home = await upsertAccountHomeDirectoryEntryInTx(tx, {
         accountId: params.accountId,
@@ -702,11 +705,11 @@ export async function mintAccountHomeLoginAssertion(params: Readonly<{
     });
 }
 
-function validateAssertionAgainstLink(
+async function validateAssertionAgainstLink(
     assertion: HomeLoginAssertionV1,
     link: AccountDirectoryLinkRow,
     nowMs: number | undefined,
-): void {
+): Promise<void> {
     if (link.issuerServerIdentityId !== assertion.issuerServerIdentityId) {
         throw new AccountDirectoryError("assertion_issuer_untrusted");
     }
@@ -718,7 +721,7 @@ function validateAssertionAgainstLink(
     if (keyId !== assertion.keyId || createHash("sha256").update(publicKey).digest("hex") !== keyId) {
         throw new AccountDirectoryError("assertion_issuer_untrusted");
     }
-    const signatureStatus = verifyHomeLoginAssertionSignature(assertion, publicKey, nowMs);
+    const signatureStatus = await verifyHomeLoginAssertionSignature(assertion, publicKey, nowMs);
     if (signatureStatus === "expired") throw new AccountDirectoryError("assertion_expired");
     if (signatureStatus === "clock_skew") throw new AccountDirectoryError("assertion_clock_skew");
     if (signatureStatus !== "ok") throw new AccountDirectoryError("invalid_assertion");
@@ -814,7 +817,7 @@ export async function redeemHomeLoginAssertion(params: Readonly<{
         });
         throw new AccountDirectoryError(issuerLink ? "invalid_subject" : "directory_link_not_found");
     }
-    validateAssertionAgainstLink(assertion, link, params.nowMs);
+    await validateAssertionAgainstLink(assertion, link, params.nowMs);
     const recipient = readHomeEnrollmentTokenRecipient(assertion.clientBoxPublicKeyBase64);
     if (!recipient) {
         throw new AccountDirectoryError("invalid_client_key");
@@ -890,7 +893,7 @@ export async function redeemHomeLoginAssertion(params: Readonly<{
             );
         }
         try {
-            validateAssertionAgainstLink(assertion, currentLink, params.nowMs);
+            await validateAssertionAgainstLink(assertion, currentLink, params.nowMs);
         } catch (error) {
             if (decision.approvedRequest) {
                 throw new AccountDirectoryError("approval_invalid", "Home approval no longer matches the current directory link");

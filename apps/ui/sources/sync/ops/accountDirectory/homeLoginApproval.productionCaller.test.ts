@@ -117,7 +117,7 @@ describe('Directory enrollment production composition', () => {
             issuedAtMs: now - 1_000,
             expiresAtMs: now + 2 * 60_000,
             keyId: 'a'.repeat(64),
-            signatureBase64Url: 'A'.repeat(86),
+            signatureBase64Url: 'A'.repeat(4412),
         };
         const sealedToken = await sealDirectoryHomeTokenForTest({
             assertion, homeAccountId: 'home-account', token: 'iroh-home-token',
@@ -225,7 +225,7 @@ describe('Directory enrollment production composition', () => {
                     issuedAtMs: now - 1_000,
                     expiresAtMs: now + 2 * 60_000,
                     keyId: 'a'.repeat(64),
-                    signatureBase64Url: 'A'.repeat(86),
+                    signatureBase64Url: 'A'.repeat(4412),
                 };
             }),
         };
@@ -271,7 +271,7 @@ describe('Directory enrollment production composition', () => {
                 homeEnrollment: true,
                 homeLoginAssertion: {
                     keyId: 'a'.repeat(64),
-                    publicKeyBase64Url: 'A'.repeat(43),
+                    publicKeyBase64Url: 'A'.repeat(2603),
                 },
             },
         });
@@ -432,7 +432,7 @@ describe('Directory enrollment production composition', () => {
         await TokenStorage.accountDirectoryAuthCredentials.set(target, { token: fixture.token });
         const session = new AccountDirectorySession(target, { capability: {
             version: 1, homeDirectory: true, homeEnrollment: true,
-            homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) },
+            homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(2603) },
         } });
         endpointFetchMock.mockImplementationOnce(async (_path: string, init: RequestInit) => new Response(JSON.stringify({
                 v: 1 as const,
@@ -449,7 +449,7 @@ describe('Directory enrollment production composition', () => {
                 issuedAtMs: now - 1_000,
                 expiresAtMs: now + 2 * 60_000,
                 keyId: 'a'.repeat(64),
-                signatureBase64Url: 'A'.repeat(86),
+                signatureBase64Url: 'A'.repeat(4412),
             })));
         const { enrollDirectoryHome } = await import('./enrollDirectoryHome');
 
@@ -532,7 +532,7 @@ describe('Directory enrollment production composition', () => {
                 homeEnrollment: true,
                 homeLoginAssertion: {
                     keyId: 'a'.repeat(64),
-                    publicKeyBase64Url: 'A'.repeat(43),
+                    publicKeyBase64Url: 'A'.repeat(2603),
                 },
             },
         });

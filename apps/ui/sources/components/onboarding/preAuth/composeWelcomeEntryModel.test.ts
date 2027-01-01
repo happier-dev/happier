@@ -446,7 +446,7 @@ describe('composeWelcomeEntryModel', () => {
                 homeEnrollment: true,
                 homeLoginAssertion: {
                     keyId: 'a'.repeat(64),
-                    publicKeyBase64Url: 'A'.repeat(43),
+                    publicKeyBase64Url: 'A'.repeat(2603),
                 },
             },
             snapshot: {
@@ -462,7 +462,7 @@ describe('composeWelcomeEntryModel', () => {
                             homeEnrollment: true,
                             homeLoginAssertion: {
                                 keyId: 'a'.repeat(64),
-                                publicKeyBase64Url: 'A'.repeat(43),
+                                publicKeyBase64Url: 'A'.repeat(2603),
                             },
                         },
                         server: { canonicalServerUrl: 'https://accounts.example.test' },
@@ -500,7 +500,7 @@ describe('composeWelcomeEntryModel', () => {
                 version: 1 as const,
                 homeDirectory: true,
                 homeEnrollment: true,
-                homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) },
+                homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(2603) },
             };
             return {
                 endpointUrl: 'https://home-a.example.test',

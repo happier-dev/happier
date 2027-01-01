@@ -7,6 +7,7 @@ import {
   computeCanonicalDomainSeparatedDigest,
   encodeCanonicalLengthDelimited,
 } from '../crypto/canonicalDigest.js';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65WireSizes.js';
 import { BOX_BUNDLE_PUBLIC_KEY_BYTES } from '../crypto/boxBundleFormat.js';
 import { XWING_BOX_V1_OVERHEAD_BYTES, XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { decodeHomeEnrollmentTokenOtherEnvelope } from '../crypto/homeEnrollmentTokenOther.js';
@@ -51,8 +52,8 @@ export { AccountDirectoryCapabilitiesSchema } from '../features/payload/capabili
 export type { AccountDirectoryCapabilities } from '../features/payload/capabilities/accountDirectoryCapabilities.js';
 
 /** The assertion is signed independently from ordinary account/session tokens. */
-export const ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V1 =
-  'happier.account-directory.home-login.v1' as const;
+export const ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V2 =
+  'happier.account-directory.home-login.v2' as const;
 export const ACCOUNT_DIRECTORY_CREDENTIAL_DESTINATION_DIGEST_DOMAIN_V1 =
   'happier.account-directory.home-login.credential-destination.v1' as const;
 
@@ -164,8 +165,10 @@ const ClientBoxPublicKeyBase64Schema = lazyZodSchema(() => z.union([
   strictEncodedBytes('base64', BOX_BUNDLE_PUBLIC_KEY_BYTES, BOX_BUNDLE_PUBLIC_KEY_BYTES),
   strictEncodedBytes('base64', XWING_DRAFT11_PUBLIC_KEY_BYTES, XWING_DRAFT11_PUBLIC_KEY_BYTES),
 ]));
-const PublicKeyBase64UrlSchema = strictEncodedBytes('base64url', 32, 32);
-const SignatureBase64UrlSchema = strictEncodedBytes('base64url', 64, 64);
+const PublicKeyBase64UrlSchema = strictEncodedBytes(
+  'base64url', ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+const SignatureBase64UrlSchema = strictEncodedBytes(
+  'base64url', ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
 const Sha256DigestBase64UrlSchema = strictEncodedBytes('base64url', 32, 32);
 const SealedOtherHomeTokenBase64UrlSchema = lazyZodSchema(() => z.string().check(z.refine(
   (value) => decodeHomeEnrollmentTokenOtherEnvelope(value, 'base64url', ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES) !== null,
@@ -505,7 +508,7 @@ export function createHomeLoginAssertionSigningBytesV1(
   const { signatureBase64Url: _signature, ...facts } = input as HomeLoginAssertionV1;
   const parsed = HomeLoginAssertionSigningFactsV1Schema.parse(facts);
   return encodeCanonicalLengthDelimited([
-    ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V1,
+    ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V2,
     String(parsed.v),
     parsed.purpose,
     parsed.issuerServerIdentityId,
@@ -537,8 +540,12 @@ export function createHomeLoginRequesterFingerprintV1(
   return digest.match(/.{1,4}/gu)!.join('-');
 }
 
+const HOME_LOGIN_ADMISSION_ID_DOMAIN_V1 = 'happier.account-directory.home-login.admission-id.v1' as const;
+
+/** Names the exact signed statement a Home admitted; the Home and the requester derive it independently. */
 export function getHomeLoginAdmissionId(assertion: HomeLoginAssertionV1, approvalId?: string): string {
-  return approvalId ?? assertion.signatureBase64Url;
+  return approvalId ?? computeCanonicalDomainSeparatedDigest(
+    HOME_LOGIN_ADMISSION_ID_DOMAIN_V1, [createHomeLoginAssertionSigningBytesV1(assertion)]);
 }
 
 export const HomeLoginRedemptionRequestV1Schema = lazyZodSchema(() => z.strictObject({

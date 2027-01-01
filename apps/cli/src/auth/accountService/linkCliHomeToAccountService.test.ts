@@ -131,7 +131,7 @@ describe('linkCliHomeToAccountService production adapter', () => {
             deviceApproval: true,
             homeLoginAssertion: {
               keyId: 'a'.repeat(64),
-              publicKeyBase64Url: 'A'.repeat(43),
+              publicKeyBase64Url: 'A'.repeat(2603),
             },
           },
           serverIdentity: { serverIdentityId: 'srv_account_service' },
@@ -176,7 +176,7 @@ describe('linkCliHomeToAccountService production adapter', () => {
         capabilities: {
         server: { canonicalServerUrl: request.protocol + '://' + request.host },
         accountDirectory: { version: 1, homeDirectory: true, homeEnrollment: true, deviceApproval: true,
-          homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) } },
+          homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(2603) } },
         serverIdentity: { serverIdentityId: issuerId },
       } });
     });
@@ -338,7 +338,7 @@ describe('linkCliHomeToAccountService production adapter', () => {
           issuerServerIdentityId: 'srv_account_service',
           issuerSubjectId: 'account-1',
           issuerSigningKeyId: 'a'.repeat(64),
-          issuerSigningPublicKeyBase64Url: 'A'.repeat(43),
+          issuerSigningPublicKeyBase64Url: 'A'.repeat(2603),
         });
       }
       return Response.json({
@@ -405,7 +405,7 @@ describe('linkCliHomeToAccountService production adapter', () => {
         return Response.json({ v: 1, accountId: 'account-1', encryptionMode: 'plain', displayName: null, avatar: null, linkedAuthenticationMethods: [] });
       }
       if (url.includes('/v1/account/directory-links/')) {
-        return Response.json({ v: 1, issuerServerIdentityId: 'srv_account_service', issuerSubjectId: 'account-1', issuerSigningKeyId: 'a'.repeat(64), issuerSigningPublicKeyBase64Url: 'A'.repeat(43) });
+        return Response.json({ v: 1, issuerServerIdentityId: 'srv_account_service', issuerSubjectId: 'account-1', issuerSigningKeyId: 'a'.repeat(64), issuerSigningPublicKeyBase64Url: 'A'.repeat(2603) });
       }
       return Response.json({
         v: 1, homeServerIdentityId: descriptor.homeServerIdentityId, canonicalServerUrl: descriptor.canonicalServerUrl,
@@ -501,7 +501,7 @@ describe('linkCliHomeToAccountService production adapter', () => {
           issuerServerIdentityId: 'srv_account_service',
           issuerSubjectId: 'account-1',
           issuerSigningKeyId: 'a'.repeat(64),
-          issuerSigningPublicKeyBase64Url: 'A'.repeat(43),
+          issuerSigningPublicKeyBase64Url: 'A'.repeat(2603),
         });
       }
       published = JSON.parse(String(init?.body));

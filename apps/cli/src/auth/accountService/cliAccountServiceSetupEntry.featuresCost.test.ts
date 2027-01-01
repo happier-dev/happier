@@ -158,7 +158,7 @@ describe('cliAccountServiceSetupEntry public features reuse (FO-FR-5 / FO-FR-13)
                   deviceApproval: true,
                   homeLoginAssertion: {
                     keyId: 'a'.repeat(64),
-                    publicKeyBase64Url: 'A'.repeat(43),
+                    publicKeyBase64Url: 'A'.repeat(2603),
                   },
                 },
                 server: { canonicalServerUrl: accountService.canonicalServerUrl },
@@ -203,7 +203,7 @@ describe('cliAccountServiceSetupEntry public features reuse (FO-FR-5 / FO-FR-13)
               issuedAtMs: nowMs,
               expiresAtMs: nowMs + 120_000,
               keyId: 'a'.repeat(64),
-              signatureBase64Url: 'A'.repeat(86),
+              signatureBase64Url: 'A'.repeat(4412),
             });
           }
         }

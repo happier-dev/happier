@@ -1,19 +1,14 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 
-import { decodeBase64, encodeBase64 } from '../../../crypto/base64.js';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '../../../crypto/accountMlDsa65WireSizes.js';
+import { decodeCanonicalBase64UrlFixedLength } from '../../../machines/peer/mediation/strictBase64Url.js';
 
 const ACCOUNT_DIRECTORY_KEY_ID_PATTERN = /^[0-9a-f]{64}$/u;
-const ACCOUNT_DIRECTORY_PUBLIC_KEY_BASE64URL_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
 
-const PublicKeyBase64UrlSchema = lazyZodSchema(() => z.string().check(z.regex(ACCOUNT_DIRECTORY_PUBLIC_KEY_BASE64URL_PATTERN), z.refine((value) => {
-    try {
-      const bytes = decodeBase64(value, 'base64url');
-      return bytes.byteLength === 32 && encodeBase64(bytes, 'base64url') === value;
-    } catch {
-      return false;
-    }
-  }, 'publicKeyBase64Url must be canonical base64url for 32 bytes')));
+const PublicKeyBase64UrlSchema = lazyZodSchema(() => z.string().check(z.refine(
+  (value) => decodeCanonicalBase64UrlFixedLength(value, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES) !== null,
+  'publicKeyBase64Url must be a canonical base64url ML-DSA-65 public key')));
 
 export const AccountDirectoryCapabilitiesSchema = lazyZodSchema(() => z.object({
   version: z.literal(1),

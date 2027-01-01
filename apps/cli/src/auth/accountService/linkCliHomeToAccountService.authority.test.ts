@@ -86,7 +86,7 @@ describe('Home publication with a saved Account Service', () => {
             serverIdentity: { serverIdentityId: issuerId },
             accountDirectory: {
               version: 1, homeDirectory: true, homeEnrollment: true, deviceApproval: true,
-              homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) },
+              homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(2603) },
             },
           },
         });

@@ -194,7 +194,7 @@ describe('executeHomeAuthentication native mTLS', () => {
     function directoryIntent(serverIdentityId: string) {
         const capability = {
             version: 1, homeDirectory: true, homeEnrollment: true,
-            homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) },
+            homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(2603) },
         } as const;
         const service: VerifiedAccountServiceAuthority = {
             endpointUrl: serviceEndpoint, canonicalServerUrl: serviceEndpoint, serverIdentityId, capability,

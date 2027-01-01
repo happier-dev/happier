@@ -47,7 +47,7 @@ describe('resolveCliSelectedAccountServicePresentation', () => {
         capabilities: {
           serverIdentity: { serverIdentityId: identity },
           server: { canonicalServerUrl: 'https://accounts.example.test' },
-          accountDirectory: { version: 1, homeDirectory: true, homeEnrollment: true, deviceApproval: true, homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) } },
+          accountDirectory: { version: 1, homeDirectory: true, homeEnrollment: true, deviceApproval: true, homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(2603) } },
         },
         ...(advertisedName ? { accountServicePresentation: { v: 1, displayName: advertisedName } } : {}),
       });

@@ -211,7 +211,7 @@ describe("resolveServerFeaturePayload", () => {
                     homeEnrollment: true,
                     homeLoginAssertion: {
                         keyId: 'a'.repeat(64),
-                        publicKeyBase64Url: 'A'.repeat(43),
+                        publicKeyBase64Url: 'A'.repeat(2603),
                     },
                 },
             },

@@ -113,7 +113,7 @@ async function withCertificateGateway(
           serverIdentity: { serverIdentityId: serviceIdentity },
           server: { canonicalServerUrl: serviceEndpoint },
           accountDirectory: { version: 1, homeDirectory: true, homeEnrollment: true, deviceApproval: true,
-            homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) } },
+            homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(2603) } },
         } });
       case '/v1/auth/entry': {
         const tuple = { methodId: 'mtls', action: options.action ?? 'login', mode: 'keyless' };

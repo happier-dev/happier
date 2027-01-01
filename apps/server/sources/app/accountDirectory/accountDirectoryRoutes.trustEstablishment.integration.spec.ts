@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import Fastify from "fastify";
 import { createReleasedTokenGenerator } from "../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit";
-import tweetnacl from "tweetnacl";
+import { createTestIssuerKey } from "./accountDirectorySigner.testkit";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ZodTypeProvider } from "fastify-type-provider-zod";
 
@@ -31,7 +31,7 @@ function createTestApp(): AppFastify {
 }
 
 function linkBody() {
-    const publicKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17)).publicKey;
+    const publicKey = createTestIssuerKey(17).publicKey;
     return {
         v: 1 as const,
         issuerServerIdentityId: ISSUER_SERVER_IDENTITY_ID,

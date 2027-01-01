@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
 
@@ -21,7 +22,6 @@ import {
 import { AccountDirectoryError } from "./accountDirectoryErrors";
 import {
     accountDirectorySigningKeyMetadata,
-    resolveAccountDirectorySigningKeyPair,
     verifyHomeLoginAssertionSignature,
 } from "./accountDirectorySigner";
 import {
@@ -131,7 +131,7 @@ describe("Account Directory same-service Home bootstrap (integration)", () => {
         expect(link.issuerSubjectId).toBe(account.id);
         expect(link.issuerSigningKeyId).toBe(signing.keyId);
         expect(Buffer.from(link.issuerSigningPublicKey)).toEqual(
-            Buffer.from(resolveAccountDirectorySigningKeyPair(process.env).publicKey),
+            Buffer.from(accountDirectorySigningKeyMetadata(process.env).publicKeyBase64Url, "base64url"),
         );
 
         const clientBox = await createHomeEnrollmentTokenRecipient(tweetnacl.randomBytes);
@@ -145,7 +145,7 @@ describe("Account Directory same-service Home bootstrap (integration)", () => {
             homeServerIdentityId: serverIdentityId,
             clientBoxPublicKeyBase64: encodeBase64(new Uint8Array(clientBox.publicKey), "base64"),
         });
-        expect(verifyHomeLoginAssertionSignature(assertion, new Uint8Array(link.issuerSigningPublicKey))).toBe("ok");
+        expect(await verifyHomeLoginAssertionSignature(assertion, new Uint8Array(link.issuerSigningPublicKey))).toBe("ok");
     });
 
     it.each([undefined, "disabled", "external"])("does not infer self policy from signing capability when mode is %s", async (mode) => {
@@ -427,6 +427,27 @@ describe("Account Directory same-service Home bootstrap (integration)", () => {
         expect(links).toEqual([{ accountId: first.id }]);
     });
 
+    it("replaces the pin of its own former signing key, for the same person only", async () => {
+        const serverIdentityId = await getOrCreateServerIdentityId(process.env);
+        const signing = accountDirectorySigningKeyMetadata(process.env);
+        const account = await db.account.create({
+            data: { publicKey: "same-service-bootstrap-former-key-account" },
+            select: { id: true },
+        });
+        const former = new Uint8Array(32).fill(5);
+        await db.accountDirectoryLink.create({
+            data: {
+                accountId: account.id, issuerServerIdentityId: serverIdentityId, issuerSubjectId: account.id,
+                issuerSigningKeyId: createHash("sha256").update(former).digest("hex"), issuerSigningPublicKey: former,
+            },
+        });
+
+        await expect(ensureSameServiceHomeEntry({ accountId: account.id })).resolves.toMatchObject({ status: "ensured" });
+        await expect(db.accountDirectoryLink.findMany({
+            where: { accountId: account.id }, select: { issuerSubjectId: true, issuerSigningKeyId: true },
+        })).resolves.toEqual([{ issuerSubjectId: account.id, issuerSigningKeyId: signing.keyId }]);
+    });
+
     it("fails closed on an existing different link instead of silently relinking", async () => {
         const serverIdentityId = await getOrCreateServerIdentityId(process.env);
         const signing = accountDirectorySigningKeyMetadata(process.env);
@@ -440,7 +461,7 @@ describe("Account Directory same-service Home bootstrap (integration)", () => {
                 issuerServerIdentityId: serverIdentityId,
                 issuerSubjectId: "a-different-subject",
                 issuerSigningKeyId: signing.keyId,
-                issuerSigningPublicKey: Buffer.from(resolveAccountDirectorySigningKeyPair(process.env).publicKey),
+                issuerSigningPublicKey: Buffer.from(accountDirectorySigningKeyMetadata(process.env).publicKeyBase64Url, "base64url"),
             },
         });
 

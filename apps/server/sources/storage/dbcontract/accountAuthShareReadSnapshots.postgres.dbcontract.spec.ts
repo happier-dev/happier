@@ -24,7 +24,7 @@ import { createPresentUserSessionAccessAuthentication } from '@/app/session/acce
 import { createHomeCredentialDestinationDigestV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { createHomeApprovalGate } from '@/app/api/routes/auth/homeApprovalGate';
 import { redeemHomeLoginAssertion } from '@/app/accountDirectory/accountDirectoryService';
-import { accountDirectorySigningKeyMetadata, mintHomeLoginAssertion, resolveAccountDirectorySigningKeyPair } from '@/app/accountDirectory/accountDirectorySigner';
+import { accountDirectorySigningKeyMetadata, mintHomeLoginAssertion } from '@/app/accountDirectory/accountDirectorySigner';
 import { publicShareRoutes } from '@/app/api/routes/share/publicShareRoutes';
 import { registerPublicShareReadRoutes } from '@/app/api/routes/share/registerPublicShareReadRoutes';
 import { registerStoredContentPublicShareRoutes } from '@/app/api/routes/share/registerStoredContentPublicShareRoutes';
@@ -400,7 +400,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
         const metadata = accountDirectorySigningKeyMetadata(env);
         await db.accountDirectoryLink.create({ data: { accountId: owner.id, issuerServerIdentityId: descriptor.homeServerIdentityId,
             issuerSubjectId: owner.id, issuerSigningKeyId: metadata.keyId,
-            issuerSigningPublicKey: new Uint8Array(resolveAccountDirectorySigningKeyPair(env).publicKey) } });
+            issuerSigningPublicKey: new Uint8Array(Buffer.from(accountDirectorySigningKeyMetadata(env).publicKeyBase64Url, "base64url")) } });
         const assertion = await mintHomeLoginAssertion({ issuerSubjectId: owner.id, audienceHomeServerIdentityId: descriptor.homeServerIdentityId,
             clientBoxPublicKeyBase64: privacyKit.encodeBase64((await createHomeEnrollmentTokenRecipient(tweetnacl.randomBytes)).publicKey), env,
             credentialDestinationDigestBase64Url: createHomeCredentialDestinationDigestV1(descriptor) });

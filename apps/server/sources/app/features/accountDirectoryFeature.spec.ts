@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("@/app/accountDirectory/accountDirectorySigner", () => ({
     accountDirectorySigningKeyMetadata: () => ({
         keyId: "0".repeat(64),
-        publicKeyBase64Url: "A".repeat(43),
+        publicKeyBase64Url: "A".repeat(2603),
     }),
 }));
 

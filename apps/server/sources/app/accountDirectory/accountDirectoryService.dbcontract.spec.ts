@@ -1,8 +1,7 @@
 import { plainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { inTx } from "@/storage/inTx";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import tweetnacl from "tweetnacl";
 import { createHomeEnrollmentTokenRecipient } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
 
 import {
@@ -24,7 +23,7 @@ import {
     upsertAccountDirectoryLink,
     upsertAccountHomeDirectoryEntry,
 } from "./accountDirectoryService";
-import { canonicalHomeLoginAssertionBytes } from "./accountDirectorySigner";
+import { createTestIssuerKey, signTestHomeLoginAssertion } from "./accountDirectorySigner.testkit";
 import { createHomeApprovalGate } from "@/app/api/routes/auth/homeApprovalGate";
 import { initializeServerIdentityCache } from "@/app/serverIdentity/serverIdentity";
 import { setAccountStatusInTx } from "@/app/home/governance/accountLifecycle";
@@ -61,24 +60,20 @@ function descriptor(homeServerIdentityId: string): HomeConnectionDescriptorV1 {
 }
 
 function signingKey(seed: number) {
-    const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(seed));
-    return {
-        id: createHash("sha256").update(keyPair.publicKey).digest("hex"),
-        publicKey: keyPair.publicKey,
-        publicKeyBase64Url: encodeBase64(keyPair.publicKey, "base64url"),
-    };
+    const { keyId: id, publicKey } = createTestIssuerKey(seed);
+    return { id, publicKey, publicKeyBase64Url: encodeBase64(publicKey, "base64url") };
 }
 
 let homeIdentityId: string;
 let clientRecipient: Awaited<ReturnType<typeof createHomeEnrollmentTokenRecipient>>;
 
-function signedAssertion(params: Readonly<{
+async function signedAssertion(params: Readonly<{
     issuerServerIdentityId: string;
     issuerSubjectId: string;
     signingSeed: number;
     nowMs: number;
 }>) {
-    const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(params.signingSeed));
+    const issuer = createTestIssuerKey(params.signingSeed);
     const unsigned = {
         v: 1 as const,
         purpose: "happier.home-login" as const,
@@ -91,19 +86,13 @@ function signedAssertion(params: Readonly<{
         clientBoxPublicKeyBase64: encodeBase64(clientRecipient.publicKey, "base64"),
         issuedAtMs: params.nowMs,
         expiresAtMs: params.nowMs + 180_000,
-        keyId: createHash("sha256").update(keyPair.publicKey).digest("hex"),
+        keyId: issuer.keyId,
     };
-    return {
-        ...unsigned,
-        signatureBase64Url: encodeBase64(
-            tweetnacl.sign.detached(canonicalHomeLoginAssertionBytes(unsigned), keyPair.secretKey),
-            "base64url",
-        ),
-    };
+    return signTestHomeLoginAssertion(unsigned, issuer.seed);
 }
 
 async function approveAssertionRequest(params: Readonly<{
-    assertion: ReturnType<typeof signedAssertion>;
+    assertion: Awaited<ReturnType<typeof signedAssertion>>;
     nowMs: number;
 }>): Promise<string> {
     const pending = await redeemHomeLoginAssertion({
@@ -397,7 +386,7 @@ describe("Account Directory database contract", () => {
         const issuerSubjectId = uniqueValue("disabled-subject");
         const key = signingKey(23);
         const nowMs = Date.now();
-        const assertion = signedAssertion({ issuerServerIdentityId, issuerSubjectId, signingSeed: 23, nowMs });
+        const assertion = await signedAssertion({ issuerServerIdentityId, issuerSubjectId, signingSeed: 23, nowMs });
         const issuedTokens: string[] = [];
 
         try {
@@ -436,7 +425,7 @@ describe("Account Directory database contract", () => {
         const issuerSubjectId = uniqueValue("disabled-subject");
         const key = signingKey(23);
         const nowMs = Date.now();
-        const assertion = signedAssertion({ issuerServerIdentityId, issuerSubjectId, signingSeed: 23, nowMs });
+        const assertion = await signedAssertion({ issuerServerIdentityId, issuerSubjectId, signingSeed: 23, nowMs });
         const gate = createHomeApprovalGate({ HAPPIER_HOME_DEVICE_APPROVAL_REQUIRED: "0" });
         const issuedTokens: string[] = [];
         try {
@@ -479,7 +468,7 @@ describe("Account Directory database contract", () => {
         const originalKey = signingKey(23);
         const replacementKey = signingKey(24);
         const nowMs = Date.now();
-        const assertion = signedAssertion({ issuerServerIdentityId, issuerSubjectId, signingSeed: 23, nowMs });
+        const assertion = await signedAssertion({ issuerServerIdentityId, issuerSubjectId, signingSeed: 23, nowMs });
         const originalLink = {
             accountId: account.id,
             issuerServerIdentityId,
@@ -542,7 +531,7 @@ describe("Account Directory database contract", () => {
         const issuerSubjectId = uniqueValue("issuer-subject");
         const key = signingKey(30);
         const nowMs = Date.now();
-        const assertion = signedAssertion({ issuerServerIdentityId, issuerSubjectId, signingSeed: 30, nowMs });
+        const assertion = await signedAssertion({ issuerServerIdentityId, issuerSubjectId, signingSeed: 30, nowMs });
         const link = {
             accountId: account.id,
             issuerServerIdentityId,
@@ -590,8 +579,8 @@ describe("Account Directory database contract", () => {
         const issuerSubjectId = uniqueValue("issuer-subject");
         const key = signingKey(31);
         const nowMs = Date.now();
-        const originalAssertion = signedAssertion({ issuerServerIdentityId, issuerSubjectId, signingSeed: 31, nowMs });
-        const freshAssertion = signedAssertion({ issuerServerIdentityId, issuerSubjectId, signingSeed: 31, nowMs: nowMs + 1 });
+        const originalAssertion = await signedAssertion({ issuerServerIdentityId, issuerSubjectId, signingSeed: 31, nowMs });
+        const freshAssertion = await signedAssertion({ issuerServerIdentityId, issuerSubjectId, signingSeed: 31, nowMs: nowMs + 1 });
         let issueCalls = 0;
 
         try {
@@ -631,8 +620,8 @@ describe("Account Directory database contract", () => {
         const originalKey = signingKey(32);
         const replacementKey = signingKey(33);
         const nowMs = Date.now();
-        const originalAssertion = signedAssertion({ issuerServerIdentityId, issuerSubjectId, signingSeed: 32, nowMs });
-        const replacementAssertion = signedAssertion({ issuerServerIdentityId, issuerSubjectId, signingSeed: 33, nowMs: nowMs + 1 });
+        const originalAssertion = await signedAssertion({ issuerServerIdentityId, issuerSubjectId, signingSeed: 32, nowMs });
+        const replacementAssertion = await signedAssertion({ issuerServerIdentityId, issuerSubjectId, signingSeed: 33, nowMs: nowMs + 1 });
         let issueCalls = 0;
 
         try {
@@ -679,7 +668,7 @@ describe("Account Directory database contract", () => {
         const issuerSubjectId = uniqueValue("issuer-subject");
         const key = signingKey(34);
         const nowMs = Date.now();
-        const assertion = signedAssertion({ issuerServerIdentityId, issuerSubjectId, signingSeed: 34, nowMs });
+        const assertion = await signedAssertion({ issuerServerIdentityId, issuerSubjectId, signingSeed: 34, nowMs });
         let issueCalls = 0;
 
         try {

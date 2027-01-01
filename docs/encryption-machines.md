@@ -2804,13 +2804,16 @@ That response carries the Home Account ID independently of the ciphertext.
 The `qr-token` envelope contains the raw UTF-8 token and binds the Home,
 Account, pair ID and Home-to-requester direction.
 
-The Account Service signs the requester's full key in its Home login assertion.
+The Account Service signs the requester's full key in its Home login assertion
+with ML-DSA-65. Its key comes from the Home's master secret; linked Homes pin the
+public key from `/v1/features` and need a new link when it changes. A Home that is
+its own Account Service replaces the pin of its own former key at the next sign-in.
 The destination Home returns the linked Home Account ID with the approval
 receipt and redemption result. A resumed requester checks that both agree.
 The `home-directory-approval` envelope contains only the JSON `{ token }`
 payload and binds the Home, Account and direction to the approval ID. An
-exchange that the Home admits without interactive approval binds the signed
-assertion signature as its exchange ID. QR `tokenEncrypted` uses padded base64.
+exchange that the Home admits without interactive approval binds a SHA-256 digest
+of the signed statement as its exchange ID. QR `tokenEncrypted` uses padded base64.
 Directory `sealedHomeTokenBase64Url` uses unpadded base64url. The pairing row
 stores the full requester key, and MySQL widens that field to `TEXT`. The
 Account auth request lookup keeps its 64-character index width by indexing the

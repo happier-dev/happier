@@ -73,7 +73,7 @@ export function createDirectoryHttpFixture(options: Readonly<{
             revision: 1, endpoints: [{ kind: 'https', url: options.sameServiceHome ? endpoint : 'https://home-b.test' }] },
     } satisfies AccountDirectoryHomeEntryV1;
     const capability = { version: 1 as const, homeDirectory: true, homeEnrollment: true,
-        homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) } };
+        homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(2603) } };
     const features = createRootLayoutFeaturesResponse({ capabilities: {
         serverIdentity: { serverIdentityId: identity }, accountDirectory: capability,
         server: { canonicalServerUrl: endpoint },
@@ -153,7 +153,7 @@ export function createDirectoryHttpFixture(options: Readonly<{
                 credentialDestinationDigestBase64Url: createHomeCredentialDestinationDigestV1(currentHome.connectionDescriptor),
                 clientBoxPublicKeyBase64: body.clientBoxPublicKeyBase64,
                 issuedAtMs: Date.now(), expiresAtMs: Date.now() + 180_000,
-                keyId: capability.homeLoginAssertion.keyId, signatureBase64Url: 'A'.repeat(86) });
+                keyId: capability.homeLoginAssertion.keyId, signatureBase64Url: 'A'.repeat(4412) });
         }
         if (path === '/v1/auth/home-login') {
             const body = JSON.parse(String(init?.body));

@@ -176,7 +176,7 @@ const FIXTURE_ACCOUNT_DIRECTORY_CAPABILITY = {
     homeEnrollment: true,
     homeLoginAssertion: {
         keyId: 'a'.repeat(64),
-        publicKeyBase64Url: 'A'.repeat(43),
+        publicKeyBase64Url: 'A'.repeat(2603),
     },
 };
 
