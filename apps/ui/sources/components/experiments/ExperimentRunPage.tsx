@@ -66,6 +66,8 @@ export function ExperimentRunPage(props: Readonly<{
     startStatus?: React.ReactNode;
     initialOpenId?: string;
     onOpenSession: (sessionId: string) => void;
+    /** Opens an Agent's own Run, where a step works in one. */
+    onOpenExecutionRun?: ((runId: string) => void) | undefined;
     /** Opens what a try changed; coming back shows that try again. */
     onOpenCommit: (sessionId: string, revision: string, tryId: string) => void;
     onOpenReviewHref: (href: ExperimentReviewHref, tryId: string) => void;
@@ -86,7 +88,7 @@ export function ExperimentRunPage(props: Readonly<{
     /** The question after a round is open beside the steps, with its answers. */
     questionInSteps?: boolean;
 }>) {
-    const { run, accountLifetime, title, definition, maxTries, spending, originalCommittedRevision, inputs, onMeasure, onAnotherRound, canAnswer, startStatus, project, onOpenSession, onOpenCommit, onOpenReviewHref, onOpenExperiments, steps, stepsUnderTitle, hold, stop, ...page } = props;
+    const { run, accountLifetime, title, definition, maxTries, spending, originalCommittedRevision, inputs, onMeasure, onAnotherRound, canAnswer, startStatus, project, onOpenSession, onOpenExecutionRun, onOpenCommit, onOpenReviewHref, onOpenExperiments, steps, stepsUnderTitle, hold, stop, ...page } = props;
     const { view: drawn, experiment, failure } = useExperimentRunView({ run, accountLifetime, title, maxTries, spending, originalCommittedRevision, stop, definition });
     const goingBack = useExperimentGoBack({ runId: run.id, visitors: experiment?.visitors, ended: drawn !== null && drawn.end !== null, accountLifetime, canChange: canAnswer });
     const read = withServedVersion(drawn, goingBack.servesOriginal);
@@ -234,6 +236,7 @@ export function ExperimentRunPage(props: Readonly<{
         <ExperimentPage key={JSON.stringify([run.id, page.initialOpenId])} {...page} steps={(lead, asks) => <NavigationTitleChromeProvider showsTitle>{stepsUnderTitle(lead, asks)}</NavigationTitleChromeProvider>} view={view} tryEvidence={{ experiment, accountLifetime }} onOpenExperiments={project && workspaceRefId ? () => onOpenExperiments({ workspaceRefId, directory: project.directory }) : undefined}
             reviewByTry={reviewByTry} onOpenReviewHref={onOpenReviewHref} onReview={openKeptReview}
             onOpenSession={sessionId === undefined ? undefined : () => onOpenSession(sessionId)}
+            openChat={run.availability.inspectExecution ? (builder) => builder.kind === 'session' ? () => onOpenSession(builder.sessionId) : onOpenExecutionRun && (() => onOpenExecutionRun(builder.runId)) : undefined}
             note={view.moved && movedFrom !== null ? <ExperimentRunMovedNote view={view} runId={movedFrom} accountLifetime={accountLifetime} /> : undefined}
             question={question} more={onAnotherRound && !view.visitors && maxTries !== null && typeof inputs.maxElapsedMs === 'number' ? { tries: maxTries, time: describeExperimentTime(inputs.maxElapsedMs / 3_600_000), onStart: onAnotherRound } : undefined}
             visitorQuestion={visitorQuestion} goBack={goingBack.goBack} told={told} onToldClose={() => setTold(null)}

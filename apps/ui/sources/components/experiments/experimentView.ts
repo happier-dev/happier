@@ -1,4 +1,5 @@
 import type { ScmRevisionRangeV1 } from '@happier-dev/protocol/scm/comparison';
+import type { WorkflowItemWorkerRef } from '@/components/workflows/run/workflowInvocationStructure';
 import { findExperimentNumber, replaceExperimentNumber } from './experimentUnits';
 import type { ExperimentVisitors } from './experimentVisitorView';
 
@@ -62,6 +63,8 @@ export type ExperimentCurrentTry = ExperimentTryRevision & Readonly<{
     stage: ExperimentStage;
     readingsDone: number;
     readingsTotal: number;
+    /** Where its Agent works on it, once that has begun. */
+    builder?: WorkflowItemWorkerRef;
     mustStay?: readonly ExperimentMustStay[];
     readings: readonly ExperimentReadings[];
 }>;
@@ -107,6 +110,8 @@ export type ExperimentView = Readonly<{
     current: ExperimentCurrentTry | null;
     /** The other versions of its round, in their order. */
     beside?: readonly ExperimentCurrentTry[];
+    /** The versions of its round that are still being made, once another one of them is made or over. */
+    waitsFor?: readonly ExperimentCurrentTry[];
     /** Really different ideas are looked for; no version has begun. */
     collectsIdeas?: boolean;
     /** What was found to try: the newest list, whether it is still being written, and the names nobody has tried. */

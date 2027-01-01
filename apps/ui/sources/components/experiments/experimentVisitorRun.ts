@@ -48,8 +48,10 @@ export function readExperimentVisitorView(view: ExperimentView, record: Experime
     const serving = baselineVersionId === undefined ? undefined : versions.get(baselineVersionId);
     // The version from before every round needs no name: it is today’s.
     const online = baselineVersionId === undefined ? undefined : serving === undefined || baselineVersionId === record.rounds[0]?.bestVersionId ? {} : { name: serving.name };
+    const split = findLast(record.rounds, (round) => round.split !== undefined)?.split;
     const visitors = {
         pictures, now: readNow(view, record, versions, words),
+        ...(split === undefined || record.projectSourceId === undefined || record.place === undefined ? {} : { site: { serverId: split.serverId, projectSourceId: record.projectSourceId, environmentId: split.environmentId } }),
         ...(record.failedBuild ? { failedBuild: { ...record.failedBuild, ...(online === undefined ? {} : { online }) } } : {}),
         rounds: record.rounds.flatMap((round) => {
             const drawn = readRound(view, round, versions);

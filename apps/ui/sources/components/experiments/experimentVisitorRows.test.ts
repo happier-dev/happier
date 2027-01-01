@@ -559,7 +559,9 @@ describe('an experiment read from the rows its visitors’ rounds leave behind',
     ] as const)('says what Stop did to the visitors %s', async (_when, state, cancel, stop, back) => {
         const run = visitorRun();
         await run.first();
-        expect(run.look(state, cancel, stop as ExperimentVisitorStop).now).toEqual(back === null ? null : { kind: 'back', place: 'Shop, live', ...back });
+        const { now, view } = run.look(state, cancel, stop as ExperimentVisitorStop);
+        expect(now).toEqual(back === null ? null : { kind: 'back', place: 'Shop, live', ...back });
+        expect(view?.visitors?.site).toEqual({ serverId: 'home', projectSourceId: 'shop-project', environmentId: 'site' });
     });
 
     it('leaves the site’s name to the App where the Home can only list its ID', async () => {

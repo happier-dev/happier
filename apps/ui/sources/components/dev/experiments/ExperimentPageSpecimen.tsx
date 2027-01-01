@@ -91,6 +91,10 @@ const SCENES: Readonly<Record<string, ExperimentView>> = {
     get ideas_left() { return { ...this.three_done!, ideas: left }; },
     get ideas_never() { return { ...this.three_ended!, ideas: left }; },
     three_making: { ...base, tries: [], bestId: null, spending: '€0.10 of €6', current: open(1, pictures, 'making'), beside: [open(2, ready, 'making'), open(3, code, 'making')] },
+    /** Two are still being made while the first one is measured; of the last one nobody here can open the chat. */
+    three_waits: { ...base, tries: [], bestId: null, spending: '€0.40 of €6', current: open(1, pictures, 'measuring', [3, 3.1]), beside: [open(2, ready, 'making'), open(3, code, 'making')],
+        waitsFor: [{ ...open(2, ready, 'making'), builder: { kind: 'detached_run', runId: 'run-2' } }, open(3, code, 'making')] },
+    get three_waits_one() { return { ...this.three_waits!, waitsFor: this.three_waits!.waitsFor!.slice(0, 1) }; },
     three_measuring: { ...base, tries: [], bestId: null, spending: '€0.90 of €6', current: open(1, pictures, 'measuring', [3, 3.1]), beside: [open(2, ready, 'waiting'), open(3, code, 'waiting')] },
     three_measured: { ...base, tries: [], bestId: null, spending: '€1.10 of €6', current: open(2, ready, 'measuring', [2, 2.1]), beside: [open(1, pictures, 'measured', [3, 3.1, 3, 2.9, 3]), open(3, code, 'waiting')] },
     three_failed: { ...base, tries: [sideScript], bestId: null, spending: '€0.90 of €6', current: open(1, pictures, 'measuring', [3, 3.1]), beside: [open(2, ready, 'waiting')] },
@@ -190,12 +194,12 @@ const SOURCE_EXPERIMENT: ExperimentRun = {
     })),
 };
 
-/** Dev-only: the page of one experiment. `?scene=running|three_ideas|three_making|three_measuring|three_measured|three_failed|three_done|three_ended|three_more|asking|asking_slower|left_out|left_out_only|unresolved|limit|ended|fell|first|nothing|measuring|compared|compared_reviews|reviewing|reviewed|source|moved|moved_same|moved_start|moved_unmeasured|start_unmeasured|compared_none|away|stopping|refused|onlooker` (a running one that takes nothing, and one that somebody else started), `not_taken|alone|last|long_title` (running: what was asked for with the answer wasn’t taken, one without a Session, one in its last try, and one with a long name), `?view=path|list`, `?open=try-3`, `?paused=1`. */
+/** Dev-only: the page of one experiment. `?scene=running|three_ideas|three_making|three_waits|three_waits_one|three_measuring|three_measured|three_failed|three_done|three_ended|three_more|asking|asking_slower|left_out|left_out_only|unresolved|limit|ended|fell|first|nothing|measuring|compared|compared_reviews|reviewing|reviewed|source|moved|moved_same|moved_start|moved_unmeasured|start_unmeasured|compared_none|away|stopping|refused|onlooker` (a running one that takes nothing, and one that somebody else started), `not_taken|alone|last|long_title` (running: what was asked for with the answer wasn’t taken, one without a Session, one in its last try, and one with a long name), `?view=path|list`, `?open=try-3`, `?paused=1`. */
 export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: string; open?: string; paused?: boolean; names?: readonly string[] }>) {
     const scene = SCENES[props.scene ?? 'running'] ?? SCENES.running!;
     const view = React.useMemo((): ExperimentView => {
         const name = <T extends { order: number; name: string }>(item: T): T => ({ ...item, name: props.names?.[item.order - 1] ?? item.name });
-        return { ...scene, tries: scene.tries.map(name), current: scene.current && name(scene.current), ...(scene.beside ? { beside: scene.beside.map(name) } : {}), paused: props.paused === true };
+        return { ...scene, tries: scene.tries.map(name), current: scene.current && name(scene.current), ...(scene.beside ? { beside: scene.beside.map(name) } : {}), ...(scene.waitsFor ? { waitsFor: scene.waitsFor.map(name) } : {}), paused: props.paused === true };
     }, [props.names, props.paused, scene]);
     const ended = view.end !== null;
     const [accountLifetime] = React.useState(() => props.scene === 'source' ? captureActiveServerAccountScopeLifetime() : null);
@@ -232,7 +236,7 @@ export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: 
                 return null;
             } } : undefined}
             tryEvidence={accountLifetime ? { experiment: SOURCE_EXPERIMENT, accountLifetime } : undefined} steps={(lead) => <View>{lead}</View>} onOpenExperiments={() => {}} onBack={() => {}} initialOpenId={props.open}
-            messageField={<View style={{ gap: 8 }}>{props.scene === 'not_taken' ? <FieldErrorText>{describeWorkflowReviewUpdateRefusal({ code: 'stale_revision', reviewUpdateRefused: true })}</FieldErrorText> : null}{problem !== null && words !== '' ? <FieldErrorText>{problem}</FieldErrorText> : null}<ExperimentMessageBox value={words} onChangeText={setWords} placeholder={describeExperimentMessagePlaceholder(view, 'claude', onlooker)} agentId="claude" onSend={send} /></View>} onOpenSession={props.scene === 'alone' ? undefined : () => {}}
+            messageField={<View style={{ gap: 8 }}>{props.scene === 'not_taken' ? <FieldErrorText>{describeWorkflowReviewUpdateRefusal({ code: 'stale_revision', reviewUpdateRefused: true })}</FieldErrorText> : null}{problem !== null && words !== '' ? <FieldErrorText>{problem}</FieldErrorText> : null}<ExperimentMessageBox value={words} onChangeText={setWords} placeholder={describeExperimentMessagePlaceholder(view, 'claude', onlooker)} agentId="claude" onSend={send} /></View>} onOpenSession={props.scene === 'alone' ? undefined : () => {}} openChat={() => () => {}}
             note={view.moved && view.endReason === undefined ? <ExperimentMovedNote view={view} before={ROUND_BEFORE[props.scene ?? ''] ?? null} /> : undefined}
             question={{ onAnswer: setAnswer, answering: answer, problem: null }} more={{ tries: scene.maxTries ?? 12, time: describeExperimentTime(8), onStart: () => {} }}
             reviewByTry={EXPERIMENT_REVIEWS[props.scene ?? '']} onOpenReviewHref={() => {}} onKeep={() => {}} onReview={() => {}} onKeepVersion={() => {}} onKeepAnyway={() => {}} onSeeChange={() => {}} onTryDifferently={() => {}} onDontTryAgain={() => {}}

@@ -302,18 +302,23 @@ describe('experiment Run page evidence', () => {
         const version = (index: number) => [...scope, at(loop, index)];
         const frame = (index: number, lifecycle: ExperimentInvocation['index']['lifecycle']) => run.row(loop, version(index), { blockKind: 'loop',
             frame: { ownerBlockId: loop, source: { kind: 'item', index: String(index) } }, container: { kind: 'body', nextBlockOrdinal: '0' } }, lifecycle);
-        for (const index of [0, 1, 2]) { frame(index, 'running'); run.row(build, version(index), { blockKind: 'step' }, 'running'); }
+        const builder = (index: number) => ({ kind: 'detached_run' as const, runId: `builder-${index}` });
+        for (const index of [0, 1, 2]) { frame(index, 'running'); run.row(build, version(index), { blockKind: 'step', ...(index === 0 ? {} : { execution: { ...builder(index), localInputId: `input-${index}`, runtimeSelection: {} } }) }, 'running'); }
         const shown = () => { const view = run.view('running'); return { ...view, open: listExperimentOpenTries(view).map(({ name, stage }) => [name, stage]), now: describeExperimentSideBySide(view) }; };
         expect(shown()).toMatchObject({ open: [['Prices', 'making'], ['Pictures', 'making'], ['Code', 'making']], current: { id: 'trials:0', order: 1 },
             now: { title: 'The first three, at the same time', line: 'Each in its own copy of your project' } });
+        expect(shown().waitsFor).toBeUndefined();
 
         const made = (idea: string) => ({ blockKind: 'step' as const, result: { idea, change: 'Updated checkout', lesson: 'Watch payment success' } });
         run.row(build, version(0), made('Prices'));
         run.row('measure', [...version(0), at('repeat-measure', 0)], {}, 'running');
+        // From here the line names what is still being made, each with where its Agent works.
+        expect(shown()).toMatchObject({ open: [['Prices', 'measuring'], ['Pictures', 'making'], ['Code', 'making']], current: { id: 'trials:0' },
+            waitsFor: [{ id: 'trials:1', name: 'Pictures', builder: builder(1) }, { id: 'trials:2', name: 'Code', builder: builder(2) }], now: { title: 'Pictures and Code', line: 'Being made' } });
         run.row(build, version(1), made('Pictures'));
         run.row('measure', [...version(1), at('repeat-measure', 0)], {}, 'waiting_for_capacity');
         expect(shown()).toMatchObject({ open: [['Prices', 'measuring'], ['Pictures', 'waiting'], ['Code', 'making']],
-            now: { title: 'Prices', line: 'Measuring, 1 of 2. One waits, so nothing slows it down' } });
+            waitsFor: [{ name: 'Code' }], now: { title: 'Code', line: 'Being made' } });
 
         // One can't be built: it is over, beside the two that go on.
         run.row(build, version(2), { blockKind: 'step', reason: { code: 'build_failed' } }, 'failed');
@@ -322,7 +327,8 @@ describe('experiment Run page evidence', () => {
         await run.measurements('measure', version(0), revisions[1]!, samples(speed, 3), 'repeat-measure');
         run.row('measure', [...version(0), at('repeat-measure', 1)], {}, 'waiting_for_capacity');
         const interleaved = shown();
-        expect(interleaved).toMatchObject({ open: [['Prices', 'measuring'], ['Pictures', 'waiting']], current: { id: 'trials:0', readingsDone: 1 },
+        expect(interleaved.waitsFor).toBeUndefined();
+        expect(interleaved).toMatchObject({ now: { title: 'Prices', line: 'Measuring, 2 of 2. One waits, so nothing slows it down' }, open: [['Prices', 'measuring'], ['Pictures', 'waiting']], current: { id: 'trials:0', readingsDone: 1 },
             tries: [{ id: 'trials:2', name: 'Code', outcome: 'unmeasured', reason: 'build_failed' }] });
         expect(describeExperimentHeadline(interleaved).tally).toBe('Nothing is better yet.');
         expect(listExperimentOpenIds(interleaved)).toEqual(['before', 'trials:0', 'trials:1', 'trials:2']);
@@ -333,8 +339,8 @@ describe('experiment Run page evidence', () => {
         expect(refined).toHaveLength(1);
         // Everything of it is measured, and its next change has yet to begin.
         expect(shown().open[0]).toEqual(['Prices', 'measured']);
-        run.row(refine, version(0), { blockKind: 'step' }, 'running');
-        expect(shown().open[0]).toEqual(['Prices', 'making']);
+        run.row(refine, version(0), { blockKind: 'step', execution: { ...builder(4), localInputId: 'input-4', runtimeSelection: {} } }, 'running');
+        expect(shown()).toMatchObject({ open: [['Prices', 'making'], ['Pictures', 'waiting']], waitsFor: [{ name: 'Prices', builder: builder(4) }] });
         run.row(refine, version(0), made('Prices, sooner'));
         const again = await run.measurements('measure-refined', version(0), revisions[2]!, samples(speed, 2.6), 'repeat-refined');
         expect(shown().current).toMatchObject({ id: 'trials:0', stage: 'measuring', readingsDone: 1 });
@@ -342,6 +348,30 @@ describe('experiment Run page evidence', () => {
         frame(0, 'completed');
         run.row('measure', [...version(1), at('repeat-measure', 0)], {}, 'running');
         expect(shown()).toMatchObject({ open: [['Prices, sooner', 'measured'], ['Pictures', 'measuring']], current: { id: 'trials:1' }, now: { title: 'Pictures', line: 'Measuring, 1 of 2' } });
+    });
+
+    it('names those still being made after another one of their round could not be built, and not while one needs the person', async () => {
+        const run = occurrence();
+        const { loop, build, firstReading } = workflowExperimentCandidateBlocks;
+        const scope = [at('trials', 0)];
+        const version = (index: number) => [...scope, at(loop, index)];
+        const frame = (index: number, lifecycle: ExperimentInvocation['index']['lifecycle']) => run.row(loop, version(index), { blockKind: 'loop',
+            frame: { ownerBlockId: loop, source: { kind: 'item', index: String(index) } }, container: { kind: 'body', nextBlockOrdinal: '0' } }, lifecycle);
+        run.row('trials', scope, { blockKind: 'loop', frame: { ownerBlockId: 'trials', source: { kind: 'iteration', index: '0' } }, container: { kind: 'body', nextBlockOrdinal: '0' } }, 'running');
+        run.row('plan-versions', scope, { result: json(await run.execute({ phase: 'plan_versions', count: 3, rankedIdeas: ['Prices', 'Pictures', 'Code'] })) });
+        run.row(loop, scope, { blockKind: 'loop' }, 'running');
+        for (const index of [0, 1, 2]) { frame(index, 'running'); run.row(build, version(index), { blockKind: 'step' }, index === 1 ? 'waiting_for_capacity' : 'running'); }
+        expect(run.view('running').waitsFor).toBeUndefined();
+        run.row(build, version(2), { blockKind: 'step', reason: { code: 'build_failed' } }, 'failed');
+        run.row(firstReading, version(2), { result: json(await run.execute({ phase: 'first_reading', idea: 'Code', measurements: [] })) });
+        frame(2, 'completed');
+        const view = run.view('running');
+        expect(view.waitsFor).toMatchObject([{ name: 'Prices', stage: 'making' }, { name: 'Pictures', stage: 'queued' }]);
+        expect(describeExperimentSideBySide(view)).toEqual({ title: 'Prices and Pictures', line: 'Being made' });
+        run.row(build, version(1), { blockKind: 'step' }, 'needs_attention');
+        expect(run.view('running')).toMatchObject({ current: { name: 'Pictures', stage: 'needs_you' } });
+        expect(run.view('running').waitsFor).toBeUndefined();
+        expect(run.view('cancelled').waitsFor).toBeUndefined();
     });
 
     async function collecting(versionLimit = 6) {

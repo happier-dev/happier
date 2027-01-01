@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, type WorkflowRunEditorV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1 } from '@happier-dev/protocol/workflows/builtins/improveThroughExperiments';
-import { executeWorkflowExperimentV1, WorkflowExperimentInputV1Schema } from '@happier-dev/protocol/workflows/workflowExperimentV1';
+import { executeWorkflowExperimentV1, workflowExperimentCandidateBlocks, WorkflowExperimentInputV1Schema } from '@happier-dev/protocol/workflows/workflowExperimentV1';
 import { WorkflowProgressEnvelopeV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
@@ -47,9 +47,11 @@ const lost = { ok: false, errorCode: 'server_unreachable', error: 'server_unreac
 const HOUR_MS = 3_600_000;
 /** After the first try the Run asks, or went on with an answer. */
 type Asked = 'waiting' | Readonly<{ code: string }>;
+/** A round of three: the first is made and measured, the two others are still being made, each in a place of its own. */
+type Together = 'together';
 
 /** One try is over and the second one runs. */
-async function createRows(asked?: Asked) {
+async function createRows(asked?: Asked | Together) {
     const address = async () => undefined;
     const input = WorkflowExperimentInputV1Schema.parse({ phase: 'rule', objective: 'Product page under 2 seconds', conditions: [speed], goodEnough: speed,
         aimFor: '', measurement: 'measure', confirmation: 'own-check', confirmationReset: '', repeats: 1, boldness: 'careful', misses: 0, strikes: 3, round: 0 });
@@ -59,7 +61,21 @@ async function createRows(asked?: Asked) {
     const reading = (blockId: string, sequence: number, value: number) => ({ source: { invocation: { runId: RUN, invocationRecordId: `${blockId}-${sequence}`, invocationAttempt: '0' }, revision: String(sequence).repeat(40).slice(0, 40), environment: 'shop', runner: 'shop' },
         reading: { kind: 'value', measure: 'load', subject: 'page', unit: 's', period: { from: 100, to: 200 }, value, coverage: 'complete' } });
     const frame = (index: number) => ({ blockKind: 'loop', frame: { ownerBlockId: 'trials', source: { kind: 'iteration', index: String(index) } }, container: { kind: 'body', nextBlockOrdinal: '0' } });
-    return [
+    const { loop, build } = workflowExperimentCandidateBlocks;
+    const version = (index: number) => [at('trials', 0), at(loop, index)];
+    const versionFrame = (index: number) => row(loop, version(index), { blockKind: 'loop', frame: { ownerBlockId: loop, source: { kind: 'item', index: String(index) } }, container: { kind: 'body', nextBlockOrdinal: '0' } }, 'running');
+    return (asked === 'together' ? [
+        row('baseline-rule', [], { blockKind: 'action', input, result: rule }),
+        row('baseline', [at('baseline-repeats', 0)], { blockKind: 'action', reading: reading('baseline', 1, 3.4) }),
+        row('trials', [at('trials', 0)], frame(0), 'running'),
+        row('what-counts-now', [at('trials', 0)], { blockKind: 'action', input, result: rule }),
+        row('plan-versions', [at('trials', 0)], { blockKind: 'action', result: JSON.parse(JSON.stringify(await executeWorkflowExperimentV1(WorkflowExperimentInputV1Schema.parse({ phase: 'plan_versions', count: 3, rankedIdeas: ['Prices', 'Pictures', 'Code'] }), address, address as never))) }),
+        ...[0, 1, 2].map(versionFrame),
+        row(build, version(0), { blockKind: 'step', result: { idea: 'Prices', change: 'A day', lesson: 'Few come back' } }),
+        row('measure', [...version(0), at('repeat-measure', 0)], { blockKind: 'action' }, 'running'),
+        row(build, version(1), { blockKind: 'step', execution: { kind: 'session', sessionId: 'session-pictures', localInputId: 'pictures' } }, 'running'),
+        row(build, version(2), { blockKind: 'step', execution: { kind: 'detached_run', runId: 'run-code', localInputId: 'code', runtimeSelection: {} } }, 'running'),
+    ] : [
         row('baseline-rule', [], { blockKind: 'action', input, result: rule }),
         row('baseline', [at('baseline-repeats', 0)], { blockKind: 'action', reading: reading('baseline', 1, 3.4) }),
         row('trials', [at('trials', 0)], frame(0)),
@@ -73,7 +89,7 @@ async function createRows(asked?: Asked) {
         row('what-counts-now', [at('trials', 1)], { blockKind: 'action', input, result: rule }),
         row('build', [at('trials', 1)], { blockKind: 'step' }, 'running'),
         ]),
-    ].map(({ blockId, path, envelope, lifecycle }, sequence) => {
+    ]).map(({ blockId, path, envelope, lifecycle }, sequence) => {
         const index = createWorkflowInvocationIndexFixture({ id: `${blockId}-${sequence}`, runId: RUN, sequence: String(sequence), lifecycle: lifecycle as 'completed', createdAt: new Date(BEGAN_MS).toISOString() });
         return { index, parentRevision: 4, progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', attempt: index.attempt,
             logicalInvocationRecordId: index.id, invocationPath: { blockId, scope: path }, ...envelope }) };
@@ -82,7 +98,7 @@ async function createRows(asked?: Asked) {
 
 type Unavailable = Extract<WorkflowRunEditorV1, { kind: 'unavailable' }>['reason'];
 /** The Home's Run: its accepted revision is what every device reads. */
-function serve(options: Readonly<{ unavailable?: Unavailable; withoutLiteral?: true; anotherStarter?: true; asked?: 'waiting'; rows?: ReturnType<typeof createFallenExperimentRows> }> = {}) {
+function serve(options: Readonly<{ unavailable?: Unavailable; withoutLiteral?: true; anotherStarter?: true; asked?: 'waiting' | Together; rows?: ReturnType<typeof createFallenExperimentRows> }> = {}) {
     const accepted = options.withoutLiteral ? { ...IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1, blocks: IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1.blocks.map((block) => block.id !== 'trials' || block.kind !== 'loop' ? block : {
         ...block, body: block.body.map((step) => {
             if (step.id !== 'what-counts-now' || step.kind !== 'action') return step;
@@ -452,6 +468,27 @@ describe('a change while it asks', () => {
         await screen.pressByTestIdAsync('experiment-target-change');
         await vi.waitFor(() => expect(home.limits().maxIterations).toBe(20));
         await vi.waitFor(() => expect(screen.findByTestId('experiment-change-refused')).toBeNull());
+    });
+});
+
+describe('versions that are still being made', () => {
+    it('names them, and a name opens the chat in which that version is made', async () => {
+        serve({ asked: 'together' });
+        const [onOpenSession, onOpenExecutionRun] = [vi.fn(), vi.fn()];
+        const screen = await open(undefined, {}, { onOpenSession, onOpenExecutionRun });
+        await shows(screen, 'Pictures and Code');
+        expect([...new Set(screen.root.findAll(({ props }) => props.accessibilityRole === 'link').map(({ props }) => props.accessibilityLabel))]).toEqual(['Pictures', 'Code']);
+        await screen.pressByTestIdAsync('experiment-chat-trials:1');
+        await screen.pressByTestIdAsync('experiment-chat-trials:2');
+        expect([onOpenSession.mock.calls, onOpenExecutionRun.mock.calls]).toEqual([[['session-pictures']], [['run-code']]]);
+    });
+
+    it('only says the names where the person cannot open the chats', async () => {
+        serve({ asked: 'together' });
+        const { availability } = createWorkflowRunSummaryFixture();
+        const screen = await open(undefined, { availability: { ...availability, inspectExecution: false } }, { onOpenExecutionRun: vi.fn() });
+        await shows(screen, 'Pictures and Code');
+        expect(screen.root.findAll(({ props }) => String(props.testID).startsWith('experiment-chat-'))).toEqual([]);
     });
 });
 

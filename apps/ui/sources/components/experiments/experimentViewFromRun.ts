@@ -11,6 +11,7 @@ import type {
     ExperimentCurrentTry, ExperimentEnd, ExperimentMeasure, ExperimentMustStay, ExperimentReadings, ExperimentStage, ExperimentTry, ExperimentTryOutcome, ExperimentView,
 } from './experimentView';
 import { renameExperimentTarget } from './experimentView';
+import { readWorkflowItemWorkerRef } from '@/components/workflows/run/workflowInvocationStructure';
 import type { ExperimentVisitorGoal } from '@/sync/domains/workflows/experimentVisitorRecord';
 import { findLast } from '@/utils/findLast';
 import { createExperimentNumberFormat, createExperimentShareFormat } from './experimentUnits';
@@ -440,7 +441,10 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         const unjudged = attempt.state === 'completed' && attempt.scope.roundIndex !== undefined && attempt.scope.roundIndex === latestRound && !isOver(attempt.evaluation);
         if (goesOn && !asked && (attempt.state === 'queued' || attempt.state === 'running' || attempt.state === 'waiting' || unjudged)) {
             if (attempt.collectsIdeas) collectsIdeas = true;
-            else open.push({ ...shared, stage: readStage(attempt, measured.length, admitted?.repeats), readingsDone: measured.length, readingsTotal: Math.max(admitted?.repeats ?? 1, measured.length) });
+            else {
+                const builder = readWorkflowItemWorkerRef((attempt.refinement ?? attempt.build)?.execution);
+                open.push({ ...shared, stage: readStage(attempt, measured.length, admitted?.repeats), readingsDone: measured.length, readingsTotal: Math.max(admitted?.repeats ?? 1, measured.length), ...(builder ? { builder } : {}) });
+            }
             continue;
         }
         const gain = isRoundGain(attempt, evaluation);
@@ -499,6 +503,9 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         .sort((left, right) => kinds.indexOf(left.group) - kinds.indexOf(right.group)).map((idea) => idea.name) ?? [];
     const current = FOLLOWED.flatMap((stage) => open.filter((item) => item.stage === stage))[0] ?? null;
     const beside = open.filter((item) => item !== current);
+    // One that needs the person is what it is about, whatever the others do.
+    const unmade = latestRound === undefined || current?.stage === 'needs_you' ? [] : open.filter((item) => item.stage === 'making' || item.stage === 'queued');
+    const waitsFor = unmade.length < attempts.filter((attempt) => attempt.scope.roundIndex === latestRound).length ? unmade : [];
 
     // The evaluator asked the first measurement whether it is good enough; the number that counts has to be, too.
     const reached = held && (compared || (read(evaluationSchema, keptAttempt.evaluation)?.goodEnough === true && isGoodEnough(tries.find((item) => item.id === bestId)?.value ?? null, primary)));
@@ -518,7 +525,7 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
     const started = startedSchema.safeParse(asked).data;
     const targetAtStart = toNumber(started && findMainCondition(started.goodEnough, started.conditions)?.target);
     return {
-        title: objective === undefined ? labels.title : renameExperimentTarget(objective, measure, targetAtStart, measure.target), measure, before: { value: beforeValue, readings: beforeValues, ...(beforeProblem ? { problem: beforeProblem } : {}) }, tries, current, ...(beside.length ? { beside } : {}), ...(collectsIdeas ? { collectsIdeas } : {}), ...(ideas ? { ideas: { unfinished: ideas.unfinished, untried, found: ideas.ideas.map((idea) => ({ ...idea, goesFirst: idea.goesFirst && !ideas.unfinished })) } } : {}), bestId,
+        title: objective === undefined ? labels.title : renameExperimentTarget(objective, measure, targetAtStart, measure.target), measure, before: { value: beforeValue, readings: beforeValues, ...(beforeProblem ? { problem: beforeProblem } : {}) }, tries, current, ...(beside.length ? { beside } : {}), ...(waitsFor.length ? { waitsFor } : {}), ...(collectsIdeas ? { collectsIdeas } : {}), ...(ideas ? { ideas: { unfinished: ideas.unfinished, untried, found: ideas.ideas.map((idea) => ({ ...idea, goesFirst: idea.goesFirst && !ideas.unfinished })) } } : {}), bestId,
         ...(moved ? { moved } : {}), ...(compared ? { compared } : {}), ...(chosen ? { chosen } : {}), maxTries: labels.maxTries, reached, paused: labels.paused, end, ...(endReason ? { endReason } : {}), confirmed,
         ...(end === null && asksAfterId ? { asksAfterId } : {}),
         ...(end === null && run.endReason !== undefined ? { triesOver: true } : {}),

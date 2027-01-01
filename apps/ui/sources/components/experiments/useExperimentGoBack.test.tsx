@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import { createVisitorChange, createVisitorVersion } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
+import { buildDeploymentEnvironmentHref } from '@/components/projects/deployments/deploymentNavigation';
 import type { DeploymentVersionActions, DeploymentVersionEffectResult } from '@/components/projects/deployments/versions/deploymentVersionViews';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ExperimentVisitorRecord } from '@/sync/domains/workflows/experimentVisitorRecord';
@@ -15,6 +16,8 @@ import type { ExperimentView } from './experimentView';
 import { readExperimentVisitorView } from './experimentVisitorRun';
 import { useExperimentGoBack, withServedVersion } from './useExperimentGoBack';
 
+const routes = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routes.push } }).module);
 const site = vi.hoisted(() => ({ served: 'calm' as string, asked: [] as unknown[], turnedOff: [] as unknown[], answer: null as null | (() => Promise<unknown>) }));
 // What the site serves and what it does with a change come from its Home.
 vi.mock('@/components/projects/deployments/versions/useDeploymentVersions', () => ({
@@ -38,9 +41,9 @@ const record: ExperimentVisitorRecord = {
     place: 'Shop, live', projectSourceId: 'shop-project', keep: { by: 'results', versionId: 'calm', state: 'confirmed' },
 };
 
-function Page(props: Readonly<{ visitors: ExperimentVisitorRecord; end: ExperimentView['end']; canChange?: boolean }>) {
+function Page(props: Readonly<{ visitors: ExperimentVisitorRecord; end: ExperimentView['end']; canChange?: boolean; onTryAgain?: () => void }>) {
     const { goBack, servesOriginal } = useExperimentGoBack({ runId: 'run', visitors: props.visitors, ended: props.end !== null, accountLifetime: lifetime, canChange: props.canChange ?? true });
-    return <ExperimentNow view={withServedVersion(readExperimentVisitorView({ ...VIEW, end: props.end }, props.visitors, EXPERIMENT_VISITOR_WORDS), servesOriginal)!} goBack={goBack} />;
+    return <ExperimentNow view={withServedVersion(readExperimentVisitorView({ ...VIEW, end: props.end }, props.visitors, EXPERIMENT_VISITOR_WORDS), servesOriginal)!} goBack={goBack} onTryAgain={props.onTryAgain} />;
 }
 const BUTTON = 'experiment-visitor-bring-back';
 
@@ -91,5 +94,19 @@ describe('going back after an experiment kept a version', () => {
         site.asked = [];
         await renderScreen(<Page visitors={record} end={null} />);
         expect(new Set(site.asked)).toEqual(new Set([null]));
+    });
+
+    it('leads to the site itself where nobody confirmed what visitors see, and nowhere without a place or the right', async () => {
+        const { keep: _, projectSourceId, place, ...rest } = record;
+        const unconfirmed = { ...rest, restore: { state: 'unconfirmed' as const } };
+        const screen = await renderScreen(<Page visitors={{ ...unconfirmed, place, projectSourceId }} end="stopped" onTryAgain={() => {}} />);
+        await screen.pressByTestIdAsync('experiment-visitor-look');
+        expect(routes.push.mock.calls.map(([href]) => href)).toEqual([buildDeploymentEnvironmentHref({ serverId: 'home', projectSourceId: 'shop-project', environmentId: 'site' })]);
+        const known = { ...unconfirmed, place, projectSourceId };
+        for (const [visitors, onTryAgain] of [[{ ...unconfirmed, place }, () => {}], [{ ...unconfirmed, projectSourceId }, () => {}], [{ ...known, rounds: [{ round: 1 }] }, () => {}], [known, undefined]] as const) {
+            const bare = await renderScreen(<Page visitors={visitors} end="stopped" onTryAgain={onTryAgain} />);
+            expect(bare.getTextContent()).toContain(t('experimentVisitors.back.unknown'));
+            expect(bare.findByTestId('experiment-visitor-look')).toBeNull();
+        }
     });
 });

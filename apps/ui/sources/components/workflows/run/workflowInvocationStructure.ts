@@ -693,6 +693,12 @@ function itemFrameFromProgress(progress: WorkflowProgressEnvelopeV1) {
 
 export type WorkflowItemWorkerRef = Readonly<{ kind: 'session'; sessionId: string } | { kind: 'detached_run'; runId: string }>;
 
+/** The conversation or Run in which a step's Agent works. */
+export function readWorkflowItemWorkerRef(execution: WorkflowProgressEnvelopeV1['execution']): WorkflowItemWorkerRef | undefined {
+    if (execution?.kind === 'session' || execution?.kind === 'session_ready') return { kind: 'session', sessionId: execution.sessionId };
+    return execution?.kind === 'detached_run' ? { kind: 'detached_run', runId: execution.runId } : undefined;
+}
+
 /** The Items view reads only current, authorized page facts and never sees the source value or execution input. */
 export function projectWorkflowItemInvocationEvidence(
     invocation: WorkflowRunInvocationIndexV1,
@@ -702,13 +708,6 @@ export function projectWorkflowItemInvocationEvidence(
     const progress = readCurrentWorkflowInvocationProgress(invocation, opened);
     if (!progress || progress.blockKind === 'root') return undefined;
     const { invocationPath, blockKind, container } = progress;
-    const execution = canInspectExecution ? progress.execution : undefined;
-    let workerRef: WorkflowItemWorkerRef | undefined;
-    if (execution?.kind === 'session' || execution?.kind === 'session_ready') {
-        workerRef = { kind: 'session', sessionId: execution.sessionId };
-    } else if (execution?.kind === 'detached_run') {
-        workerRef = { kind: 'detached_run', runId: execution.runId };
-    }
     return {
         invocationPath,
         nodeId: scopedBlockId(invocationPath.blockId, invocationPath.scope),
@@ -716,7 +715,7 @@ export function projectWorkflowItemInvocationEvidence(
         isFrame: progress.frame !== undefined,
         itemFrame: itemFrameFromProgress(progress),
         itemCount: container?.kind === 'loop' && container.mode === 'items' ? Number(container.itemCount) : undefined,
-        workerRef,
+        workerRef: canInspectExecution ? readWorkflowItemWorkerRef(progress.execution) : undefined,
     };
 }
 

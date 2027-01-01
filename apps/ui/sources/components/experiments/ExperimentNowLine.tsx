@@ -6,12 +6,12 @@ import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 
 /** One line for what happens now: its mark, what it is, a sentence, and what is drawn under or beside them. */
-export function ExperimentNowLine(props: Readonly<{ icon: React.ReactNode; title: string; line?: string; beside?: boolean; children?: React.ReactNode; testID?: string }>) {
+export function ExperimentNowLine(props: Readonly<{ icon: React.ReactNode; title: React.ReactNode; line?: string; beside?: boolean; children?: React.ReactNode; testID?: string }>) {
     return (
         <View testID={props.testID} style={styles.now}>
             <View style={styles.mark}>{props.icon}</View>
             <View style={styles.words}>
-                <Text variant="label" emphasis="semiBold" numberOfLines={2}>{props.title}</Text>
+                <Text variant="label" emphasis="semiBold" numberOfLines={typeof props.title === 'string' ? 2 : undefined}>{props.title}</Text>
                 {props.line ? <Text variant="body" accessibilityLiveRegion="polite" style={styles.quiet}>{props.line}</Text> : null}
                 {props.beside ? null : props.children}
             </View>

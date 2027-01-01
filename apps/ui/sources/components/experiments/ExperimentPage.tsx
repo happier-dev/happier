@@ -17,7 +17,7 @@ import { Text } from '@/components/ui/text/Text';
 import { capitalizeExperimentWords, describeExperimentHeadline, describeExperimentIdeas } from './experimentCopy';
 import { ExperimentIdeaBoard } from './ExperimentIdeaBoard';
 import { ExperimentLadder } from './ExperimentLadder';
-import { ExperimentNow } from './ExperimentNow';
+import { ExperimentNow, type ExperimentOpenChat } from './ExperimentNow';
 import { ExperimentPath } from './ExperimentPath';
 import { describeExperimentTryQuestion, describeExperimentVisitorQuestion } from './experimentQuestionTitles';
 import { ExperimentReviewButton, type ExperimentReviewAction } from './ExperimentReviewButton';
@@ -57,6 +57,8 @@ export function ExperimentPage(props: Readonly<{
     onOpenExperiments?: () => void;
     /** The Session it came from. */
     onOpenSession?: () => void;
+    /** The chat in which a version is being made. */
+    openChat?: ExperimentOpenChat | undefined;
     onPause?: () => void;
     onResume?: () => void;
     onStop?: () => void;
@@ -214,7 +216,7 @@ export function ExperimentPage(props: Readonly<{
         const lead = <>
             <Headline view={view} phone />
             {props.note}
-            {asking && !props.approval ? <ExperimentNow view={view} question={props.question} /> : <View style={styles.nowCard}><ExperimentNow view={view} approval={props.approval} visitorQuestion={props.visitorQuestion} goBack={props.goBack} onTryAgain={props.onTryAgain} />{ending ? <View style={styles.phoneEnding}>{ending}</View> : null}{limit}</View>}
+            {asking && !props.approval ? <ExperimentNow view={view} question={props.question} /> : <View style={styles.nowCard}><ExperimentNow view={view} approval={props.approval} visitorQuestion={props.visitorQuestion} goBack={props.goBack} onTryAgain={props.onTryAgain} openChat={props.openChat} />{ending ? <View style={styles.phoneEnding}>{ending}</View> : null}{limit}</View>}
             <View style={[styles.phoneTools, tabs ? null : styles.toolsAtEnd]}>{tabs}{controls}</View>
         </>;
         const askedAfter = asking ? view.tries.find((item) => item.id === view.asksAfterId) : undefined;
@@ -254,7 +256,7 @@ export function ExperimentPage(props: Readonly<{
             {told ? <View style={styles.told}>{told}</View> : null}
             <View style={[styles.dock, askedBeside && !props.onOpenSession ? styles.dockEmpty : null]}>
                 {askedBeside ? null : <View style={[styles.dockLine, view.visitors && view.end === 'failed' ? styles.dockLineTall : null]}>
-                    <View style={styles.dockNow}><ExperimentNow view={view} approval={props.approval} beside={roomy} dock question={props.question} visitorQuestion={props.visitorQuestion} goBack={props.goBack} onTryAgain={props.onTryAgain} /></View>{ending}
+                    <View style={styles.dockNow}><ExperimentNow view={view} approval={props.approval} beside={roomy} dock question={props.question} visitorQuestion={props.visitorQuestion} goBack={props.goBack} onTryAgain={props.onTryAgain} openChat={props.openChat} /></View>{ending}
                     {view.end === null && !wideNow && props.messageField ? <View style={styles.dockField}>{props.messageField}</View> : null}
                 </View>}
                 {limit}

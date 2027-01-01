@@ -3,8 +3,10 @@ import { View } from 'react-native';
 import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { Link } from '@/components/appShell/workspace/destinationRoute';
+import { Link, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildDeploymentEnvironmentHref } from '@/components/projects/deployments/deploymentNavigation';
+import { formatAgentNameListParts } from '@/components/capabilities/identity/agentNameList';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
@@ -16,22 +18,28 @@ import { ExperimentQuestion } from './ExperimentQuestion';
 import type { ExperimentVisitorAnswering } from './ExperimentVisitorQuestion';
 import { ExperimentGoBackControl, ExperimentVisitorsNow } from './ExperimentVisitorsNow';
 import type { ExperimentGoBack } from './experimentVisitorView';
-import { hasUnkeptBetterVersion, isExperimentStartUnmeasured, type ExperimentView } from './experimentView';
+import { hasUnkeptBetterVersion, isExperimentStartUnmeasured, type ExperimentCurrentTry, type ExperimentView } from './experimentView';
 import type { ExperimentAnswering } from './useExperimentAnswer';
 
+/** Opens the chat in which a version is made; nothing where this person can't open it. */
+export type ExperimentOpenChat = (builder: NonNullable<ExperimentCurrentTry['builder']>) => (() => void) | undefined;
+
 /** What happens now: the running try, the question after one, the pause, or why it ended. */
-export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: boolean; dock?: boolean; question?: ExperimentAnswering; visitorQuestion?: ExperimentVisitorAnswering; goBack?: ExperimentGoBack; onTryAgain?: () => void;
+export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: boolean; dock?: boolean; question?: ExperimentAnswering; visitorQuestion?: ExperimentVisitorAnswering; goBack?: ExperimentGoBack; onTryAgain?: () => void; openChat?: ExperimentOpenChat;
     /** What the Run waits for the person to approve, with the way there. */
     approval?: React.ReactNode }>) {
     const { view } = props;
     const { theme } = useUnistyles();
+    const router = useRouter();
     const { end, visitors } = view;
+    // For whoever may bring the visitors back; the chat's card offers neither.
+    const site = props.onTryAgain && visitors?.site;
     if (end === null && view.hold !== undefined) return <ExperimentNowLine testID="experiment-hold" icon={<Icon name="clock" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />} title={view.hold} beside={props.beside} />;
     // Its step is only on its way once the person said yes.
     if (end === null && props.approval) return <HappierBodyEdgeContext.Provider value={true}><View style={styles.approval}>{props.approval}</View></HappierBodyEdgeContext.Provider>;
     if (visitors) {
         const best = view.tries.find((item) => item.id === view.bestId);
-        const online = visitors.now ? <ExperimentVisitorsNow now={visitors.now} stopped={end === 'stopped'} goBack={props.goBack} best={best && best.value !== null ? view.measure.format(best.value) : undefined} beside={props.beside} dock={props.dock} answering={props.visitorQuestion} onTryAgain={props.onTryAgain} /> : null;
+        const online = visitors.now ? <ExperimentVisitorsNow now={visitors.now} stopped={end === 'stopped'} goBack={props.goBack} best={best && best.value !== null ? view.measure.format(best.value) : undefined} beside={props.beside} dock={props.dock} answering={props.visitorQuestion} onTryAgain={props.onTryAgain} onLook={site && (() => router.push(buildDeploymentEnvironmentHref(site)))} /> : null;
         if (end === 'failed') {
             const build = visitors.failedBuild;
             const kept = visitors.now?.kind === 'kept' && visitors.now.state === 'confirmed';
@@ -99,9 +107,9 @@ export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: b
     if (!current && together) return <ExperimentNowLine icon={mark} title={view.paused ? t('experiments.paused') : together.title} line={view.paused ? undefined : together.line} />;
     if (!current) return <ExperimentNowLine icon={mark} title={view.paused ? t('experiments.paused') : t('experiments.headlineMeasuring')} />;
     // While it is checked everything is measured already, so its bar stays full.
-    const counted = current.stage === 'measuring' || current.stage === 'measuring_again' || current.stage === 'checking';
+    const counted = !view.waitsFor && (current.stage === 'measuring' || current.stage === 'measuring_again' || current.stage === 'checking');
     return (
-        <ExperimentNowLine icon={mark} title={together?.title ?? current.name} line={view.paused ? t('experiments.paused') : view.lastTry && view.current ? `${describeExperimentStage(current)} · ${t('experiments.lastTry')}` : together?.line ?? describeExperimentStage(current)} beside={props.beside}>
+        <ExperimentNowLine icon={mark} title={view.waitsFor ? <ExperimentVersionNames versions={view.waitsFor} openChat={props.openChat} /> : together?.title ?? current.name} line={view.paused ? t('experiments.paused') : view.lastTry && view.current ? `${view.waitsFor && together ? together.line : describeExperimentStage(current)} · ${t('experiments.lastTry')}` : together?.line ?? describeExperimentStage(current)} beside={props.beside}>
             {counted ? (
                 <View style={[styles.pips, props.beside ? styles.pipsBeside : null]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
                     {Array.from({ length: current.readingsTotal }, (_, index) => <View key={index} style={[styles.pip, index < current.readingsDone ? styles.pipDone : null]} />)}
@@ -109,6 +117,17 @@ export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: b
             ) : null}
         </ExperimentNowLine>
     );
+}
+
+/** "A and B", each name leading to the chat in which that version is made. */
+function ExperimentVersionNames(props: Readonly<{ versions: readonly ExperimentCurrentTry[]; openChat?: ExperimentOpenChat }>) {
+    return formatAgentNameListParts(props.versions.map(({ name }) => name)).map((part, index) => {
+        if (part.kind === 'literal') return <React.Fragment key={index}>{part.text}</React.Fragment>;
+        const { id, name, builder } = props.versions[part.index]!;
+        const open = builder && props.openChat?.(builder);
+        return open ? <TextLinkButton key={id} testID={`experiment-chat-${id}`} presentation="prose" size="label" emphasis="semiBold" tone="strong" label={name} onPress={open} />
+            : <React.Fragment key={id}>{name}</React.Fragment>;
+    });
 }
 
 /** What visitors get although it ended early: the version that was kept, or today’s. */

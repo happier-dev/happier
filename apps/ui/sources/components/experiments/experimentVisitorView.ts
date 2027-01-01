@@ -59,6 +59,8 @@ export type ExperimentVisitorNow =
 export type ExperimentVisitors = Readonly<{
     /** Null when the Run doesn’t say what happens now. */
     now: ExperimentVisitorNow | null;
+    /** The site’s Environment, as its own page is addressed; missing where the Run doesn’t say all of it or nobody can name it. */
+    site?: Readonly<{ serverId: string; projectSourceId: string; environmentId: string }>;
     failedBuild?: Omit<NonNullable<ExperimentVisitorRecord['failedBuild']>, 'baselineVersionId'> & Readonly<{ online?: Readonly<{ name?: string }> }>;
     /** By try: the version whose picture stands on its step. */
     pictures: Readonly<Record<string, ExperimentVisitorVersion>>;

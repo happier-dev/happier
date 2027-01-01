@@ -2,6 +2,7 @@ import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogPr
 import { describeVersionFailure } from '@/components/projects/deployments/versions/useVersionEffect';
 import { t } from '@/text';
 import { WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1 } from '@happier-dev/protocol/workflows/workflowExperimentV1';
+import { joinList } from '@/utils/text/joinList';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { readExperimentAim, readExperimentAimTimes, type ExperimentStartDraft, type ExperimentStartSubject } from './experimentStartDraft';
 import { hasUnkeptBetterVersion, isBeforeFirstVisitors, isExperimentBetterNotBest, listExperimentOpenTries, isExperimentGain, readExperimentBestValue, readExperimentTryBase, readExperimentNotHeld, type ExperimentCurrentTry, type ExperimentEnd, type ExperimentTry, type ExperimentView } from './experimentView';
@@ -112,10 +113,11 @@ export function describeExperimentOpenTry(view: ExperimentView, item: Experiment
     return describeExperimentVisitorRound(view) ?? (view.beside?.length ? describeExperimentBeside(item) : describeExperimentStage(item));
 }
 
-/** What happens now while several versions are on their way: all of them are made at once, then one is measured and the others wait. */
+/** What happens now while several versions are on their way: all of them are made at once, then it names those still being made, then one is measured and the others wait. */
 export function describeExperimentSideBySide(view: ExperimentView): Readonly<{ title: string; line: string }> | null {
-    const { current, beside } = view;
+    const { current, beside, waitsFor } = view;
     if (view.collectsIdeas) return { title: t('experiments.sideBySide.collecting'), line: t('experiments.sideBySide.collectingLine') };
+    if (waitsFor) return { title: joinList(waitsFor.map(({ name }) => name)), line: describeExperimentBeside(waitsFor.find(({ stage }) => stage === 'making') ?? waitsFor[0]!) };
     if (!current || !beside) return null;
     const open = listExperimentOpenTries(view);
     const first = open[0]!.order === 1;

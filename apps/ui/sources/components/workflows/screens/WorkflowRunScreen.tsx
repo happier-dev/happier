@@ -3195,6 +3195,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         ? <Text testID="workflow-review-settled" accessibilityLiveRegion="polite" style={styles.notice}>{t('workflows.review.acceptedPaused')}</Text> : null;
     const renderExperimentQuestion = (review: React.ReactElement) => asksExperimentQuestion && selectedInvocation && accountLifetime ? <ExperimentQuestionStep key={`${contentIdentity}:${selectedInvocation.id}`}
         run={summary} accountLifetime={accountLifetime} title={runTitle.title} definition={shownDefinition} canAnswer={canStop} fallback={review} /> : review;
+    const openExecutionRun = activeAccountScope === null || !summary.machineId?.trim() ? undefined : (executionRunId: string) => {
+        if (summary.machineId === null) return;
+        void openExecutionRunDetails({ sessionId: null, serverId: activeAccountScope.serverId,
+            machineId: summary.machineId, runId: executionRunId });
+    };
     const runPage = <WorkflowRunContent
                 originConversationTrigger={props.originConversationTrigger}
                 occurrenceDetails={props.occurrenceDetails?.(summary, failureIsRepositoryRefusal, endedWithFailedSteps) ?? (occurrenceTarget
@@ -3358,11 +3363,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 onOpenSession={activeAccountScope === null ? undefined : (sessionId) => router.push(
                     buildScopedSessionRouteHref({ sessionId, serverId: activeAccountScope.serverId }) as never,
                 )}
-                onOpenExecutionRun={activeAccountScope === null || !summary.machineId?.trim() ? undefined : (executionRunId) => {
-                    if (summary.machineId === null) return;
-                    void openExecutionRunDetails({ sessionId: null, serverId: activeAccountScope.serverId,
-                        machineId: summary.machineId, runId: executionRunId });
-                }}
+                onOpenExecutionRun={openExecutionRun}
                 // Native permission answers have their own Session/execution
                 // authority; Run edit access only controls mutations of this Run.
                 onRespondToRequest={!historyOnly && props.workflowsEnabled && selectedEvidenceConfirmed && selectedExecutionRunId !== null
@@ -3506,6 +3507,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     void admitRunAgain(inputs, undefined, true);
                 } : undefined}
                 onOpenSession={(sessionId) => router.push(buildScopedSessionRouteHref({ sessionId, serverId: experiment.scope.serverId }) as never)}
+                onOpenExecutionRun={openExecutionRun}
                 project={visibleAcceptedContext?.workspaceTarget?.project}
                 originalCommittedRevision={visibleAcceptedContext?.workspaceTarget?.originalCommittedRevision}
                 onOpenReviewHref={(href, tryId) => {
