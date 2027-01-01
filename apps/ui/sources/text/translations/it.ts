@@ -3112,7 +3112,7 @@ export const it: TranslationStructure = {
       fieldUnsupported: "Questo campo non può ancora essere compilato in modo sicuro qui.",
       fieldUnsupportedBody: "Happier non può confermare il campo esatto su questo schermo, quindi non è stato inserito nulla. Digitalo tu lì.",
       runRecipientUnknown: "Questa esecuzione non può ricevere il tuo segreto.",
-      runRecipientUnknownBody: "Avviene sulla macchina di un’altra persona e Happier non può sapere con certezza chi lo riceverebbe. Non è stato inserito nulla. Avviala di nuovo dall’app.",
+      runRecipientUnknownBody: "Avviene sulla macchina di un’altra persona e Happier non può sapere con certezza chi lo riceverebbe. Non è stato inserito nulla. Avviala di nuovo dall’app. Se questo messaggio ricompare, chi possiede la macchina deve aprire Happier su un dispositivo su cui ha effettuato l’accesso con la propria chiave di recupero.",
       inputsDescription: "Digitalo per questa richiesta o usa un segreto salvato. Va direttamente a questa azione; l’agente che l’ha chiesto riceve il risultato, mai il valore.",
       inputsDone: "Fatto",
       inputsUnknown: "Non è stato possibile confermare se è stato eseguito. Non verrà ritentato.",

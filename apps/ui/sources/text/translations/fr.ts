@@ -3119,7 +3119,7 @@ export const fr: TranslationStructure = {
       fieldUnsupported: "Ce champ ne peut pas encore être rempli de façon sécurisée ici.",
       fieldUnsupportedBody: "Happier ne peut pas confirmer le champ exact sur cet écran, donc rien n’a été saisi. Saisis-le toi-même là-bas.",
       runRecipientUnknown: "Cette exécution ne peut pas recevoir ton secret.",
-      runRecipientUnknownBody: "Elle se déroule sur la machine d’une autre personne, et Happier ne peut pas être sûr de qui le recevrait. Rien n’a été saisi. Relance-la depuis l’app.",
+      runRecipientUnknownBody: "Elle se déroule sur la machine d’une autre personne, et Happier ne peut pas être sûr de qui le recevrait. Rien n’a été saisi. Relance-la depuis l’app. Si ce message revient, la personne à qui appartient la machine doit ouvrir Happier sur un appareil où elle s’est connectée avec sa clé de récupération.",
       inputsDescription: "Saisis-le pour cette demande ou utilise un secret enregistré. Il va directement à cette action ; l’agent qui l’a demandé reçoit le résultat, jamais la valeur.",
       inputsDone: "Terminé",
       inputsUnknown: "Impossible de confirmer si cela a été exécuté. Ce ne sera pas relancé.",

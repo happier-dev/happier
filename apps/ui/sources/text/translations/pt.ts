@@ -3330,7 +3330,7 @@ export const pt: TranslationStructure = {
       fieldUnsupported: "Este campo ainda não pode ser preenchido com segurança aqui.",
       fieldUnsupportedBody: "O Happier não consegue confirmar o campo exato nesta tela, então nada foi inserido. Digite-o lá você mesmo.",
       runRecipientUnknown: "Esta execução não pode receber seu segredo.",
-      runRecipientUnknownBody: "Ela roda na máquina de outra pessoa, e o Happier não consegue ter certeza de quem o receberia. Nada foi inserido. Inicie-a novamente pelo app.",
+      runRecipientUnknownBody: "Ela roda na máquina de outra pessoa, e o Happier não consegue ter certeza de quem o receberia. Nada foi inserido. Inicie-a novamente pelo app. Se esta mensagem aparecer de novo, a pessoa dona da máquina precisa abrir o Happier em um dispositivo em que tenha entrado com a própria chave de recuperação.",
       inputsDescription: "Digite-o para este pedido ou use um segredo guardado. Ele vai direto para esta ação; o agente que pediu recebe o resultado, nunca o valor.",
       inputsDone: "Concluído",
       inputsUnknown: "Não foi possível confirmar se isto foi executado. Não será repetido.",

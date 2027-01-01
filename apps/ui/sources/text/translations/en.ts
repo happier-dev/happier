@@ -1914,7 +1914,7 @@ const enApprovals = {
       fieldUnsupported: "This field can’t be filled securely here yet.",
       fieldUnsupportedBody: "Happier can’t confirm the exact field on this screen, so nothing was entered. Type it there yourself.",
       runRecipientUnknown: "This run can’t take your secret.",
-      runRecipientUnknownBody: "It runs on someone else’s computer, and Happier can’t be sure who would receive it. Nothing was entered. Start the run again from the app.",
+      runRecipientUnknownBody: "It runs on someone else’s computer, and Happier can’t be sure who would receive it. Nothing was entered. Start the run again from the app. If this message comes back, the computer’s owner has to open Happier on a device where they signed in with their recovery key.",
       inputsDescription: "Type it for this request, or use a Saved Secret. It goes straight to this action; the agent that asked gets the result, never the value.",
       inputsDone: "Done",
       inputsUnknown: "It couldn’t be confirmed whether this ran. It won’t be retried.",

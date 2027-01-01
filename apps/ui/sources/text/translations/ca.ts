@@ -3132,7 +3132,7 @@ export const ca: TranslationStructure = {
       fieldUnsupported: "Encara no es pot omplir aquest camp de manera segura aquí.",
       fieldUnsupportedBody: "Happier no pot confirmar el camp exacte en aquesta pantalla, així que no s’ha introduït res. Escriu-lo tu mateix allà.",
       runRecipientUnknown: "Aquesta execució no pot rebre el teu secret.",
-      runRecipientUnknownBody: "S’executa a la màquina d’una altra persona i Happier no pot saber del cert qui el rebria. No s’ha introduït res. Torna-la a iniciar des de l’app.",
+      runRecipientUnknownBody: "S’executa a la màquina d’una altra persona i Happier no pot saber del cert qui el rebria. No s’ha introduït res. Torna-la a iniciar des de l’app. Si aquest missatge torna a sortir, la persona propietària de la màquina ha d’obrir Happier en un dispositiu on hagi iniciat sessió amb la seva clau de recuperació.",
       inputsDescription: "Escriu-lo per a aquesta sol·licitud o usa un secret desat. Va directament a aquesta acció; l’agent que l’ha demanat rep el resultat, mai el valor.",
       inputsDone: "Fet",
       inputsUnknown: "No s’ha pogut confirmar si s’ha executat. No es tornarà a intentar.",

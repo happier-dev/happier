@@ -3276,7 +3276,7 @@ export const ja: TranslationStructure = {
       fieldUnsupported: "このフィールドはまだここで安全に入力できません。",
       fieldUnsupportedBody: "Happier はこの画面で正確なフィールドを確認できないため、何も入力されていません。そちらでご自身で入力してください。",
       runRecipientUnknown: "この実行ではシークレットを受け取れません。",
-      runRecipientUnknownBody: "ほかの人のマシンで動いていて、誰が受け取るのかを Happier が確認できません。何も入力されていません。アプリから実行し直してください。",
+      runRecipientUnknownBody: "ほかの人のマシンで動いていて、誰が受け取るのかを Happier が確認できません。何も入力されていません。アプリから実行し直してください。このメッセージがまた表示される場合は、マシンの所有者が、復旧キーでログインした端末で Happier を開く必要があります。",
       inputsDescription: "このリクエスト用に入力するか、保存済みシークレットを使ってください。値はこのアクションに直接渡され、依頼したエージェントが受け取るのは結果だけで、値は渡りません。",
       inputsDone: "完了",
       inputsUnknown: "実行されたか確認できませんでした。再試行はしません。",
