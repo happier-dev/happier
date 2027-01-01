@@ -11990,6 +11990,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.promptInvalid": "此操作的提示词没有内容，因此未启动任何内容。请先编辑提示词再重试。",
   "plugins.triage.surface.session.promptMissing": "此操作的提示词已不在提示词库中，因此未启动任何内容。请在“配置操作”中另选一个。",
   "plugins.triage.surface.session.promptUnavailable": "Happier 无法读取此操作的提示词，因此未启动任何内容。请稍后重试。",
+  "plugins.triage.surface.session.pullRequestMoved": "此拉取请求有新的提交，因此未启动任何内容。请再次开始评审以评审这些提交。",
   "plugins.triage.surface.session.refusedArchived": "未发送任何内容：此会话已归档。请选择其他会话或开始新会话。",
   "plugins.triage.surface.session.refusedMessage": "未发送任何内容：会话未接受你的消息。请按按钮重试。",
   "plugins.triage.surface.session.refusedNoAccess": "未发送任何内容：你无法在此会话中发送消息。请在自己的计算机上开始新会话。",

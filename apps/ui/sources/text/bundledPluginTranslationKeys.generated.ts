@@ -11988,6 +11988,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.session.promptInvalid'
     | 'plugins.triage.surface.session.promptMissing'
     | 'plugins.triage.surface.session.promptUnavailable'
+    | 'plugins.triage.surface.session.pullRequestMoved'
     | 'plugins.triage.surface.session.refusedArchived'
     | 'plugins.triage.surface.session.refusedMessage'
     | 'plugins.triage.surface.session.refusedNoAccess'
@@ -24865,6 +24866,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.session.promptInvalid",
   "plugins.triage.surface.session.promptMissing",
   "plugins.triage.surface.session.promptUnavailable",
+  "plugins.triage.surface.session.pullRequestMoved",
   "plugins.triage.surface.session.refusedArchived",
   "plugins.triage.surface.session.refusedMessage",
   "plugins.triage.surface.session.refusedNoAccess",

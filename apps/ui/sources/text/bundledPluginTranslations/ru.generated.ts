@@ -11990,6 +11990,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.promptInvalid": "Промпт этого действия не содержит текста, поэтому ничего не запущено. Измените промпт и повторите попытку.",
   "plugins.triage.surface.session.promptMissing": "Промпта этого действия больше нет в библиотеке, поэтому ничего не запущено. Выберите другой в «Настроить действия».",
   "plugins.triage.surface.session.promptUnavailable": "Happier не смог прочитать промпт этого действия, поэтому ничего не запущено. Попробуйте ещё раз.",
+  "plugins.triage.surface.session.pullRequestMoved": "В этом pull request появились новые коммиты, поэтому ничего не запущено. Запустите проверку ещё раз, чтобы проверить их.",
   "plugins.triage.surface.session.refusedArchived": "Ничего не отправлено: эта сессия в архиве. Выберите другую или начните новую.",
   "plugins.triage.surface.session.refusedMessage": "Ничего не отправлено: сессия не приняла сообщение. Нажмите кнопку, чтобы повторить попытку.",
   "plugins.triage.surface.session.refusedNoAccess": "Ничего не отправлено: вы не можете писать в эту сессию. Начните новую сессию на своём компьютере.",

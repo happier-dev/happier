@@ -21673,6 +21673,15 @@ export type ActionDtoShape_4ec7f750b4336225 = [
         sourceUrl: string;
     }
 ][0];
+export type ActionDtoShape_4ecd2104c53228b2 = [
+    {
+        code: 'conversation_workspace_mismatch' | 'duplicate_id' | 'invalid_condition' | 'invalid_id' | 'invalid_input' | 'invalid_max_concurrent' | 'invalid_reference_scope' | 'invalid_repetition' | 'invalid_result_contract' | 'invalid_version' | 'legacy_run_when_requires_manual_migration' | 'legacy_run_when_requires_save' | 'missing_reference' | 'missing_required_input' | 'one_at_a_time_outside_parallel' | 'provisional_result_with_review' | 'referenced_step_did_not_run' | 'target_unavailable' | 'unknown_field' | 'unsupported_persisted_attachment';
+        path: string;
+        message: string;
+        severity: 'error' | 'warning';
+        blockId?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_4ecf1e6f4d36e24c = [
     undefined | ActionDtoShape_9644e7c40f0017e4
 ][0];
@@ -27225,18 +27234,6 @@ export type ActionDtoShape_6322b24e6c4e5d24 = [
         kind: 'services';
         project?: ActionDtoShape_58025cb5fe2eeaa8;
         installationId?: string | undefined;
-    }
-][0];
-export type ActionDtoShape_6335b4a7e666d0d5 = [
-    {
-        code: 'workflow_document_invalid' | 'workflow_document_invalid_definition' | 'workflow_document_invalid_json' | 'workflow_document_invalid_yaml' | 'workflow_document_unsupported_version';
-        issues: ActionDtoShape_9a49a7bf614eb52e[];
-        ok: false;
-        yamlLocation?: ActionDtoShape_6933090fbdbf003f;
-        normalizedDefinition?: ActionDtoShape_33ff51108a1679c6;
-        version?: unknown;
-        title?: string | undefined;
-        description?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_63378fbb3ff2ca8a = [
@@ -41784,15 +41781,6 @@ export type ActionDtoShape_9a38c1f27f1b2179 = [
 export type ActionDtoShape_9a4118be0ceeccf0 = [
     undefined | ActionDtoShape_3695147833d0ce3b | ActionDtoShape_7c4de59d3850b0f7
 ][0];
-export type ActionDtoShape_9a49a7bf614eb52e = [
-    {
-        code: 'conversation_workspace_mismatch' | 'duplicate_id' | 'invalid_condition' | 'invalid_id' | 'invalid_input' | 'invalid_max_concurrent' | 'invalid_reference_scope' | 'invalid_repetition' | 'invalid_result_contract' | 'invalid_version' | 'legacy_run_when_requires_manual_migration' | 'legacy_run_when_requires_save' | 'missing_reference' | 'missing_required_input' | 'one_at_a_time_outside_parallel' | 'referenced_step_did_not_run' | 'target_unavailable' | 'unknown_field' | 'unsupported_persisted_attachment';
-        path: string;
-        message: string;
-        severity: 'error' | 'warning';
-        blockId?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_9a49d8446957a1af = [
     {
         label: string;
@@ -43441,6 +43429,18 @@ export type ActionDtoShape_a02f47b58ce9926d = [
 ][0];
 export type ActionDtoShape_a02fbbca336e9c37 = [
     undefined | ActionDtoShape_8566922ebda35972
+][0];
+export type ActionDtoShape_a03b07b8ac481393 = [
+    {
+        code: 'workflow_document_invalid' | 'workflow_document_invalid_definition' | 'workflow_document_invalid_json' | 'workflow_document_invalid_yaml' | 'workflow_document_unsupported_version';
+        issues: ActionDtoShape_4ecd2104c53228b2[];
+        ok: false;
+        yamlLocation?: ActionDtoShape_6933090fbdbf003f;
+        normalizedDefinition?: ActionDtoShape_33ff51108a1679c6;
+        version?: unknown;
+        title?: string | undefined;
+        description?: string | undefined;
+    }
 ][0];
 export type ActionDtoShape_a03e744edd50cef1 = [
     ActionDtoShape_fc7c7f91a9e30dde | ActionDtoShape_94eea98e7f6b395a | ActionDtoShape_44f80f0017aa96be | ActionDtoShape_1e45969ff073c27d
