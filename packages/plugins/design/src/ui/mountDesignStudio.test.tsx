@@ -5202,12 +5202,13 @@ it('fills one repository design and undoes the saved frame edits', async () => {
 });
 
 it.each([
-  { scenario: 'unlocked content', locked: false, theme: false, text: true, inherited: false },
-  { scenario: 'locked content', locked: true, theme: false, text: true, inherited: false },
-  { scenario: 'Theme only', locked: false, theme: true, text: false, inherited: false },
-  { scenario: 'Theme and text', locked: false, theme: true, text: true, inherited: false },
-  { scenario: 'Theme and text with an inherited mode', locked: false, theme: true, text: true, inherited: true },
-])('undoes and redoes two Single fills across frames and defaults with $scenario', async ({ locked, theme, text, inherited }) => {
+  { scenario: 'unlocked content', locked: false, theme: false, text: true, inherited: false, resetPeerMode: false },
+  { scenario: 'locked content', locked: true, theme: false, text: true, inherited: false, resetPeerMode: false },
+  { scenario: 'Theme only', locked: false, theme: true, text: false, inherited: false, resetPeerMode: false },
+  { scenario: 'Theme and text', locked: false, theme: true, text: true, inherited: false, resetPeerMode: false },
+  { scenario: 'Theme and text with an inherited mode', locked: false, theme: true, text: true, inherited: true, resetPeerMode: false },
+  { scenario: 'Theme only followed by a peer removing the override', locked: false, theme: true, text: false, inherited: false, resetPeerMode: true },
+])('undoes and redoes two Single fills across frames and defaults with $scenario', async ({ locked, theme, text, inherited, resetPeerMode }) => {
   const themeParameter = { key: 'theme', kind: 'mode', label: 'Theme', required: false, defaultModeId: 'light' } as const;
   const before = { headline: 'Original', frameMode: theme && !inherited ? 'light' : undefined, defaultMode: 'light' };
   const fills = [
@@ -5258,7 +5259,7 @@ it.each([
     }));
   };
 
-  for (const fill of fills) {
+  for (const fill of resetPeerMode ? fills.slice(0, 1) : fills) {
     await press('Fill');
     await press('Single');
     if (text) await setFillHeadline(studio.root, fill.headline);
@@ -5269,10 +5270,21 @@ it.each([
   }
   await vi.waitFor(() => expect(button(studio.root, 'Undo').disabled).toBe(false));
 
-  const file = await peerFile();
-  const original = await readFile(file, 'utf8');
-  expect(original).toContain('Team plan');
-  await writeFile(file, original.replace('Team plan', 'Peer plan'));
+  if (resetPeerMode) {
+    const path = join(fixture.directory, REPO.path);
+    const manifest = decodeDesignRepoManifest(await readFile(path)).value;
+    const savedFrame = (await fixture.open()).work.frames.checkout!;
+    expect(savedFrame.modeId).toBe('dark');
+    delete manifest.frames.checkout!.modeId;
+    await writeFile(path, JSON.stringify(manifest));
+    expect((await fixture.open()).work.frames.checkout).toMatchObject({ frameRevision: savedFrame.frameRevision });
+    expect((await fixture.open()).work.frames.checkout!.modeId).toBeUndefined();
+  } else {
+    const file = await peerFile();
+    const original = await readFile(file, 'utf8');
+    expect(original).toContain('Team plan');
+    await writeFile(file, original.replace('Team plan', 'Peer plan'));
+  }
   await openMore(studio.root);
   await act(async () => {
     const refreshed = new Promise<void>(resolve => { nextRead = resolve; });
@@ -5280,6 +5292,16 @@ it.each([
     await refreshed;
     nextRead = undefined;
   });
+
+  if (resetPeerMode) {
+    if (!button(studio.root, 'Undo').disabled) {
+      await press('Undo');
+      await expectSaved(before);
+    }
+    await studio.unmount();
+    expect((await fixture.open()).work.frames.checkout!.modeId).toBeUndefined();
+    return;
+  }
 
   for (const [direction, value] of [
     ['Undo', fills[0]], ['Undo', before], ['Redo', fills[0]], ['Redo', fills[1]],

@@ -142,11 +142,12 @@ export function designHistoryOverlaps(entry: DesignLayerHistoryEntry, previous: 
     const before = previous?.frames[step.frameId];
     const after = opened.frames[step.frameId];
     if (!before || !after) return true;
+    // A checkout stores the mode override in the manifest, outside the frame's HTML and CSS revision.
+    if (before.modeId !== after.modeId && step.inverse.some(edit => edit.op === 'set_frame_mode')) return true;
     // An Agent's edit is offered for the exact frame revision it produced.
     if (before.frameRevision !== after.frameRevision && (entry.agentFrameRevision !== undefined
-      || step.inverse.some(edit => edit.op === 'set_frame_mode'
-        ? before.modeId !== after.modeId
-        : editedLayerChanged(before.layerTree, after.layerTree, edit)))) return true;
+      || step.inverse.some(edit => edit.op !== 'set_frame_mode'
+        && editedLayerChanged(before.layerTree, after.layerTree, edit)))) return true;
   }
   return false;
 }
