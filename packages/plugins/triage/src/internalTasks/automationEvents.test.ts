@@ -445,6 +445,42 @@ describe('Task event source', () => {
     } finally { await f.dispose(); }
   });
 
+  it('emits Ready for planned work only once its default start can be admitted', async () => {
+    const f = await observeFixture('task-ready');
+    try {
+      const plan = await f.execute('tasks.internal.create', { plan: {
+        source: { kind: 'plan_run', id: 'plan' }, sessionId: 'lead', tasks: [
+          { id: 'prepare', title: 'Prepare' },
+          { id: 'build', title: 'Build', blockedBy: ['prepare'], baseFromTaskId: 'prepare' },
+          { id: 'verify', title: 'Verify', blockedBy: ['prepare'] },
+        ],
+      } });
+      if (plan.status !== 'plan_applied') throw new Error(JSON.stringify(plan));
+      const [prepare, build, verify] = plan.tasks.map(task => task.taskId);
+      if (!prepare || !build || !verify) throw new Error('Expected three saved Tasks');
+      await f.observe();
+      await expect(f.execute('tasks.internal.transition', { taskId: prepare, state: 'completed' }))
+        .resolves.toMatchObject({ status: 'applied' });
+      await f.notify(`todo.${prepare}`);
+      expect((await f.observe()).map(event => event.payload.task.taskId)).toEqual([verify]);
+      await expect(f.execute('tasks.internal.read', { taskId: build, start: {} }))
+        .resolves.toMatchObject({ status: 'refused', reason: 'task_base_unavailable' });
+      const worker = { sessionId: 'prepare-worker' };
+      const reopened = await f.execute('tasks.internal.transition', { taskId: prepare, state: 'unstarted' });
+      if (reopened.status !== 'applied' || !('todo' in reopened)) throw new Error(JSON.stringify(reopened));
+      const started = await f.execute('tasks.internal.transition', { taskId: prepare, expectedVersion: reopened.todo.version,
+        state: 'started', claim: { kind: 'take' } }, worker);
+      if (started.status !== 'applied' || !('todo' in started)) throw new Error(JSON.stringify(started));
+      await expect(f.execute('tasks.internal.transition', { taskId: prepare, expectedVersion: started.todo.version, state: 'ready_for_review',
+        claim: { kind: 'result', report: 'Prepared', branch: 'prepared' } }, worker))
+        .resolves.toMatchObject({ status: 'applied' });
+      await f.notify(`todo.${prepare}`);
+      expect((await f.observe()).map(event => event.payload.task.taskId)).toEqual([build]);
+      await expect(f.execute('tasks.internal.read', { taskId: build, start: {} }))
+        .resolves.toMatchObject({ status: 'applied', start: { base: { source: 'predecessor', ref: 'prepared' } } });
+    } finally { await f.dispose(); }
+  });
+
   it('reports a Task becoming Ready after its blocker completes without rereading the inventory', async () => {
     const f = await observeFixture('task-ready');
     try {

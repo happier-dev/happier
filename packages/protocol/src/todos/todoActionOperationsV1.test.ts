@@ -1878,7 +1878,7 @@ describe('Internal Task Action revisions', () => {
       planWorker: { baseFromTaskId: predecessor.taskId } };
     const taskRow = (address: typeof predecessor, todo: unknown) => ({ ...address, version: 1, access: 'edit',
       encryptionMode: 'plain', content: { t: 'plain', v: todo }, encryptedDataKey: null });
-    let predecessorState: 'unreadable' | 'returned' | 'no-branch' | 'canceled' = 'unreadable';
+    let predecessorState: 'unreadable' | 'unstarted' | 'returned' | 'no-branch' | 'canceled' = 'unreadable';
     const run = (base?: { kind: 'default' }) => executeInternalTaskAction({
       actionId: 'tasks.internal.read', input: { ...successor, start: { base } }, scope, port: planGraphFixture().port,
       requireCurrent() {}, createId: () => 'unused', resources: {
@@ -1892,7 +1892,7 @@ describe('Internal Task Action revisions', () => {
           return { status: 200, body: { tasks: [
             taskRow({ ...predecessor, ownerAccountId: scope.accountId }, { ...work, state: 'ready_for_review', branch: 'wrong-account' }),
             ...(predecessorState === 'unreadable' ? [] : [taskRow(predecessor, { ...work,
-              state: predecessorState === 'canceled' ? 'canceled' : 'ready_for_review',
+              state: predecessorState === 'canceled' || predecessorState === 'unstarted' ? predecessorState : 'ready_for_review',
               done: predecessorState === 'canceled', ...(predecessorState === 'no-branch' ? {} : { branch: 'returned-work' }),
             })]),
           ], selectionApplied: true } };
@@ -1903,21 +1903,30 @@ describe('Internal Task Action revisions', () => {
     });
     expect(await run({ kind: 'default' })).toEqual({ status: 'refused', reason: 'blocker_unreadable' });
     expect(await run()).not.toHaveProperty('baseUnavailable');
+    predecessorState = 'unstarted';
+    expect(await run()).toEqual({ status: 'refused', reason: 'blocker_not_terminal' });
+    expect(await run({ kind: 'default' })).toEqual({ status: 'refused', reason: 'blocker_not_terminal' });
     predecessorState = 'no-branch';
     expect(await run()).toMatchObject({ status: 'refused', reason: 'task_base_unavailable',
       baseUnavailable: { predecessor, title: 'Implement', choices: ['branch', 'default'] },
     });
+    expect(await run({ kind: 'default' })).toMatchObject({ status: 'applied', start: { task: successor,
+      base: { source: 'project', predecessor },
+    } });
     predecessorState = 'returned';
     expect(await run()).toMatchObject({ status: 'applied', start: {
       task: successor, scope, version: 1, base: { source: 'predecessor', ref: 'returned-work', predecessor },
     } });
     predecessorState = 'canceled';
-    const canceled = InternalTaskReadOutputSchema.parse(await run());
-    expect(canceled).toMatchObject({ status: 'applied', start: { task: successor } });
-    if (canceled.status === 'applied') expect(canceled.start).not.toHaveProperty('base');
+    expect(await run()).toMatchObject({ status: 'refused', reason: 'task_base_unavailable',
+      baseUnavailable: { predecessor, title: 'Implement', choices: ['branch', 'default'] },
+    });
+    expect(await run({ kind: 'default' })).toMatchObject({ status: 'applied', start: { task: successor,
+      base: { source: 'project', predecessor },
+    } });
   });
 
-  it('lists a Task after a branchless predecessor completes without admitting a new worker', async () => {
+  it.each([false, true])('lists a Task after a branchless return without admitting a new worker (completed: %s)', async done => {
     const { port, rows } = planGraphFixture();
     const earlier = createTodoItemV1({ id: 'earlier', title: 'Prepare' }, 1);
     const successor = { ...createTodoItemV1({ id: 'next', title: 'Verify', blockedBy: ['earlier'], labels: ['queue'] }, 1),
@@ -1925,18 +1934,17 @@ describe('Internal Task Action revisions', () => {
     rows.set('todo.next', { key: 'todo.next', value: successor, version: 1 });
     const setEarlier = (done: boolean) => rows.set('todo.earlier', { key: 'todo.earlier', version: 1,
       value: { ...earlier, done, state: done ? 'completed' : 'ready_for_review' } });
-    const list = () => executeInternalTaskAction({ actionId: 'tasks.internal.list',
-      input: { label: 'queue', ready: true, includeStartAdmissions: true, includeAutomationReadiness: true },
+    const list = (ready?: true) => executeInternalTaskAction({ actionId: 'tasks.internal.list',
+      input: { label: 'queue', ready, includeStartAdmissions: true, includeAutomationReadiness: true },
       scope: { serverId: 'home', accountId: 'account' }, port, requireCurrent() {}, createId: () => 'unused',
     });
-    setEarlier(false);
-    expect(await list()).toMatchObject({ status: 'ok', todos: [], notReadyTasks: [
-      { taskId: 'next', reason: 'blocker_not_terminal' },
-    ] });
-    setEarlier(true);
+    setEarlier(done);
     const listed = InternalTaskListOutputSchema.parse(await list());
-    expect(listed).toMatchObject({ status: 'ok', todos: [{ id: 'next', readiness: { ready: true } }] });
+    expect(listed).toMatchObject({ status: 'ok', todos: [{ id: 'next', readiness: { ready: true } }],
+      manualStartOnlyTasks: [{ ownerAccountId: 'account', taskId: 'next' }],
+    });
     expect(listed).not.toHaveProperty('todos.0.start');
+    expect(await list(true)).toMatchObject({ status: 'ok', todos: [] });
   });
 
   it('answers the same blocked fact for one Task as for the list', async () => {

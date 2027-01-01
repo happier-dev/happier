@@ -132,7 +132,8 @@ import {
 } from '@happier-dev/protocol';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { InternalTaskPlanCreateAppliedSchema, InternalTaskSnapshotSchema, InternalTaskTransitionInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { InternalTaskPlanCreateAppliedSchema, InternalTaskSnapshotSchema, InternalTaskTransitionInputSchema,
+  type InternalTaskStartChoiceV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort, type AccountJsonKvRow } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { PlanOutputV1Schema } from '@happier-dev/protocol/messages/structured/planOutputV1';
 import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
@@ -2239,8 +2240,9 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       { contributedActions: taskResultActionDefinitions() })).resolves.toMatchObject({ inputs: { postResult: true } });
   });
 
-  it.each(['returned', 'ordinary blocker', 'missing ref', 'never returned', 'canceled predecessor', 'merged predecessor', 'replay from Session start', 'foreign replay from Session start',
-    'chosen branch', 'chosen default', 'ordinary blocker with a choice', 'pause with a choice', 'resumed worker',
+  it.each(['returned', 'ordinary blocker', 'missing ref', 'never returned', 'canceled predecessor', 'merged predecessor', 'reopened after merge', 'replay from Session start', 'foreign replay from Session start',
+    'chosen branch', 'chosen default', 'returned without a branch, default chosen', 'returned without a branch, branch chosen',
+    'reopened before choosing a branch', 'reopened before choosing the default', 'ordinary blocker with a choice', 'pause with a choice', 'resumed worker',
     'Session requester', 'ungranted Session requester'] as const)(
     'starts Workflow Task work from the saved plan with %s',
     (scenario) => withTempDir('happier-workflow-task-base-', async root => {
@@ -2252,6 +2254,12 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       runGit(repository, ['commit', '--allow-empty', '-m', 'Project base']);
       const foreignReplay = scenario === 'foreign replay from Session start';
       const replays = scenario === 'replay from Session start' || foreignReplay;
+      const reopenedAfterChooser = scenario === 'reopened before choosing a branch' || scenario === 'reopened before choosing the default';
+      const reopened = reopenedAfterChooser || scenario === 'reopened after merge';
+      const chooseBranch = scenario === 'chosen branch' || scenario === 'reopened before choosing a branch'
+        || scenario === 'returned without a branch, branch chosen';
+      const missingReturnedBranch = reopenedAfterChooser || scenario === 'returned without a branch, default chosen'
+        || scenario === 'returned without a branch, branch chosen';
       let originalCommittedRevision = runGit(repository, ['rev-parse', 'HEAD']);
       const predecessorBranch = 'prepare-deployment';
       runGit(repository, ['checkout', '-b', predecessorBranch]);
@@ -2261,7 +2269,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       const predecessorRevision = runGit(repository, ['rev-parse', 'HEAD']);
       runGit(repository, ['checkout', 'main']);
       const replacementBranch = 'replacement-base';
-      if (scenario === 'chosen branch') {
+      if (chooseBranch) {
         runGit(repository, ['checkout', '-b', replacementBranch]);
         await writeFile(join(repository, 'replacement.txt'), 'The chosen base committed this file.\n');
         runGit(repository, ['add', 'replacement.txt']);
@@ -2283,7 +2291,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           return { success: true, results };
         },
       };
-      const ownerAction = (actionId: 'tasks.internal.create' | 'tasks.internal.edit' | 'tasks.internal.transition', input: unknown,
+      const ownerAction = (actionId: 'tasks.internal.create' | 'tasks.internal.edit' | 'tasks.internal.read' | 'tasks.internal.transition', input: unknown,
         claimant?: { sessionId: string; runId?: string }) => executeInternalTaskAction({
         actionId, input, claimant, scope, port, requireCurrent() {}, createId: () => 'unused',
       });
@@ -2313,16 +2321,35 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           expectedVersion: read(`todo.${targetId}`).version, fields: { hold: { reason: 'Too early to deploy' } },
         })).toMatchObject({ status: 'applied' });
       }
-      if (scenario !== 'never returned' && scenario !== 'chosen default' && scenario !== 'pause with a choice') {
+      if (scenario !== 'never returned' && scenario !== 'pause with a choice') {
         const claimant = { sessionId: 'predecessor-worker', runId: 'predecessor-run' };
         expect(await ownerAction('tasks.internal.transition', { taskId: predecessorId,
           expectedVersion: predecessorRow().version, state: 'started', claim: { kind: 'take' },
         }, claimant)).toMatchObject({ status: 'applied' });
         expect(await ownerAction('tasks.internal.transition', { taskId: predecessorId,
           expectedVersion: predecessorRow().version, state: 'ready_for_review',
-          claim: { kind: 'result', report: 'Preparation is ready', branch: predecessorBranch },
-        }, claimant)).toMatchObject({ status: 'applied', todo: { state: 'ready_for_review', branch: predecessorBranch } });
-        if (scenario === 'merged predecessor') {
+          claim: { kind: 'result', report: 'Preparation is ready', ...(missingReturnedBranch ? {} : { branch: predecessorBranch }) },
+        }, claimant)).toMatchObject({ status: 'applied', todo: { state: 'ready_for_review' } });
+        if (missingReturnedBranch) {
+          expect(await ownerAction('tasks.internal.read', { taskId: targetId, start: {} })).toMatchObject({
+            status: 'refused', reason: 'task_base_unavailable', baseUnavailable: {
+              predecessor: { ownerAccountId: scope.accountId, taskId: predecessorId }, choices: ['branch', 'default'],
+            },
+          });
+        } else {
+          expect(predecessorRow().value).toHaveProperty('branch', predecessorBranch);
+        }
+        if (reopenedAfterChooser) {
+          expect(await ownerAction('tasks.internal.transition', { taskId: predecessorId,
+            expectedVersion: predecessorRow().version, state: 'started', claim: {
+              kind: 'take', replaceAttempt: claimant, attemptBinding: { sessionId: 'correction-worker' }, requestChanges: true,
+            },
+          })).toMatchObject({ status: 'applied', todo: { state: 'started' } });
+          expect(await ownerAction('tasks.internal.read', { taskId: targetId, start: {} })).toEqual({
+            status: 'refused', reason: 'blocker_not_terminal',
+          });
+        }
+        if (scenario === 'merged predecessor' || scenario === 'reopened after merge') {
           runGit(repository, ['merge', '--squash', predecessorBranch]);
           runGit(repository, ['commit', '-m', 'Land the predecessor']);
           const mergeCommitSha = runGit(repository, ['rev-parse', 'HEAD']);
@@ -2334,6 +2361,12 @@ describe('built-ins through accepted materialization and native leaf adapters', 
             handoff: { kind: 'mark_completed_on_merge', prRef: { url: 'https://example.invalid/pr/1' },
               taskId: predecessorId, attempt: claimant, mergeCommitSha },
           } }])).toMatchObject({ success: true });
+          if (scenario === 'reopened after merge') {
+            expect(await ownerAction('tasks.internal.transition', { taskId: predecessorId,
+              expectedVersion: predecessorRow().version, state: 'unstarted', requestChanges: true,
+            })).toMatchObject({ status: 'applied', todo: { state: 'unstarted' } });
+            expect(predecessorRow().value).toHaveProperty('handoff.mergeCommitSha', mergeCommitSha);
+          }
         }
         if (scenario === 'missing ref' || scenario === 'chosen branch' || scenario === 'merged predecessor'
           || replays) runGit(repository, ['branch', '-D', predecessorBranch]);
@@ -2403,9 +2436,10 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         action => action.id === TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1,
       );
       if (!originDeclaration) throw new Error('Expected the Task origin Action');
-      const choice = scenario === 'chosen branch' ? { kind: 'branch', ref: replacementBranch } as const
-        : scenario === 'chosen default' || scenario === 'ordinary blocker with a choice' || scenario === 'pause with a choice'
-          ? { kind: 'default' } as const : undefined;
+      const choice: InternalTaskStartChoiceV1 | undefined = chooseBranch ? { kind: 'branch', ref: replacementBranch }
+        : scenario === 'chosen default' || scenario === 'returned without a branch, default chosen' || reopened
+          || scenario === 'ordinary blocker with a choice' || scenario === 'pause with a choice'
+          ? { kind: 'default' } : undefined;
       const definition: WorkflowDefinitionV1 = choice ? { ...starter.definition, blocks: starter.definition.blocks.map(block =>
         block.kind === 'action' && block.actionId === 'tasks.internal.read'
           ? { ...block, input: { ...block.input, start: { kind: 'literal', value: { base: choice } } } } : block),
@@ -2469,12 +2503,13 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       const worktrees = runGit(repository, ['worktree', 'list', '--porcelain']);
       expect.soft(taskActions.filter(actionId => actionId === 'tasks.internal.read')).toHaveLength(1);
       if (ordinaryBlocker || scenario === 'missing ref' || scenario === 'never returned'
-        || scenario === 'pause with a choice' || ungranted) {
+        || scenario === 'canceled predecessor' || scenario === 'pause with a choice' || reopened || ungranted) {
         expect.soft(workerDirectories, JSON.stringify(outcome)).toEqual([]);
         expect.soft(worktrees).toBe(before);
+        expect.soft(h.sessionInputs).toEqual([]);
         expect(taskActions).toEqual(['tasks.internal.read']);
         expect(read(`todo.${targetId}`)).toEqual(originalTask);
-        if (scenario === 'missing ref' || scenario === 'never returned') {
+        if (scenario === 'missing ref' || scenario === 'canceled predecessor') {
           const refusalRow = h.store.list().find(row => row.blockId === (
             scenario === 'missing ref' ? 'acquire-work-session' : 'read-task'
           ));
@@ -2484,7 +2519,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           } });
         } else {
           const reason = ungranted ? 'task_not_found'
-            : ordinaryBlocker ? 'blocker_not_terminal' : 'on_hold';
+            : ordinaryBlocker || reopened || scenario === 'never returned' ? 'blocker_not_terminal' : 'on_hold';
           expect(h.store.list().find(row => row.blockId === 'read-task')).toMatchObject({
             reason, result: { status: 'refused', reason },
           });
@@ -2496,12 +2531,12 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       const workerDirectory = newWorktrees[0]!.slice('worktree '.length);
       expect(workerDirectories).toEqual([workerDirectory]);
       expect(h.store.list().find(row => row.blockId === 'take-task')?.result).toMatchObject({ status: 'applied', scope });
-      const usesProjectBranch = scenario === 'merged predecessor' || scenario === 'canceled predecessor';
+      const usesProjectBranch = scenario === 'merged predecessor';
       expect(workerBases).toEqual([usesProjectBranch ? undefined
-        : scenario === 'chosen default' ? 'project' : scenario === 'chosen branch' ? 'composer' : 'predecessor']);
-      if (scenario === 'chosen default' || usesProjectBranch) {
+        : choice?.kind === 'default' ? 'project' : choice?.kind === 'branch' ? 'composer' : 'predecessor']);
+      if (choice?.kind === 'default' || usesProjectBranch) {
         expect(runGit(workerDirectory, ['rev-parse', 'HEAD'])).toBe(originalCommittedRevision);
-      } else if (scenario === 'chosen branch') {
+      } else if (choice?.kind === 'branch') {
         await expect(readFile(join(workerDirectory, 'replacement.txt'), 'utf8')).resolves.toBe('The chosen base committed this file.\n');
       } else {
         await expect(readFile(join(workerDirectory, 'predecessor.txt'), 'utf8')).resolves.toBe('Only the predecessor committed this file.\n');

@@ -525,7 +525,10 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           if (state !== undefined && state !== presented.state) return [];
           const effectiveRow = changed ? { ...row, todo: changed.todo } : row;
           const decision = graph.start(effectiveRow);
-          const readiness = graph.projectReadiness(decision);
+          const { readiness } = decision;
+          if (reportAutomationReadiness && decision.missingBase) {
+            manualStarts.add(buildTaskAddressKeyV1({ ownerAccountId: row.ownerAccountId, taskId: row.todo.id }));
+          }
           const admission = includeStartAdmissions && readiness.ready && todo.version !== undefined
             && (todo.access === undefined || hasResourceAccessLevelV1(todo.access, 'edit'))
             ? taskStart(decision, effectiveRow, todo.version, undefined, unknownSpendingLimits)

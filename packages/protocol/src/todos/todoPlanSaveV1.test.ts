@@ -822,7 +822,7 @@ describe('Saving a proposed plan', () => {
     await expect(transition(verify!, 0, 'started', { kind: 'take' })).resolves.toMatchObject({ status: 'refused', reason: 'task_not_ready' });
   });
 
-  it.each(['removed dependency', 'deleted predecessor', 'canceled predecessor'] as const)(
+  it.each(['removed dependency', 'deleted predecessor'] as const)(
     'starts without the old branch after a %s',
     async scenario => {
       const home = planHome();
@@ -831,7 +831,7 @@ describe('Saving a proposed plan', () => {
       if (scenario === 'removed dependency') {
         expect(await home.run('tasks.internal.edit', { taskId: review, fields: { blockedBy: [] } }))
           .toMatchObject({ status: 'applied' });
-      } else if (scenario === 'deleted predecessor') {
+      } else {
         const inventory = [build!, review!, tasks[2]!.taskId, jobTaskId!].map(id => ({
           todo: home.todo(id), version: home.rows.get(`todo.${id}`)!.version,
         }));
@@ -840,9 +840,6 @@ describe('Saving a proposed plan', () => {
           ...changes.map(({ todo, version }) => ({ key: `todo.${todo.id}`, version, value: todo })),
           { key: `todo.${build}`, version: inventory[0]!.version, value: null },
         ])).toMatchObject({ success: true });
-      } else {
-        expect(await home.run('tasks.internal.transition', { taskId: build, state: 'canceled' }))
-          .toMatchObject({ status: 'applied' });
       }
       expect(home.todo(review!)).toMatchObject({ planWorker: { baseFromTaskId: build } });
       const result = InternalTaskReadOutputSchema.parse(await home.run('tasks.internal.read', { taskId: review, start: {} }));

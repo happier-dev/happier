@@ -278,32 +278,28 @@ export async function readTodoReadinessGraphV1(
     });
     const todo = matchesBlocker ? rows.get(key)?.todo : undefined;
     if (!todo) return undefined;
-    return { address, key, todo, merged: todo.handoff?.mergeCommitSha !== undefined };
+    const state = resolveTodoStateV1(todo);
+    const returned = state === 'ready_for_review' || state === 'completed';
+    return { address, key, todo, returned, canceled: state === 'canceled',
+      merged: returned && todo.handoff?.mergeCommitSha !== undefined };
   };
 
   const start = (row: TaskGraphRow, choice?: InternalTaskStartChoiceV1, destination: 'new' | 'existing' = 'new') => {
     const earlier = readBasePredecessor(row);
-    const state = earlier && resolveTodoStateV1(earlier.todo);
-    const predecessor = earlier && !earlier.merged && state !== 'canceled' ? earlier.address : undefined;
-    const branch = state === 'ready_for_review' || state === 'completed' ? earlier?.todo.branch : undefined;
+    const predecessor = earlier && !earlier.merged && (earlier.returned || earlier.canceled) ? earlier.address : undefined;
+    const branch = earlier?.returned ? earlier.todo.branch : undefined;
     const base: InternalTaskStartBaseV1 | undefined = choice?.kind === 'branch'
       ? { source: 'composer', ref: choice.ref, ...(predecessor ? { predecessor } : {}) }
       : choice?.kind === 'default' ? { source: 'project', ...(predecessor ? { predecessor } : {}) }
         : predecessor && branch ? { source: 'predecessor', ref: branch, predecessor } : undefined;
     const missingBase = destination === 'new' && predecessor && earlier && base === undefined
-      ? { predecessor, title: earlier.todo.title, predecessorFinished: isTodoBlockerFinishedV1(state) } : undefined;
-    const usesPredecessor = earlier?.merged || (predecessor && (base || missingBase));
-    const readiness = readReadiness(row, usesPredecessor ? earlier?.key : undefined);
+      ? { predecessor, title: earlier.todo.title } : undefined;
+    const readiness = readReadiness(row, earlier?.returned ? earlier.key : undefined);
     return { readiness, base, missingBase };
   };
 
-  const projectReadiness = (result: ReturnType<typeof start>): ReturnType<typeof resolveTodoReadinessV1> =>
-    result.readiness.ready && result.missingBase?.predecessorFinished === false
-      ? { ready: false, reason: 'blocker_not_terminal' } : result.readiness;
-
   return {
     start,
-    projectReadiness,
     ancestors: readAncestors,
     observeOutsideBlockers,
     replace: (row: TaskGraphRow) => {
@@ -324,7 +320,7 @@ export async function readTodoReadinessGraphV1(
     },
     unfinishedBlockers: (row: TaskGraphRow) => (row.todo.blockedBy ?? [])
       .filter(blocker => !isTodoBlockerFinishedV1(blockerState(blocker, row.ownerAccountId))),
-    readiness: (row: TaskGraphRow) => projectReadiness(start(row)),
+    readiness: (row: TaskGraphRow) => start(row).readiness,
     takeReadiness: (row: TaskGraphRow) => {
       const earlier = readBasePredecessor(row);
       return readReadiness(row, earlier?.merged ? earlier.key : undefined);
